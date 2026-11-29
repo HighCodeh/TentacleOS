@@ -27,6 +27,13 @@
 #include <stdio.h>
 
 typedef int esp_err_t;
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+static bool fail_psram;
+static void *heap_caps_calloc(size_t n, size_t size, unsigned caps) {
+  assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  return fail_psram ? NULL : calloc(n, size);
+}
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_NO_MEM 0x101
@@ -169,6 +176,8 @@ static void ready(void) {
  assert(task_count==1 && sem_count==4 && controller_state==2);
 }
 int main(void) {
+ fail_psram=true; assert(bluetooth_service_init()==ESP_ERR_NO_MEM);
+ assert(!s_scan_results && !sem_count && !host_inits); fail_psram=false;
  clean(); assert(bluetooth_service_deinit()==0); clean();
  controller_state=2; host_loaded=true;
  assert(bluetooth_service_init()==ESP_ERR_INVALID_STATE && host_loaded && controller_state==2);

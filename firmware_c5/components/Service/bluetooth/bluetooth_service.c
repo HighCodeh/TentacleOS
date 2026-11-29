@@ -20,6 +20,7 @@
 
 #include "esp_bt.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -90,7 +91,7 @@ static _Atomic(uint8_t) s_max_conn = DEFAULT_MAX_CONN;
 static _Atomic(bluetooth_service_sniffer_cb_t) s_sniffer_cb;
 static _Atomic(bluetooth_service_tracker_cb_t) s_tracker_cb;
 static uint8_t s_tracker_target_addr[BLE_MAC_LEN];
-static bluetooth_service_scan_result_t s_scan_results[BLE_SCAN_LIST_SIZE];
+static bluetooth_service_scan_result_t *s_scan_results;
 static uint16_t s_scan_count = 0;
 static SemaphoreHandle_t s_scan_sem = NULL;
 
@@ -453,7 +454,7 @@ void bluetooth_service_scan(uint32_t duration_ms) {
   bluetooth_service_stop_advertising();
   xSemaphoreTake(s_scan_sem, 0);
   s_scan_count = 0;
-  memset(s_scan_results, 0, sizeof(s_scan_results));
+  memset(s_scan_results, 0, BLE_SCAN_LIST_SIZE * sizeof(*s_scan_results));
   struct ble_gap_disc_params disc_params = {0};
   int rc = ble_gap_disc(s_own_addr_type, duration_ms, &disc_params, gap_event, NULL);
   if (rc != 0) {
@@ -561,12 +562,25 @@ static esp_err_t init_locked(void) {
   esp_err_t error = deinit_locked();
   if (error != ESP_OK)
     return error;
-  if (esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE)
+  if (esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE) {
+    ESP_LOGE(TAG,
+             "BLE controller still owned after teardown (status=%d)",
+             (int)esp_bt_controller_get_status());
     return ESP_ERR_INVALID_STATE;
+  }
   error = nvs_flash_init();
   if (error != ESP_OK) {
     ESP_LOGE(TAG, "NVS unavailable: %s", esp_err_to_name(error));
     return error;
+  }
+  // Results remain valid for callers after radio teardown; storage is boot-lived PSRAM.
+  if (s_scan_results == NULL) {
+    s_scan_results = heap_caps_calloc(
+        BLE_SCAN_LIST_SIZE, sizeof(*s_scan_results), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_scan_results == NULL) {
+      ESP_LOGE(TAG, "Cannot allocate BLE results in PSRAM");
+      return ESP_ERR_NO_MEM;
+    }
   }
   s_hs_synced_sem = xSemaphoreCreateBinary();
   s_host_exited_sem = xSemaphoreCreateBinary();
@@ -637,7 +651,11 @@ static esp_err_t start_locked(void) {
       error = ESP_FAIL;
   }
   if (error == ESP_OK) {
-    ESP_LOGI(TAG, "BLE ready");
+    ESP_LOGI(TAG,
+             "BLE ready: internal=%u largest=%u PSRAM=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     return ESP_OK;
   }
   ESP_LOGE(TAG, "BLE start failed: %s", esp_err_to_name(error));

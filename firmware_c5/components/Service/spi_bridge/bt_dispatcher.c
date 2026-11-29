@@ -68,6 +68,36 @@ static void killed_spam(spi_id_t id) {
   spam_stop();
 }
 
+static spi_status_t apply_radio_lifecycle(spi_id_t command) {
+  if (spi_bridge_async_scan_busy() || session_manager_is_active())
+    return SPI_STATUS_BUSY;
+  // All radio settings commands must release the current exclusive GATT owner.
+  if (meshcore_gatt_is_running())
+    meshcore_gatt_stop();
+  if (host_link_gatt_is_running())
+    host_link_gatt_stop();
+  if (meshtastic_gatt_is_running())
+    meshtastic_gatt_stop();
+
+  if (meshcore_gatt_is_running() || host_link_gatt_is_running() || meshtastic_gatt_is_running()) {
+    ESP_LOGE(TAG, "BLE ownership release incomplete for command 0x%04x", command);
+    return SPI_STATUS_ERROR;
+  }
+  esp_err_t error;
+  if (command == SPI_ID_BT_INIT)
+    error = bluetooth_service_init();
+  else if (command == SPI_ID_BT_START)
+    error = bluetooth_service_start();
+  else {
+    error = bluetooth_service_deinit();
+    if (error == ESP_OK)
+      ble_hid_stack_reset();
+  }
+  if (error != ESP_OK)
+    ESP_LOGE(TAG, "BLE lifecycle command 0x%04x failed: %s", command, esp_err_to_name(error));
+  return error == ESP_OK ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+}
+
 static bool bt_ensure_service_ready(void) {
   if (spi_bridge_async_scan_busy() || session_manager_is_active())
     return false;
@@ -173,30 +203,10 @@ spi_status_t bt_dispatcher_execute(spi_id_t id,
 
   switch (id) {
     case SPI_ID_BT_INIT:
-      if (spi_bridge_async_scan_busy() || session_manager_is_active())
-        return SPI_STATUS_BUSY;
-      if (meshcore_gatt_is_running())
-        meshcore_gatt_stop();
-      if (host_link_gatt_is_running())
-        host_link_gatt_stop();
-      if (meshtastic_gatt_is_running())
-        meshtastic_gatt_stop();
-      return (bluetooth_service_init() == ESP_OK) ? SPI_STATUS_OK : SPI_STATUS_ERROR;
-
     case SPI_ID_BT_DEINIT:
-    case SPI_ID_BT_STOP: {
-      if (spi_bridge_async_scan_busy() || session_manager_is_active())
-        return SPI_STATUS_BUSY;
-      esp_err_t err = bluetooth_service_deinit();
-      if (err == ESP_OK)
-        ble_hid_stack_reset();
-      return (err == ESP_OK) ? SPI_STATUS_OK : SPI_STATUS_ERROR;
-    }
-
+    case SPI_ID_BT_STOP:
     case SPI_ID_BT_START:
-      if (spi_bridge_async_scan_busy() || session_manager_is_active())
-        return SPI_STATUS_BUSY;
-      return (bluetooth_service_start() == ESP_OK) ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+      return apply_radio_lifecycle(id);
 
     case SPI_ID_BT_SCAN: {
       if (session_manager_is_active())

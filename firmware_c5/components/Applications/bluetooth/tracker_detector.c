@@ -16,6 +16,7 @@
 #include "tracker_detector.h"
 
 #include <string.h>
+#include <stdatomic.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -34,6 +35,7 @@ static const char *TAG = "TRACKER_DETECTOR";
 #define TRACKER_TASK_PRIORITY    SYS_PRIO_SERVICE_HI
 #define TRACKER_TIMEOUT_MS       30000
 #define TRACKER_POLL_DELAY_MS    1000
+#define TRACKER_STOP_TIMEOUT_MS  3000
 #define TRACKER_MUTEX_TIMEOUT_MS 100
 #define TRACKER_MUTEX_POLL_MS    500
 #define TRACKER_MUTEX_CLEAR_MS   200
@@ -46,11 +48,11 @@ static const char *TAG = "TRACKER_DETECTOR";
 
 static tracker_detector_record_t *s_found_trackers = NULL;
 static uint16_t s_tracker_count = 0;
-static volatile bool s_is_running = false;
+static atomic_bool s_is_running = false;
 
 static TaskHandle_t s_tracker_task_handle = NULL;
-static StackType_t *s_tracker_task_stack = NULL;
-static StaticTask_t *s_tracker_task_tcb = NULL;
+static StaticSemaphore_t s_exit_storage;
+static SemaphoreHandle_t s_exit_sem = NULL;
 static SemaphoreHandle_t s_list_mutex = NULL;
 
 static tracker_detector_type_t identify_tracker(const uint8_t *mfg_data, uint8_t len);
@@ -60,40 +62,63 @@ static void scanner_callback(
 static void monitor_task(void *pvParameters);
 
 bool tracker_detector_start(void) {
-  if (s_is_running)
-    return false;
-  if (s_list_mutex == NULL)
-    s_list_mutex = xSemaphoreCreateMutex();
-  if (s_found_trackers == NULL) {
-    s_found_trackers = (tracker_detector_record_t *)heap_caps_malloc(
-        TRACKER_DETECTOR_MAX_RESULTS * sizeof(tracker_detector_record_t), MALLOC_CAP_SPIRAM);
-    if (s_found_trackers == NULL)
+  if (s_tracker_task_handle != NULL) {
+    if (s_is_running)
+      return false;
+    tracker_detector_stop();
+    if (s_tracker_task_handle != NULL)
       return false;
   }
-  s_is_running = true;
-  s_tracker_task_stack = (StackType_t *)heap_caps_malloc(
-      TRACKER_TASK_STACK_SIZE * sizeof(StackType_t), MALLOC_CAP_SPIRAM);
-  s_tracker_task_tcb = (StaticTask_t *)heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_SPIRAM);
-  if (s_tracker_task_stack == NULL || s_tracker_task_tcb == NULL) {
-    free(s_tracker_task_stack);
-    s_tracker_task_stack = NULL;
-    free(s_tracker_task_tcb);
-    s_tracker_task_tcb = NULL;
-    s_is_running = false;
-    return false;
+  if (s_list_mutex == NULL)
+    s_list_mutex = xSemaphoreCreateMutex();
+  if (s_list_mutex == NULL) {
+    ESP_LOGE(TAG, "Failed to create results mutex");
+    goto cleanup;
   }
-  s_tracker_task_handle = xTaskCreateStatic(monitor_task,
-                                            "tracker_task",
-                                            TRACKER_TASK_STACK_SIZE,
-                                            NULL,
-                                            TRACKER_TASK_PRIORITY,
-                                            s_tracker_task_stack,
-                                            s_tracker_task_tcb);
-  return (s_tracker_task_handle != NULL);
+  if (s_exit_sem == NULL)
+    s_exit_sem = xSemaphoreCreateBinaryStatic(&s_exit_storage);
+  if (s_exit_sem == NULL) {
+    ESP_LOGE(TAG, "Failed to create task completion semaphore");
+    goto cleanup;
+  }
+  if (s_found_trackers == NULL) {
+    s_found_trackers = heap_caps_calloc(TRACKER_DETECTOR_MAX_RESULTS,
+                                        sizeof(*s_found_trackers),
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_found_trackers == NULL) {
+      ESP_LOGE(TAG, "Failed to allocate results in PSRAM");
+      goto cleanup;
+    }
+  }
+  xSemaphoreTake(s_exit_sem, 0);
+  s_is_running = true;
+  if (xTaskCreatePinnedToCoreWithCaps(monitor_task,
+                                      "tracker_task",
+                                      TRACKER_TASK_STACK_SIZE,
+                                      NULL,
+                                      TRACKER_TASK_PRIORITY,
+                                      &s_tracker_task_handle,
+                                      SYS_CORE_MAIN,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    ESP_LOGE(TAG, "Failed to allocate detector task");
+    goto cleanup;
+  }
+  return true;
+cleanup:
+  s_is_running = false;
+  return false;
 }
 
 void tracker_detector_stop(void) {
   s_is_running = false;
+  if (s_tracker_task_handle == NULL)
+    return;
+  if (xSemaphoreTake(s_exit_sem, pdMS_TO_TICKS(TRACKER_STOP_TIMEOUT_MS)) != pdTRUE) {
+    ESP_LOGE(TAG, "Detector is still stopping");
+    return;
+  }
+  vTaskDeleteWithCaps(s_tracker_task_handle);
+  s_tracker_task_handle = NULL;
 }
 
 tracker_detector_record_t *tracker_detector_get_results(uint16_t *out_count) {
@@ -102,7 +127,8 @@ tracker_detector_record_t *tracker_detector_get_results(uint16_t *out_count) {
 }
 
 void tracker_detector_clear_results(void) {
-  if (xSemaphoreTake(s_list_mutex, pdMS_TO_TICKS(TRACKER_MUTEX_CLEAR_MS)) == pdTRUE) {
+  if (s_list_mutex != NULL &&
+      xSemaphoreTake(s_list_mutex, pdMS_TO_TICKS(TRACKER_MUTEX_CLEAR_MS)) == pdTRUE) {
     s_tracker_count = 0;
     xSemaphoreGive(s_list_mutex);
   }
@@ -192,7 +218,11 @@ static void scanner_callback(
 }
 
 static void monitor_task(void *pvParameters) {
-  bluetooth_service_start_sniffer(scanner_callback);
+  esp_err_t err = bluetooth_service_start_sniffer(scanner_callback);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "Cannot start detector: %s", esp_err_to_name(err));
+    goto cleanup;
+  }
   while (s_is_running) {
     if (xSemaphoreTake(s_list_mutex, pdMS_TO_TICKS(TRACKER_MUTEX_POLL_MS)) == pdTRUE) {
       uint32_t now = (uint32_t)(esp_timer_get_time() / USEC_PER_MSEC);
@@ -213,14 +243,8 @@ static void monitor_task(void *pvParameters) {
     vTaskDelay(pdMS_TO_TICKS(TRACKER_POLL_DELAY_MS));
   }
   bluetooth_service_stop_sniffer();
-  s_tracker_task_handle = NULL;
-  if (s_tracker_task_stack != NULL) {
-    free(s_tracker_task_stack);
-    s_tracker_task_stack = NULL;
-  }
-  if (s_tracker_task_tcb != NULL) {
-    free(s_tracker_task_tcb);
-    s_tracker_task_tcb = NULL;
-  }
-  vTaskDelete(NULL);
+cleanup:
+  s_is_running = false;
+  xSemaphoreGive(s_exit_sem);
+  vTaskSuspend(NULL);
 }

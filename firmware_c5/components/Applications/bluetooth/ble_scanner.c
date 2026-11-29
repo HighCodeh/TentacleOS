@@ -16,6 +16,7 @@
 #include "ble_scanner.h"
 
 #include <string.h>
+#include <stdatomic.h>
 
 #include "cJSON.h"
 #include "esp_heap_caps.h"
@@ -40,12 +41,10 @@ static const char *TAG = "BLE_SCANNER";
 #define DIR_PERMISSIONS       0777
 
 static TaskHandle_t s_scanner_task_handle = NULL;
-static StackType_t *s_scanner_task_stack = NULL;
-static StaticTask_t *s_scanner_task_tcb = NULL;
 
 static bluetooth_service_scan_result_t *s_scan_results = NULL;
 static uint16_t s_scan_count = 0;
-static bool s_is_scanning = false;
+static atomic_bool s_is_scanning = false;
 
 static bool save_results_to_path(const char *path, bool is_sd_driver);
 static void scanner_task(void *pvParameters);
@@ -64,33 +63,20 @@ bool ble_scanner_start(void) {
     return false;
   }
 
-  if (s_scanner_task_stack == NULL) {
-    s_scanner_task_stack = (StackType_t *)heap_caps_malloc(SCANNER_STACK_SIZE * sizeof(StackType_t),
-                                                           MALLOC_CAP_SPIRAM);
-  }
-  if (s_scanner_task_tcb == NULL) {
-    s_scanner_task_tcb = (StaticTask_t *)heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_SPIRAM);
-  }
-
-  if (s_scanner_task_stack == NULL || s_scanner_task_tcb == NULL) {
-    ESP_LOGE(TAG, "Failed to allocate scanner task memory in PSRAM!");
-    free(s_scanner_task_stack);
-    s_scanner_task_stack = NULL;
-    free(s_scanner_task_tcb);
-    s_scanner_task_tcb = NULL;
+  s_is_scanning = true;
+  // Saving scan results writes flash, so the worker stack must stay internal.
+  if (xTaskCreatePinnedToCore(scanner_task,
+                              "ble_scan_task",
+                              SCANNER_STACK_SIZE,
+                              NULL,
+                              SCANNER_TASK_PRIORITY,
+                              &s_scanner_task_handle,
+                              SYS_CORE_MAIN) != pdPASS) {
+    ESP_LOGE(TAG, "Failed to allocate scanner task");
+    s_is_scanning = false;
     return false;
   }
-
-  s_is_scanning = true;
-  s_scanner_task_handle = xTaskCreateStatic(scanner_task,
-                                            "ble_scan_task",
-                                            SCANNER_STACK_SIZE,
-                                            NULL,
-                                            SCANNER_TASK_PRIORITY,
-                                            s_scanner_task_stack,
-                                            s_scanner_task_tcb);
-
-  return (s_scanner_task_handle != NULL);
+  return true;
 }
 
 bluetooth_service_scan_result_t *ble_scanner_get_results(uint16_t *out_count) {
@@ -102,22 +88,13 @@ bluetooth_service_scan_result_t *ble_scanner_get_results(uint16_t *out_count) {
 }
 
 void ble_scanner_free_results(void) {
+  if (s_is_scanning)
+    return;
   if (s_scan_results != NULL) {
     free(s_scan_results);
     s_scan_results = NULL;
   }
   s_scan_count = 0;
-
-  if (!s_is_scanning) {
-    if (s_scanner_task_stack != NULL) {
-      free(s_scanner_task_stack);
-      s_scanner_task_stack = NULL;
-    }
-    if (s_scanner_task_tcb != NULL) {
-      free(s_scanner_task_tcb);
-      s_scanner_task_tcb = NULL;
-    }
-  }
 }
 
 static bool save_results_to_path(const char *path, bool is_sd_driver) {
@@ -207,7 +184,7 @@ static bool save_results_to_path(const char *path, bool is_sd_driver) {
 }
 
 static void scanner_task(void *pvParameters) {
-  ESP_LOGI(TAG, "Starting BLE Scan Task (PSRAM)...");
+  ESP_LOGI(TAG, "Starting BLE scan task...");
 
   bluetooth_service_scan(SCAN_DURATION_MS);
 
@@ -241,7 +218,7 @@ static void scanner_task(void *pvParameters) {
     }
   }
 
-  s_is_scanning = false;
   s_scanner_task_handle = NULL;
+  s_is_scanning = false;
   vTaskDelete(NULL);
 }

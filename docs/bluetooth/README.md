@@ -28,6 +28,14 @@ This component manages the Bluetooth Low Energy (BLE) functionality of the devic
 
 ## Boot and user preference
 
+The C5 INIT, START, STOP and DEINIT commands use the same ownership handoff:
+active scans/sessions reject the transition, otherwise MeshCore, Companion and
+Meshtastic GATT owners are stopped before the generic BLE lifecycle runs. This
+also makes Radio Off release an exclusive GATT owner. Lifecycle failures log
+the command and original ESP error on the C5 before the SPI status conversion;
+a successful configuration-file write does not imply a successful radio start.
+
+
 Bluetooth defaults to off. P4 starts the C5 generic host at boot only when an
 explicit enabled preference has been saved. Opening the Bluetooth menu neither
 starts the radio nor changes the boot preference. Individual applications may
@@ -248,6 +256,35 @@ void bluetooth_service_free_spam_list(char **list, size_t count);
 Helper function to safely free the memory allocated by `bluetooth_service_load_spam_list`.
 
 ## Internal Implementation Details
+
+### C5 memory placement and exclusive GATT lifecycle
+
+The scan-results cache is allocated explicitly in PSRAM on first generic host
+initialization, before semaphores or the radio start. Failure returns NO_MEM;
+there is no internal-RAM fallback. The bounded cache remains allocated for the
+boot because result readers can outlive radio teardown. Host/controller task
+stacks and synchronization objects remain internal. Ready logs report internal
+free bytes, largest block and PSRAM separately.
+
+Companion, MeshCore and Meshtastic check host task creation and unwind failed
+GATT registration. Stop retains ownership on failure, waits for host-task exit,
+and retries host and controller teardown separately. A successful host teardown
+is never repeated after a controller failure. These paths are covered by the
+BLE lifecycle host tests; hardware interoperability must still be retested.
+
+
+
+Tracker and Skimmer allocate worker stacks in PSRAM with internal TCBs through
+`xTaskCreatePinnedToCoreWithCaps`. Stop requests exit and waits up to three
+seconds; only the caller deletes the completed worker and its storage. Timeout
+retains the handle and prevents reentry. Sniffer startup failure takes the same
+completion path. Result tables and mutexes remain bounded and boot-retained.
+The standalone BLE Scanner uses an internal stack because it saves to flash;
+results cannot be freed while its worker is still scanning/saving.
+
+`python3 tools/bluetooth/test_dynamic_lifecycle.py` fault-injects task, mutex and
+PSRAM failures and verifies stop timeout/retry/reentry using production functions
+with host mocks. This does not replace hardware heap/stack measurements.
 
 ### Connection Tracking
 The service maintains an internal array (`connection_handles`) of active peers. This is updated via `BLE_GAP_EVENT_CONNECT` and `BLE_GAP_EVENT_DISCONNECT` in the GAP event handler to allow mass disconnection and status reporting without relying on private NimBLE headers.
