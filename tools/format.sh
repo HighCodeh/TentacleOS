@@ -118,9 +118,11 @@ if [ "$COUNT" -eq 0 ]; then
   exit 0
 fi
 
+FORMATTER="$(python3 "$REPO_ROOT/tools/highboy/formatter.py")" || exit 1
+
 if [ "$MODE" = "check" ]; then
   echo "Checking $COUNT files..."
-  if ! printf '%s\0' "${FILES[@]}" | xargs -0 clang-format --dry-run --Werror; then
+  if ! printf '%s\0' "${FILES[@]}" | xargs -0 "$FORMATTER" --dry-run --Werror; then
     if [ -n "$BASE_REF" ]; then
       echo "Formatting errors found. Run ./tools/format.sh --changed \"$BASE_REF\" to fix."
     else
@@ -131,6 +133,6 @@ if [ "$MODE" = "check" ]; then
   echo "All files formatted correctly."
 else
   echo "Formatting $COUNT files..."
-  printf '%s\0' "${FILES[@]}" | xargs -0 clang-format -i
+  printf '%s\0' "${FILES[@]}" | xargs -0 "$FORMATTER" -i
   echo "Done."
 fi

@@ -1,5 +1,4 @@
 #!/bin/bash
-
 # Copyright (c) 2025 HIGH CODE LLC
 #
 # TentacleOS is free software: you can redistribute it and/or modify
@@ -15,18 +14,16 @@
 # You should have received a copy of the GNU General Public License
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
+set -euo pipefail
 
-# ==============================================================================
-# TentacleOS Developer Environment Setup
-# ==============================================================================
-# Run this once after cloning the repository.
-
-GREEN='\033[0;32m'
-NC='\033[0m'
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
 echo "Setting up TentacleOS development environment..."
-
-git config core.hooksPath .githooks
-echo -e "  Git hooks path set to ${GREEN}.githooks/${NC}"
-
-echo -e "${GREEN}Setup complete!${NC}"
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Python 3 with venv/pip support is required. Install Python 3 and rerun ./tools/setup.sh." >&2
+  exit 1
+fi
+python3 "$REPO_ROOT/tools/highboy/formatter.py" --install
+git -C "$REPO_ROOT" config core.hooksPath .githooks
+echo "Git hooks path set to .githooks/"
+echo "Setup complete!"

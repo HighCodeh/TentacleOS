@@ -22,6 +22,26 @@ This checkout combines TentacleOS `dev` revision
 `ad4f84fcf97b` (P4) / `c80ba998253c` (C5). It is not the standalone PlayStation lab.
 The former sources and packaged binaries remain unchanged outside this checkout.
 
+## Developer setup
+
+Run `./tools/setup.sh` after cloning (Python 3 with venv/pip and network access
+are required for the first installation). It installs `clang-format==22.1.5`
+under `<git-common-dir>/highboy-tools/formatter` and configures `.githooks` only
+after validation succeeds. Repeated setup reuses a valid installation. Linked
+worktrees share this environment; no firmware build directory or global Python
+package is changed. Moving the repository can require rerunning setup to repair
+Python entry-point paths.
+
+Both the pre-commit hook and `tools/format.sh` resolve this executable directly,
+so commits from GUI clients do not require the formatter on their shell PATH.
+They can also use an exact-version formatter on PATH, as CI does. Neither the
+hook nor formatting commands install dependencies implicitly. If the formatter
+is absent, incompatible or cannot execute, run setup again. Setup failures stop
+with a diagnostic instead of reporting success or bypassing formatting.
+
+Host tests: `python3 tools/highboy/test_formatter.py` cover resolution, version
+mismatch, repeated installation and installer failure with mocked dependencies.
+
 ## Ownership and layout
 
 This is an editable source repository, not another generated `integrated_*/source`

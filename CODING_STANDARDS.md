@@ -19,9 +19,12 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 This guide can't cover everything, but it covers the rules we enforce on PR reviews.
 Formatting is handled automatically by the pre-commit hook using
-`clang-format 22.1.5`, the same version pinned in CI. Install it with
-`python3 -m pip install clang-format==22.1.5` and put its executable on `PATH`.
-The hook rejects other versions before modifying files.
+`clang-format 22.1.5`, the same version pinned in CI. Run `./tools/setup.sh`
+to install it in an isolated Python environment inside the Git common directory
+and configure the hooks. This does not modify system Python or require shell
+activation. The hook and `tools/format.sh` prefer this installation and accept
+only the same exact version from `PATH` as a fallback (including CI).
+Missing/incompatible formatters produce setup instructions instead of a traceback.
 3rd party libraries and managed components are not our concern.
 
 This set is not final. If you want to change something, open a ticket.
