@@ -23,10 +23,14 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
 #include "sys_prio.h"
 
 #include "spi_bridge.h"
 #include "spi_protocol.h"
+
+static const char *TAG = "C5_LOG";
 
 #define C5_LOG_TEXT_MAX    240 // bytes of stripped text kept per line
 #define C5_LOG_QUEUE_DEPTH 12
@@ -138,11 +142,20 @@ esp_err_t c5_log_init(void) {
     return ESP_OK; // already installed
 
   s_log_queue = xQueueCreate(C5_LOG_QUEUE_DEPTH, sizeof(log_line_t));
-  if (s_log_queue == NULL)
+  if (s_log_queue == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate log queue");
     return ESP_ERR_NO_MEM;
+  }
 
-  if (xTaskCreate(log_task, "c5_log", C5_LOG_TASK_STK, NULL, C5_LOG_TASK_PRIO, &s_log_task) !=
-      pdPASS) {
+  if (xTaskCreatePinnedToCoreWithCaps(log_task,
+                                      "c5_log",
+                                      C5_LOG_TASK_STK,
+                                      NULL,
+                                      C5_LOG_TASK_PRIO,
+                                      &s_log_task,
+                                      SYS_CORE_MAIN,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    ESP_LOGE(TAG, "Cannot allocate PSRAM log worker");
     vQueueDelete(s_log_queue);
     s_log_queue = NULL;
     return ESP_FAIL;

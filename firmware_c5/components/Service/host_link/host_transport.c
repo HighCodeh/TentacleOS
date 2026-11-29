@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -41,7 +42,12 @@ typedef struct {
 
 static bool s_is_initialized = false;
 static SemaphoreHandle_t s_mutex = NULL;
-static host_reassembly_t s_tx_in = {0};
+typedef struct {
+  host_reassembly_t incoming;
+  uint8_t snapshot[TRANSPORT_TX_FRAME_MAX];
+} host_transport_buffers_t;
+
+static host_transport_buffers_t *s_buffers;
 static uint8_t s_rx_seq = 0;
 
 static bool take_mutex(void);
@@ -56,7 +62,13 @@ esp_err_t host_transport_init(void) {
     ESP_LOGE(TAG, "Failed to create transport mutex");
     return ESP_ERR_NO_MEM;
   }
-  memset(&s_tx_in, 0, sizeof(s_tx_in));
+  s_buffers = heap_caps_calloc(1, sizeof(*s_buffers), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (s_buffers == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate transport buffers in PSRAM");
+    vSemaphoreDelete(s_mutex);
+    s_mutex = NULL;
+    return ESP_ERR_NO_MEM;
+  }
   s_rx_seq = 0;
   s_is_initialized = true;
   spi_bridge_stream_enable(SPI_ID_HOST_RX, true);
@@ -83,38 +95,39 @@ void host_transport_inject_tx_chunk(const uint8_t *payload, uint8_t len) {
   }
 
   if (hdr.chunk_idx == 0) {
-    s_tx_in.is_active = true;
-    s_tx_in.seq = hdr.seq;
-    s_tx_in.total_chunks = hdr.total_chunks;
-    s_tx_in.next_chunk_idx = 0;
-    s_tx_in.accumulated_len = 0;
-  } else if (!s_tx_in.is_active) {
+    s_buffers->incoming.is_active = true;
+    s_buffers->incoming.seq = hdr.seq;
+    s_buffers->incoming.total_chunks = hdr.total_chunks;
+    s_buffers->incoming.next_chunk_idx = 0;
+    s_buffers->incoming.accumulated_len = 0;
+  } else if (!s_buffers->incoming.is_active) {
     give_mutex();
     return;
   }
 
-  if (hdr.seq != s_tx_in.seq || hdr.chunk_idx != s_tx_in.next_chunk_idx ||
-      hdr.total_chunks != s_tx_in.total_chunks) {
-    s_tx_in.is_active = false;
+  if (hdr.seq != s_buffers->incoming.seq || hdr.chunk_idx != s_buffers->incoming.next_chunk_idx ||
+      hdr.total_chunks != s_buffers->incoming.total_chunks) {
+    s_buffers->incoming.is_active = false;
     give_mutex();
     return;
   }
 
-  if ((uint16_t)(s_tx_in.accumulated_len + data_len) > sizeof(s_tx_in.buf)) {
-    s_tx_in.is_active = false;
+  if ((uint16_t)(s_buffers->incoming.accumulated_len + data_len) >
+      sizeof(s_buffers->incoming.buf)) {
+    s_buffers->incoming.is_active = false;
     give_mutex();
     return;
   }
 
-  memcpy(s_tx_in.buf + s_tx_in.accumulated_len, data, data_len);
-  s_tx_in.accumulated_len = (uint16_t)(s_tx_in.accumulated_len + data_len);
-  s_tx_in.next_chunk_idx++;
+  memcpy(s_buffers->incoming.buf + s_buffers->incoming.accumulated_len, data, data_len);
+  s_buffers->incoming.accumulated_len = (uint16_t)(s_buffers->incoming.accumulated_len + data_len);
+  s_buffers->incoming.next_chunk_idx++;
 
-  if (s_tx_in.next_chunk_idx >= s_tx_in.total_chunks) {
-    static uint8_t snapshot[TRANSPORT_TX_FRAME_MAX];
-    uint16_t snapshot_len = s_tx_in.accumulated_len;
-    memcpy(snapshot, s_tx_in.buf, snapshot_len);
-    s_tx_in.is_active = false;
+  if (s_buffers->incoming.next_chunk_idx >= s_buffers->incoming.total_chunks) {
+    uint8_t *snapshot = s_buffers->snapshot;
+    uint16_t snapshot_len = s_buffers->incoming.accumulated_len;
+    memcpy(snapshot, s_buffers->incoming.buf, snapshot_len);
+    s_buffers->incoming.is_active = false;
     give_mutex();
 
     host_link_gatt_notify(snapshot, snapshot_len);
@@ -186,7 +199,7 @@ void host_transport_reset(void) {
   if (!take_mutex()) {
     return;
   }
-  memset(&s_tx_in, 0, sizeof(s_tx_in));
+  memset(&s_buffers->incoming, 0, sizeof(s_buffers->incoming));
   s_rx_seq = 0;
   give_mutex();
 }

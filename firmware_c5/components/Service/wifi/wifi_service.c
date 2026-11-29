@@ -117,7 +117,7 @@ static StaticQueue_t s_known_network_queue_storage;
 static _Atomic(QueueHandle_t) s_known_network_queue;
 static atomic_bool s_is_known_network_starting;
 
-static wifi_ap_record_t s_stored_aps[WIFI_SCAN_LIST_SIZE];
+static wifi_ap_record_t *s_stored_aps;
 static uint16_t s_stored_ap_count = 0;
 static SemaphoreHandle_t s_mutex = NULL;
 static bool s_is_active = false;
@@ -169,8 +169,6 @@ static wifi_service_capture_status_t s_capture_status;
 static TaskHandle_t s_hopper_task_handle = NULL;
 static StaticSemaphore_t s_hopper_action_storage;
 static SemaphoreHandle_t s_hopper_action_mutex;
-static StackType_t *s_hopper_task_stack = NULL;
-static StaticTask_t *s_hopper_task_tcb = NULL;
 
 static void
 event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data);
@@ -192,6 +190,14 @@ static esp_err_t start_radio(void);
 
 void wifi_service_init(void) {
   esp_err_t err;
+  if (s_stored_aps == NULL) {
+    s_stored_aps = heap_caps_calloc(
+        WIFI_SCAN_LIST_SIZE, sizeof(*s_stored_aps), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_stored_aps == NULL) {
+      ESP_LOGE(TAG, "Cannot allocate Wi-Fi results in PSRAM");
+      return;
+    }
+  }
 
   err = nvs_flash_init();
   // Integrated build: never erase existing NVS on an init error.
@@ -217,11 +223,6 @@ void wifi_service_init(void) {
     ESP_LOGW(TAG, "Wi-Fi driver already initialized");
   } else {
     ESP_ERROR_CHECK(err);
-  }
-
-  err = init_known_network_writer();
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "Known-network writer unavailable: %s", esp_err_to_name(err));
   }
 
   esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL, NULL);
@@ -322,7 +323,8 @@ void wifi_service_deinit(void) {
   }
 
   s_stored_ap_count = 0;
-  memset(s_stored_aps, 0, sizeof(s_stored_aps));
+  if (s_stored_aps != NULL)
+    memset(s_stored_aps, 0, WIFI_SCAN_LIST_SIZE * sizeof(*s_stored_aps));
 
   ESP_LOGI(TAG, "Wi-Fi deactivated and resources released");
 }
@@ -336,7 +338,8 @@ void wifi_service_stop(void) {
   s_is_connected = false;
 
   s_stored_ap_count = 0;
-  memset(s_stored_aps, 0, sizeof(s_stored_aps));
+  if (s_stored_aps != NULL)
+    memset(s_stored_aps, 0, WIFI_SCAN_LIST_SIZE * sizeof(*s_stored_aps));
   ESP_LOGI(TAG, "Wi-Fi stopped");
 }
 
@@ -1301,39 +1304,16 @@ void wifi_service_start_channel_hopping(void) {
     }
   }
 
-  if (s_hopper_task_stack == NULL) {
-    s_hopper_task_stack =
-        (StackType_t *)heap_caps_malloc(HOPPER_STACK_SIZE * sizeof(StackType_t), MALLOC_CAP_SPIRAM);
-  }
-  if (s_hopper_task_tcb == NULL) {
-    s_hopper_task_tcb = (StaticTask_t *)heap_caps_malloc(sizeof(StaticTask_t),
-                                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  }
-
-  if (s_hopper_task_stack == NULL || s_hopper_task_tcb == NULL) {
-    ESP_LOGE(TAG, "Failed to allocate channel hopper in PSRAM, using internal");
-
-    free(s_hopper_task_stack);
-    s_hopper_task_stack = NULL;
-    free(s_hopper_task_tcb);
-    s_hopper_task_tcb = NULL;
-
-    xTaskCreatePinnedToCore(channel_hopper_task,
-                            "chan_hopper_srv",
-                            HOPPER_STACK_SIZE,
-                            NULL,
-                            SYS_PRIO_SERVICE_HI,
-                            &s_hopper_task_handle,
-                            SYS_CORE_MAIN);
-  } else {
-    s_hopper_task_handle = xTaskCreateStaticPinnedToCore(channel_hopper_task,
-                                                         "chan_hopper_srv",
-                                                         HOPPER_STACK_SIZE,
-                                                         NULL,
-                                                         SYS_PRIO_SERVICE_HI,
-                                                         s_hopper_task_stack,
-                                                         s_hopper_task_tcb,
-                                                         SYS_CORE_MAIN);
+  if (xTaskCreatePinnedToCoreWithCaps(channel_hopper_task,
+                                      "chan_hopper_srv",
+                                      HOPPER_STACK_SIZE,
+                                      NULL,
+                                      SYS_PRIO_SERVICE_HI,
+                                      &s_hopper_task_handle,
+                                      SYS_CORE_MAIN,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    ESP_LOGE(TAG, "Failed to allocate channel hopper in PSRAM");
+    return;
   }
 
   if (s_hopper_task_handle != NULL) {
@@ -1348,15 +1328,9 @@ void wifi_service_stop_channel_hopping(void) {
     xSemaphoreTake(s_hopper_action_mutex, portMAX_DELAY);
   wifi_service_set_capture_hopping(false);
   if (s_hopper_task_handle != NULL) {
-    vTaskDelete(s_hopper_task_handle);
+    vTaskDeleteWithCaps(s_hopper_task_handle);
     s_hopper_task_handle = NULL;
   }
-
-  free(s_hopper_task_stack);
-  s_hopper_task_stack = NULL;
-
-  free(s_hopper_task_tcb);
-  s_hopper_task_tcb = NULL;
 
   if (s_hopper_action_mutex != NULL)
     xSemaphoreGive(s_hopper_action_mutex);

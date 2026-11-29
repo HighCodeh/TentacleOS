@@ -410,3 +410,12 @@ core/log worker remains available to other transports. CDC TX and watchdog reads
 use device I/O leases; they skip access while the role is unavailable. Returning to
 a native USB device function reinstalls TinyUSB and registers fresh CDC callbacks.
 See [role ownership](../tusb_desc/README.md#explicit-ethernet-host-ownership).
+
+## C5 transport memory
+
+The 4 KiB reassembly buffer and 4 KiB transmit snapshot are explicitly allocated
+in PSRAM on first transport initialization. Allocation failure unwinds the mutex.
+These bounded buffers and mutex persist for the boot; reset clears assembly
+state without freeing memory that asynchronous transport users may access.
+The log forwarding task uses a checked, pinned PSRAM stack. Its queue remains
+internal because producers include logging paths with stricter access contexts.

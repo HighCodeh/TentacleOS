@@ -69,3 +69,11 @@ The P4 display's internal DMA buffers and LVGL stack are unchanged. Updating the
 renderer must retain or reapply these five placement annotations. A host comparison
 against the pre-annotation renderer produced byte-identical RGB565 output for
 84 frames across all seven modes; this does not measure PSRAM frame time on device.
+
+## C5 setup event storage
+
+The bounded setup-event ring is explicitly allocated in PSRAM during setup
+initialization, before the owner task starts. Failure leaves setup uninitialized;
+task-creation failure frees the ring. Successful initialization retains it for
+the boot, with existing ownership locks and event wiping. The owner stack stays
+internal because provisioning can commit credentials to flash.

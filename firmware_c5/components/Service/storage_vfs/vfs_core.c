@@ -26,7 +26,6 @@ typedef struct {
   bool in_use;
   vfs_fd_t native_fd;
   const vfs_backend_config_t *backend;
-  char path[VFS_MAX_PATH];
   int flags;
 } vfs_file_descriptor_t;
 
@@ -187,8 +186,6 @@ vfs_fd_t vfs_open(const char *path, int flags, int mode) {
   s_fd_table[fd].native_fd = native_fd;
   s_fd_table[fd].backend = backend;
   s_fd_table[fd].flags = flags;
-  strncpy(s_fd_table[fd].path, path, VFS_MAX_PATH - 1);
-  s_fd_table[fd].path[VFS_MAX_PATH - 1] = '\0';
 
   return fd;
 }

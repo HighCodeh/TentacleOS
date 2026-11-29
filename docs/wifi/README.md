@@ -908,3 +908,16 @@ See [Ethernet sharing](../ethernet_share/README.md) for application and persiste
 The P4 sniffer reassembly buffer and common-port file parsing scratch buffer
 use external BSS (PSRAM). Their sizes, scan ordering and deadlines are unchanged.
 The C5 radio and TCP/UDP scanner implementation is unaffected.
+
+## C5 memory lifecycle
+
+The bounded AP result cache uses explicit PSRAM allocation before Wi-Fi startup;
+allocation failure does not fall back to internal RAM. The cache stays valid for
+result readers through radio stop. The credential writer is created on the first
+connection request, before association, rather than at boot. Once created, its
+8 KiB internal stack remains until reboot so queued flash saves can finish even
+when the radio stops. Flash-writing stacks must not move to PSRAM.
+
+The Wi-Fi driver/netifs still remain initialized while the radio is stopped.
+Existing scan, configuration rollback and Ethernet workflows depend on this
+contract; this change does not substitute driver destruction for radio stop.

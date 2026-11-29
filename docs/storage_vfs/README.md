@@ -1294,3 +1294,10 @@ cancel requests atomically and never accesses LVGL from this callback.
 After explicit SCSI EJECT, the UI waits 400 ms for the USB response to settle
 before its existing exit worker restores the SD mount and console USB path.
 Plain unmount or cable loss does not trigger this automatic ownership handoff.
+
+## C5 descriptor memory
+
+C5 open-file descriptors retain the backend, native descriptor, flags and use
+state. They do not duplicate the pathname: operations on an open file never read
+that copy. This removes 32 unused 256-byte path buffers from internal RAM without
+changing the descriptor count or filesystem API. Directory paths are unchanged.
