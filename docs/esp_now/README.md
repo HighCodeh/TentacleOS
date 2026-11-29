@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 # ESP-NOW Service
 
 The **ESP-NOW Service** is the low-level communication backbone for the Highboy project. It abstracts the ESP-IDF `esp_now` driver, providing a robust, connectionless messaging layer with auto-discovery, persistent peer management, and software-based security.
@@ -8,7 +25,7 @@ The **ESP-NOW Service** is the low-level communication backbone for the Highboy 
 - **Auto-Discovery**: "Hello" broadcast packets allow devices to find each other.
 - **Auto-Pairing (The "Cat Jump" Logic)**: Automatically registers any device from which a packet is received, allowing immediate reply without manual pairing.
 - **Smart Peer Management**:
-  - **Volatile (Session)**: Stores discovered peers in PSRAM (or RAM) to show who is currently online.
+  - **Volatile (Session)**: Stores discovered peers in explicit PSRAM to show who is currently online. Allocation failure logs an error and skips the session-list update; it never dereferences a null table or falls back to internal RAM.
   - **Permanent**: Saves trusted peers to `addresses.conf` (JSON).
 - **Software Security**:
   - Implements a Vigenère Cipher for message payloads to bypass ESP-NOW hardware limits (6-20 peers) while keeping packets ASCII-compatible.

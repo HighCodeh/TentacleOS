@@ -46,7 +46,7 @@ typedef void (*session_kill_cb_t)(spi_id_t op_id);
  *
  * Must be called once at boot before any operation handlers run.
  */
-void session_manager_init(void);
+esp_err_t session_manager_init(void);
 
 /**
  * @brief Open a new session for a long-running operation.

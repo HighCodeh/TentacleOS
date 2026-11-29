@@ -198,6 +198,16 @@ bool      meshtastic_phone_bridge_is_subscribed(void);  // ble_subscribed || tcp
 - **Pairing PIN:** for Meshtastic the passkey is generated randomly on the C5 per pairing (display-only IO capability, MITM + bonding) and logged there. It is **not** shown on the P4 chat screen.
 - **Linked-on-subscribe gating:** `_is_connected()` is true at the raw BLE link; `_is_subscribed()` is true only after the phone subscribes (CCCD notify enabled on the FromNum characteristic, after encryption). Fromradio data is only pushed to the phone while a BLE client is connected or a TCP client is present.
 
+The C5 Meshtastic TCP worker uses a PSRAM stack and an internal TCB. Startup
+checks task creation and removes its mDNS service if creation fails. Stop waits
+up to three seconds for the worker to close both sockets before deleting the
+task; timeout retains ownership and rejects reinitialization. A recursive send
+mutex serializes socket use/close, including transport callbacks. Nonblocking
+socket setup is checked so an unsuccessful `fcntl` cannot leave stop waiting
+on a blocking receive. The mutex/completion semaphore persist across sessions.
+Host lifecycle tests cover allocation failure, timeout/retry and socket cleanup;
+real TCP/BLE coexistence still requires hardware validation.
+
 Other module surfaces (used by the UI/config screens): `meshtastic_mqtt` (`_init/_publish/_is_connected/_get_snapshot/_stop`; see [MQTT](../mqtt/README.md)), `meshtastic_wifi`, region/preset/role selection (`mt_region_*`, `mt_preset_*`, `mt_role_*` with `MT_ROLE_ROUTER` / `MT_ROLE_CLIENT`).
 
 ## MeshCore Stack (`meshcore/`)

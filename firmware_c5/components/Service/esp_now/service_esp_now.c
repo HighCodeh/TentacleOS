@@ -94,7 +94,8 @@ static void update_session_peer(const uint8_t *mac, const char *nick, int8_t rss
     s_session_peers = heap_caps_malloc(sizeof(session_peer_t) * MAX_SESSION_PEERS,
                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s_session_peers == NULL) {
-      s_session_peers = malloc(sizeof(session_peer_t) * MAX_SESSION_PEERS);
+      ESP_LOGE(TAG, "Failed to allocate session peers in PSRAM");
+      return;
     }
     memset(s_session_peers, 0, sizeof(session_peer_t) * MAX_SESSION_PEERS);
   }

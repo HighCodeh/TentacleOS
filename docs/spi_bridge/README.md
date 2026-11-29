@@ -484,6 +484,10 @@ cleared. The status ids are `SPI_ID_WIFI_SCAN_STATUS` (`0x0150`) and
 
 ---
 
+Session-manager initialization returns `esp_err_t`: mutex/watchdog creation
+failures unwind partial state and prevent bridge startup. Kernel initialization
+checks that result before enabling normal operation.
+
 ## C5 bridge memory
 
 The task-context stream queue and compact AP scan snapshots live in PSRAM with

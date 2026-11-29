@@ -266,7 +266,9 @@ esp_err_t spi_bridge_slave_init_mode(spi_bridge_mode_t mode) {
   if (ret != ESP_OK)
     return ret;
   hb_muse_c5_service_register(); // only callbacks; default disabled
-  session_manager_init();
+  ret = session_manager_init();
+  if (ret != ESP_OK)
+    return ret;
   if (wifi_quick_scan_init() != ESP_OK) {
     ESP_LOGW(TAG, "Quick scan unavailable: initialization failed");
   }

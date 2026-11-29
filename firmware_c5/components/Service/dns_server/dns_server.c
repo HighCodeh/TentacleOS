@@ -17,11 +17,14 @@
 
 #include <ctype.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sys_prio.h"
 #include "lwip/netdb.h"
@@ -34,6 +37,7 @@ static const char *TAG = "DNS_SERVER";
 #define DNS_TASK_STACK_SIZE     4096
 #define DNS_TASK_PRIORITY       SYS_PRIO_SERVICE_HI
 #define DNS_RECV_TIMEOUT_S      1
+#define DNS_STOP_TIMEOUT_MS     3000
 #define DNS_RESPONSE_TTL        60
 #define DNS_FALLBACK_IP         "192.168.4.1"
 #define DNS_MAX_DOMAIN_LEN      128
@@ -69,6 +73,9 @@ typedef struct __attribute__((packed)) {
 } dns_server_answer_t;
 
 static TaskHandle_t s_task_handle = NULL;
+static atomic_bool s_is_running;
+static StaticSemaphore_t s_exit_storage;
+static SemaphoreHandle_t s_exit_sem;
 
 static int parse_dns_name(uint8_t *buffer, int len, int offset, char *out_name, int out_len);
 static void send_dns_response(int sock,
@@ -94,20 +101,44 @@ static bool dns_is_https_probe_host(const char *name) {
 }
 
 void start_dns_server(void) {
+  if (s_task_handle != NULL && !s_is_running)
+    stop_dns_server();
   if (s_task_handle != NULL) {
-    ESP_LOGW(TAG, "DNS server already running");
+    ESP_LOGW(TAG, "DNS server already running or stopping");
     return;
   }
-  xTaskCreate(
-      dns_server_task, "dns_server", DNS_TASK_STACK_SIZE, NULL, DNS_TASK_PRIORITY, &s_task_handle);
+  if (s_exit_sem == NULL)
+    s_exit_sem = xSemaphoreCreateBinaryStatic(&s_exit_storage);
+  if (s_exit_sem == NULL) {
+    ESP_LOGE(TAG, "DNS completion semaphore allocation failed");
+    return;
+  }
+  xSemaphoreTake(s_exit_sem, 0);
+  s_is_running = true;
+  if (xTaskCreatePinnedToCoreWithCaps(dns_server_task,
+                                      "dns_server",
+                                      DNS_TASK_STACK_SIZE,
+                                      NULL,
+                                      DNS_TASK_PRIORITY,
+                                      &s_task_handle,
+                                      SYS_CORE_MAIN,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    s_is_running = false;
+    ESP_LOGE(TAG, "DNS task allocation failed");
+  }
 }
 
 void stop_dns_server(void) {
-  if (s_task_handle != NULL) {
-    vTaskDelete(s_task_handle);
-    s_task_handle = NULL;
-    ESP_LOGI(TAG, "DNS server stopped");
+  s_is_running = false;
+  if (s_task_handle == NULL)
+    return;
+  if (xSemaphoreTake(s_exit_sem, pdMS_TO_TICKS(DNS_STOP_TIMEOUT_MS)) != pdTRUE) {
+    ESP_LOGE(TAG, "DNS server is still stopping");
+    return;
   }
+  vTaskDeleteWithCaps(s_task_handle);
+  s_task_handle = NULL;
+  ESP_LOGI(TAG, "DNS server stopped");
 }
 
 static int parse_dns_name(uint8_t *buffer, int len, int offset, char *out_name, int out_len) {
@@ -259,26 +290,27 @@ static void dns_server_task(void *pvParameters) {
   int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
   if (sock < 0) {
     ESP_LOGE(TAG, "Failed to create socket: %d", errno);
-    vTaskDelete(NULL);
-    return;
+    goto cleanup;
   }
 
   struct timeval tv = {
       .tv_sec = DNS_RECV_TIMEOUT_S,
       .tv_usec = 0,
   };
-  setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  if (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0 ||
+      setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) {
+    ESP_LOGE(TAG, "Failed to set socket timeouts: %d", errno);
+    goto cleanup;
+  }
 
   if (bind(sock, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0) {
     ESP_LOGE(TAG, "Failed to bind socket: %d", errno);
-    close(sock);
-    vTaskDelete(NULL);
-    return;
+    goto cleanup;
   }
 
   ESP_LOGI(TAG, "DNS server started on port %d", DNS_PORT);
 
-  while (1) {
+  while (s_is_running) {
     int len =
         recvfrom(sock, rx_buffer, sizeof(rx_buffer), 0, (struct sockaddr *)&client_addr, &addr_len);
 
@@ -299,6 +331,10 @@ static void dns_server_task(void *pvParameters) {
     }
   }
 
-  close(sock);
-  vTaskDelete(NULL);
+cleanup:
+  if (sock >= 0)
+    close(sock);
+  s_is_running = false;
+  xSemaphoreGive(s_exit_sem);
+  vTaskSuspend(NULL);
 }

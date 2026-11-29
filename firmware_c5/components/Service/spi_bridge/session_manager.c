@@ -109,21 +109,31 @@ static void watchdog_task(void *arg) {
   }
 }
 
-void session_manager_init(void) {
+esp_err_t session_manager_init(void) {
   if (s_mutex != NULL)
-    return;
+    return ESP_OK;
   s_mutex = xSemaphoreCreateMutex();
-  xTaskCreatePinnedToCore(watchdog_task,
-                          "session_wdt",
-                          WATCHDOG_STACK_SIZE,
-                          NULL,
-                          SYS_PRIO_SERVICE_HI,
-                          NULL,
-                          SYS_CORE_MAIN);
+  if (s_mutex == NULL) {
+    ESP_LOGE(TAG, "Session mutex allocation failed");
+    return ESP_ERR_NO_MEM;
+  }
+  if (xTaskCreatePinnedToCore(watchdog_task,
+                              "session_wdt",
+                              WATCHDOG_STACK_SIZE,
+                              NULL,
+                              SYS_PRIO_SERVICE_HI,
+                              NULL,
+                              SYS_CORE_MAIN) != pdPASS) {
+    ESP_LOGE(TAG, "Session watchdog allocation failed");
+    vSemaphoreDelete(s_mutex);
+    s_mutex = NULL;
+    return ESP_ERR_NO_MEM;
+  }
   ESP_LOGI(TAG,
            "Session manager started (timeout %dms, window %u)",
            SESSION_TIMEOUT_MS,
            SPI_SESSION_WINDOW);
+  return ESP_OK;
 }
 
 uint32_t session_manager_start(spi_id_t op_id, session_kill_cb_t kill_cb) {
