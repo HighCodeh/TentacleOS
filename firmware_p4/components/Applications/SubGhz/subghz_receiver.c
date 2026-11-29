@@ -829,8 +829,8 @@ static void subghz_rx_task(void *pvParameters) {
       burst->count += decode_idx;
       burst->ends[burst->frames++] = burst->count;
       burst->last_activity = now;
-      burst->is_limited = burst->count == BURST_MAX_PULSES || burst->frames == BURST_MAX_FRAMES ||
-                          rx_data.num_symbols == raw_symbol_capacity;
+      // A full DMA block can end mid-frame; keep collecting subsequent repetitions.
+      burst->is_limited = burst->count == BURST_MAX_PULSES || burst->frames == BURST_MAX_FRAMES;
       update_progress(burst, SUBGHZ_RX_PHASE_CAPTURING, now, false, 0);
       if (burst->is_limited)
         continue;

@@ -147,7 +147,8 @@ BaseType_t xQueueReceive(QueueHandle_t queue, void *out, TickType_t timeout) {
       assert(!s_decodes && !s_saves);
       rmt_symbol_word_t *symbols = s_dma;
       unsigned symbols_count = s_burst_case == 6 ? RX_BUFFER_SIZE + 1 :
-                               s_burst_case == 7 ? RAW_RX_BUFFER_SIZE : 16;
+                               s_burst_case == 7 ? RAW_RX_BUFFER_SIZE :
+                               s_burst_case == 8 && !s_burst_blocks ? RX_BUFFER_SIZE : 16;
       for (unsigned i = 0; i < symbols_count; ++i)
         symbols[i] = (rmt_symbol_word_t){.duration0 = s_burst_blocks ? 350 : 700,
                                         .duration1 = 350, .level0 = true};
@@ -330,6 +331,7 @@ bool subghz_protocol_registry_decode_all(const int32_t *pulses, size_t count, su
   assert(!s_is_enabled && s_progress.phase == SUBGHZ_RX_PHASE_ANALYZING);
   ++s_decodes;
   if (s_burst_case >= 10 && pulses[0] == 33) return false;
+  if (s_burst_case == 8 && pulses[0] != 350) return false;
   *out = (subghz_data_t){.protocol_name="CAME", .raw_value=pulses[0] == 350 ? 42 : 99,
                         .bit_count=12};
   return true;
@@ -435,6 +437,16 @@ int main(void) {
   }
   subghz_receiver_discard();
   assert(s_capture_text == NULL);
+  /* Joining mid-transmission fills DMA before later complete repetitions arrive. */
+  s_burst_case = 8;
+  s_burst_blocks = s_decodes = s_saves = s_now = 0;
+  assert(subghz_receiver_start(SUBGHZ_MODE_SCAN, 3, 0) == ESP_OK);
+  s_worker(NULL);
+  assert(subghz_receiver_get_result(&second));
+  assert(second.data.raw_value == 42 && second.matching_frames == 2);
+  assert(second.frame_count == 3 && second.pulse_count == RX_BUFFER_SIZE * 2 + 64);
+  assert(!second.is_limited && s_burst_blocks == 3 && !s_saves);
+  subghz_receiver_discard();
   s_burst_case = 0;
   for (s_hop_case = 1; s_hop_case <= 2; ++s_hop_case) {
     s_now = s_hops = s_first_hop = 0;

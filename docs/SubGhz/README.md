@@ -181,7 +181,12 @@ reuse or overwrite it. Temporary files are excluded from the Saved list.
 **Read bounds and RAW streaming memory.**
 
 Decoded Read remains bounded to 8192 pulses, 128 RMT blocks or 10 seconds after
-its first qualifying block, with explicit `is_limited` feedback. Its collector,
+its first qualifying block, with explicit `is_limited` feedback. A full 1024-symbol
+DMA block alone does not finish Read: the worker rearms RX and keeps subsequent
+blocks on the same frequency until silence, explicit finish or the overall bound.
+This permits later complete repetitions to be decoded after entering a transmission
+mid-frame during hopping; it cannot recover pulses received before tuning or during
+rearming. Its collector,
 candidate table and 64 KiB serialized snapshot use checked PSRAM allocations.
 Read RAW instead uses a 16 KiB, 64-byte-aligned DMA buffer and a 256 KiB PSRAM ring.
 Its write batch and bounded pulse conversion workspace also use PSRAM. Progress
