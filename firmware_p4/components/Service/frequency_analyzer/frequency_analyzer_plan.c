@@ -17,23 +17,8 @@
 #include <stddef.h>
 #define COARSE_STEP_HZ 250000U
 #define ARRAY_COUNT(a) (sizeof(a) / sizeof((a)[0]))
-static const uint32_t COMMON_FREQUENCIES[] = {315000000,
-                                              433920000,
-                                              868350000,
-                                              915000000,
-                                              300000000,
-                                              303875000,
-                                              304250000,
-                                              310000000,
-                                              318000000,
-                                              390000000,
-                                              418000000,
-                                              433075000,
-                                              433420000,
-                                              434420000,
-                                              434775000,
-                                              438900000,
-                                              925000000};
+static const uint32_t COMMON_FREQUENCIES[] = {
+    315000000, 390000000, 430500000, 433920000, 434420000, 868350000};
 static const struct {
   uint32_t low;
   uint32_t high;

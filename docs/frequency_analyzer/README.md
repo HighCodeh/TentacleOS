@@ -27,7 +27,7 @@ be missed during a sweep; hold or repeat the remote button while searching.
 - LEFT/RIGHT: Auto, the 52 numeric frequencies from Radio Config, then the
   315/433/868/915 preset groups and Full. Holding repeats navigation. The selected
   carrier appears in the main readout until a signal is found, explicitly marked
-  as selected rather than detected. Auto keeps its 17 priority channels.
+  as selected rather than detected. Auto uses the six Read hopping frequencies in the same order.
 - A selected carrier searches that channel and refines only a candidate. Band
   groups visit catalog frequencies, not every 250 kHz. Full retains the complete
   250 kHz grid for unknown/off-catalog carriers and is deliberately slower.
@@ -120,7 +120,9 @@ The prototype now has 16 MB; installation details are recorded in that profile.
 
 ## Search and ownership
 
-Auto prioritizes 315, 433.92, 868.35 and 915 MHz among 17 common frequencies.
+Auto visits 315, 390, 430.50, 433.92, 434.42 and 868.35 MHz, matching Read hopping.
+It retains the analyzer’s RSSI measurement and candidate refinement; it does not
+use the Read collector or its 100 ms dwell.
 Full visits 1099 points at 250 kHz spacing across the supported 300–348,
 387–464 and 779–928 MHz bands. Band selectors instead filter the shared Radio Config catalog (20 low-band,
 20 mid-band, 8 frequencies below 900 MHz and 4 above). Gaps are skipped. A single

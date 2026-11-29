@@ -114,7 +114,7 @@ static void run(frequency_analyzer_mode_t mode) {
   assert(!has_grant && !frequency_analyzer_is_running());
 }
 int main(void) {
-  assert(frequency_analyzer_plan_count(FREQUENCY_ANALYZER_COMMON) == 17);
+  assert(frequency_analyzer_plan_count(FREQUENCY_ANALYZER_COMMON) == 6);
   assert(frequency_analyzer_plan_count(FREQUENCY_ANALYZER_ALL) == 1099);
   for (int mode = 0; mode < FREQUENCY_ANALYZER_MODE_COUNT; mode++) {
     unsigned total = frequency_analyzer_plan_count(mode);
@@ -137,19 +137,20 @@ int main(void) {
     reset(); target=catalog[i]; run(mode);
     assert(s_snapshot.detections && distance(s_snapshot.frequency_hz,target)<=FREQUENCY_ANALYZER_FINE_STEP_HZ);
   }
-  const uint32_t carriers[] = {315000000, 433920000, 868350000, 915000000};
-  for (unsigned i = 0; i < 4; i++) {
+  const uint32_t carriers[] = {315000000, 390000000, 430500000, 433920000, 434420000, 868350000};
+  for (unsigned i = 0; i < 6; i++) {
+    assert(frequency_analyzer_plan_frequency(FREQUENCY_ANALYZER_COMMON, i) == carriers[i]);
     reset(); target = carriers[i]; run(FREQUENCY_ANALYZER_COMMON);
     assert(s_snapshot.frequency_hz == target && s_snapshot.detections == 1 && s_snapshot.rssi_dbm > -70);
-    assert(s_snapshot.samples >= 49 && s_snapshot.sweep_us == 98000);
+    assert(s_snapshot.samples >= 38 && s_snapshot.sweep_us == 76000);
   }
   reset(); target = 432123000; run(FREQUENCY_ANALYZER_ALL);
   assert(s_snapshot.detections && distance(s_snapshot.frequency_hz, target) <= FREQUENCY_ANALYZER_FINE_STEP_HZ);
-  reset(); target = 300000000; run(FREQUENCY_ANALYZER_COMMON); assert(s_snapshot.frequency_hz == target);
+  reset(); target = 300000000; run(FREQUENCY_ANALYZER_315); assert(s_snapshot.frequency_hz == target);
   reset(); target = 928000000; run(FREQUENCY_ANALYZER_915);
   assert(distance(s_snapshot.frequency_hz, target) <= FREQUENCY_ANALYZER_FINE_STEP_HZ);
   reset(); no_signal = true; run(FREQUENCY_ANALYZER_COMMON); assert(!s_snapshot.frequency_hz);
-  assert(s_snapshot.samples >= 17 && s_snapshot.sweep_us == 34000);
+  assert(s_snapshot.samples >= 6 && s_snapshot.sweep_us == 12000);
   reset(); flat_noise = true; run(FREQUENCY_ANALYZER_COMMON); assert(!s_snapshot.frequency_hz);
   reset(); disappear = true; run(FREQUENCY_ANALYZER_COMMON); assert(!s_snapshot.frequency_hz);
   reset(); paused_once = true; run(FREQUENCY_ANALYZER_COMMON); assert(pause_seen);
