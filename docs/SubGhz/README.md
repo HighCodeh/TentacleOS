@@ -107,7 +107,7 @@ Captures RF signals via the CC1101 GDO0 pin routed to the ESP32 RMT RX periphera
 | `SUBGHZ_MODE_SCAN` | Collects a bounded burst before decoding. Plausible unknown or conflicting captures remain RAW in memory until explicitly saved; unrecognized noise resumes listening. |
 | `SUBGHZ_MODE_RAW` | Streams RAW blocks to a hidden temporary SD file until OK/finish; Save names the file, Back discards it. |
 
-**Frequency Hopping:** When `freq == 0` is passed to `subghz_receiver_start`, the receiver cycles through 12 predefined frequencies (433.92, 868.35, 315, 300, 390, 418, 915 MHz, etc.) with a nominal 100 ms dwell per quiet frequency (about 1.2 seconds per 12-frequency
+**Frequency Hopping:** When `freq == 0` is passed to `subghz_receiver_start`, the receiver cycles through six predefined frequencies in order (315, 390, 430.50, 433.92, 434.42 and 868.35 MHz), matching the local Flipper reference list, with a nominal 100 ms dwell per quiet frequency (about 0.6 seconds per six-frequency
 cycle, plus tuning and task overhead). RSSI above -90 dBm holds the channel for
 up to one second to receive a frame. Once a qualifying pulse block arrives, the
 existing bounded burst collector keeps that frequency until completion. Strong

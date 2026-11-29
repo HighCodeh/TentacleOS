@@ -383,7 +383,7 @@ static void run(failure_t failure, bool is_cancelled, bool has_cleanup_failure) 
   if (failure >= FAIL_RADIO_INIT) {
     assert(subghz_receiver_get_error() == ESP_FAIL);
     if (s_test_hopping)
-      assert(s_receive_calls == 1 && s_stale_events == 0 && s_rx_freq == DEFAULT_FREQ);
+      assert(s_receive_calls == 1 && s_stale_events == 0 && s_rx_freq == HOP_FREQUENCIES[0]);
   }
   if (has_cleanup_failure)
     assert(s_retries == 4 && s_queue_events == 2);

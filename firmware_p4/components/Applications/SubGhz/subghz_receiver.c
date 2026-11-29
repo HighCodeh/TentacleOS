@@ -105,18 +105,8 @@ typedef struct {
   subghz_rx_candidate_t candidates[BURST_MAX_CANDIDATES];
 } subghz_rx_burst_t;
 
-static const uint32_t HOP_FREQUENCIES[] = {433920000,
-                                           868350000,
-                                           315000000,
-                                           300000000,
-                                           390000000,
-                                           418000000,
-                                           915000000,
-                                           302750000,
-                                           303870000,
-                                           304250000,
-                                           310000000,
-                                           318000000};
+static const uint32_t HOP_FREQUENCIES[] = {
+    315000000, 390000000, 430500000, 433920000, 434420000, 868350000};
 #define HOP_FREQUENCIES_COUNT (sizeof(HOP_FREQUENCIES) / sizeof(HOP_FREQUENCIES[0]))
 
 typedef enum {
