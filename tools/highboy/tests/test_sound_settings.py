@@ -48,6 +48,7 @@ fakes = r"""
 #define INPUT_BTN_LEFT 3
 #define INPUT_BTN_RIGHT 4
 #define INPUT_BTN_BACK 5
+#define EXT_RAM_BSS_ATTR
 typedef void lv_obj_t;
 typedef struct {int action, button;} input_event_t;
 typedef struct {bool has_toggle[2],has_intensity[2]; int level;} menu_component_t;

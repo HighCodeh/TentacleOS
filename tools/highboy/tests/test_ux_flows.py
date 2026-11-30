@@ -35,7 +35,7 @@ def run(name,code,lvgl=False):
   cmd+=['-I'+str(base),'-I'+str(source/'firmware_p4/managed_components/lvgl__lvgl'),str(base/'build/lvgl-build/lib/liblvgl.a'),'-lm']
  subprocess.run(cmd,check=True);subprocess.run([str(base/name)],check=True)
 common='#include <assert.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <string.h>\n#include <stdlib.h>\n'
-storage=read('Applications/SubGhz/subghz_storage.c');sub=read('Applications/ui/screens/subghz/subghz_read_ui.c');ir=read('Applications/ui/screens/infrared/ir_receive_ui.c')
+storage=read('Applications/SubGhz/subghz_storage.c');receiver=read('Applications/SubGhz/subghz_receiver.c');sub=read('Applications/ui/screens/subghz/subghz_read_ui.c');ir=read('Applications/ui/screens/infrared/ir_receive_ui.c')
 constants='''
 typedef int esp_err_t;
 #define ESP_OK 0
@@ -47,35 +47,51 @@ typedef int esp_err_t;
 #define NOTIFY_WARNING 2
 #define UI_FB_WRITE 1
 static bool s_saved;static int s_cr,marked,dialogs,writes;
-static char editor[64];
+static char editor[64];static const char *notice="";
 static void capture_result_mark_saved(int *p){assert(p==&s_cr);marked++;}
 static void capture_result_set_title(int *p,const char *name){assert(p==&s_cr);assert(!strcmp(name,"TV Room"));}
 static void ui_feedback(int a){(void)a;}
-static void notify(int a,const char*b){(void)a;(void)b;}
+static void notify(int a,const char*b){(void)a;notice=b;}
 static void keyboard_open_filename(const char *t,const char *initial,unsigned m,void(*cb)(const char*,void*)){
  (void)t;(void)m;(void)cb;dialogs++;strcpy(editor,initial);
 }
 '''
-run('subghz_name_test',common+'#include <sys/stat.h>\n#include <unistd.h>\n'+constants+'''
+run('subghz_name_test',common+'#include <errno.h>\n#include <fcntl.h>\n#include <stdint.h>\n#include <sys/stat.h>\n#include <unistd.h>\n'+constants+'''
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
+#define SUBGHZ_STORAGE_NAME_MAX 40
 #define PATH_BUF_SIZE 128
 #define SUB_EXT ".sub"
 static char directory[64];
 #define STORAGE_DIR directory
-static struct{char save_name[40];}s_result;
-'''+function(storage,'static void build_path(')+function(storage,'esp_err_t subghz_storage_rename(')+function(sub,'static void save_name_submit(')+'''
+static struct{uint32_t seq;char save_name[40];}s_result;
+typedef struct{int unused;}subghz_raw_file_t;
+static bool has_capture=true,has_raw;static int infos,errors,releases;static esp_err_t raw_error;
+static void led_signal_info(void){infos++;}
+static void led_signal_error(void){errors++;}
+static esp_err_t storage_mkdir_recursive(const char*p){struct stat s;return stat(p,&s)==0?ESP_OK:ESP_FAIL;}
+static esp_err_t subghz_receiver_acquire_raw(uint32_t q,subghz_raw_file_t**f){static subghz_raw_file_t raw;assert(q==7);*f=has_raw?&raw:NULL;return has_raw?ESP_OK:ESP_ERR_NOT_FOUND;}
+static esp_err_t subghz_raw_file_save(subghz_raw_file_t*f,const char*n){assert(f&&!strcmp(n,"raw"));return raw_error;}
+static void subghz_raw_file_release(subghz_raw_file_t*f){assert(f);releases++;}
+static esp_err_t subghz_receiver_copy_capture(uint32_t q,char**t){assert(q==7);*t=has_capture?strdup("original"):NULL;return *t?ESP_OK:ESP_ERR_INVALID_STATE;}
+'''+''.join(function(storage,name) for name in ('static bool valid_name(','static void build_path(','static esp_err_t write_file(','esp_err_t subghz_storage_save_capture(','esp_err_t subghz_storage_rename('))+function(receiver,'esp_err_t subghz_receiver_save(')+function(sub,'static void save_name_submit(')+'''
 static void file(const char *name,const char *data){char p[128];build_path(p,sizeof(p),name);FILE*f=fopen(p,"wb");assert(f);fputs(data,f);fclose(f);}
 static void content(const char *name,const char *data){char p[128],b[32]={0};build_path(p,sizeof(p),name);FILE*f=fopen(p,"rb");assert(f);fread(b,1,sizeof(b)-1,f);fclose(f);assert(!strcmp(b,data));}
 int main(void){
  strcpy(directory,"/tmp/highboy-name-test-XXXXXX");assert(mkdtemp(directory));
- file("capture","original");file("occupied","keep");strcpy(s_result.save_name,"capture");
- save_name_submit("occupied",NULL);assert(!s_saved && marked==0 && dialogs==1);content("occupied","keep");content("capture","original");
- save_name_submit("TV Room",NULL);assert(s_saved && marked==1 && !strcmp(s_result.save_name,"TV Room"));content("TV Room","original");
+ file("occupied","keep");s_result.seq=7;strcpy(s_result.save_name,"capture");
+ save_name_submit("occupied",NULL);assert(!s_saved && marked==0 && dialogs==1 && errors==1 && !strcmp(editor,"occupied") && strstr(notice,"Name exists"));content("occupied","keep");
+ save_name_submit("../x",NULL);assert(!s_saved && marked==0 && dialogs==2 && errors==2);
+ save_name_submit("TV Room",NULL);assert(s_saved && marked==1 && infos==1 && !strcmp(s_result.save_name,"TV Room"));content("TV Room","original");
+ assert(subghz_storage_rename("TV Room","occupied")==ESP_ERR_INVALID_STATE);content("occupied","keep");content("TV Room","original");
  assert(subghz_storage_rename("capture","x")==ESP_ERR_NOT_FOUND);
  assert(subghz_storage_rename("TV Room","TV Room")==ESP_OK);
  assert(subghz_storage_rename("TV Room","../x")==ESP_ERR_INVALID_ARG);
- s_saved=false;strcpy(s_result.save_name,"missing");save_name_submit("new",NULL);assert(!s_saved && marked==1);
+ s_saved=false;has_capture=false;save_name_submit("new",NULL);assert(!s_saved && marked==1 && errors==3);
+ has_capture=true;has_raw=true;raw_error=ESP_FAIL;save_name_submit("raw",NULL);assert(!s_saved && marked==1 && errors==4 && releases==1 && strstr(notice,"check SD"));
+ raw_error=ESP_OK;save_name_submit("raw",NULL);assert(s_saved && marked==2 && infos==2 && releases==2);
  char p[128];build_path(p,sizeof(p),"TV Room");assert(unlink(p)==0);build_path(p,sizeof(p),"occupied");assert(unlink(p)==0);assert(rmdir(directory)==0);
- puts("PASS: production Sub-GHz save naming, persisted bytes, collision retention and missing-file errors");
+ puts("PASS: production Sub-GHz save naming, persisted bytes, collision retention, RAW release and missing-capture errors");
 }
 ''')
 run('ir_name_test',common+constants+'''

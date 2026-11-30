@@ -44,7 +44,9 @@ SHIM = r"""
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 typedef int esp_err_t;
+typedef struct {int unused;} wifi_ap_record_t;
 typedef int wifi_interface_t;
 typedef struct {int ghz_2g,ghz_5g;} wifi_bandwidths_t, wifi_protocols_t;
 typedef struct {int unused;} wifi_init_config_t, esp_netif_t;
@@ -77,18 +79,27 @@ typedef struct {struct {char ssid[33], password[64];uint8_t ssid_len,channel,max
 #define DEFAULT_MAX_CONN 4
 #define DEFAULT_AP_CHANNEL 1
 #define DEFAULT_BEACON_INTERVAL 100
+#define WIFI_SCAN_LIST_SIZE 64
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
 #define WIFI_EVENT 1
 #define IP_EVENT 2
 #define ESP_EVENT_ANY_ID -1
 #define IP4_ADDR(...) ((void)0)
 static bool s_is_active,s_is_connected;
 static void *s_mutex;
+static wifi_ap_record_t *s_stored_aps;
+static bool fail_results;
 static bool enabled,initialized,started;
 static int mode,configure_calls,fail_config_call,starts,band_calls,stops;
 static int start_error,band_error,stop_error;
 static wifi_bandwidths_t bandwidths[2];
 static wifi_protocols_t protocols[2];
 static esp_netif_t netif;
+static void *heap_caps_calloc(size_t count,size_t size,unsigned caps){
+ assert(count==WIFI_SCAN_LIST_SIZE && caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+ return fail_results ? NULL : calloc(count,size);
+}
 static int nvs_flash_init(void){return ESP_OK;}
 static int esp_netif_init(void){return ESP_OK;}
 static int esp_event_loop_create_default(void){return ESP_OK;}
@@ -139,7 +150,9 @@ static void reset(bool boot_enabled){
  for(int i=0;i<2;i++){bandwidths[i]=(wifi_bandwidths_t){2,2};protocols[i]=(wifi_protocols_t){WIFI_PROTOCOL_11N,WIFI_PROTOCOL_11N};}
 }
 int main(void){
- reset(true);wifi_service_init();assert(started && s_is_active && starts==1 && band_calls==1 && configure_calls==4);
+ reset(true);fail_results=true;wifi_service_init();
+ assert(!s_stored_aps && !initialized && !started && starts==0 && configure_calls==0);
+ fail_results=false;reset(true);wifi_service_init();assert(started && s_is_active && starts==1 && band_calls==1 && configure_calls==4);
  wifi_service_start();assert(starts==1 && band_calls==1);
  reset(false);wifi_service_init();assert(!started && !s_is_active && starts==0 && band_calls==0 && configure_calls==4);
  wifi_service_start();assert(started && s_is_active && starts==1 && band_calls==1);
@@ -156,6 +169,7 @@ int main(void){
  band_error=0;wifi_service_start();assert(s_is_active && started && band_calls==2);
  reset(false);wifi_service_init();band_error=stop_error=ESP_ERR_INVALID_STATE;wifi_service_start();
  assert(s_is_active && started && stops==1);
+ free(s_stored_aps);
  puts("PASS: C5 actual init/start: 20 MHz before AX/start, dual-band after start, disabled boot, restart, configuration and cleanup failures");
 }
 """

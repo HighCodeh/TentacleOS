@@ -48,11 +48,16 @@ static void STOP(void) { stopped++; }
 static int bluetooth_service_deinit(void) { assert(stopped); deinitialized++; return 0; }
 """.replace("TIMER", timer).replace("STOP", stop)
     if "s_phase" in code: fixture += "static int s_phase = 1;\n"
+    owns_bt = "s_owns_bt" in code
+    if owns_bt: fixture += "static bool s_owns_bt = true;\n"
     if "s_is_run_active" in code: fixture += "static bool s_is_run_active = true;\n"
     if "ble_sniffer_set_observer" in code:
         fixture += "static void ble_sniffer_set_observer(void *p) { assert(p == NULL); }\n"
     fixture += code
-    fixture += f"\nint main(void) {{ {function}(); assert(!{timer} && stopped == 1 && deleted == 1 && deinitialized == 1); {function}(); assert(deleted == 1); }}"
+    fixture += f"\nint main(void) {{ {function}(); assert(!{timer} && stopped == 1 && deleted == 1 && deinitialized == 1); {function}(); assert(deleted == 1);"
+    if owns_bt:
+        fixture += f"assert(!s_owns_bt && deinitialized == 1); {timer}=(void *)1; {function}(); assert(deleted == 2 && deinitialized == 1);"
+    fixture += "}"
     with tempfile.TemporaryDirectory(prefix="ble-stop-") as tmp:
         path = Path(tmp)
         (path / "test.c").write_text(fixture)

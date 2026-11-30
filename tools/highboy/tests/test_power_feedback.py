@@ -20,7 +20,7 @@ import os,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[3]
 NOTICE=(ROOT/'firmware_p4/components/Drivers/aw8623/aw8623.c').read_text().split('#include')[0]
 MOCKS={
-'esp_err.h': '#pragma once\n#include <stddef.h>\ntypedef int esp_err_t;\nenum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_ARG,ESP_ERR_INVALID_STATE,ESP_ERR_TIMEOUT,ESP_ERR_NO_MEM};\nconst char *esp_err_to_name(esp_err_t);\n',
+'esp_err.h': '#pragma once\n#include <stddef.h>\ntypedef int esp_err_t;\nenum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_ARG,ESP_ERR_INVALID_STATE,ESP_ERR_TIMEOUT,ESP_ERR_NO_MEM,ESP_ERR_NOT_SUPPORTED};\nconst char *esp_err_to_name(esp_err_t);\n',
 'esp_log.h':'#define ESP_LOGI(tag,...) ((void)(tag))\n#define ESP_LOGW(tag,...) ((void)(tag))\n#define ESP_LOGE(tag,...) ((void)(tag))\n',
 'esp_timer.h':'#include <stdint.h>\nint64_t esp_timer_get_time(void);\n',
 'pin_def.h':'',

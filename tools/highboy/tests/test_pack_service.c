@@ -51,6 +51,7 @@ esp_err_t bq25896_set_charge_enable_for_profile(bool enabled, power_profile_char
  return ESP_OK;
 }
 esp_err_t bq25896_stop_charge(void) {++disables;input.charge_enabled=false;return ESP_OK;}
+esp_err_t bq25896_restore_confirmed_604858(void) {return ESP_OK;}
 esp_err_t bq25896_reapply_runtime_config(void) {return ESP_OK;}
 bool bq25896_is_present(void) {return true;}
 void led_set_power_state(led_power_state_t state) {power_state=state;}

@@ -32,9 +32,7 @@ typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_ERR_NO_MEM 1
 #define pdPASS 1
-#define AP_NAME "HighBoy_AP"
-#define AP_IP "192.168.4.1"
-#define AP_MAX_CONNECTIONS 8
+#include "wifi_hotspot_preset.h"
 #define TASK_STACK_SIZE 4096
 #define SYS_PRIO_SERVICE_LO 2
 #define SYS_CORE_RADIO 0
@@ -84,5 +82,5 @@ int main(void) {
 """
 with tempfile.TemporaryDirectory(prefix='highboy-hotspot-') as directory:
  test=Path(directory)/'test.c';test.write_text(code);binary=Path(directory)/'test'
- subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Wno-unused-variable','-fsanitize=undefined',str(test),'-o',str(binary)],check=True)
+ subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Wno-unused-variable','-fsanitize=undefined','-I',str(root/'firmware_p4/components/Service/wifi/include'),str(test),'-o',str(binary)],check=True)
  subprocess.run([str(binary)],check=True)
