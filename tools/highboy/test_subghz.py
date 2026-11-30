@@ -55,6 +55,40 @@ def main():
                    "-I", str(SOURCE / "protocols/include"), "-I", str(SOURCE / "protocols"),
                    str(HERE / "test_subghz.c"), *map(str, sources), "-o", str(binary)]
         (work / "host_string.h").write_text(notice + '#include <string.h>\nstatic inline size_t fixture_strlcpy(char *dst, const char *src, size_t size) { size_t n = strlen(src); if (size) { size_t copy = n < size - 1 ? n : size - 1; memcpy(dst, src, copy); dst[copy] = 0; } return n; }\n#define strlcpy fixture_strlcpy\n')
+        # Upstream formats 32-bit values with %l: correct on the ILP32 target, undefined on LP64 hosts.
+        (work / "host_printf.h").write_text(notice + r"""#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+static inline int fixture_vsnprintf(char *out, size_t size, const char *format, va_list args) {
+  char host[1024];
+  size_t used = 0;
+  while (*format) {
+    assert(used + 2 < sizeof(host));
+    if (*format != '%') {
+      host[used++] = *format++;
+      continue;
+    }
+    host[used++] = *format++;
+    size_t flags = strspn(format, "-+ #0123456789.*");
+    assert(used + flags + 4 < sizeof(host));
+    memcpy(host + used, format, flags);
+    used += flags;
+    format += flags;
+    if (format[0] == 'l' && format[1] == 'l') {
+      host[used++] = *format++;
+      host[used++] = *format++;
+    } else if (format[0] == 'l') {
+      ++format;
+    }
+    if (*format)
+      host[used++] = *format++;
+  }
+  host[used] = 0;
+  return vsnprintf(out, size, host, args);
+}
+#define vsnprintf fixture_vsnprintf
+""")
         storage_object = work / "storage.o"
         storage_command = command[:command.index(str(HERE / "test_subghz.c"))]
         subprocess.run([*storage_command, "-include", str(work / "host_string.h"),

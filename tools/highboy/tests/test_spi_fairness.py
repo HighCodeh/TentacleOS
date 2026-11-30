@@ -24,6 +24,7 @@ functions = source[source.index("bool spi_bus_lock_take("):source.index("void sp
 fixture = r"""
 #include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdatomic.h>
 typedef uint32_t TickType_t;
