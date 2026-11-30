@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <semaphore.h>
 #include <unistd.h>
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <vector>
@@ -74,19 +75,118 @@ void esp_rom_delay_us(uint32_t us) {
     std::this_thread::sleep_for(std::chrono::microseconds(us));
 }
 
+struct HleTimer {
+    esp_timer_create_args_t args;
+    uint64_t expiry_us = 0;
+    uint64_t period_us = 0;
+    bool is_armed = false;
+    bool is_periodic = false;
+    bool is_delete_pending = false;
+};
+
+static constexpr uint32_t HLE_TIMER_TASK_STACK_SIZE = 16 * 1024;
+static constexpr UBaseType_t HLE_TIMER_TASK_PRIORITY = 22;
+
+static std::mutex s_timer_mutex;
+static std::condition_variable s_timer_cond;
+static std::vector<HleTimer *> s_timers;
+static HleTimer *s_timer_in_callback = nullptr;
+static bool s_is_timer_task_started = false;
+
+static void hle_timer_task(void *arg) {
+    (void)arg;
+    std::unique_lock<std::mutex> lock(s_timer_mutex);
+    for (;;) {
+        HleTimer *next = nullptr;
+        for (HleTimer *timer : s_timers) {
+            if (timer->is_armed && (next == nullptr || timer->expiry_us < next->expiry_us)) next = timer;
+        }
+        if (next == nullptr) {
+            s_timer_cond.wait(lock);
+            continue;
+        }
+        const uint64_t now_us = esp_timer_get_time();
+        if (next->expiry_us > now_us) {
+            s_timer_cond.wait_for(lock, std::chrono::microseconds(next->expiry_us - now_us));
+            continue;
+        }
+        if (next->is_periodic) {
+            next->expiry_us += next->period_us;
+            if (next->expiry_us <= now_us) next->expiry_us = now_us + next->period_us;
+        } else {
+            next->is_armed = false;
+        }
+        s_timer_in_callback = next;
+        lock.unlock();
+        next->args.callback(next->args.arg);
+        lock.lock();
+        s_timer_in_callback = nullptr;
+        if (next->is_delete_pending) {
+            s_timers.erase(std::find(s_timers.begin(), s_timers.end(), next));
+            delete next;
+        }
+    }
+}
+
+static esp_err_t hle_timer_start(esp_timer_handle_t handle, uint64_t period_us, bool is_periodic) {
+    if (!handle) return ESP_ERR_INVALID_ARG;
+    auto *timer = static_cast<HleTimer *>(handle);
+    std::lock_guard<std::mutex> lock(s_timer_mutex);
+    if (timer->is_armed) return ESP_ERR_INVALID_STATE;
+    if (!s_is_timer_task_started) {
+        if (xTaskCreatePinnedToCore(hle_timer_task, "esp_timer", HLE_TIMER_TASK_STACK_SIZE, nullptr,
+                                    HLE_TIMER_TASK_PRIORITY, nullptr, 0) != pdPASS) {
+            return ESP_ERR_NO_MEM;
+        }
+        s_is_timer_task_started = true;
+    }
+    timer->period_us = period_us;
+    timer->is_periodic = is_periodic;
+    timer->expiry_us = esp_timer_get_time() + period_us;
+    timer->is_armed = true;
+    s_timer_cond.notify_all();
+    return ESP_OK;
+}
+
 esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *handle) {
-    (void)args;
-    if (handle) *handle = (void *)0x1;
+    if (!args || !args->callback || !handle) return ESP_ERR_INVALID_ARG;
+    auto *timer = new HleTimer{};
+    timer->args = *args;
+    {
+        std::lock_guard<std::mutex> lock(s_timer_mutex);
+        s_timers.push_back(timer);
+    }
+    *handle = timer;
     return ESP_OK;
 }
 esp_err_t esp_timer_start_periodic(esp_timer_handle_t handle, uint64_t period_us) {
-    (void)handle; (void)period_us; return ESP_OK;
+    return hle_timer_start(handle, period_us, true);
 }
 esp_err_t esp_timer_start_once(esp_timer_handle_t handle, uint64_t timeout_us) {
-    (void)handle; (void)timeout_us; return ESP_OK;
+    return hle_timer_start(handle, timeout_us, false);
 }
-esp_err_t esp_timer_stop(esp_timer_handle_t handle) { (void)handle; return ESP_OK; }
-esp_err_t esp_timer_delete(esp_timer_handle_t handle) { (void)handle; return ESP_OK; }
+esp_err_t esp_timer_stop(esp_timer_handle_t handle) {
+    if (!handle) return ESP_ERR_INVALID_ARG;
+    auto *timer = static_cast<HleTimer *>(handle);
+    std::lock_guard<std::mutex> lock(s_timer_mutex);
+    if (!timer->is_armed) return ESP_ERR_INVALID_STATE;
+    timer->is_armed = false;
+    s_timer_cond.notify_all();
+    return ESP_OK;
+}
+esp_err_t esp_timer_delete(esp_timer_handle_t handle) {
+    if (!handle) return ESP_ERR_INVALID_ARG;
+    auto *timer = static_cast<HleTimer *>(handle);
+    std::lock_guard<std::mutex> lock(s_timer_mutex);
+    if (timer->is_armed) return ESP_ERR_INVALID_STATE;
+    if (timer == s_timer_in_callback) {
+        timer->is_delete_pending = true;
+        return ESP_OK;
+    }
+    s_timers.erase(std::find(s_timers.begin(), s_timers.end(), timer));
+    delete timer;
+    return ESP_OK;
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // FreeRTOS Implementation (pthread-based)
