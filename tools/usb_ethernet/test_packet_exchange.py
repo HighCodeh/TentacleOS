@@ -91,7 +91,8 @@ static esp_err_t retain_failure(spi_id_t id,spi_bridge_phase_t phase,int64_t sta
 static bool recovery_allows_command(spi_id_t id){assert(id==SPI_ID_ETHERNET_EXCHANGE);return can_recover;}
 static esp_err_t spi_bridge_lock(uint32_t ms){
  assert(ms<=500);if(bridge_busy)return ESP_ERR_TIMEOUT;assert(!bridge_locked);bridge_locked=true;
- if(disable_after_lock)s_suspended=true;return ESP_OK;
+ if(disable_after_lock)s_suspended=true;
+ return ESP_OK;
 }
 uint16_t esp_rom_crc16_le(uint16_t crc,const uint8_t *bytes,uint32_t length){
  crc=(uint16_t)~crc;for(uint32_t i=0;i<length;i++){crc^=bytes[i];

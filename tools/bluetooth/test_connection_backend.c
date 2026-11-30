@@ -120,7 +120,10 @@ int main(void) {
  assert(!strcmp((char *)active_config.ap.password,"password") && s_is_active && radio_started);
  wifi_config_t previous=active_config;esp_netif_ip_info_t previous_ip=active_ip;
  for(unsigned failure=0;failure<5;++failure) {
-  if(failure==0)fail_set=1; if(failure==1)fail_start=1; if(failure==2)io_failure=2; if(failure==3)fail_stop=1;
+  if(failure==0)fail_set=1;
+  if(failure==1)fail_start=1;
+  if(failure==2)io_failure=2;
+  if(failure==3)fail_stop=1;
   if(failure==4)fail_band=1;
   assert(wifi_service_save_ap_config("changed","",1,"192.168.5.1",true)!=ESP_OK);
   assert(!memcmp(&previous,&active_config,sizeof(previous)) && active_ip.ip.addr==previous_ip.ip.addr);

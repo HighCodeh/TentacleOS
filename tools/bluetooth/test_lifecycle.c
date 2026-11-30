@@ -160,7 +160,8 @@ static int bluetooth_service_start_advertising(void) { s_adv_requested=true; ret
 static int ble_gap_disc(uint8_t address,uint32_t duration,struct ble_gap_disc_params *params,
                          int (*callback)(struct ble_gap_event *,void *),void *arg) {
   if(discovery_error)return discovery_error;
-  if(!scan_no_event)xSemaphoreGive(s_scan_sem); return 0;
+  if(!scan_no_event)xSemaphoreGive(s_scan_sem);
+  return 0;
 }
 static int ble_gap_disc_cancel(void) { return 0; }
 

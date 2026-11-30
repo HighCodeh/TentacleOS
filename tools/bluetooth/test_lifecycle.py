@@ -151,7 +151,8 @@ static int controller_state, controller_error, host_deinits;
 static int esp_bt_controller_get_status(void) { return controller_state; }
 static int esp_bt_controller_disable(void) { controller_state=1; return 0; }
 static int esp_bt_controller_deinit(void) {
- if (!controller_error) controller_state=0; return controller_error;
+ if (!controller_error) controller_state=0;
+ return controller_error;
 }
 static int esp_nimble_deinit(void) { ++host_deinits; return deinit_error; }
 static void RESET(void) { ++resets; }
@@ -202,12 +203,14 @@ typedef void *SemaphoreHandle_t;
 static bool fail_alloc, fail_mutex;
 static int mutexes, allocations, enabled;
 static void *xSemaphoreCreateMutex(void) {
- if (fail_mutex) return NULL; ++mutexes; return (void *)1;
+ if (fail_mutex) return NULL;
+ ++mutexes; return (void *)1;
 }
 static void vSemaphoreDelete(void *m) { assert(m); --mutexes; }
 static void *heap_caps_calloc(size_t n, size_t size, unsigned caps) {
  assert(caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
- if (fail_alloc) return NULL; ++allocations; return calloc(n,size);
+ if (fail_alloc) return NULL;
+ ++allocations; return calloc(n,size);
 }
 static void spi_bridge_stream_enable(int id, bool on) { assert(id==1 && on); ++enabled; }
 GLOBALS
