@@ -76,5 +76,8 @@ int main(int argc, char **argv) {
 
     renderer.shutdown();
     ESP_LOGI(TAG, "Shutdown complete");
-    return exit_code;
+
+    // Firmware tasks never return; skip destructors of state they still use.
+    std::fflush(nullptr);
+    std::_Exit(exit_code);
 }
