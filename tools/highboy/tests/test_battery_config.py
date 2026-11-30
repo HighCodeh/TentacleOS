@@ -23,7 +23,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / "firmware_p4/components/Service/storage_api"
 PROFILE = ROOT / "firmware_p4/components/Drivers/bq25896/include"
-CJSON = ROOT / "firmware_p4/managed_components/espressif__cjson/cJSON"
+CJSON = ROOT / "tools/dependencies/build/managed_components/espressif__cjson/cJSON"
 NOTICE = (CONFIG / "tos_config.c").read_text().split("#include", 1)[0]
 
 MOCKS = {
