@@ -219,14 +219,17 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev
+          sudo apt-get install -y libsdl2-dev libssl-dev
 
-      - name: Configure, build and run tests in a disposable workspace
+      - name: Configure, build, test and boot in a disposable workspace
         run: |
           python3 tools/highboy/test_workspace.py -- bash -euo pipefail -c '
-            cmake -B "$TMPDIR/build" -S tools/hle -DHLE_BUILD_INTERACTIVE=OFF
-            cmake --build "$TMPDIR/build" --target hle_tests -j"$(nproc)"
+            cmake -B "$TMPDIR/build" -S tools/hle
+            cmake --build "$TMPDIR/build" --target hle_tests hle_interactive -j"$(nproc)"
             "$TMPDIR/build/hle_tests"
+            HLE_STORAGE_PATH="$TMPDIR/storage" HLE_SNAPSHOT_PATH="$TMPDIR/boot.ppm" \
+              HLE_SNAPSHOT_MS=6500 timeout 60 "$TMPDIR/build/hle_interactive"
+            python3 tools/hle/check_snapshot.py "$TMPDIR/boot.ppm"
           '
         env:
           SDL_VIDEODRIVER: dummy
