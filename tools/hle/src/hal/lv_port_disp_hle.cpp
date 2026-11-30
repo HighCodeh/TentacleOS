@@ -2,15 +2,24 @@ extern "C" {
 #include "esp_lcd_panel_ops.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_lvgl_port.h"
+#include "freertos/FreeRTOS.h"
 }
 
 #include "hle/hle_display.h"
 #include <lvgl.h>
+#include <display/lv_display_private.h>
+#include <atomic>
+#include <chrono>
+#include <cinttypes>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 static const char *TAG = "LV_PORT_DISP";
 
@@ -18,8 +27,6 @@ static const char *TAG = "LV_PORT_DISP";
 #define HLE_ASSETS_DIR "/tmp/hle_assets"
 #endif
 
-#define LCD_H_RES 240
-#define LCD_V_RES 320
 
 static lv_display_t *s_disp = nullptr;
 static bool s_fs_registered = false;
@@ -93,34 +100,128 @@ static void hle_lv_fs_register(void) {
     s_fs_registered = true;
 }
 
-static void disp_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
-    const uint32_t stride = lv_draw_buf_width_to_stride(lv_area_get_width(area), lv_display_get_color_format(disp));
-    hle::Display::instance().draw_bitmap_strided(
-        area->x1, area->y1, area->x2 + 1, area->y2 + 1, px_map, stride);
-
-    lv_display_flush_ready(disp);
-}
-
 extern "C" {
 
-void lv_port_disp_init(void);
-void hle_lv_port_disp_init(void);
+static constexpr int LVGL_PORT_DEFAULT_MAX_SLEEP_MS = 500;
+static constexpr int LVGL_PORT_DEFAULT_TIMER_PERIOD_MS = 5;
 
-void lv_port_disp_init(void) {
-    hle_lv_fs_register();
-    s_disp = lv_display_create(LCD_H_RES, LCD_V_RES);
-    lv_display_set_color_format(s_disp, LV_COLOR_FORMAT_RGB565);
-    lv_display_set_flush_cb(s_disp, disp_flush_cb);
+static std::recursive_timed_mutex s_lvgl_mutex;
+static std::atomic<bool> s_lvgl_task_running{false};
+static std::thread s_lvgl_task;
+static int s_lvgl_task_max_sleep_ms = LVGL_PORT_DEFAULT_MAX_SLEEP_MS;
+static int s_lvgl_timer_period_ms = LVGL_PORT_DEFAULT_TIMER_PERIOD_MS;
 
-    const uint32_t stride = lv_draw_buf_width_to_stride(LCD_H_RES, LV_COLOR_FORMAT_RGB565);
-    size_t buf_size = stride * (LCD_V_RES / 2);
-    auto *buf1 = static_cast<lv_color_t *>(malloc(buf_size));
-    auto *buf2 = static_cast<lv_color_t *>(malloc(buf_size));
-    lv_display_set_buffers(s_disp, buf1, buf2, buf_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
-
-    ESP_LOGI(TAG, "HLE display initialized (%dx%d)", LCD_H_RES, LCD_V_RES);
+static void lvgl_port_task(void) {
+    while (s_lvgl_task_running.load()) {
+        uint32_t sleep_ms = static_cast<uint32_t>(s_lvgl_task_max_sleep_ms);
+        if (lvgl_port_lock(0)) {
+            sleep_ms = lv_timer_handler();
+            lvgl_port_unlock();
+        }
+        if (sleep_ms > static_cast<uint32_t>(s_lvgl_task_max_sleep_ms)) {
+            sleep_ms = static_cast<uint32_t>(s_lvgl_task_max_sleep_ms);
+        }
+        if (sleep_ms < static_cast<uint32_t>(s_lvgl_timer_period_ms)) {
+            sleep_ms = static_cast<uint32_t>(s_lvgl_timer_period_ms);
+        }
+        vTaskDelay(pdMS_TO_TICKS(sleep_ms));
+    }
 }
 
-void hle_lv_port_disp_init(void) { lv_port_disp_init(); }
+static void lvgl_port_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
+    auto *panel = static_cast<esp_lcd_panel_handle_t>(lv_display_get_user_data(disp));
+    const int32_t width = lv_area_get_width(area);
+    const int32_t height = lv_area_get_height(area);
+    const uint32_t stride = lv_draw_buf_width_to_stride(width, lv_display_get_color_format(disp));
+    const size_t row_bytes = static_cast<size_t>(width) * sizeof(uint16_t);
+    const uint8_t *pixels = px_map;
+    std::vector<uint8_t> packed;
+    if (stride != row_bytes) {
+        packed.resize(row_bytes * static_cast<size_t>(height));
+        for (int32_t row = 0; row < height; ++row) {
+            memcpy(packed.data() + row * row_bytes, px_map + row * stride, row_bytes);
+        }
+        pixels = packed.data();
+    }
+    esp_lcd_panel_draw_bitmap(panel, area->x1, area->y1, area->x2 + 1, area->y2 + 1, pixels);
+    if (disp->flush_wait_cb == nullptr) {
+        lv_display_flush_ready(disp);
+    }
+}
+
+esp_err_t lvgl_port_init(const lvgl_port_cfg_t *cfg) {
+    if (cfg == nullptr) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_lvgl_task_running.exchange(true)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (cfg->task_max_sleep_ms > 0) {
+        s_lvgl_task_max_sleep_ms = cfg->task_max_sleep_ms;
+    }
+    if (cfg->timer_period_ms > 0) {
+        s_lvgl_timer_period_ms = cfg->timer_period_ms;
+    }
+    hle_lv_fs_register();
+    s_lvgl_task = std::thread(lvgl_port_task);
+    return ESP_OK;
+}
+
+esp_err_t lvgl_port_deinit(void) {
+    s_lvgl_task_running = false;
+    if (s_lvgl_task.joinable()) {
+        s_lvgl_task.join();
+    }
+    return ESP_OK;
+}
+
+bool lvgl_port_lock(uint32_t timeout_ms) {
+    if (timeout_ms == 0) {
+        s_lvgl_mutex.lock();
+        return true;
+    }
+    return s_lvgl_mutex.try_lock_for(std::chrono::milliseconds(timeout_ms));
+}
+
+void lvgl_port_unlock(void) { s_lvgl_mutex.unlock(); }
+
+lv_display_t *lvgl_port_add_disp(const lvgl_port_display_cfg_t *disp_cfg) {
+    if (disp_cfg == nullptr || disp_cfg->panel_handle == nullptr || disp_cfg->buffer_size == 0) {
+        return nullptr;
+    }
+    lv_display_t *disp = lv_display_create(static_cast<int32_t>(disp_cfg->hres),
+                                           static_cast<int32_t>(disp_cfg->vres));
+    if (disp == nullptr) {
+        return nullptr;
+    }
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_user_data(disp, disp_cfg->panel_handle);
+    lv_display_set_flush_cb(disp, lvgl_port_flush_cb);
+
+    const uint32_t buf_size = disp_cfg->buffer_size * sizeof(uint16_t);
+    void *buf1 = malloc(buf_size);
+    void *buf2 = disp_cfg->double_buffer ? malloc(buf_size) : nullptr;
+    if (buf1 == nullptr || (disp_cfg->double_buffer && buf2 == nullptr)) {
+        free(buf1);
+        free(buf2);
+        lv_display_delete(disp);
+        return nullptr;
+    }
+    lv_display_set_buffers(disp, buf1, buf2, buf_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    s_disp = disp;
+    ESP_LOGI(TAG, "HLE display initialized (%" PRIu32 "x%" PRIu32 ")", disp_cfg->hres, disp_cfg->vres);
+    return disp;
+}
+
+esp_err_t lvgl_port_remove_disp(lv_display_t *disp) {
+    if (disp == nullptr) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (disp == s_disp) {
+        s_disp = nullptr;
+    }
+    lv_display_delete(disp);
+    return ESP_OK;
+}
 
 } // extern "C"

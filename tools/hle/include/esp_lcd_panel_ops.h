@@ -20,7 +20,17 @@ typedef struct {
     int trans_queue_depth;
     int lcd_cmd_bits;
     int lcd_param_bits;
-    int flags;
+    struct {
+        unsigned int dc_high_on_cmd : 1;
+        unsigned int dc_low_on_data : 1;
+        unsigned int dc_low_on_param : 1;
+        unsigned int octal_mode : 1;
+        unsigned int quad_mode : 1;
+        unsigned int sio_mode : 1;
+        unsigned int lsb_first : 1;
+        unsigned int cs_high_active : 1;
+        unsigned int psram_dma_direct : 1;
+    } flags;
 } esp_lcd_panel_io_spi_config_t;
 
 typedef struct {
@@ -56,6 +66,8 @@ esp_err_t esp_lcd_new_panel_st7789(esp_lcd_panel_io_handle_t io, const esp_lcd_p
 
 // Panel ops
 esp_err_t esp_lcd_panel_reset(esp_lcd_panel_handle_t panel);
+esp_err_t esp_lcd_panel_del(esp_lcd_panel_handle_t panel);
+esp_err_t esp_lcd_panel_io_del(esp_lcd_panel_io_handle_t io);
 esp_err_t esp_lcd_panel_init(esp_lcd_panel_handle_t panel);
 esp_err_t esp_lcd_panel_invert_color(esp_lcd_panel_handle_t panel, bool invert);
 esp_err_t esp_lcd_panel_disp_on_off(esp_lcd_panel_handle_t panel, bool on);

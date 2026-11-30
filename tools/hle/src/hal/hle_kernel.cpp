@@ -17,6 +17,7 @@ extern "C" {
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_lvgl_port.h"
 #include "spi_protocol.h"
 }
 
@@ -50,6 +51,26 @@ esp_err_t vfs_unregister_sd_backend(void) {
     s_vfs_mounted = false;
     return ESP_OK;
 }
+esp_err_t vfs_sdcard_init(void) { return vfs_register_sd_backend(); }
+esp_err_t vfs_sdcard_deinit(void) { return vfs_unregister_sd_backend(); }
+bool vfs_sdcard_try_acquire(void) { return s_vfs_mounted; }
+void vfs_sdcard_release(void) {}
+const char *vfs_sdcard_fs_type(void) { return s_vfs_mounted ? "HLE" : ""; }
+bool vfs_sdcard_get_name(char *out, size_t n) {
+    if (out == nullptr || n == 0 || !s_vfs_mounted) return false;
+    snprintf(out, n, "HLE");
+    return true;
+}
+esp_err_t vfs_sdcard_benchmark(float *out_read_mbs, float *out_write_mbs) {
+    (void)out_read_mbs; (void)out_write_mbs;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t vfs_sdcard_format_with_progress(bool exfat, bool (*cb)(const char *, uint8_t, void *),
+                                          void *ctx) {
+    (void)exfat; (void)cb; (void)ctx;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+bool sd_is_mounted(void) { return s_vfs_mounted; }
 
 } // extern "C"
 
@@ -184,6 +205,7 @@ void hle_kernel_init(void) {
 }
 
 void hle_kernel_shutdown(void) {
+    lvgl_port_deinit();
     auto *channel = hle_get_bridge_channel();
     if (channel != nullptr) {
         channel->close();

@@ -4,12 +4,14 @@
 #include <semaphore.h>
 #include <unistd.h>
 #include <map>
+#include <memory>
 #include <vector>
 #include <mutex>
 #include <string>
 #include <queue>
 #include <dirent.h>
 #include <chrono>
+#include <condition_variable>
 #include <thread>
 #include <utility>
 
@@ -22,10 +24,13 @@
 #include "nvs_flash.h"
 #include "driver/gpio.h"
 #include "driver/i2c.h"
+#include "driver/i2c_master.h"
+#include "driver/uart.h"
 #include "driver/spi_master.h"
 #include "driver/spi_slave.h"
 #include "driver/rmt.h"
 #include "led_strip.h"
+#include "pin_def.h"
 #include "sdmmc_cmd.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -77,6 +82,9 @@ esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle
 esp_err_t esp_timer_start_periodic(esp_timer_handle_t handle, uint64_t period_us) {
     (void)handle; (void)period_us; return ESP_OK;
 }
+esp_err_t esp_timer_start_once(esp_timer_handle_t handle, uint64_t timeout_us) {
+    (void)handle; (void)timeout_us; return ESP_OK;
+}
 esp_err_t esp_timer_stop(esp_timer_handle_t handle) { (void)handle; return ESP_OK; }
 esp_err_t esp_timer_delete(esp_timer_handle_t handle) { (void)handle; return ESP_OK; }
 
@@ -84,15 +92,27 @@ esp_err_t esp_timer_delete(esp_timer_handle_t handle) { (void)handle; return ESP
 // FreeRTOS Implementation (pthread-based)
 // ═══════════════════════════════════════════════════════════════════════════════
 
+struct TaskNotify {
+    std::mutex mutex;
+    std::condition_variable cond;
+    uint32_t value = 0;
+    bool is_pending = false;
+};
+
 struct TaskInfo {
     pthread_t thread;
     TaskFunction_t func;
     std::string name;
     volatile bool running = true;
     volatile bool suspended = false;
+    bool is_deleted = false;
     void *params;
     SemaphoreHandle_t suspend_sem;
+    std::shared_ptr<TaskNotify> notify;
 };
+
+static thread_local TaskInfo *t_current_task = nullptr;
+static thread_local std::shared_ptr<TaskNotify> t_current_notify;
 
 static std::mutex s_tasks_mutex;
 static std::map<TaskHandle_t, TaskInfo> s_tasks;
@@ -107,9 +127,34 @@ static TickType_t get_tick_count(void) {
 
 static void *task_wrapper(void *arg) {
     TaskInfo *info = static_cast<TaskInfo *>(arg);
+    t_current_task = info;
+    t_current_notify = info->notify;
     info->func(info->params);
-    info->running = false;
+    bool is_deleted;
+    {
+        std::lock_guard<std::mutex> lock(s_tasks_mutex);
+        info->running = false;
+        is_deleted = info->is_deleted;
+    }
+    if (is_deleted) delete info;
     return nullptr;
+}
+
+static TaskInfo *current_task(void) {
+    if (t_current_task == nullptr) {
+        auto *info = new TaskInfo{};
+        info->thread = pthread_self();
+        info->name = "host_thread";
+        info->suspend_sem = xSemaphoreCreateBinary();
+        info->notify = std::make_shared<TaskNotify>();
+        {
+            std::lock_guard<std::mutex> lock(s_tasks_mutex);
+            s_tasks[info] = *info;
+        }
+        t_current_task = info;
+        t_current_notify = info->notify;
+    }
+    return t_current_task;
 }
 
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t func, const char *name, uint32_t stack_depth,
@@ -121,6 +166,7 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t func, const char *name, uint32
     info->name = name ? name : "unnamed";
     info->params = params;
     info->suspend_sem = xSemaphoreCreateBinary();
+    info->notify = std::make_shared<TaskNotify>();
 
     pthread_t thread;
     pthread_attr_t attr;
@@ -129,11 +175,10 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t func, const char *name, uint32
     size_t stack_bytes = stack_depth * sizeof(void *);
     if (stack_bytes < 65536) stack_bytes = 65536; // 64KB minimum for host threads
     pthread_attr_setstacksize(&attr, stack_bytes);
-    pthread_create(&thread, &attr, task_wrapper, info);
-    info->thread = thread;
-
     {
         std::lock_guard<std::mutex> lock(s_tasks_mutex);
+        pthread_create(&thread, &attr, task_wrapper, info);
+        info->thread = thread;
         s_tasks[info] = *info;
     }
 
@@ -142,17 +187,21 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t func, const char *name, uint32
 }
 
 void vTaskDelete(TaskHandle_t handle) {
-    if (!handle) {
+    if (!handle || handle == t_current_task) {
+        if (t_current_task) t_current_task->running = false;
         pthread_exit(nullptr);
     }
     auto *info = static_cast<TaskInfo *>(handle);
+    bool is_finished;
     {
         std::lock_guard<std::mutex> lock(s_tasks_mutex);
+        is_finished = !info->running;
+        info->is_deleted = true;
         info->running = false;
         s_tasks.erase(handle);
     }
     pthread_detach(info->thread);
-    delete info;
+    if (is_finished) delete info;
 }
 
 void vTaskDelay(TickType_t ticks) {
@@ -161,7 +210,107 @@ void vTaskDelay(TickType_t ticks) {
 
 TickType_t xTaskGetTickCount(void) { return get_tick_count(); }
 char *pcTaskGetName(TaskHandle_t handle) { (void)handle; return (char *)"shim_task"; }
-TaskHandle_t xTaskGetCurrentTaskHandle(void) { return nullptr; }
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task(); }
+
+eTaskState eTaskGetState(TaskHandle_t handle) {
+    if (!handle) return eRunning;
+    std::lock_guard<std::mutex> lock(s_tasks_mutex);
+    auto it = s_tasks.find(handle);
+    if (it == s_tasks.end()) return eDeleted;
+    auto *info = static_cast<TaskInfo *>(handle);
+    if (info->suspended) return eSuspended;
+    return info->running ? eReady : eDeleted;
+}
+
+static std::shared_ptr<TaskNotify> notify_of(TaskHandle_t handle) {
+    if (!handle) {
+        current_task();
+        return t_current_notify;
+    }
+    std::lock_guard<std::mutex> lock(s_tasks_mutex);
+    auto it = s_tasks.find(handle);
+    return it == s_tasks.end() ? nullptr : it->second.notify;
+}
+
+template <typename Predicate>
+static bool notify_wait(TaskNotify &n, std::unique_lock<std::mutex> &lock, TickType_t timeout,
+                        Predicate is_ready) {
+    if (timeout == portMAX_DELAY) {
+        n.cond.wait(lock, is_ready);
+        return true;
+    }
+    return n.cond.wait_for(lock, std::chrono::milliseconds(timeout * portTICK_PERIOD_MS), is_ready);
+}
+
+BaseType_t xTaskNotify(TaskHandle_t handle, uint32_t value, eNotifyAction action) {
+    if (!handle) return pdFAIL;
+    const std::shared_ptr<TaskNotify> n = notify_of(handle);
+    if (!n) return pdFAIL;
+    {
+        std::lock_guard<std::mutex> lock(n->mutex);
+        switch (action) {
+        case eSetBits: n->value |= value; break;
+        case eIncrement: ++n->value; break;
+        case eSetValueWithOverwrite: n->value = value; break;
+        case eSetValueWithoutOverwrite:
+            if (n->is_pending) return pdFAIL;
+            n->value = value;
+            break;
+        case eNoAction: break;
+        }
+        n->is_pending = true;
+    }
+    n->cond.notify_all();
+    return pdPASS;
+}
+
+BaseType_t xTaskNotifyGive(TaskHandle_t handle) { return xTaskNotify(handle, 0, eIncrement); }
+
+void vTaskNotifyGiveFromISR(TaskHandle_t handle, BaseType_t *higher_prio_woken) {
+    if (higher_prio_woken) *higher_prio_woken = pdFALSE;
+    xTaskNotifyGive(handle);
+}
+
+uint32_t ulTaskNotifyTake(BaseType_t clear_on_exit, TickType_t timeout) {
+    const std::shared_ptr<TaskNotify> n = notify_of(nullptr);
+    std::unique_lock<std::mutex> lock(n->mutex);
+    if (!notify_wait(*n, lock, timeout, [&n] { return n->value != 0; })) return 0;
+    const uint32_t previous = n->value;
+    n->value = clear_on_exit ? 0 : previous - 1;
+    n->is_pending = false;
+    return previous;
+}
+
+BaseType_t xTaskNotifyWait(uint32_t clear_on_entry, uint32_t clear_on_exit, uint32_t *value,
+                           TickType_t timeout) {
+    const std::shared_ptr<TaskNotify> n = notify_of(nullptr);
+    std::unique_lock<std::mutex> lock(n->mutex);
+    if (!n->is_pending) n->value &= ~clear_on_entry;
+    const bool is_received = notify_wait(*n, lock, timeout, [&n] { return n->is_pending; });
+    if (value) *value = n->value;
+    if (!is_received) return pdFALSE;
+    n->value &= ~clear_on_exit;
+    n->is_pending = false;
+    return pdTRUE;
+}
+
+uint32_t ulTaskNotifyValueClear(TaskHandle_t handle, uint32_t bits_to_clear) {
+    const std::shared_ptr<TaskNotify> n = notify_of(handle);
+    if (!n) return 0;
+    std::lock_guard<std::mutex> lock(n->mutex);
+    const uint32_t previous = n->value;
+    n->value &= ~bits_to_clear;
+    return previous;
+}
+
+BaseType_t xTaskNotifyStateClear(TaskHandle_t handle) {
+    const std::shared_ptr<TaskNotify> n = notify_of(handle);
+    if (!n) return pdFALSE;
+    std::lock_guard<std::mutex> lock(n->mutex);
+    const bool was_pending = n->is_pending;
+    n->is_pending = false;
+    return was_pending ? pdTRUE : pdFALSE;
+}
 
 void vTaskSuspend(TaskHandle_t handle) {
     if (!handle) return;
@@ -379,6 +528,36 @@ BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t timeout) {
     }
     pthread_mutex_unlock(&q->mutex);
     return pdFALSE;
+}
+
+BaseType_t xQueueOverwrite(QueueHandle_t queue, const void *item) {
+    if (!queue || !item) return pdFALSE;
+    auto *q = static_cast<QueueInfo *>(queue);
+    pthread_mutex_lock(&q->mutex);
+    std::queue<std::vector<uint8_t>>().swap(q->items);
+    q->items.emplace((const uint8_t *)item, (const uint8_t *)item + q->item_size);
+    pthread_cond_signal(&q->cond);
+    pthread_mutex_unlock(&q->mutex);
+    return pdTRUE;
+}
+
+BaseType_t xQueueReset(QueueHandle_t queue) {
+    if (!queue) return pdFALSE;
+    auto *q = static_cast<QueueInfo *>(queue);
+    pthread_mutex_lock(&q->mutex);
+    std::queue<std::vector<uint8_t>>().swap(q->items);
+    pthread_cond_broadcast(&q->cond);
+    pthread_mutex_unlock(&q->mutex);
+    return pdTRUE;
+}
+
+UBaseType_t uxQueueMessagesWaiting(QueueHandle_t queue) {
+    if (!queue) return 0;
+    auto *q = static_cast<QueueInfo *>(queue);
+    pthread_mutex_lock(&q->mutex);
+    const UBaseType_t count = static_cast<UBaseType_t>(q->items.size());
+    pthread_mutex_unlock(&q->mutex);
+    return count;
 }
 
 void vQueueDelete(QueueHandle_t queue) {
@@ -761,12 +940,12 @@ int esp_wifi_get_channel(uint8_t *primary, int *secondary) { if (primary) *prima
 static std::mutex s_gpio_mutex;
 static std::map<gpio_num_t, bool> s_gpio_levels;
 
-static constexpr gpio_num_t HLE_GPIO_BTN_LEFT_PIN = 5;
-static constexpr gpio_num_t HLE_GPIO_BTN_BACK_PIN = 7;
-static constexpr gpio_num_t HLE_GPIO_BTN_UP_PIN = 15;
-static constexpr gpio_num_t HLE_GPIO_BTN_DOWN_PIN = 6;
-static constexpr gpio_num_t HLE_GPIO_BTN_OK_PIN = 4;
-static constexpr gpio_num_t HLE_GPIO_BTN_RIGHT_PIN = 16;
+static constexpr gpio_num_t HLE_GPIO_BTN_LEFT_PIN = GPIO_BTN_LEFT_PIN;
+static constexpr gpio_num_t HLE_GPIO_BTN_BACK_PIN = GPIO_BTN_BACK_PIN;
+static constexpr gpio_num_t HLE_GPIO_BTN_UP_PIN = GPIO_BTN_UP_PIN;
+static constexpr gpio_num_t HLE_GPIO_BTN_DOWN_PIN = GPIO_BTN_DOWN_PIN;
+static constexpr gpio_num_t HLE_GPIO_BTN_OK_PIN = GPIO_BTN_OK_PIN;
+static constexpr gpio_num_t HLE_GPIO_BTN_RIGHT_PIN = GPIO_BTN_RIGHT_PIN;
 
 esp_err_t gpio_config(const gpio_config_t *cfg) {
     if (!cfg) return ESP_ERR_INVALID_ARG;
@@ -796,6 +975,18 @@ esp_err_t gpio_isr_handler_add(gpio_num_t pin, void (*handler)(void *), void *ar
     (void)pin; (void)handler; (void)arg; return ESP_OK;
 }
 void gpio_reset_pin(gpio_num_t pin) { (void)pin; }
+esp_err_t gpio_set_direction(gpio_num_t pin, int mode) { (void)pin; (void)mode; return ESP_OK; }
+esp_err_t gpio_set_pull_mode(gpio_num_t pin, int pull) {
+    std::lock_guard<std::mutex> lock(s_gpio_mutex);
+    if (pull == GPIO_PULLUP_ONLY) {
+        s_gpio_levels[pin] = true;
+    } else if (pull == GPIO_PULLDOWN_ONLY) {
+        s_gpio_levels[pin] = false;
+    }
+    return ESP_OK;
+}
+esp_err_t gpio_set_drive_capability(gpio_num_t pin, int strength) { (void)pin; (void)strength; return ESP_OK; }
+esp_err_t gpio_wakeup_enable(gpio_num_t pin, int intr_type) { (void)pin; (void)intr_type; return ESP_OK; }
 
 extern "C" void hle_set_button_mask(unsigned char mask) {
     std::lock_guard<std::mutex> lock(s_gpio_mutex);
@@ -830,6 +1021,83 @@ esp_err_t i2c_master_cmd_begin(i2c_port_t port, i2c_cmd_handle_t cmd, int timeou
 }
 void i2c_cmd_link_delete(i2c_cmd_handle_t cmd) { (void)cmd; }
 
+esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *bus_config,
+                             i2c_master_bus_handle_t *ret_bus_handle) {
+    if (!bus_config || !ret_bus_handle) return ESP_ERR_INVALID_ARG;
+    static int s_bus;
+    *ret_bus_handle = reinterpret_cast<i2c_master_bus_handle_t>(&s_bus);
+    return ESP_OK;
+}
+esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t bus_handle) { (void)bus_handle; return ESP_OK; }
+esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t bus_handle) { (void)bus_handle; return ESP_OK; }
+esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus_handle,
+                                    const i2c_device_config_t *dev_config,
+                                    i2c_master_dev_handle_t *ret_handle) {
+    if (!bus_handle || !dev_config || !ret_handle) return ESP_ERR_INVALID_ARG;
+    static int s_dev;
+    *ret_handle = reinterpret_cast<i2c_master_dev_handle_t>(&s_dev);
+    return ESP_OK;
+}
+esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t handle) { (void)handle; return ESP_OK; }
+esp_err_t i2c_master_probe(i2c_master_bus_handle_t bus_handle, uint16_t address, int xfer_timeout_ms) {
+    (void)bus_handle; (void)address; (void)xfer_timeout_ms;
+    return ESP_ERR_NOT_FOUND;
+}
+esp_err_t i2c_master_transmit(i2c_master_dev_handle_t i2c_dev, const uint8_t *write_buffer,
+                              size_t write_size, int xfer_timeout_ms) {
+    (void)i2c_dev; (void)write_buffer; (void)write_size; (void)xfer_timeout_ms;
+    return ESP_ERR_NOT_FOUND;
+}
+esp_err_t i2c_master_receive(i2c_master_dev_handle_t i2c_dev, uint8_t *read_buffer,
+                             size_t read_size, int xfer_timeout_ms) {
+    (void)i2c_dev; (void)read_buffer; (void)read_size; (void)xfer_timeout_ms;
+    return ESP_ERR_NOT_FOUND;
+}
+esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t i2c_dev, const uint8_t *write_buffer,
+                                      size_t write_size, uint8_t *read_buffer, size_t read_size,
+                                      int xfer_timeout_ms) {
+    (void)i2c_dev; (void)write_buffer; (void)write_size; (void)read_buffer; (void)read_size;
+    (void)xfer_timeout_ms;
+    return ESP_ERR_NOT_FOUND;
+}
+
+static bool s_uart_installed[UART_NUM_3 + 1];
+
+esp_err_t uart_driver_install(uart_port_t port, int rx_buffer_size, int tx_buffer_size,
+                              int queue_size, QueueHandle_t *uart_queue, int intr_alloc_flags) {
+    (void)rx_buffer_size; (void)tx_buffer_size; (void)queue_size; (void)intr_alloc_flags;
+    if (port < 0 || port > UART_NUM_3) return ESP_ERR_INVALID_ARG;
+    if (uart_queue) *uart_queue = nullptr;
+    s_uart_installed[port] = true;
+    return ESP_OK;
+}
+esp_err_t uart_driver_delete(uart_port_t port) {
+    if (port < 0 || port > UART_NUM_3) return ESP_ERR_INVALID_ARG;
+    s_uart_installed[port] = false;
+    return ESP_OK;
+}
+bool uart_is_driver_installed(uart_port_t port) {
+    return port >= 0 && port <= UART_NUM_3 && s_uart_installed[port];
+}
+esp_err_t uart_param_config(uart_port_t port, const uart_config_t *config) {
+    (void)port; (void)config;
+    return ESP_OK;
+}
+esp_err_t uart_set_pin(uart_port_t port, int tx, int rx, int rts, int cts) {
+    (void)port; (void)tx; (void)rx; (void)rts; (void)cts;
+    return ESP_OK;
+}
+int uart_read_bytes(uart_port_t port, void *buf, uint32_t length, TickType_t ticks_to_wait) {
+    (void)port; (void)buf; (void)length;
+    if (ticks_to_wait > 0) vTaskDelay(ticks_to_wait);
+    return 0;
+}
+int uart_write_bytes(uart_port_t port, const void *src, size_t size) {
+    (void)port; (void)src;
+    return static_cast<int>(size);
+}
+esp_err_t uart_flush_input(uart_port_t port) { (void)port; return ESP_OK; }
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // SPI Stubs
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -847,6 +1115,10 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t handle, const void *tr
     (void)handle; (void)trans; return ESP_OK;
 }
 esp_err_t spi_bus_remove_device(spi_device_handle_t handle) { (void)handle; return ESP_OK; }
+esp_err_t spi_device_acquire_bus(spi_device_handle_t device, uint32_t wait) {
+    (void)device; (void)wait; return ESP_OK;
+}
+void spi_device_release_bus(spi_device_handle_t device) { (void)device; }
 
 // SPI Bridge PHY — implemented after SPIBridgeChannel is declared (see below).
 
@@ -863,7 +1135,7 @@ struct HleRmtHandle {
 };
 
 struct HleRmtEncoder {
-    enum class Kind { Copy } kind;
+    enum class Kind { Copy, Simple } kind;
 };
 
 } // namespace
@@ -881,6 +1153,16 @@ esp_err_t rmt_new_tx_channel(const rmt_tx_channel_config_t *config, rmt_channel_
 esp_err_t rmt_new_copy_encoder(const rmt_copy_encoder_config_t *config, rmt_encoder_handle_t *ret_encoder) {
     if (!config || !ret_encoder) return ESP_ERR_INVALID_ARG;
     *ret_encoder = new HleRmtEncoder{HleRmtEncoder::Kind::Copy};
+    return ESP_OK;
+}
+esp_err_t rmt_new_simple_encoder(const rmt_simple_encoder_config_t *config, rmt_encoder_handle_t *ret_encoder) {
+    if (!config || !config->callback || !ret_encoder) return ESP_ERR_INVALID_ARG;
+    *ret_encoder = new HleRmtEncoder{HleRmtEncoder::Kind::Simple};
+    return ESP_OK;
+}
+esp_err_t rmt_tx_switch_gpio(rmt_channel_handle_t channel, int gpio_num, bool invert_out) {
+    (void)gpio_num; (void)invert_out;
+    if (!channel) return ESP_ERR_INVALID_ARG;
     return ESP_OK;
 }
 esp_err_t rmt_rx_register_event_callbacks(rmt_channel_handle_t rx_chan, const rmt_rx_event_callbacks_t *cbs, void *user_data) {
@@ -970,6 +1252,17 @@ esp_err_t spi_bridge_phy_init_ex(bool setup_irq) {
     ESP_LOGI("SPI_PHY", "PHY init (%s)", setup_irq ? "IRQ" : "poll");
     return ESP_OK;
 }
+
+static constexpr uint32_t HLE_SPI_BRIDGE_DEFAULT_CLOCK_HZ = 10 * 1000 * 1000;
+static uint32_t s_spi_bridge_clock_hz = HLE_SPI_BRIDGE_DEFAULT_CLOCK_HZ;
+
+bool spi_bridge_phy_is_idle(void) { return true; }
+esp_err_t spi_bridge_phy_set_clock_hz(uint32_t clock_hz) {
+    if (clock_hz == 0) return ESP_ERR_INVALID_ARG;
+    s_spi_bridge_clock_hz = clock_hz;
+    return ESP_OK;
+}
+uint32_t spi_bridge_phy_get_clock_hz(void) { return s_spi_bridge_clock_hz; }
 
 esp_err_t spi_bridge_phy_init(void) {
     return spi_bridge_phy_init_ex(true);
@@ -1174,6 +1467,11 @@ esp_err_t esp_lcd_new_panel_st7789(esp_lcd_panel_io_handle_t io,
 }
 
 esp_err_t esp_lcd_panel_reset(esp_lcd_panel_handle_t panel) { (void)panel; return ESP_OK; }
+esp_err_t esp_lcd_panel_del(esp_lcd_panel_handle_t panel) { (void)panel; return ESP_OK; }
+esp_err_t esp_lcd_panel_io_del(esp_lcd_panel_io_handle_t io) {
+    delete static_cast<HLEPanel *>(io);
+    return ESP_OK;
+}
 esp_err_t esp_lcd_panel_init(esp_lcd_panel_handle_t panel) { (void)panel; return ESP_OK; }
 esp_err_t esp_lcd_panel_invert_color(esp_lcd_panel_handle_t panel, bool invert) { (void)panel; (void)invert; return ESP_OK; }
 esp_err_t esp_lcd_panel_disp_on_off(esp_lcd_panel_handle_t panel, bool on) { (void)panel; (void)on; return ESP_OK; }

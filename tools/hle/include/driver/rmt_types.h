@@ -65,6 +65,9 @@ typedef struct {
     size_t num_symbols;
     uint32_t signal_range_min_ns;
     uint32_t signal_range_max_ns;
+    struct {
+        uint32_t en_partial_rx : 1;
+    } flags;
 } rmt_receive_config_t;
 
 typedef struct {
@@ -78,6 +81,9 @@ typedef struct {
     rmt_symbol_word_t *received_symbols;
     size_t num_received_symbols;
     size_t num_symbols;
+    struct {
+        uint32_t is_last : 1;
+    } flags;
 } rmt_rx_done_event_data_t;
 
 typedef bool (*rmt_rx_event_callback_t)(rmt_channel_handle_t channel,
@@ -91,8 +97,21 @@ typedef struct {
 
 typedef struct {
     uint32_t loop_count;
-    uint32_t flags;
+    struct {
+        uint32_t eot_level : 1;
+        uint32_t queue_nonblocking : 1;
+    } flags;
 } rmt_transmit_config_t;
+
+typedef size_t (*rmt_encode_simple_cb_t)(const void *data, size_t data_size, size_t symbols_written,
+                                         size_t symbols_free, rmt_symbol_word_t *symbols, bool *done,
+                                         void *arg);
+
+typedef struct {
+    rmt_encode_simple_cb_t callback;
+    void *arg;
+    size_t min_chunk_size;
+} rmt_simple_encoder_config_t;
 
 typedef struct {
     struct {
