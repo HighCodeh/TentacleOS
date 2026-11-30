@@ -113,6 +113,18 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "C5 defaults mismatch"):
             self.run_check()
 
+    def test_generated_flash_settings_are_required(self):
+        for chip in ("p4", "c5"):
+            target = {"CONFIG_IDF_TARGET": f'"esp32{chip}"'}
+            size = "CONFIG_ESPTOOLPY_FLASHSIZE_" + ("16MB" if chip == "p4" else "8MB")
+            for key, value, message in (
+                    ("CONFIG_PARTITION_TABLE_CUSTOM_FILENAME", '"partitions_old.csv"', "canonical partitions.csv"),
+                    (size, "n", "canonical flash size")):
+                with self.subTest(chip=chip, key=key):
+                    self.write_config(chip, {**target, key: value})
+                    with self.assertRaisesRegex(SystemExit, message):
+                        self.run_check("--require-built", chip)
+
     def test_security_migration_fails(self):
         self.write_config("p4", {"CONFIG_IDF_TARGET": '"esp32p4"', "CONFIG_SECURE_BOOT": "y"})
         with self.assertRaisesRegex(SystemExit, "security migration"):

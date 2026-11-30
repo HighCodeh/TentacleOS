@@ -88,5 +88,5 @@ int main(void) {
 """
 with tempfile.TemporaryDirectory(prefix='highboy-hotspot-') as directory:
  test=Path(directory)/'test.c';test.write_text(code);binary=Path(directory)/'test'
- subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Wno-unused-variable','-fsanitize=undefined',str(test),'-o',str(binary)],check=True)
+ subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Wno-unused-variable','-fsanitize=undefined','-I',str(root/'firmware_p4/components/Service/wifi/include'),str(test),'-o',str(binary)],check=True)
  subprocess.run([str(binary)],check=True)
