@@ -27,7 +27,7 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 [![GitHub Forks](https://img.shields.io/github/forks/HighCodeh/TentacleOS)](https://github.com/HighCodeh/TentacleOS/network/members)
 [![Pull Requests](https://img.shields.io/github/issues-pr/HighCodeh/TentacleOS)](https://github.com/HighCodeh/TentacleOS/pulls)
 
-> **Languages**:  [🇺🇸 English](README.md) | [🇧🇷 Português](README.pt.md) 
+> **Languages**:  [🇺🇸 English](README.md) | [🇧🇷 Português](README.pt.md) | [Español](README.es.md)
 
 This repository contains a **firmware in development** for the **High Boy** platform.
 **Warning:** this firmware is in its **beta phase** and is **still incomplete**.
