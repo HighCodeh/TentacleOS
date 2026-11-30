@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 # Contributing to High Boy Firmware
 
 Thank you for your interest in contributing to High Boy! We welcome contributions from everyone. This document provides guidelines and instructions to help you get started.
@@ -17,26 +34,23 @@ cd TentacleOS
 
 | Tool | Version | Purpose |
 |------|---------|---------|
-| [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/get-started/index.html) | v5.3+ | Build system and SDK |
-| [clang-format](https://clang.llvm.org/docs/ClangFormat.html) | any | Code formatting (enforced by pre-commit hook) |
+| [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/get-started/index.html) | v6.1 | Build system and SDK |
+| [clang-format](https://clang.llvm.org/docs/ClangFormat.html) | 22.1.5 | Code formatting (enforced by pre-commit hook, installed by `./tools/setup.sh`) |
 | Git | 2.9+ | Required for `core.hooksPath` support |
+| Python 3 | 3.x with `venv` (`python3-venv` on Debian/Ubuntu) | Used by `./tools/setup.sh` to install the pinned formatter |
+
+ESP-IDF v6.1 is pinned, as in CI (`espressif/idf:v6.1`). The P4 build checks the SDK FatFS and SDMMC sources against reviewed manifests and stops on any other version, including v6.1.x patch releases.
 
 Install ESP-IDF and ensure your environment is set up:
 ```bash
-. $HOME/esp/esp-idf/export.sh
+. $HOME/esp/v6.1/esp-idf/export.sh   # or rely on $IDF_PATH
 ```
 
-Install clang-format:
+Install the pinned formatter and the git hooks:
 ```bash
-# Arch / Manjaro
-sudo pacman -S clang
-
-# Ubuntu / Debian
-sudo apt install clang-format
-
-# macOS
-brew install clang-format
+./tools/setup.sh
 ```
+It installs `clang-format==22.1.5` in an isolated environment inside the Git directory, so no system package is needed. See [Git Hooks Setup](#git-hooks-setup).
 
 ### 3. Compiling
 The project supports multiple hardware targets. Navigate to the specific firmware directory for your target:
@@ -111,8 +125,8 @@ After cloning the repository, run the setup script to install the required git h
 ./tools/setup.sh
 ```
 
-This configures git to use the project hooks (`.githooks/`). The hooks include:
-- **pre-commit** — checks code formatting with `clang-format`
+This installs the pinned `clang-format` 22.1.5 and configures git to use the project hooks (`.githooks/`). The hooks include:
+- **pre-commit** — checks code formatting with `clang-format` 22.1.5
 - **commit-msg** — validates Conventional Commits format
 
 ## Continuous Integration (CI)
