@@ -77,6 +77,7 @@ void vQueueDelete(void *q);
 int gpio_config(const gpio_config_t *config);
 int gpio_get_level(int pin);
 int gpio_wakeup_enable(int pin, int mode);
+int gpio_sleep_sel_dis(int pin);
 """
         policy = (ROOT / "firmware_p4/components/Applications/ui/components/power_policy/power_policy.c").read_text()
         start = policy.index("static void check_manual_shutdown_gestures(")

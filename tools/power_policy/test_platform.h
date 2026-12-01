@@ -1,3 +1,18 @@
+// Copyright (c) 2025 HIGH CODE LLC
+//
+// TentacleOS is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// TentacleOS is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
 #ifndef TEST_PLATFORM_H
 #define TEST_PLATFORM_H
 #include <assert.h>
@@ -10,8 +25,10 @@
 #include <pthread.h>
 #define ESP_OK 0
 #define ESP_FAIL -1
+#define ESP_ERR_NOT_SUPPORTED 0x106
 #define ESP_ERR_INVALID_STATE 0x103
-#define ESP_PM_NO_LIGHT_SLEEP 2
+#define ESP_PM_CPU_FREQ_MAX 0
+#define CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 400
 typedef int esp_err_t;
 typedef pthread_mutex_t portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER

@@ -138,6 +138,12 @@ int main(void) {
         ui_home_open();lv_obj_update_layout(s_screen_home);
         assert(s_clock && s_focus==0 && s_shortcut_count==(mode==0?1:mode==1?2:menu_ui_catalog_count()));
         assert(!strcmp(lv_label_get_text(s_name),"Settings"));
+        ui_home_set_idle(true);
+        assert(lv_timer_get_paused(s_clock));
+        if(s_mascot) assert(lv_anim_is_paused(lv_anim_get(s_mascot,float_art)));
+        ui_home_set_idle(false);
+        assert(!lv_timer_get_paused(s_clock));
+        if(s_mascot) assert(!lv_anim_is_paused(lv_anim_get(s_mascot,float_art)));
         unsigned before=opens;
         press(INPUT_BTN_UP,INPUT_ACTION_PRESS);press(INPUT_BTN_OK,INPUT_ACTION_REPEAT);
         press(INPUT_BTN_OK,INPUT_ACTION_RELEASE);assert(opens==before);

@@ -182,7 +182,9 @@ spi_status_t board_service_dispatch(spi_id_t id,
         .protocol = SPI_PROTOCOL_VERSION,
         .revision = SPI_BOARD_REVISION,
         .model = SPI_BOARD_MODEL_V203,
-        .capabilities = SPI_BOARD_CAPS | (spi_slave_driver_sleep_ready() ? SPI_BOARD_CAP_SLEEP : 0),
+        .capabilities =
+            SPI_BOARD_CAPS |
+            (spi_slave_driver_sleep_ready() ? (SPI_BOARD_CAP_SLEEP | SPI_BOARD_CAP_DEEP_SLEEP) : 0),
         .lease_ms = SPI_BOARD_LEASE_MS,
         .epoch = s_epoch,
     };

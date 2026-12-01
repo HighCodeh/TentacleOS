@@ -105,3 +105,12 @@ Formatting logs the original numeric FatFS result from `f_mkfs` at error level,
 so an intermittent `ESP_FAIL` can be distinguished from remount failure. No
 automatic destructive retry is performed. Physical failure diagnosis requires
 this result alongside the SDMMC logs.
+
+## File-open diagnostics
+
+The reviewed `vfs_fat.c` patch logs the original `f_open` result and flags at
+error level before converting to POSIX errno. Both `FR_DISK_ERR` (1) and
+`FR_INT_ERR` (2) map to EIO, so errno alone cannot distinguish a block-device
+failure from a filesystem internal consistency failure. The diagnostic changes
+no retry, mount, file or format behavior. Correlate it with SDMMC/diskio errors;
+it does not prove hardware damage or identify sleep as the cause.

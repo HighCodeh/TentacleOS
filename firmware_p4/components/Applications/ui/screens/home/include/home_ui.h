@@ -16,6 +16,8 @@
 #ifndef HOME_UI_H
 #define HOME_UI_H
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -24,6 +26,8 @@ extern "C" {
 void ui_home_open(void);
 /** @brief Stop the Home refresh timer before leaving the screen. */
 void ui_home_close(void);
+/** @brief Pause decorative work while dimmed/asleep; call under the LVGL lock. */
+void ui_home_set_idle(bool is_idle);
 
 #ifdef __cplusplus
 }

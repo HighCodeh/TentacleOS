@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include <assert.h>
+#include <setjmp.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -69,7 +70,17 @@ static uint32_t ulTaskNotifyTake(int clear,unsigned timeout) {
 }
 static int spi_slave_disable(int host){assert(host==2 && spi_enabled && holds==1);if(disable_fail)return ESP_FAIL;spi_enabled=false;return ESP_OK;}
 static int spi_slave_enable(int host){assert(host==2 && !spi_enabled);if(enable_fail)return ESP_FAIL;spi_enabled=true;return ESP_OK;}
+#define ESP_SLEEP_WAKEUP_ALL 0
+static const char *driver_tag="SPI";
+#define TAG driver_tag
+static jmp_buf deep_jump;
+static bool pins_held, prepare_fail, wake_disable_fail;
+static int board_pins_prepare_deep_sleep(void) {assert(!spi_enabled);pins_held=true;return prepare_fail?ESP_FAIL:ESP_OK;}
+static int board_pins_cancel_deep_sleep(void) {pins_held=false;return ESP_OK;}
+static int esp_sleep_disable_wakeup_source(int source) {assert(source==ESP_SLEEP_WAKEUP_ALL);return wake_disable_fail?ESP_FAIL:ESP_OK;}
+static void esp_deep_sleep_start(void) {assert(!spi_enabled && pins_held && holds==1);longjmp(deep_jump,1);}
 /* DRIVER */
+#undef TAG
 static bool active[10];
 static bool ethernet_router_is_active(void){return active[9];}
 static uint8_t ota_state;
@@ -111,6 +122,16 @@ int main(void) {
   assert(spi_slave_driver_sleep(100)==ESP_ERR_INVALID_STATE);
   acquire_fail=false;holds=1;s_wake_held=true;enable_fail=true;
   assert(spi_slave_driver_sleep(100)==ESP_FAIL && !spi_enabled && holds==1);
+  enable_fail=false;spi_enabled=true;
+  s_pending[0]=&transaction;
+  assert(spi_slave_driver_deep_sleep()==ESP_ERR_INVALID_STATE && spi_enabled);
+  s_pending[0]=NULL;s_has_unknown_owner=true;
+  assert(spi_slave_driver_deep_sleep()==ESP_ERR_INVALID_STATE);s_has_unknown_owner=false;
+  disable_fail=true;assert(spi_slave_driver_deep_sleep()==ESP_FAIL && spi_enabled);disable_fail=false;
+  prepare_fail=true;assert(spi_slave_driver_deep_sleep()==ESP_FAIL && spi_enabled && !pins_held);prepare_fail=false;
+  wake_disable_fail=true;assert(spi_slave_driver_deep_sleep()==ESP_FAIL && spi_enabled && !pins_held);wake_disable_fail=false;
+  if(setjmp(deep_jump)==0){spi_slave_driver_deep_sleep();assert(false);}
+  assert(!spi_enabled && pins_held);
   puts("PASS: production C5 sleep guards, DMA ownership, GPIO wake, pending CS, deadlines and PM failures");
   return 0;
 }

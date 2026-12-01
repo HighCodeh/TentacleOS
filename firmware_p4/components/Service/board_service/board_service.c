@@ -27,9 +27,11 @@
 
 #include "spi_bridge.h"
 #include "power_manager.h"
+#include "power_sleep.h"
 #include "sys_prio.h"
 
-#define BOARD_POLL_MS 500
+#define BOARD_POLL_MS       500
+#define BOARD_SLEEP_POLL_MS 1000
 // Includes waiting behind one bounded 500 ms Ethernet transaction.
 #define BOARD_RPC_MS     750
 #define BOARD_FRESH_MS   1500
@@ -56,6 +58,7 @@ static bool s_started;
 static atomic_flag s_poll_busy = ATOMIC_FLAG_INIT;
 static uint64_t s_client;
 static int64_t s_observed_at;
+static int64_t s_idle_confirmed_at;
 static board_control_status_t s_status = {.link_result = ESP_ERR_INVALID_STATE};
 
 static esp_err_t exchange(const board_service_rpc_t *request, void *out) {
@@ -74,6 +77,7 @@ static esp_err_t exchange(const board_service_rpc_t *request, void *out) {
 
 static void invalidate(esp_err_t result) {
   portENTER_CRITICAL(&s_lock);
+  s_idle_confirmed_at = 0;
   s_status.is_compatible = false;
   s_status.is_input_known = false;
   s_status.link_result = result;
@@ -266,34 +270,64 @@ esp_err_t board_service_reconcile(void) {
   return status.is_compatible ? ESP_OK : status.link_result;
 }
 
-static void request_idle(void) {
+bool board_service_deep_sleep_supported(void) {
+  board_control_status_t status;
+  return get_status(&status) == ESP_OK && status.is_compatible &&
+         (status.capabilities & SPI_BOARD_CAP_DEEP_SLEEP) != 0;
+}
+
+bool board_service_idle_confirmed(void) {
+  portENTER_CRITICAL(&s_lock);
+  int64_t confirmed = s_idle_confirmed_at;
+  portEXIT_CRITICAL(&s_lock);
+  return confirmed != 0 && esp_timer_get_time() - confirmed < BOARD_FRESH_MS * BOARD_US_PER_MS;
+}
+
+static uint32_t deny_idle(void) {
+  portENTER_CRITICAL(&s_lock);
+  s_idle_confirmed_at = 0;
+  portEXIT_CRITICAL(&s_lock);
+  return BOARD_POLL_MS;
+}
+
+static uint32_t request_idle(void) {
   board_control_status_t view;
   (void)get_status(&view);
   uint8_t state = power_manager_companion_state();
   if (state == SPI_POWER_ACTIVE || !view.is_compatible ||
       !(view.capabilities & SPI_BOARD_CAP_SLEEP) || !spi_bridge_recovery_permitted())
-    return;
+    return deny_idle();
   for (uint8_t control = BOARD_CONTROL_AMP; control <= BOARD_CONTROL_HAPTIC; control++) {
     if (!view.outputs[control].is_known || view.outputs[control].confirmed ||
         view.outputs[control].is_pending)
-      return;
+      return deny_idle();
   }
   const uint8_t request[SPI_POWER_REQUEST_SIZE] = {state, SPI_POWER_REVISION};
   spi_header_t header;
   // BUSY is normal: only the C5 can authoritatively check its active peripherals.
-  (void)spi_bridge_send_command(
+  esp_err_t error = spi_bridge_send_command(
       SPI_ID_SYSTEM_POWER_STATE, request, sizeof(request), &header, NULL, 0, BOARD_RPC_MS);
+  if (error != ESP_OK)
+    return deny_idle();
+  if (error == ESP_OK) {
+    portENTER_CRITICAL(&s_lock);
+    s_idle_confirmed_at = esp_timer_get_time();
+    portEXIT_CRITICAL(&s_lock);
+  }
+  return error == ESP_OK && state == SPI_POWER_SLEEP ? BOARD_SLEEP_POLL_MS : BOARD_POLL_MS;
 }
 
 static void worker(void *arg) {
   (void)arg;
   for (;;) {
+    uint32_t poll_ms = BOARD_POLL_MS;
     if (!atomic_flag_test_and_set(&s_poll_busy)) {
       poll_once();
-      request_idle();
+      poll_ms = request_idle();
       atomic_flag_clear(&s_poll_busy);
     }
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(BOARD_POLL_MS));
+    power_sleep_process();
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(poll_ms));
   }
 }
 

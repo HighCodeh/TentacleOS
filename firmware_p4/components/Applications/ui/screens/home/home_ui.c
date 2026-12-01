@@ -45,6 +45,7 @@ static lv_obj_t *s_tiles[HOME_VISIBLE_MAX], *s_icons[HOME_VISIBLE_MAX],
     *s_fallbacks[HOME_VISIBLE_MAX];
 static int s_shortcut_count, s_focus, s_visible;
 static lv_timer_t *s_clock;
+static lv_obj_t *s_mascot;
 
 static const char *icon_for_screen(screen_id_t s) {
   switch (s) {
@@ -217,6 +218,7 @@ static void build_mascot(lv_obj_t *parent, int width, int height) {
     return;
   }
   lv_obj_t *image = lv_image_create(card);
+  s_mascot = image;
   lv_image_set_src(image, art);
   lv_obj_set_size(image, width - 16, height - 16);
   lv_image_set_inner_align(image, LV_IMAGE_ALIGN_CONTAIN);
@@ -255,7 +257,31 @@ static void screen_deleted(lv_event_t *event) {
     ui_home_close();
 }
 
+void ui_home_set_idle(bool is_idle) {
+  if (s_mascot != NULL) {
+    lv_anim_t *animation = lv_anim_get(s_mascot, float_art);
+    if (animation != NULL) {
+      if (is_idle)
+        lv_anim_pause(animation);
+      else
+        lv_anim_resume(animation);
+    }
+  }
+  if (s_clock != NULL) {
+    if (is_idle)
+      lv_timer_pause(s_clock);
+    else {
+      lv_timer_resume(s_clock);
+      clock_refresh(NULL);
+    }
+  }
+}
+
 void ui_home_close(void) {
+  if (s_mascot != NULL) {
+    lv_anim_delete(s_mascot, float_art);
+    s_mascot = NULL;
+  }
   if (s_clock != NULL) {
     lv_timer_delete(s_clock);
     s_clock = NULL;

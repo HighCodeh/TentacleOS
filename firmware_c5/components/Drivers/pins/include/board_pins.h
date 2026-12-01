@@ -25,6 +25,9 @@ extern "C" {
 #endif
 
 esp_err_t board_pins_init(void);
+// Idle board only: retain known safe output levels across native deep sleep.
+esp_err_t board_pins_prepare_deep_sleep(void);
+esp_err_t board_pins_cancel_deep_sleep(void);
 esp_err_t board_pins_set_amplifier(bool enabled);
 esp_err_t board_pins_set_haptic_release(bool released);
 esp_err_t board_pins_set_usb_enable(bool enabled);

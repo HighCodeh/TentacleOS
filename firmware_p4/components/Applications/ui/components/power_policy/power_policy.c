@@ -24,11 +24,13 @@
 #include "battery_service.h"
 #include "bq25896.h"
 #include "input_manager.h"
+#include "home_ui.h"
 #include "led_control.h"
 #include "lf_rfid.h"
 #include "msgbox_ui.h"
 #include "notify_ui.h"
 #include "power_manager.h"
+#include "power_sleep.h"
 #include "st7789.h"
 #include "storage_init.h"
 #include "tos_config.h"
@@ -114,6 +116,7 @@ static uint8_t configured_brightness(void) {
 }
 
 static void display_wake(void) {
+  ui_home_set_idle(false);
   power_manager_set_display_asleep(false);
   if (s_display_asleep)
     lcd_display_sleep(false);
@@ -125,6 +128,7 @@ static void display_wake(void) {
 }
 
 static void display_dim(uint32_t activity_ms) {
+  ui_home_set_idle(true);
   uint8_t dim = configured_brightness() / DISPLAY_DIM_DIVISOR;
   if (dim < DISPLAY_MIN_DIM_PCT)
     dim = DISPLAY_MIN_DIM_PCT;
@@ -135,6 +139,7 @@ static void display_dim(uint32_t activity_ms) {
 }
 
 static void display_sleep(uint32_t activity_ms) {
+  ui_home_set_idle(true);
   lcd_apply_brightness(0);
   lcd_display_sleep(true);
   s_display_asleep = true;
@@ -380,6 +385,11 @@ static void tick_cb(lv_timer_t *timer) {
 
   check_manual_shutdown_gestures();
   check_display_inactivity();
+  screen_id_t screen = ui_current_screen();
+  power_sleep_update_ui((screen == SCREEN_HOME || screen == SCREEN_MENU) && !msgbox_is_open() &&
+                            s_display_hold_owner == NULL && !any_button_down(),
+                        s_display_asleep,
+                        input_last_activity_ms());
 
   s_batt_accum_ms += POWER_POLL_MS;
   if (s_batt_accum_ms >= BATT_CHECK_MS) {

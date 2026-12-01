@@ -37,6 +37,9 @@ esp_err_t spi_slave_driver_init(void);
 bool spi_slave_driver_sleep_ready(void);
 // Sole bridge task, after all TX/RX descriptors have returned. Wakes on CS/timer.
 esp_err_t spi_slave_driver_sleep(uint32_t timeout_ms);
+// Bridge owner only, after a full reply completion and a fresh activity check.
+// Success does not return; no timer/GPIO wake is armed, P4 resets the chip.
+esp_err_t spi_slave_driver_deep_sleep(void);
 
 /**
  * Cumulative, saturating setup observations, cleared after successful init.

@@ -814,13 +814,14 @@ esp_err_t spi_bridge_get_failures(spi_bridge_failure_t *out_failures, bool is_cl
   return ESP_OK;
 }
 
-esp_err_t spi_bridge_send_command(spi_id_t id,
-                                  const uint8_t *payload,
-                                  uint8_t len,
-                                  spi_header_t *out_header,
-                                  uint8_t *out_payload,
-                                  size_t out_capacity,
-                                  uint32_t timeout_ms) {
+static esp_err_t send_command(spi_id_t id,
+                              const uint8_t *payload,
+                              uint8_t len,
+                              spi_header_t *out_header,
+                              uint8_t *out_payload,
+                              size_t out_capacity,
+                              uint32_t timeout_ms,
+                              bool is_locked) {
   const int64_t started = esp_timer_get_time();
   const int64_t deadline = started + (int64_t)timeout_ms * 1000;
   spi_bridge_phase_t phase = SPI_BRIDGE_PHASE_LOCAL;
@@ -845,7 +846,8 @@ esp_err_t spi_bridge_send_command(spi_id_t id,
   phase = SPI_BRIDGE_PHASE_LOCK;
   int64_t remaining = deadline - esp_timer_get_time();
   if (remaining <= 0 ||
-      xSemaphoreTake(s_spi_mutex, pdMS_TO_TICKS((uint32_t)(remaining / 1000))) != pdTRUE) {
+      (!is_locked &&
+       xSemaphoreTake(s_spi_mutex, pdMS_TO_TICKS((uint32_t)(remaining / 1000))) != pdTRUE)) {
     return retain_failure(id, phase, started, ESP_ERR_TIMEOUT);
   }
   phase = SPI_BRIDGE_PHASE_LOCAL;
@@ -858,7 +860,8 @@ esp_err_t spi_bridge_send_command(spi_id_t id,
                s_suspended,
                atomic_load(&s_bridge_alive),
                recovery_allows_command(id));
-    xSemaphoreGive(s_spi_mutex);
+    if (!is_locked)
+      xSemaphoreGive(s_spi_mutex);
     return retain_failure(id, phase, started, ESP_ERR_INVALID_STATE);
   }
   phase = SPI_BRIDGE_PHASE_SEND;
@@ -887,7 +890,8 @@ esp_err_t spi_bridge_send_command(spi_id_t id,
                esp_err_to_name(ret),
                s_transport_ready);
     s_is_command_in_flight = false;
-    xSemaphoreGive(s_spi_mutex);
+    if (!is_locked)
+      xSemaphoreGive(s_spi_mutex);
     return retain_failure(id, phase, started, ret);
   }
 
@@ -898,7 +902,8 @@ esp_err_t spi_bridge_send_command(spi_id_t id,
     ESP_LOGW(TAG, "Command 0x%04X response failed; result may be unknown", id);
     led_signal_warning();
     s_is_command_in_flight = false;
-    xSemaphoreGive(s_spi_mutex);
+    if (!is_locked)
+      xSemaphoreGive(s_spi_mutex);
     return retain_failure(id, phase, started, ret);
   }
 
@@ -909,7 +914,8 @@ esp_err_t spi_bridge_send_command(spi_id_t id,
     ESP_LOGE(TAG, "Sync error: 0x%02X", resp->sync);
     led_signal_error();
     s_is_command_in_flight = false;
-    xSemaphoreGive(s_spi_mutex);
+    if (!is_locked)
+      xSemaphoreGive(s_spi_mutex);
     return retain_failure(id, phase, started, ESP_ERR_INVALID_RESPONSE);
   }
 
@@ -921,7 +927,8 @@ esp_err_t spi_bridge_send_command(spi_id_t id,
     ESP_LOGW(TAG, "CRC mismatch on response to 0x%04X, dropping", id);
     led_signal_warning();
     s_is_command_in_flight = false;
-    xSemaphoreGive(s_spi_mutex);
+    if (!is_locked)
+      xSemaphoreGive(s_spi_mutex);
     return retain_failure(id, phase, started, ESP_ERR_INVALID_CRC);
   }
 
@@ -929,7 +936,8 @@ esp_err_t spi_bridge_send_command(spi_id_t id,
     ESP_LOGE(TAG, "Invalid response type: 0x%02X", resp->type);
     led_signal_error();
     s_is_command_in_flight = false;
-    xSemaphoreGive(s_spi_mutex);
+    if (!is_locked)
+      xSemaphoreGive(s_spi_mutex);
     return retain_failure(id, phase, started, ESP_ERR_INVALID_RESPONSE);
   }
 
@@ -942,7 +950,8 @@ esp_err_t spi_bridge_send_command(spi_id_t id,
         TAG, "Response ID mismatch (req 0x%04X, resp 0x%04X), dropping", id, spi_header_cmd(resp));
     led_signal_warning();
     s_is_command_in_flight = false;
-    xSemaphoreGive(s_spi_mutex);
+    if (!is_locked)
+      xSemaphoreGive(s_spi_mutex);
     return retain_failure(id, phase, started, ESP_ERR_INVALID_RESPONSE);
   }
 
@@ -975,8 +984,27 @@ esp_err_t spi_bridge_send_command(spi_id_t id,
   phase = SPI_BRIDGE_PHASE_PEER;
   esp_err_t out = status_to_err(status);
   s_is_command_in_flight = false;
-  xSemaphoreGive(s_spi_mutex);
+  if (!is_locked)
+    xSemaphoreGive(s_spi_mutex);
   return retain_failure(id, phase, started, out);
+}
+
+esp_err_t spi_bridge_send_command(spi_id_t id,
+                                  const uint8_t *payload,
+                                  uint8_t len,
+                                  spi_header_t *out_header,
+                                  uint8_t *out_payload,
+                                  size_t out_capacity,
+                                  uint32_t timeout_ms) {
+  return send_command(id, payload, len, out_header, out_payload, out_capacity, timeout_ms, false);
+}
+
+esp_err_t spi_bridge_request_deep_sleep_locked(uint32_t timeout_ms) {
+  const uint8_t request[SPI_POWER_REQUEST_SIZE] = {SPI_POWER_DEEP, SPI_POWER_REVISION};
+  if (s_spi_mutex == NULL)
+    return ESP_ERR_INVALID_STATE;
+  return send_command(
+      SPI_ID_SYSTEM_POWER_STATE, request, sizeof(request), NULL, NULL, 0, timeout_ms, true);
 }
 
 static esp_err_t decode_ethernet_reply(const uint8_t *frame,

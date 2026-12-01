@@ -112,6 +112,21 @@ migration behavior. The [connection settings service](../connection_settings/REA
 saves Wi-Fi/BLE only after radio application; Wi-Fi accepts both nested AP fields
 and the flat factory config.
 
+### First-boot existence checks
+
+Before deciding that the setup marker, a default configuration, theme or seeded
+asset is absent, startup performs at most three `stat` calls separated by 300 ms.
+A successful read preserves the existing file immediately. Only three ENOENT
+results permit creating a missing file. If any attempt reports another error
+and no later attempt succeeds, startup preserves the path and reports failure;
+I/O or permission errors are never treated as absence. A configuration's `.tmp`
+is checked too, leaving atomic-write recovery to the loader instead of creating
+a default over recoverable data. Marker read errors stop setup before writes.
+Directory/config failures prevent marking setup complete, and successful-default
+messages require a checked save. This does not make corrupt files valid or save
+unsaved UI edits before deep sleep. `test_first_boot_retry.py` exercises transient
+errors, mixed EIO/ENOENT results, persistent faults, temp files and save failures.
+
 ### Default Directory Structure
 
 On first boot, `tos_first_boot_setup()` creates the full directory tree on the SD card:
@@ -1064,7 +1079,28 @@ an empty base when resolving absolute paths.
 The microSD filesystem override is generated from a verified SDK patch; see
 [FatFS](../fatfs/README.md) for the source and validation process.
 
+The health probe opens the reserved `/sdcard/.health_check` with create/truncate,
+writes `OK`, checks the write length, fsync and close, then reopens and compares
+the exact bytes and length. Read-close and removal must also succeed. After a
+failure, it attempts to remove only this diagnostic file and recreate it once;
+if removal fails, no retry occurs. Successful recreation is logged as a warning,
+not as a repaired filesystem. Persistent failures return an error.
+
+The monitor shows an SD read/write warning with LED feedback once per failure
+streak, explaining that settings may not be saved and recommending backup/card
+verification. A successful check or observed unmounted card resets the alert;
+busy/USB/format exclusion does not. No automatic format or remount occurs, so
+active files remain mounted. The backend logs errno and the FatFS layer logs
+its original result for diagnosis. File recreation cannot repair damaged FAT,
+allocation metadata or physical media. `test_storage_health.py` injects write,
+sync, close, content, delete and persistent-open failures; `test_display_storage.py`
+checks alert suppression and rearming. These are host tests, not media validation.
+
 SD health probes acquire the storage backend lifecycle guard for the entire
 write/read/remove operation. `ESP_ERR_INVALID_STATE` means unavailable or busy
 (e.g. formatting or USB handoff); the system monitor skips that result rather
 than requesting a destructive remount while another operation owns the card.
+
+Periodic SD health checks are deferred while a fresh UI snapshot reports the
+display asleep. They resume at the next monitor cadence after wake, preserving
+the failure-alert state. User file operations retain their normal guards.

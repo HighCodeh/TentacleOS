@@ -15,7 +15,10 @@
 
 #include "storage_init.h"
 
+#include <string.h>
+
 #include "esp_log.h"
+#include "led_control.h"
 
 #include "vfs_config.h"
 #include "vfs_core.h"
@@ -94,32 +97,55 @@ esp_err_t storage_remount(void) {
   return storage_init();
 }
 
-static esp_err_t check_health(void) {
-  if (!storage_is_mounted()) {
-    return ESP_ERR_INVALID_STATE;
-  }
-
-  char full_path[VFS_MAX_PATH];
-  snprintf(full_path, sizeof(full_path), "%s/%s", VFS_MOUNT_POINT, HEALTH_CHECK_FILE);
-
-  esp_err_t ret = vfs_write_file(full_path, HEALTH_CHECK_DATA, HEALTH_CHECK_LEN);
-  if (ret != ESP_OK) {
-    ESP_LOGE(TAG, "Health check failed: write error");
-    return ret;
-  }
-
-  char buffer[HEALTH_READ_BUF];
-  size_t bytes_read;
-  ret = vfs_read_file(full_path, buffer, sizeof(buffer), &bytes_read);
-  if (ret != ESP_OK || bytes_read != HEALTH_CHECK_LEN) {
-    ESP_LOGE(TAG, "Health check failed: read error");
-    vfs_unlink(full_path);
+static esp_err_t probe_file(const char *path) {
+  vfs_fd_t fd = vfs_open(path, VFS_O_WRONLY | VFS_O_CREAT | VFS_O_TRUNC, 0644);
+  if (fd == VFS_INVALID_FD)
+    return ESP_FAIL;
+  bool is_written = vfs_write(fd, HEALTH_CHECK_DATA, HEALTH_CHECK_LEN) == HEALTH_CHECK_LEN;
+  esp_err_t sync_result = vfs_fsync(fd);
+  esp_err_t close_result = vfs_close(fd);
+  if (!is_written || sync_result != ESP_OK || close_result != ESP_OK) {
+    ESP_LOGE(TAG, "Health probe write/sync/close failed");
     return ESP_FAIL;
   }
 
-  vfs_unlink(full_path);
-  ESP_LOGI(TAG, "Health check passed");
+  fd = vfs_open(path, VFS_O_RDONLY, 0);
+  if (fd == VFS_INVALID_FD)
+    return ESP_FAIL;
+  char buffer[HEALTH_READ_BUF];
+  ssize_t bytes_read = vfs_read(fd, buffer, sizeof(buffer));
+  close_result = vfs_close(fd);
+  if (bytes_read != HEALTH_CHECK_LEN || close_result != ESP_OK ||
+      memcmp(buffer, HEALTH_CHECK_DATA, HEALTH_CHECK_LEN) != 0) {
+    ESP_LOGE(TAG, "Health probe readback/close failed");
+    return ESP_FAIL;
+  }
+  return vfs_unlink(path);
+}
 
+static esp_err_t check_health(void) {
+  if (!storage_is_mounted())
+    return ESP_ERR_INVALID_STATE;
+
+  char full_path[VFS_MAX_PATH];
+  snprintf(full_path, sizeof(full_path), "%s/%s", VFS_MOUNT_POINT, HEALTH_CHECK_FILE);
+  esp_err_t result = probe_file(full_path);
+  if (result != ESP_OK) {
+    // Only this reserved diagnostic file may be removed; never repair user files here.
+    if (vfs_unlink(full_path) != ESP_OK) {
+      ESP_LOGE(TAG, "Health check failed; cannot remove diagnostic file");
+      return ESP_FAIL;
+    }
+    result = probe_file(full_path);
+    if (result != ESP_OK) {
+      ESP_LOGE(TAG, "Health check failed after one diagnostic-file recreation");
+      return ESP_FAIL;
+    }
+    ESP_LOGW(TAG, "Health check passed after recreating diagnostic file; filesystem not repaired");
+    led_signal_warning();
+    return ESP_OK;
+  }
+  ESP_LOGI(TAG, "Health check passed");
   return ESP_OK;
 }
 

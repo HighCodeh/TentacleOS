@@ -73,7 +73,14 @@ static struct {
 static vfs_fd_t sdcard_open(const char *path, int flags, int mode) {
   int fd = open(path, flags, mode);
   if (fd < 0) {
-    ESP_LOGE(TAG, "open failed: %s", path);
+    int saved_errno = errno;
+    ESP_LOGE(TAG,
+             "open failed: %s (errno=%d: %s, flags=0x%x)",
+             path,
+             saved_errno,
+             strerror(saved_errno),
+             flags);
+    errno = saved_errno;
   }
   return fd;
 }

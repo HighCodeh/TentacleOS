@@ -195,6 +195,9 @@ esp_err_t spi_bridge_ethernet_exchange(spi_bridge_ethernet_exchange_t *exchange,
  * @return ESP_OK if acquired, ESP_ERR_TIMEOUT otherwise.
  */
 esp_err_t spi_bridge_lock(uint32_t timeout_ms);
+// Caller holds bridge lock + maintenance and checked peer capability/idle state.
+// Retains the lock on all outcomes; a lost reply may mean the peer is asleep.
+esp_err_t spi_bridge_request_deep_sleep_locked(uint32_t timeout_ms);
 
 typedef enum {
   SPI_BRIDGE_PHASE_LOCAL,

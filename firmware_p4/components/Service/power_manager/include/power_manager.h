@@ -25,46 +25,33 @@
 extern "C" {
 #endif
 
-// System power manager. With CONFIG_PM_ENABLE, owns fixed-frequency esp_pm and
-// automatic light sleep. The integrated profile keeps PM disabled. Sleep requires
-// nobody holds the shared NO_LIGHT_SLEEP lock AND all tasks are blocked, so it
-// happens when the device is genuinely idle (screen off, no active resource).
-//
-// Lives in Service (not Core as the audit suggested) because power_policy lives
-// in Applications, which cannot depend on Core (Core already REQUIRES
-// Applications - that edge would be a cycle). Both Core (transitively) and
-// Applications reach Service.
+// P4 keeps the boot CPU/memory clocks fixed; the idle coordinator opts into light sleep.
+// Existing no_sleep leases pin the CPU to its configured maximum frequency.
+// Calls remain no-ops when CONFIG_PM_ENABLE is disabled.
 
-/**
- * @brief Create and hold a wake guard before configuring fixed-frequency light sleep.
- *
- * Call early in boot; repeated successful initialization is idempotent. The initial
- * guard becomes the USB hold or is released. Failures log and retain pending cleanup
- * for a later init retry. Active resource owners acquire their own balanced holds.
- */
+/** @brief Configure fixed CPU frequency with guarded initialization and retryable cleanup. */
 void power_manager_init(void);
+// Serialized sleep-policy caller; deep admission rejects new resource leases.
+bool power_manager_is_idle(void);
+esp_err_t power_manager_set_light_sleep(bool enabled);
+esp_err_t power_manager_suspend_begin(void);
+void power_manager_suspend_cancel(void);
 
 void power_manager_set_saver(bool enabled);
 void power_manager_set_display_asleep(bool asleep);
 uint8_t power_manager_companion_state(void);
 
 /**
- * @brief Hold the CPU out of light sleep. Ref-counted: every acquire needs a
- *        matching release. While the count is > 0 the system never light-sleeps
- *        (frequency remains pinned). Resource owners call this while active.
+ * @brief Pin the CPU at maximum frequency for an active resource.
+ * Every successful acquire needs a matching release; held leases prevent light sleep.
  */
 esp_err_t power_manager_no_sleep_acquire(void);
 
-/** @brief Release one NO_LIGHT_SLEEP hold taken with power_manager_no_sleep_acquire. */
+/** @brief Release one CPU-frequency hold taken with power_manager_no_sleep_acquire. */
 esp_err_t power_manager_no_sleep_release(void);
 
-// USB / external-power state input (item 41). Two independent sources feed it:
-//   - VBUS from the charger (battery service) -> power_manager_set_external_power
-//   - the TinyUSB bus lifecycle -> power_manager_set_usb_suspended
-// While external power is present AND the host has not suspended the bus, the
-// manager holds a single NO_LIGHT_SLEEP lock, so the device never light-sleeps
-// while plugged in or mid host-link / OTA session. All are no-ops (state is
-// still tracked) until CONFIG_PM_ENABLE is turned on.
+// External USB power keeps maximum frequency until the USB bus is suspended.
+// Disabling Battery saver also retains maximum frequency.
 
 /** @brief Report external power (USB/charger VBUS) presence. Idempotent. */
 void power_manager_set_external_power(bool present);

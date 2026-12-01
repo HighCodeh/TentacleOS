@@ -22,7 +22,11 @@
 #include "storage_mkdir.h"
 #include "cJSON.h"
 #include "esp_log.h"
+#include "led_control.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -30,8 +34,11 @@
 
 static const char *TAG = "TOS_FIRST_BOOT";
 
-#define THEME_CONF_BUF_SIZE 512
-#define COPY_BUF_SIZE       512
+#define THEME_CONF_BUF_SIZE   512
+#define COPY_BUF_SIZE         512
+#define PATH_CHECK_ATTEMPTS   3U
+#define PATH_CHECK_DELAY_MS   300U
+#define CONFIG_TEMP_PATH_SIZE 256
 
 static const char *const FIRST_BOOT_DIRS[] = {
     // Protocol roots
@@ -88,9 +95,38 @@ static const char *const FIRST_BOOT_DIRS[] = {
 
     NULL};
 
-static bool setup_already_done(void) {
-  struct stat st;
-  return (stat(TOS_PATH_SETUP_MARKER, &st) == 0);
+static esp_err_t check_path(const char *path) {
+  bool has_io_error = false;
+  int last_error = 0;
+  for (unsigned attempt = 0; attempt < PATH_CHECK_ATTEMPTS; ++attempt) {
+    struct stat st;
+    if (stat(path, &st) == 0)
+      return ESP_OK;
+    last_error = errno;
+    if (last_error != ENOENT)
+      has_io_error = true;
+    if (attempt + 1 < PATH_CHECK_ATTEMPTS)
+      vTaskDelay(pdMS_TO_TICKS(PATH_CHECK_DELAY_MS));
+  }
+  if (has_io_error) {
+    ESP_LOGE(
+        TAG, "Cannot verify %s after retries (last errno=%d); preserving files", path, last_error);
+    led_signal_error();
+    return ESP_FAIL;
+  }
+  return ESP_ERR_NOT_FOUND;
+}
+
+static esp_err_t config_is_missing(const char *path) {
+  esp_err_t result = check_path(path);
+  if (result != ESP_ERR_NOT_FOUND)
+    return result;
+  // A completed atomic-write temporary file belongs to the config loader's recovery path.
+  char temporary[CONFIG_TEMP_PATH_SIZE];
+  int length = snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+  if (length < 0 || (size_t)length >= sizeof(temporary))
+    return ESP_FAIL;
+  return check_path(temporary);
 }
 
 static void mark_setup_done(void) {
@@ -152,8 +188,7 @@ static char *read_file_to_str(const char *path) {
 
 static void migrate_themes_to_sd(void) {
   // Only migrate if default theme doesn't exist yet
-  struct stat st;
-  if (stat(TOS_PATH_THEMES "/default/theme.conf", &st) == 0) {
+  if (check_path(TOS_PATH_THEMES "/default/theme.conf") != ESP_ERR_NOT_FOUND) {
     return;
   }
 
@@ -208,6 +243,8 @@ static void migrate_themes_to_sd(void) {
     // Write file
     char filepath[128];
     snprintf(filepath, sizeof(filepath), "%s/theme.conf", dir);
+    if (check_path(filepath) != ESP_ERR_NOT_FOUND)
+      continue;
     FILE *f = fopen(filepath, "w");
     if (f) {
       fputs(conf, f);
@@ -284,8 +321,7 @@ static void copy_flash_assets_to_sd(void) {
 
   for (int i = 0; FIRST_BOOT_ASSETS[i].src != NULL; i++) {
     // Never overwrite existing user files
-    struct stat st;
-    if (stat(FIRST_BOOT_ASSETS[i].dst, &st) == 0) {
+    if (check_path(FIRST_BOOT_ASSETS[i].dst) != ESP_ERR_NOT_FOUND) {
       continue;
     }
 
@@ -311,6 +347,10 @@ esp_err_t tos_first_boot_setup(void) {
     return ESP_ERR_INVALID_STATE;
   }
 
+  esp_err_t marker_state = check_path(TOS_PATH_SETUP_MARKER);
+  if (marker_state != ESP_OK && marker_state != ESP_ERR_NOT_FOUND)
+    return marker_state;
+
   // Always reconcile the directory tree.  Older cards may already carry the
   // setup marker but not directories introduced by a newer firmware release.
   int created = 0;
@@ -325,7 +365,10 @@ esp_err_t tos_first_boot_setup(void) {
     }
   }
 
-  if (setup_already_done()) {
+  if (failed != 0)
+    return ESP_FAIL;
+
+  if (marker_state == ESP_OK) {
     // Firmware updates can add new SD-first resources after .setup_done was
     // created. Re-run the idempotent, never-overwrite copy list every boot.
     copy_flash_assets_to_sd();
@@ -338,7 +381,6 @@ esp_err_t tos_first_boot_setup(void) {
   ESP_LOGI(TAG, "Folders: %d created, %d failed", created, failed);
 
   // Create default .conf files on SD if they don't exist
-  struct stat st;
   const char *confs[] = {"screen", "wifi", "ble", "lora", "system"};
   const char *paths[] = {TOS_PATH_CONFIG_SCREEN,
                          TOS_PATH_CONFIG_WIFI,
@@ -347,11 +389,23 @@ esp_err_t tos_first_boot_setup(void) {
                          TOS_PATH_CONFIG_SYSTEM};
 
   for (size_t i = 0; i < sizeof(confs) / sizeof(confs[0]); i++) {
-    if (stat(paths[i], &st) != 0) {
-      tos_config_save(paths[i], confs[i]);
-      ESP_LOGI(TAG, "Created default: %s", paths[i]);
+    esp_err_t state = config_is_missing(paths[i]);
+    if (state == ESP_ERR_NOT_FOUND) {
+      if (tos_config_save(paths[i], confs[i]) == ESP_OK) {
+        ESP_LOGI(TAG, "Created default: %s", paths[i]);
+        led_signal_info();
+      } else {
+        ++failed;
+        ESP_LOGE(TAG, "Failed to create default: %s", paths[i]);
+        led_signal_error();
+      }
+    } else if (state != ESP_OK) {
+      return state;
     }
   }
+
+  if (failed != 0)
+    return ESP_FAIL;
 
   migrate_themes_to_sd();
 

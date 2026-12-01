@@ -85,6 +85,7 @@ idf_component_register(SRCS
   "muse/hb_muse_p4_service.c"
   "sys_time/sys_time.c"
   "power_manager/power_manager.c"
+  "power_manager/power_sleep.c"
   "power_manager/power_manager_usb.c"
   "power_manager/usb_power.c"
 

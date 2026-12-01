@@ -45,7 +45,7 @@ static inline uint16_t esp_rom_crc16_le(uint16_t crc, const uint8_t *p, uint32_t
 "esp_timer.h": """#pragma once
 #include "esp_err.h"
 typedef void *esp_timer_handle_t;
-typedef struct { void (*callback)(void *); const char *name; } esp_timer_create_args_t;
+typedef struct { void (*callback)(void *); const char *name; bool skip_unhandled_events; } esp_timer_create_args_t;
 int64_t esp_timer_get_time(void);
 static inline int esp_timer_create(const esp_timer_create_args_t *a, esp_timer_handle_t *h) {
 (void)a; *h = (void *)1; return ESP_OK;
@@ -93,6 +93,7 @@ esp_err_t board_pins_set_usb_enable(bool v);
 bool board_pins_haptic_int_high(void);
 bool board_pins_haptic_irq_pending(void);
 """,
+"power_sleep.h": "static inline void power_sleep_process(void) {}\n",
 "power_manager.h": "static uint8_t test_power_state;\nstatic inline uint8_t power_manager_companion_state(void) { return test_power_state; }\n",
 "spi_slave_driver.h": "static inline bool spi_slave_driver_sleep_ready(void) { return true; }\n",
 "spi_bridge.h": """#include "esp_err.h"

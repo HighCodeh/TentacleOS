@@ -184,3 +184,15 @@ pulses T13 (GPIO0 high for 20 ms, then low). BOOT remains asserted until P4
 restart. The caller must first drain and exclusively own the SPI bridge. The
 console entry point and failure policy are documented in
 [C5 flasher](../c5_flasher/README.md#console-download-modes).
+
+## Sleep output retention
+
+`board_pins_prepare_light_sleep()` preserves pads currently configured as
+outputs (including peripheral-controlled outputs); unused inputs retain SDK
+isolation. Deep sleep arms BACK/GPIO6 low as EXT1 wake. After the C5 accepts
+native deep sleep, P4 holds GPIO0 and GPIO1 low, leaving C5 reset and BOOT
+released. C5 retains its safe output pads with per-pin holds supported by its
+SDK. P4 records the sleep intent in RTC memory and pulses C5 reset on its next
+boot; an aborted suspension also resets a potentially sleeping C5. Both targets
+preload normal output levels before releasing pad holds. See [power management](../power_manager/README.md#p4-automatic-sleep-and-wake)
+for admission, storage cleanup and the hardware validation still required.

@@ -123,6 +123,15 @@
      if (res != FR_OK) {
          ESP_LOGE(TAG, "Failed to get number of free clusters (%d)", res);
          errno = fresult_to_errno(res);
+@@ -405,7 +449,7 @@
+     if (res != FR_OK) {
+         file_cleanup(fat_ctx, fd);
+         _lock_release(&fat_ctx->lock);
+-        ESP_LOGD(TAG, "%s: fresult=%d", __func__, res);
++        ESP_LOGE(TAG, "open failed: %s (fresult=%d, flags=0x%x)", path, res, flags);
+         errno = fresult_to_errno(res);
+         return -1;
+     }
 @@ -1029,9 +1073,8 @@
      _lock_acquire(&fat_ctx->lock);
      SLIST_REMOVE(&fat_ctx->open_dirs, fat_dir, vfs_fat_dir_t, open_dirs_entry);

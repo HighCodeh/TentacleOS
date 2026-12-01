@@ -35,6 +35,8 @@
 #include "i2c_init.h"
 #include "kernel.h"
 #include "storage_init.h"
+#include "power_sleep.h"
+#include "led_control.h"
 #include "ui_liveness.h"
 #include "header_ui.h"
 
@@ -257,12 +259,24 @@ static bool check_heap(void) {
 }
 
 static void check_storage_health(void) {
-  if (!storage_is_mounted())
+  static bool s_has_storage_alert = false;
+  if (!storage_is_mounted()) {
+    s_has_storage_alert = false;
+    return;
+  }
+  if (power_sleep_defer_storage_health())
     return;
   esp_err_t ret = storage_check_health();
-  if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
-    ESP_LOGW(TAG, "SD health check failed; requesting remount");
-    header_ui_request_sd_remount();
+  if (ret == ESP_OK) {
+    s_has_storage_alert = false;
+  } else if (ret != ESP_ERR_INVALID_STATE && !s_has_storage_alert &&
+             atomic_load(&s_is_ui_expected)) {
+    s_has_storage_alert = true;
+    ESP_LOGW(TAG, "SD health check failed; preserving mount and open files");
+    led_signal_warning();
+    safeguard_alert("SD CARD ERROR",
+                    "SD read/write check failed.\nSettings may not be saved.\n"
+                    "Back up your files and check the card.");
   }
 }
 

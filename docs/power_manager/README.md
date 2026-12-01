@@ -47,10 +47,15 @@ The 900 mA software ceiling retains EN_ILIM; it cannot override that hardware
 limit. See the [TI BQ25896 datasheet](https://www.ti.com/lit/ds/symlink/bq25896.pdf),
 Input Current Limit and ILIM specifications. This is USB input current, shared
 by the system and charger, not cell current. The battery policy still limits
-charge to 384 mA / 4176 mV. The sampled effective limit may be lower because
+charge to 384 mA / 4176 mV by default. The explicit, volatile laboratory override
+described in the [charger documentation](../bq25896/README.md) requests 960 mA
+nominal while retaining input limits. The battery worker separately maintains an absolute
+4500 mV VINDPM threshold for 5 V USB sink input, with readback and refreshed ADC
+after a change; see [charger input control](../bq25896/README.md#usb-input-current).
+The sampled effective limit may be lower because
 of ICO, input-voltage regulation or ILIM; 900 mA is a ceiling, not a guaranteed
 measured draw. ICO and VINDPM remain enabled as previously configured. Board TS has not been qualified as cell temperature;
-this change does not enable the cell's 1 A maximum-charge specification.
+laboratory charging requires external cell-temperature supervision.
 
 The high-budget polling interval is 20 ms; fallback polling is 250 ms. A lower,
 missing or invalid advertisement drops the request on the first observed sample;
@@ -107,8 +112,11 @@ avoids unnecessary wake handshakes during active radio work.
 
 After the existing P4 board worker refreshes controls, it may send the revisioned
 `SPI_ID_SYSTEM_POWER_STATE` request if the peer advertises `SPI_BOARD_CAP_SLEEP`.
-`IDLE` permits a 100 ms parked interval; a fully off display selects `SLEEP`, up
-to 1000 ms. Dimming alone does not select the longer interval. Disabling the
+`IDLE` permits a 500 ms parked interval; a fully off display selects `SLEEP`, up
+to 1000 ms. Dimming alone does not select the longer interval. After a successful SLEEP
+reply, the board worker waits up to 1000 ms before polling again instead of
+waking the peer every 500 ms. Pending control notifications still wake it
+immediately; failed or rejected sleep requests retain 500 ms polling. Disabling the
 preference stops these requests; the next normal board poll wakes the peer.
 Older C5 firmware receives no sleep requests.
 
@@ -137,11 +145,9 @@ GPIO sleep isolation so amp/reset/USB/IR levels remain stable; INTN retains its 
 keeps the bridge awake and omits its sleep capability. Direct C5 UART OTA is
 covered by the OTA guard; ordinary P4 console use remains available.
 
-This is light sleep, not deep sleep or zero current. Timers and housekeeping
-still wake the C5, and the P4 remains running for input, charging, LED feedback
-and its applications. P4 CPU sleep remains disabled because its UART/USB wake
-path has not been validated. Deep sleep would reboot the C5 and invalidate its
-sessions, so it is not used for this mode.
+This negotiated C5 mode is light sleep: timers and housekeeping still wake it.
+P4 light sleep and the separate 10-minute deep-sleep transition are described
+below. Deep sleep is never used to pause an active C5 session.
 
 ## C5 memory placement
 
@@ -168,9 +174,9 @@ continues. Compare current draw and check that no false link resets occur.
 
 ## P4 CPU power-manager support
 
-The existing P4 `esp_pm` branch below is host-tested support and remains disabled
-in the integrated profile. Companion policy/state APIs work independently of
-that compile-time gate.
+P4 PM and tickless idle are enabled, with equal minimum and maximum CPU clocks. Light sleep
+is initially disabled and enabled only by the idle coordinator below.
+Companion policy/state APIs work independently of the P4 PM compile-time gate.
 
 ## Overview
 
@@ -183,9 +189,101 @@ that compile-time gate.
 
 ## Power model
 
-- **Frequency is pinned:** `esp_pm_configure` is called with `min_freq_mhz == max_freq_mhz == 360`, so there is **no DFS**. DFS would scale the APB clock and break the console UART baud (the IDF UART driver excludes the console UART from PM). The power win here is light sleep (CPU fully off when idle), not frequency scaling.
-- **Light sleep** (`light_sleep_enable = true`) engages only when nobody holds the shared `ESP_PM_NO_LIGHT_SLEEP` lock **and** all tasks are blocked.
-- **The `NO_LIGHT_SLEEP` lock** is created once at init and is not held by the manager itself. Resource owners that need the CPU awake acquire it and release it themselves (screen on, active radio, host-link/OTA session, ...). It is ref-counted: while the count is `> 0` the system never light-sleeps.
+P4 keeps the CPU at `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ` while awake (400 MHz on
+revision 3). Both initialization and light-sleep reconfiguration set minimum and
+maximum to this same value. The earlier 100–400 MHz DFS policy was withdrawn
+after battery-only boot loops reported `psram tx trans underflow`. In the pinned
+SDK, reducing CPU to 100 MHz also reduces MEM_CLK from 200 to 100 MHz, despite
+APB remaining at 100 MHz. Removing that frequency transition is a conservative
+mitigation; electrical stability and a root-cause diagnosis still require hardware
+validation. The PSRAM speed, capacity, placement and error interrupt remain unchanged.
+
+The existing `power_manager_no_sleep_*` API retains its ref-counted
+`ESP_PM_CPU_FREQ_MAX` lock, which also excludes automatic light sleep while
+clients are active. External USB power without suspend, or disabling Battery
+saver, retains another hold. The explicit 10-minute deep-sleep path and C5
+power policy are unchanged. Automatic P4 light sleep remains separately guarded
+by the idle coordinator; it must be validated on hardware too.
+
+Home pauses its decorative animation and date timer while dimmed or asleep and
+resumes them on wake. Closing Home deletes its animation and timer. Other
+screens' operational timers are not globally paused. Button sampling remains
+5 ms while awake. The esp_timer skips missed events during sleep instead of
+waking the CPU for each sample; GPIO wake resumes debounce and normal input.
+
+These are software policy changes, not measured battery-life improvements.
+UART, display, storage and SPI operation across sleep/wake need device validation;
+compare average battery discharge current with the same screen/radio settings.
+Do not infer consumption from the filtered voltage percentage. The BQ27220 SoC
+remains unqualified; the firmware does not invent a calibrated capacity or
+remove the voltage filter to make the percentage appear more responsive.
+
+## P4 automatic sleep and wake
+
+`power_sleep.c` coordinates sleep from the existing board-service worker, whose
+stack is internal RAM. The UI only publishes a synchronized snapshot; no SPI
+wait, filesystem unmount or sleep entry occurs under the LVGL lock. A missing or
+stale UI snapshot (1.5 seconds) vetoes sleep. No extra worker or bulk buffer is
+allocated.
+
+With Battery saver enabled, **Home or the main menu**, display fully off,
+valid battery telemetry and no external power, the coordinator may enable IDF
+automatic light sleep. All buttons wake it. Dimming alone is insufficient.
+Native USB/host/MSC ownership, loaded `.hb` apps, resource grants other than the
+native UI display, PM client leases, held buttons, and a missing/rejected/stale
+C5 idle acknowledgement veto it. The C5 checks Wi-Fi, BLE, captures, audio,
+haptics and its other owners as documented above. Active operations are never
+stopped merely to obtain sleep. Other screens conservatively keep CPU sleep
+disabled. Disabling screen auto-off also prevents this automatic sleep policy.
+
+The SDK still decides actual light-sleep intervals from runnable tasks, timers
+and peripheral PM locks. Board output pads retain their configuration so chip
+selects, reset and power controls do not float; unused inputs keep the SDK's
+GPIO reset workaround. This is not continuous sleep or zero standby current.
+
+After **10 continuous minutes of eligible idle**, the same worker attempts deep
+sleep, provided the display is off. Eligible idle starts before display-off, so
+the screen timeout is not added to the ten minutes. Input or any veto resets the timer, so time spent in a capture or other
+operation does not count. Resource admission and PM leases are fenced, bridge
+recovery and transactions are excluded, the C5 idle acknowledgement is checked
+again and the microSD is unmounted. Open files or a busy card reject the
+transition. New acquisitions are rejected during this short final transition.
+No uncommitted application data is discarded to force sleep.
+
+**BACK (GPIO6, active low) wakes the P4 from deep sleep.** Other buttons and USB
+connection are not configured as deep-sleep wake sources. With the advertised
+`SPI_BOARD_CAP_DEEP_SLEEP` capability, P4 sends `SPI_POWER_DEEP` while retaining
+the bridge lock. C5 acknowledges only when its idle guards permit suspension;
+after the response completes and DMA ownership is returned, it checks those
+guards again, disables SPI and enters native deep sleep without timer/GPIO wake.
+The acknowledgement means acceptance, not a measurement of sleep entry. A late
+veto or local driver failure leaves C5 awake rather than stopping active work.
+
+P4 holds both C5 reset/boot controls **low (released)** during sleep. An RTC-retained
+intent marker makes P4 boot pulse the existing C5 physical reset line; no new IRQ
+wire is required. Lost responses or a cancelled P4 suspension also trigger this
+reset recovery. An explicit BUSY/unsupported rejection does not reset the C5.
+Both firmwares must be updated; an older C5 without the capability prevents
+P4 deep sleep rather than receiving an unknown command. Normal RAM,
+UI navigation and bridge sessions are lost, as expected for deep sleep; saved
+configuration remains on storage. This does not enable charger ship mode.
+
+Failed admission, GPIO preparation, storage unmount or rejected sleep entry
+unwinds its guards and restores storage if it was unmounted. A later complete
+idle interval may retry. Boot releases BACK's RTC configuration before normal
+button initialization. Hardware acceptance must verify BACK wake, C5 restart,
+retained output levels and actual discharge current on this board revision.
+
+Host tests: `tools/power_policy/test_sleep.py` exercises the production coordinator
+with a fake clock, every activity veto, continuous-idle timing, wake/configuration
+failures, admission/flush failures and cleanup; it also runs the real resource
+admission gate. `test_power_policy.py` covers lease exclusion and PM-disabled
+behavior. `tools/highboy/test_board_pins.py` checks reset polarity, wake mask and
+output retention with GPIO fakes. `test_companion_sleep.py` covers native C5
+sleep entry, DMA ownership vetoes and restoration on preparation failures.
+`tools/spi_transport/test_sleep_command.py` verifies that the final sleep command
+retains the P4 bridge lock on success, rejection and transport errors. These do not substitute for a physical
+sleep/wake test or establish a battery-life improvement.
 
 ## USB / external-power gating (item 41)
 
@@ -194,7 +292,7 @@ Two independent inputs feed a single internal wake hold:
 - **VBUS / external power** from the charger (battery service) via `power_manager_set_external_power`.
 - **USB bus lifecycle** via `power_manager_set_usb_suspended`.
 
-The internal rule is `want = external_power && !usb_suspended`. When that transitions true the manager takes one `NO_LIGHT_SLEEP` hold; when it transitions false it releases it. So the device never light-sleeps while plugged in and the host has not suspended the bus (mid charge, host-link, or OTA session).
+The internal rule is `want = (external_power && !usb_suspended) || !battery_saver`. When that transitions true the manager takes one `CPU_FREQ_MAX` hold; when it transitions false it releases it. This pins CPU frequency while plugged in and not suspended, or when Battery saver is disabled.
 
 `power_manager_usb.c` provides the strong TinyUSB bus-lifecycle callbacks (TinyUSB declares them weak). They only fire when native P4 USB is up (mux switched to native); on the default UART-bridge path TinyUSB is not installed and plugged-in state comes solely from VBUS. Mapping:
 
@@ -209,13 +307,13 @@ The internal rule is `want = external_power && !usb_suspended`. When that transi
 ```c
 void power_manager_init(void);
 ```
-Call early in boot. Creates and acquires the shared guard before enabling fixed-frequency light sleep. The guard becomes the USB hold when required, or is released after publication. Repeated successful init is idempotent. Failed release/delete keeps a pending handle for a later init retry. No-op when `CONFIG_PM_ENABLE` is off.
+Call early in boot. Creates and acquires the shared guard before configuring the fixed clock. The guard becomes the USB hold when required, or is released after publication. Repeated successful init is idempotent. Failed release/delete keeps a pending handle for a later init retry. No-op when `CONFIG_PM_ENABLE` is off.
 
 ### `power_manager_no_sleep_acquire`
 ```c
 esp_err_t power_manager_no_sleep_acquire(void);
 ```
-Hold the CPU out of light sleep. Ref-counted: every acquire needs a matching release. Returns `ESP_ERR_INVALID_STATE` if the lock was never created; `ESP_OK` otherwise (also `ESP_OK` as a no-op when PM is disabled).
+Hold the CPU at maximum frequency. Ref-counted: every acquire needs a matching release. Returns `ESP_ERR_INVALID_STATE` if the lock was never created; `ESP_OK` otherwise (also `ESP_OK` as a no-op when PM is disabled).
 
 ### `power_manager_no_sleep_release`
 ```c
@@ -245,7 +343,7 @@ True while external power (VBUS) is present. Always valid regardless of `CONFIG_
 
 | Symbol | Location | Value | Meaning |
 |--------|----------|-------|---------|
-| `PM_FREQ_MHZ` | `power_manager.c` | `360` | Pinned CPU frequency (min == max, no DFS). |
+| `PM_FREQ_MHZ` | `power_manager.c` | SDK configured maximum | Fixed awake CPU frequency; idle minimum equals this value. |
 | `CONFIG_PM_ENABLE` | P4 sdkconfig | - | P4 CPU PM gate; companion policy is independent. |
 
 
@@ -263,9 +361,9 @@ preserve their reference counts, and reference overflow is rejected.
 
 An acquire failure leaves the prior applied state unchanged and logs the error;
 it is not reported as a successful wake hold. A failed initial guard acquisition
-prevents light-sleep configuration. Init failure releases/deletes only resources
+prevents PM configuration. Init failure releases/deletes only resources
 it owns, retains failed cleanup, and retries it before another configuration.
-This does not validate UART/peripheral wake sources or enable PM in this profile.
+Hardware wake and current measurements remain necessary.
 
 `python3 tools/power_policy/test_power_policy.py` tests the real manager with
 ASan/UBSan, PM enabled/disabled and real concurrent host threads. Coverage includes

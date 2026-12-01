@@ -51,6 +51,8 @@ esp_err_t board_pins_init(void) {
       };
       ret = gpio_config(&config);
       if (ret == ESP_OK)
+        ret = gpio_hold_dis(SAFE_OUTPUTS[i]);
+      if (ret == ESP_OK)
         ret = gpio_sleep_sel_dis(SAFE_OUTPUTS[i]);
     }
     if (ret != ESP_OK) {
@@ -110,4 +112,25 @@ bool board_pins_haptic_int_high(void) {
 
 bool board_pins_haptic_irq_pending(void) {
   return atomic_load_explicit(&s_haptic_irq_pending, memory_order_relaxed);
+}
+
+esp_err_t board_pins_prepare_deep_sleep(void) {
+  for (size_t i = 0; i < sizeof(SAFE_OUTPUTS) / sizeof(SAFE_OUTPUTS[0]); i++) {
+    esp_err_t error = gpio_hold_en(SAFE_OUTPUTS[i]);
+    if (error != ESP_OK) {
+      (void)board_pins_cancel_deep_sleep();
+      return error;
+    }
+  }
+  return ESP_OK;
+}
+
+esp_err_t board_pins_cancel_deep_sleep(void) {
+  esp_err_t result = ESP_OK;
+  for (size_t i = 0; i < sizeof(SAFE_OUTPUTS) / sizeof(SAFE_OUTPUTS[0]); i++) {
+    esp_err_t error = gpio_hold_dis(SAFE_OUTPUTS[i]);
+    if (error != ESP_OK)
+      result = error;
+  }
+  return result;
 }

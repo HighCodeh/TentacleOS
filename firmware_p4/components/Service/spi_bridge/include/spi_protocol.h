@@ -532,12 +532,13 @@ typedef struct __attribute__((packed)) {
 typedef enum {
   SPI_POWER_ACTIVE = 0, ///< Keep the bridge awake.
   SPI_POWER_IDLE = 1,   ///< Short idle window; active operations veto sleep.
+  SPI_POWER_DEEP = 3,   ///< Native deep sleep after reply completion; reset wakes the peer.
   SPI_POWER_SLEEP = 2,  ///< Screen off: longer idle window, same activity guards.
 } spi_power_state_t;
 
 #define SPI_POWER_REVISION     1
 #define SPI_POWER_REQUEST_SIZE 2
-#define SPI_POWER_IDLE_MS      100
+#define SPI_POWER_IDLE_MS      500
 #define SPI_POWER_SLEEP_MS     1000
 
 /**
@@ -722,6 +723,7 @@ typedef struct __attribute__((packed)) {
 #define SPI_BOARD_CAP_HAPTIC_INPUT  (1U << 3)
 #define SPI_BOARD_OUTPUT_MASK       (SPI_BOARD_CAP_AMP | SPI_BOARD_CAP_HAPTIC | SPI_BOARD_CAP_USB)
 #define SPI_BOARD_CAP_SLEEP         (1U << 4)
+#define SPI_BOARD_CAP_DEEP_SLEEP    (1U << 5)
 #define SPI_BOARD_CAPS              (SPI_BOARD_OUTPUT_MASK | SPI_BOARD_CAP_HAPTIC_INPUT)
 #define SPI_BOARD_SAFE_VALUES       SPI_BOARD_CAP_USB
 #define SPI_BOARD_AMP               0

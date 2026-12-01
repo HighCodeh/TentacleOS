@@ -151,7 +151,9 @@ esp_err_t input_configure_wake_source(void) {
     return err;
   }
   for (input_button_t b = 0; b < INPUT_BTN_COUNT; b++) {
-    esp_err_t e = gpio_wakeup_enable(s_button_gpio[b], GPIO_INTR_LOW_LEVEL);
+    esp_err_t e = gpio_sleep_sel_dis(s_button_gpio[b]);
+    if (e == ESP_OK)
+      e = gpio_wakeup_enable(s_button_gpio[b], GPIO_INTR_LOW_LEVEL);
     if (e != ESP_OK) {
       ESP_LOGW(TAG, "gpio_wakeup_enable(%s): %s", s_button_name[b], esp_err_to_name(e));
       err = e;
@@ -207,6 +209,7 @@ esp_err_t input_manager_init(void) {
   const esp_timer_create_args_t targs = {
       .callback = sample_timer_cb,
       .name = "input_sample",
+      .skip_unhandled_events = true,
   };
   err = esp_timer_create(&targs, &s_sample_timer);
   if (err != ESP_OK) {

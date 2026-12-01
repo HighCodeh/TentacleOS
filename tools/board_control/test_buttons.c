@@ -17,7 +17,7 @@
 #include <string.h>
 #include "../../firmware_p4/components/Drivers/input_manager/input_manager.c"
 
-static uint64_t pressed, configured, wake;
+static uint64_t pressed, configured, wake, retained;
 static int64_t clock_us;
 static input_event_t queue[128];
 static unsigned head, tail;
@@ -25,6 +25,7 @@ int64_t esp_timer_get_time(void) { return clock_us; }
 int gpio_get_level(int pin) { return !(pressed & (UINT64_C(1)<<pin)); }
 int gpio_config(const gpio_config_t *cfg) { assert(cfg->mode==GPIO_MODE_INPUT && cfg->pull_up_en==1); configured=cfg->pin_bit_mask; return ESP_OK; }
 int gpio_wakeup_enable(int pin,int mode) { assert(mode==GPIO_INTR_LOW_LEVEL); wake|=UINT64_C(1)<<pin; return ESP_OK; }
+int gpio_sleep_sel_dis(int pin) { retained|=UINT64_C(1)<<pin; return ESP_OK; }
 int esp_sleep_enable_gpio_wakeup(void) { return ESP_OK; }
 void *xQueueCreate(int count,size_t size) { assert(count==16 && size==sizeof(input_event_t)); return queue; }
 int xQueueSend(void *q,const void *item,int ticks) { assert(q==queue && ticks==0 && tail<128); queue[tail++]=*(const input_event_t*)item; return 1; }
@@ -53,7 +54,7 @@ int main(void) {
   assert(input_is_down(INPUT_BTN_OK) && input_is_down(INPUT_BTN_BACK) && tail==0);
   uint64_t mask=0;
   for(unsigned i=0;i<6;i++) { assert(s_button_gpio[i]==expected[i]); mask|=UINT64_C(1)<<expected[i]; }
-  assert(configured==mask && wake==mask);
+  assert(configured==mask && wake==mask && retained==mask);
   settle(0);
   for(unsigned i=0;i<6;i++) {
     head=tail=0; settle(UINT64_C(1)<<expected[i]);

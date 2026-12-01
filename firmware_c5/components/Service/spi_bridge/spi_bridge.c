@@ -474,6 +474,7 @@ static void bridge_task(void *pvParameters) {
 
   while (1) {
     uint32_t sleep_ms = 0;
+    bool is_deep_sleep_requested = false;
     transfer = spi_slave_driver_wait_for(&rx_trans);
     if (transfer == ESP_ERR_INVALID_SIZE &&
         rx_trans.trans_len == SPI_TRANSPORT_FRAME_SIZE * CHAR_BIT)
@@ -645,7 +646,7 @@ static void bridge_task(void *pvParameters) {
             status = SPI_STATUS_OK;
           } else if (cmd == SPI_ID_SYSTEM_POWER_STATE) {
             if (header->length != SPI_POWER_REQUEST_SIZE || cmd_payload[1] != SPI_POWER_REVISION ||
-                cmd_payload[0] > SPI_POWER_SLEEP) {
+                cmd_payload[0] > SPI_POWER_DEEP) {
               status = SPI_STATUS_INVALID_ARG;
             } else if (cmd_payload[0] == SPI_POWER_ACTIVE) {
               status = SPI_STATUS_OK;
@@ -654,7 +655,8 @@ static void bridge_task(void *pvParameters) {
             } else if (!power_manager_can_sleep()) {
               status = SPI_STATUS_BUSY;
             } else {
-              sleep_ms = cmd_payload[0] == SPI_POWER_SLEEP ? SPI_POWER_SLEEP_MS : SPI_POWER_IDLE_MS;
+              is_deep_sleep_requested = cmd_payload[0] == SPI_POWER_DEEP;
+              sleep_ms = cmd_payload[0] == SPI_POWER_IDLE ? SPI_POWER_IDLE_MS : SPI_POWER_SLEEP_MS;
               status = SPI_STATUS_OK;
             }
           } else if (cmd == SPI_ID_SYSTEM_OTA_DATA) {
@@ -936,7 +938,8 @@ queue_response:
     transfer = spi_slave_driver_wait_for_ticks(&tx_trans, pdMS_TO_TICKS(SPI_RECOVERY_TIMEOUT_MS));
     if (sleep_ms != 0 && (transfer == ESP_OK || transfer == ESP_ERR_INVALID_SIZE)) {
       if (transfer == ESP_OK && power_manager_can_sleep()) {
-        esp_err_t slept = spi_slave_driver_sleep(sleep_ms);
+        esp_err_t slept = is_deep_sleep_requested ? spi_slave_driver_deep_sleep()
+                                                  : spi_slave_driver_sleep(sleep_ms);
         if (slept != ESP_OK) {
           transfer = slept;
           fault_stage = "sleep_resume";

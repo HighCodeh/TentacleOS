@@ -80,6 +80,9 @@ typedef struct {
 
 /** @brief Initialize the manager. Safe to call more than once. */
 esp_err_t resource_mgr_init(void);
+// Deep-sleep admission: only the idle native UI display grant may remain.
+esp_err_t resource_suspend_begin(void);
+void resource_suspend_cancel(void);
 
 /**
  * @brief Acquire one slot of a resource lane.

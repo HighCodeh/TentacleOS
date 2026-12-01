@@ -37,7 +37,7 @@ tos_config_screen_t g_config_screen = {
     .brightness = 80,
     .rotation = 1,
     .theme = "default",
-    .auto_lock_seconds = 300,
+    .auto_lock_seconds = 120,
     .auto_dim = true,
 };
 

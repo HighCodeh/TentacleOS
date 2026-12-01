@@ -24,6 +24,8 @@ extern "C" {
 
 // Initialize once at boot after the SPI master. No driver depends on SPI APIs.
 esp_err_t board_service_init(void);
+bool board_service_idle_confirmed(void);
+bool board_service_deep_sleep_supported(void);
 // Recovery owner: discard old intents and negotiate fresh capabilities/state.
 esp_err_t board_service_reconcile(void);
 const board_control_ops_t *board_service_controls(void);

@@ -21,7 +21,7 @@ static esp_err_t s_create_error,s_acquire_error,s_release_error,s_delete_error,s
 static atomic_bool s_calling,s_config_entered,s_config_release=true;
 const char *esp_err_to_name(esp_err_t error) {(void)error;return "fixture";}
 esp_err_t esp_pm_lock_create(int type,int arg,const char *name,esp_pm_lock_handle_t *out) {
-  assert(type==ESP_PM_NO_LIGHT_SLEEP && arg==0 && strcmp(name,"no_sleep")==0 && !s_live);
+  assert(type==ESP_PM_CPU_FREQ_MAX && arg==0 && strcmp(name,"active_cpu")==0 && !s_live);
   ++s_creates;if(s_create_error!=ESP_OK)return s_create_error;
   s_live=true;*out=(void *)1;return ESP_OK;
 }
@@ -41,8 +41,8 @@ esp_err_t esp_pm_lock_delete(esp_pm_lock_handle_t handle) {
   return s_delete_error;
 }
 esp_err_t esp_pm_configure(const esp_pm_config_t *cfg) {
-  assert(s_live && s_pm_holds==1 && cfg->light_sleep_enable);
-  assert(cfg->min_freq_mhz==360 && cfg->max_freq_mhz==360);++s_configures;
+  assert(s_live);
+  assert(cfg->min_freq_mhz==CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ && cfg->max_freq_mhz==CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);++s_configures;
   s_config_entered=true;while(!s_config_release) {}
   if (s_configure_error == ESP_OK) {
     s_sleep = true;
@@ -51,7 +51,7 @@ esp_err_t esp_pm_configure(const esp_pm_config_t *cfg) {
 }
 #if CONFIG_PM_ENABLE
 static void reset(void) {
-  s_external_power=s_usb_suspended=s_usb_hold=s_is_initializing=false;
+  s_external_power=s_usb_suspended=s_usb_hold=s_is_initializing=s_is_suspending=false;
   s_no_sleep_lock=s_pending_lock=NULL;s_pending_held=false;s_client_holds=0;
   s_pm_holds=s_configures=s_creates=s_errors=s_warnings=0;s_live=s_sleep=false;
   s_config_entered=false;s_config_release=true;
@@ -87,6 +87,8 @@ int main(void) {
   s_acquire_error=ESP_OK;power_manager_set_usb_suspended(false);assert(s_usb_hold && s_pm_holds==1);
   s_release_error=ESP_FAIL;power_manager_set_external_power(false);assert(s_usb_hold && s_pm_holds==1);
   s_release_error=ESP_OK;power_manager_set_external_power(false);assert(!s_usb_hold && s_pm_holds==0);
+  power_manager_set_saver(false);assert(s_pm_holds==1);
+  power_manager_set_saver(true);assert(s_pm_holds==0);
   unsigned creates=s_creates;power_manager_init();assert(s_creates==creates);
   pthread_t threads[4];
   for(unsigned i=0;i<4;++i)assert(pthread_create(&threads[i],NULL,i<2?clients:usb,NULL)==0);
@@ -115,7 +117,21 @@ int main(void) {
   s_configure_error=s_delete_error=ESP_OK;power_manager_init();assert(s_sleep && s_pending_lock==NULL);
   reset();s_release_error=ESP_FAIL;power_manager_init();assert(s_sleep && s_usb_hold && s_pm_holds==1);
   s_release_error=ESP_OK;power_manager_set_usb_suspended(true);assert(!s_usb_hold && s_pm_holds==0);
+  reset();power_manager_set_saver(true);power_manager_init();
+  assert(power_manager_is_idle());
+  assert(power_manager_set_light_sleep(true)==ESP_OK);
+  assert(power_manager_no_sleep_acquire()==ESP_OK);
+  assert(!power_manager_is_idle() && power_manager_suspend_begin()==ESP_ERR_INVALID_STATE);
+  assert(power_manager_no_sleep_release()==ESP_OK);
+  assert(power_manager_suspend_begin()==ESP_OK);
+  assert(power_manager_no_sleep_acquire()==ESP_ERR_INVALID_STATE);
+  assert(!power_manager_is_idle());
+  power_manager_suspend_cancel();assert(power_manager_is_idle());
+  power_manager_set_external_power(true);assert(!power_manager_is_idle());
 #else
+  assert(!power_manager_is_idle());
+  assert(power_manager_suspend_begin()==ESP_ERR_NOT_SUPPORTED);
+  assert(power_manager_set_light_sleep(true)==ESP_ERR_NOT_SUPPORTED);
   power_manager_init();assert(s_configures==0 && !s_live && s_errors==0);
   power_manager_set_external_power(true);assert(power_manager_external_power());
   power_manager_set_usb_suspended(true);power_manager_set_external_power(false);

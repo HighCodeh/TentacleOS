@@ -54,9 +54,19 @@ uint32_t mock_get_bit(uint32_t reg, uint32_t mask);
             "soc/lp_system_reg.h": '''#define LP_SYSTEM_REG_SYS_CTRL_REG 0x50110008U
 #define LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT (1U << 2)
 ''',
-            "driver/gpio.h": '''#include <stdint.h>
+            "driver/gpio.h": '''#pragma once
+#include <stdint.h>
 #include "esp_err.h"
 typedef int gpio_num_t;
+#define GPIO_NUM_MAX 54
+#define GPIO_IS_VALID_GPIO(pin) ((pin)>=0 && (pin)<GPIO_NUM_MAX)
+typedef struct {int oe,oe_ctrl_by_periph;} gpio_io_config_t;
+static uint64_t held_pins;
+static inline esp_err_t gpio_hold_en(int pin) {held_pins |= UINT64_C(1)<<pin;return ESP_OK;}
+static inline esp_err_t gpio_hold_dis(int pin) {held_pins &= ~(UINT64_C(1)<<pin);return ESP_OK;}
+static inline esp_err_t gpio_get_io_config(int pin,gpio_io_config_t *c) {
+ c->oe=(pin==0 || pin==1 || pin==19 || pin==33);c->oe_ctrl_by_periph=0;return ESP_OK;
+}
 typedef struct { uint64_t pin_bit_mask; int mode, pull_up_en, pull_down_en, intr_type; } gpio_config_t;
 #define GPIO_MODE_OUTPUT 1
 #define GPIO_MODE_INPUT 2
@@ -76,6 +86,28 @@ esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level);
 esp_err_t gpio_config(const gpio_config_t *config);
 ''',
         }
+        fixtures["driver/rtc_io.h"] = """#include "driver/gpio.h"
+#include <stdbool.h>
+static inline bool rtc_gpio_is_valid_gpio(int pin) {return pin>=0 && pin<16;}
+static inline int rtc_gpio_hold_dis(int pin) {return gpio_hold_dis(pin);}
+static inline int rtc_gpio_pullup_en(int pin) {assert(pin==6);return ESP_OK;}
+static inline int rtc_gpio_pulldown_dis(int pin) {assert(pin==6);return ESP_OK;}
+static inline int rtc_gpio_deinit(int pin) {(void)pin;return ESP_OK;}
+"""
+        fixtures["esp_attr.h"] = "#define RTC_NOINIT_ATTR\n"
+        fixtures["esp_system.h"] = "#define ESP_RST_POWERON 1\nstatic int reset_reason=1;\nstatic inline int esp_reset_reason(void) {return reset_reason;}\n"
+        fixtures["esp_sleep.h"] = """#include <stdint.h>
+#define ESP_SLEEP_WAKEUP_EXT1 3
+#define ESP_SLEEP_WAKEUP_ALL 0
+#define ESP_EXT1_WAKEUP_ANY_LOW 0
+static uint64_t wake_mask;
+static inline int esp_sleep_disable_wakeup_source(int source) {assert(source==ESP_SLEEP_WAKEUP_ALL);wake_mask=0;return ESP_OK;}
+static inline int esp_sleep_get_wakeup_cause(void) {return 0;}
+static inline int esp_sleep_enable_ext1_wakeup_io(uint64_t mask,int mode) {
+ assert(mode==0);wake_mask=mask;return ESP_OK;
+}
+static inline int esp_sleep_disable_ext1_wakeup_io(uint64_t mask) {wake_mask &= ~mask;return ESP_OK;}
+"""
         for name, content in fixtures.items():
             (tmp / name).write_text(NOTICE + content)
         for target, pins in (("p4", [0, 1, 19, 33]), ("c5", [0, 5, 4, 6])):
@@ -133,12 +165,12 @@ static void test_p4_download(void) {
             harness += "static const int expected[] = {" + ",".join(map(str, pins)) + "};\n"
             harness += '''
 static int calls, fail_at, is_control, control_pin, control_level;
-static int reset_test, reset_calls, reset_fail, reset_delay;
+static int reset_test, reset_calls, reset_fail, reset_delay, init_reset_test;
 static int download_test, download_calls, download_fail, boot_level, reset_level;
-static uint32_t retained_pins;
+static uint64_t retained_pins;
 esp_err_t gpio_sleep_sel_dis(int pin) {
-  assert(pin==0 || pin==1 || pin==4 || pin==5 || pin==6);
-  retained_pins |= 1U << pin;
+  assert(GPIO_IS_VALID_GPIO(pin));
+  retained_pins |= UINT64_C(1) << pin;
   return ESP_OK;
 }
 void vTaskDelay(int ticks) { reset_delay += ticks; }
@@ -155,7 +187,7 @@ esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level) {
     } else boot_level = level;
     return ESP_OK;
   }
-  if (reset_test) {
+  if (reset_test && (!init_reset_test || calls>=8)) {
     const int pins[] = {1, 0, 0};
     const int levels[] = {0, 1, 0};
     assert(reset_calls < 3 && pin == pins[reset_calls] && (int)level == levels[reset_calls]);
@@ -216,6 +248,8 @@ int main(void) {
   assert(board_pins_set_haptic_release(false) == ESP_OK && control_pin == 5 && control_level == 0);
   assert(board_pins_set_usb_enable(true) == ESP_OK && control_pin == 4 && control_level == 0);
   assert(board_pins_set_usb_enable(false) == ESP_OK && control_pin == 4 && control_level == 1);
+  assert(board_pins_prepare_deep_sleep()==ESP_OK && held_pins==0x71);
+  assert(board_pins_cancel_deep_sleep()==ESP_OK && !held_pins);
   assert(board_pins_haptic_int_high());
   assert(!board_pins_haptic_irq_pending());
   irq_handler(NULL);
@@ -226,6 +260,13 @@ int main(void) {
 #endif
 #ifndef GPIO_HAPTIC_INT_PIN
   test_p4_download();
+  assert(board_pins_prepare_light_sleep()==ESP_OK);
+  assert(retained_pins == ((UINT64_C(1)<<0)|(UINT64_C(1)<<1)|(UINT64_C(1)<<19)|(UINT64_C(1)<<33)));
+  assert(board_pins_prepare_sleep()==ESP_OK && wake_mask==(UINT64_C(1)<<6));
+  is_control=1;
+  assert(board_pins_hold_c5_controls()==ESP_OK && held_pins==3 && control_level==0);
+  assert(board_pins_cancel_sleep()==ESP_OK && held_pins==0 && control_level==0 && !wake_mask);
+  is_control=0;
   download_test = 1;
   for (int failure = -1; failure < 3; failure++) {
     download_calls = 0; download_fail = failure; reset_delay = 0;
@@ -237,6 +278,19 @@ int main(void) {
   }
   download_test = 0;
   reset_test = 1;
+  reset_fail=-1;reset_calls=0;
+  board_pins_note_c5_sleep(true);
+  assert(board_pins_wake_c5()==ESP_OK && reset_calls==3 && !s_c5_sleep_intent);
+  init_reset_test=1;calls=0;fail_at=-1;reset_reason=2;reset_calls=0;
+  board_pins_note_c5_sleep(true);
+  assert(board_pins_init()==ESP_OK && reset_calls==3 && !s_c5_sleep_intent);
+  calls=0;reset_calls=0;
+  assert(board_pins_init()==ESP_OK && !reset_calls);
+  calls=0;board_pins_note_c5_sleep(true);s_c5_sleep_inverse=0;
+  assert(board_pins_init()==ESP_OK && !reset_calls && !s_c5_sleep_intent);
+  calls=0;reset_reason=ESP_RST_POWERON;board_pins_note_c5_sleep(true);
+  assert(board_pins_init()==ESP_OK && !reset_calls && !s_c5_sleep_intent);
+  init_reset_test=0;
   for (int failure = -1; failure < 3; failure++) {
     reset_calls = 0; reset_delay = 0; reset_fail = failure;
     assert(board_pins_reset_c5() == (failure == -1 ? ESP_OK : ESP_FAIL));

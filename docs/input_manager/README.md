@@ -140,3 +140,11 @@ recipe, gotchas and reference examples are in
 
 See the [button mapping and gesture contract](../buttons_gpio/README.md#v203-mapping-and-gestures).
 B2/OK is GPIO32; hardware reset is OK+DOWN, while firmware recovery is OK+BACK.
+
+## Automatic power saving
+
+The 5 ms sampling timer skips unhandled sleep events. GPIO wake resumes normal
+debounce; missed samples are not replayed in a burst. Light-sleep setup checks
+all button wake-source calls and keeps their input/pull configuration. Deep
+sleep uses BACK (GPIO6) only, with RTC cleanup on boot; see the
+[power-manager lifecycle](../power_manager/README.md#p4-automatic-sleep-and-wake).

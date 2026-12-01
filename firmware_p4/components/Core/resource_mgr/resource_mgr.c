@@ -72,6 +72,7 @@ typedef struct {
 static grant_t s_grants[RES_MAX_GRANTS];
 static uint32_t s_next_token = 1;
 static SemaphoreHandle_t s_lock = NULL;
+static bool s_is_suspending;
 
 static bool ensure_lock(void) {
   if (s_lock == NULL)
@@ -160,15 +161,17 @@ esp_err_t resource_acquire(const res_request_t *req, res_handle_t *out_handle) {
   *out_handle = RES_HANDLE_NONE;
   const lane_desc_t *lane = &desc->lanes[req->lane];
   uint8_t prio = req->priority ? req->priority : default_priority(req->owner_kind);
-  uint8_t cap_for_me = is_privileged(req->owner_kind) ? lane->capacity
-                                                      : (uint8_t)(lane->capacity - lane->reserved);
+  uint8_t cap_for_me =
+      is_privileged(req->owner_kind) ? lane->capacity : (uint8_t)(lane->capacity - lane->reserved);
 
   void (*revoke_cb)(void *) = NULL;
   void *revoke_user = NULL;
   esp_err_t ret;
 
   xSemaphoreTake(s_lock, portMAX_DELAY);
-  if (lane_used(req->id, req->lane) < cap_for_me) {
+  if (s_is_suspending) {
+    ret = ESP_ERR_INVALID_STATE;
+  } else if (lane_used(req->id, req->lane) < cap_for_me) {
     int slot = find_free_grant();
     if (slot < 0) {
       ret = ESP_ERR_NO_MEM;
@@ -194,15 +197,15 @@ esp_err_t resource_acquire(const res_request_t *req, res_handle_t *out_handle) {
   xSemaphoreGive(s_lock);
 
   if (revoke_cb != NULL) {
-    ESP_LOGW(TAG, "%s/%s preempted by %s", desc->name, lane->name,
-             resource_owner_name(req->owner_kind));
+    ESP_LOGW(
+        TAG, "%s/%s preempted by %s", desc->name, lane->name, resource_owner_name(req->owner_kind));
     revoke_cb(revoke_user);
   }
   return ret;
 }
 
-esp_err_t resource_acquire_timeout(const res_request_t *req, uint32_t timeout_ms,
-                                   res_handle_t *out_handle) {
+esp_err_t
+resource_acquire_timeout(const res_request_t *req, uint32_t timeout_ms, res_handle_t *out_handle) {
   uint32_t waited = 0;
   for (;;) {
     esp_err_t e = resource_acquire(req, out_handle);
@@ -247,7 +250,7 @@ bool resource_available(res_id_t id, uint8_t lane, res_owner_kind_t owner_kind) 
   uint8_t cap_for_me =
       is_privileged(owner_kind) ? ld->capacity : (uint8_t)(ld->capacity - ld->reserved);
   xSemaphoreTake(s_lock, portMAX_DELAY);
-  bool avail = lane_used(id, lane) < cap_for_me;
+  bool avail = !s_is_suspending && lane_used(id, lane) < cap_for_me;
   xSemaphoreGive(s_lock);
   return avail;
 }
@@ -333,4 +336,28 @@ const char *resource_owner_name(res_owner_kind_t kind) {
     default:
       return "none";
   }
+}
+
+esp_err_t resource_suspend_begin(void) {
+  if (!ensure_lock())
+    return ESP_ERR_NO_MEM;
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  bool idle = !s_is_suspending;
+  for (int i = 0; i < RES_MAX_GRANTS; i++) {
+    const grant_t *grant = &s_grants[i];
+    if (grant->active && !(grant->id == RES_DISPLAY && grant->owner_kind == RES_OWNER_UI))
+      idle = false;
+  }
+  if (idle)
+    s_is_suspending = true;
+  xSemaphoreGive(s_lock);
+  return idle ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+void resource_suspend_cancel(void) {
+  if (s_lock == NULL)
+    return;
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  s_is_suspending = false;
+  xSemaphoreGive(s_lock);
 }

@@ -107,9 +107,9 @@ int main(void) {
   assert(snapshot().is_compatible && physical == SPI_BOARD_SAFE_VALUES);
   assert(board_service_can_sleep());
   unsigned idle_calls=rpc_calls;
-  test_power_state=SPI_POWER_IDLE;request_idle();assert(rpc_calls==++idle_calls);
-  test_power_state=SPI_POWER_SLEEP;request_idle();assert(rpc_calls==++idle_calls);
-  test_power_state=SPI_POWER_ACTIVE;request_idle();assert(rpc_calls==idle_calls);
+  test_power_state=SPI_POWER_IDLE;assert(request_idle()==BOARD_POLL_MS);assert(rpc_calls==++idle_calls);
+  test_power_state=SPI_POWER_SLEEP;assert(request_idle()==BOARD_SLEEP_POLL_MS);assert(rpc_calls==++idle_calls);
+  test_power_state=SPI_POWER_ACTIVE;assert(request_idle()==BOARD_POLL_MS);assert(rpc_calls==idle_calls);
   test_power_state=SPI_POWER_SLEEP;
   s_status.capabilities &= ~SPI_BOARD_CAP_SLEEP;request_idle();assert(rpc_calls==idle_calls);
   s_status.capabilities |= SPI_BOARD_CAP_SLEEP;

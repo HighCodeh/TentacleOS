@@ -33,6 +33,7 @@
 #if CONFIG_PM_ENABLE
 #include "esp_pm.h"
 #include "esp_sleep.h"
+#include "board_pins.h"
 #endif
 #include "soc/soc_caps.h"
 
@@ -151,6 +152,33 @@ esp_err_t spi_slave_driver_sleep(uint32_t timeout_ms) {
   return resumed;
 #else
   (void)timeout_ms;
+  return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+esp_err_t spi_slave_driver_deep_sleep(void) {
+#if CONFIG_PM_ENABLE
+  if (!s_sleep_ready || !s_wake_held || has_pending() || s_has_unknown_owner)
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = spi_slave_disable(SPI2_HOST);
+  if (error != ESP_OK)
+    return error;
+  error = board_pins_prepare_deep_sleep();
+  if (error == ESP_OK)
+    error = esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  if (error == ESP_OK) {
+    ESP_LOGI(TAG, "Native deep sleep; P4 reset pulse wakes C5");
+    esp_deep_sleep_start();
+  }
+  esp_err_t restored = board_pins_cancel_deep_sleep();
+  esp_err_t wake = esp_sleep_enable_gpio_wakeup();
+  esp_err_t resumed = spi_slave_enable(SPI2_HOST);
+  if (restored != ESP_OK)
+    return restored;
+  if (wake != ESP_OK)
+    return wake;
+  return resumed != ESP_OK ? resumed : error;
+#else
   return ESP_ERR_NOT_SUPPORTED;
 #endif
 }
