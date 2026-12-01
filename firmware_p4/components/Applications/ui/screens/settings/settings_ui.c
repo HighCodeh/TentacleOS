@@ -91,6 +91,7 @@ static const settings_item_t MAIN_ITEMS[] = {
     {"SOUND", "/assets/icons/volume_up.bin", SCREEN_SOUND_SETTINGS},
     {"AUDIO & HAPTICS", "/assets/icons/graphic_eq.bin", GOTO_LAB},
     {"BATTERY", "/assets/icons/battery_full.bin", SCREEN_BATTERY_SETTINGS},
+    {"DEEP SLEEP", "/assets/icons/power_settings_new.bin", SCREEN_DEEP_SLEEP},
     {"POWER", "/assets/icons/power_settings_new.bin", SCREEN_POWER},
     {"STORAGE", "/assets/icons/storage.bin", SCREEN_STORAGE},
     {"FIRMWARE", "/assets/icons/developer_board.bin", GOTO_DEV},

@@ -28,7 +28,7 @@ MODULE = ROOT / 'firmware_p4/components/Service/power_manager'
 def main():
     with tempfile.TemporaryDirectory(prefix='power-policy-') as temporary:
         work = Path(temporary)
-        for header in ('esp_err.h', 'esp_log.h', 'esp_pm.h', 'sdkconfig.h', 'freertos/FreeRTOS.h'):
+        for header in ('esp_err.h', 'esp_log.h', 'esp_pm.h', 'sdkconfig.h', 'esp_private/esp_sleep_internal.h', 'freertos/FreeRTOS.h'):
             path = work / header
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('#include "test_platform.h"\n')

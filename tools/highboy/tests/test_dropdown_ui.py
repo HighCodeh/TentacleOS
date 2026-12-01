@@ -98,6 +98,12 @@ static void led_signal_warning(void) {++warnings;}
 void notify(notify_type_t type, const char *message) {
   (void)type; ++notices; snprintf(last_notice,sizeof(last_notice),"%s",message);
 }
+static bool override_radios;
+static connection_settings_radio_state_t hardware_radios;
+void connection_settings_get_radios(connection_settings_radio_state_t *out) {
+  if(override_radios){*out=hardware_radios;return;}
+  *out=(connection_settings_radio_state_t){.is_known=true,.wifi_on=g_config_wifi.enabled,.ble_on=g_config_ble.enabled,.ble_ready=g_config_ble.enabled};
+}
 void connection_settings_get_status(connection_settings_status_t *out) {*out=mock_status;}
 void connection_settings_get_config(tos_config_wifi_t *wifi, tos_config_ble_t *ble) {
   if(wifi) *wifi=g_config_wifi; if(ble) *ble=g_config_ble;
@@ -193,6 +199,14 @@ int main(void) {
     dropdown_open();animation_done();lv_obj_update_layout(slide_panel);bounds(slide_panel);
     assert(s_radio_on[CONNECTION_SETTINGS_WIFI]);
     assert(lv_color_eq(lv_obj_get_style_bg_color(badge_dot[BADGE_WIFI],0),current_theme.border_accent));
+    override_radios=true;hardware_radios=(connection_settings_radio_state_t){.is_known=true,.wifi_on=true,.ble_on=true};
+    g_config_wifi.enabled=false;g_config_ble.enabled=false;request_error=0;
+    refresh_radios();refresh_focus();assert(s_radio_on[0] && s_radio_on[1]);
+    toggle_radio(CONNECTION_SETTINGS_WIFI);assert(!pending_wifi.enabled);finish(true,ESP_OK);
+    hardware_radios.is_known=false;refresh_radios();refresh_focus();
+    assert(!strcmp(lv_label_get_text(badge_ic[BADGE_WIFI]),"?"));
+    previous=requests;toggle_radio(CONNECTION_SETTINGS_WIFI);assert(requests==previous);
+    override_radios=false;
     lv_timer_delete(slide_btn_timer);slide_btn_timer=NULL;lv_obj_delete(slide_panel);slide_panel=NULL;
     suppressed=false;
   }

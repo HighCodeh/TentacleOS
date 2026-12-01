@@ -98,8 +98,8 @@ bool board_pins_haptic_irq_pending(void);
 "spi_slave_driver.h": "static inline bool spi_slave_driver_sleep_ready(void) { return true; }\n",
 "spi_bridge.h": """#include "esp_err.h"
 #include "spi_protocol.h"
-static bool test_recovery_permitted=true;
-static inline bool spi_bridge_recovery_permitted(void) { return test_recovery_permitted; }
+static bool test_idle_request_permitted=true;
+static inline bool spi_bridge_idle_request_permitted(void) { return test_idle_request_permitted; }
 esp_err_t spi_bridge_send_command(spi_id_t id, const void *data, uint16_t len,
 spi_header_t *header, void *out, size_t capacity, uint32_t timeout);
 """,

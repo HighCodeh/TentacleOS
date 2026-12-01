@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix="highboy-connections-service-") as tmp:
     work = Path(tmp)
     for name in ("tos_flash_paths.h", "esp_heap_caps.h", "esp_log.h", "freertos/FreeRTOS.h",
                  "freertos/idf_additions.h", "freertos/task.h", "bluetooth_service.h",
-                 "led_control.h", "sys_prio.h", "tos_storage_paths.h", "wifi_service.h"):
+                 "led_control.h", "sys_prio.h", "tos_storage_paths.h", "wifi_service.h", "esp_timer.h", "spi_bridge.h"):
         path = work / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(NOTICE + "#pragma once\n")

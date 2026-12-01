@@ -41,6 +41,9 @@
 #define LED_CHARGE_PERIOD_US     10000000
 #define LED_CHARGE_ON_US         200000
 #define LED_FULL_ON_US           1000000
+#define LED_SLEEP_STEP_US        500000
+#define LED_SLEEP_ON_US          300000
+#define LED_SLEEP_STEPS          3
 #define LED_POWER_BRIGHTNESS_MAX 10
 
 typedef enum { SIG_INFO, SIG_WARNING, SIG_ERROR, SIG_COUNT } led_signal_t;
@@ -54,6 +57,7 @@ static int s_brightness = 10;
 static led_power_state_t s_power;
 static led_signal_t s_signal;
 static int64_t s_signal_until;
+static int64_t s_sleep_sequence_until;
 static bool s_manual;
 static uint32_t s_manual_color;
 static uint32_t s_activity;
@@ -80,7 +84,12 @@ static uint32_t desired_color(int64_t now) {
   portENTER_CRITICAL(&s_lock);
   if (now < s_signal_until)
     color = scale_color(s_colors[s_signal], s_brightness);
-  else if (s_manual)
+  else if (now < s_sleep_sequence_until) {
+    int64_t phase = now - (s_sleep_sequence_until - LED_SLEEP_STEPS * LED_SLEEP_STEP_US);
+    static const led_signal_t SIGNALS[LED_SLEEP_STEPS] = {SIG_ERROR, SIG_WARNING, SIG_INFO};
+    if (phase >= 0 && phase % LED_SLEEP_STEP_US < LED_SLEEP_ON_US)
+      color = scale_color(s_colors[SIGNALS[phase / LED_SLEEP_STEP_US]], s_brightness);
+  } else if (s_manual)
     color = s_manual_color;
   else if (s_activity || now < s_subghz_until_us) {
     int64_t phase = (s_activity & LED_ACTIVITY_SUBGHZ) || now < s_subghz_until_us
@@ -259,11 +268,23 @@ void led_set_power_state(led_power_state_t state) {
     xTaskNotifyGive(s_task);
 }
 
+void led_signal_sleep(void) {
+  if (xPortInIsrContext())
+    return;
+  portENTER_CRITICAL(&s_lock);
+  s_sleep_sequence_until = esp_timer_get_time() + LED_SLEEP_STEPS * LED_SLEEP_STEP_US;
+  portEXIT_CRITICAL(&s_lock);
+  if (s_task != NULL)
+    xTaskNotifyGive(s_task);
+}
+
 void led_set_display_active(bool is_active) {
   if (xPortInIsrContext())
     return;
   int64_t now = esp_timer_get_time();
   portENTER_CRITICAL(&s_lock);
+  if (is_active)
+    s_sleep_sequence_until = 0;
   bool has_changed = s_display_active != is_active;
   if (has_changed) {
     s_display_active = is_active;

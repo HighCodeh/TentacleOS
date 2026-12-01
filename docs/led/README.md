@@ -80,6 +80,13 @@ The 10/100 ms cadence follows the fast blink preset in the official
 [Flipper notification definitions](https://github.com/flipperdevices/flipperzero-firmware/blob/dev/applications/services/notification/notification_messages.c).
 The P4 worker is software scheduled, so this is not an optical timing guarantee.
 
+`led_signal_sleep()` plays one error → warning → info sequence when automatic
+light sleep is enabled: each configured color is on for 300 ms, followed by a
+200 ms dark gap. It respects configured brightness, including mute. The existing
+worker owns all writes; actual error/warning notifications can preempt the sequence.
+Turning the display on cancels it. It is requested only once per screen-off cycle,
+not on every brief CPU wake or eligibility retry.
+
 ## Validation
 
 `python3 tools/highboy/tests/test_power_feedback.py` executes the production

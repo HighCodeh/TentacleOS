@@ -189,14 +189,18 @@ Companion policy/state APIs work independently of the P4 PM compile-time gate.
 
 ## Power model
 
-P4 keeps the CPU at `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ` while awake (400 MHz on
-revision 3). Both initialization and light-sleep reconfiguration set minimum and
-maximum to this same value. The earlier 100–400 MHz DFS policy was withdrawn
-after battery-only boot loops reported `psram tx trans underflow`. In the pinned
-SDK, reducing CPU to 100 MHz also reduces MEM_CLK from 200 to 100 MHz, despite
-APB remaining at 100 MHz. Removing that frequency transition is a conservative
-mitigation; electrical stability and a root-cause diagnosis still require hardware
-validation. The PSRAM speed, capacity, placement and error interrupt remain unchanged.
+P4 starts at a fixed `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ` (400 MHz on revision 3).
+Only while the idle coordinator enables automatic light sleep does the PM policy
+allow CPU frequencies from 100 MHz to that maximum. Disabling light sleep restores
+the fixed maximum. Disconnecting USB alone does not select 100 MHz. During actual
+light sleep the CPU clock stops; 100 MHz is the minimum between sleep intervals,
+subject to SDK power locks.
+
+The earlier battery-triggered DFS policy was withdrawn after `psram tx trans
+underflow` boot loops. This narrower sleep-only policy still requires hardware
+validation: the pinned SDK also changes MEM_CLK from 200 to 100 MHz at the lower
+CPU frequency. The earlier failure's electrical/software root cause is unconfirmed.
+PSRAM configuration and its error interrupt remain unchanged.
 
 The existing `power_manager_no_sleep_*` API retains its ref-counted
 `ESP_PM_CPU_FREQ_MAX` lock, which also excludes automatic light sleep while
@@ -218,6 +222,38 @@ Do not infer consumption from the filtered voltage percentage. The BQ27220 SoC
 remains unqualified; the firmware does not invent a calibrated capacity or
 remove the voltage filter to make the percentage appear more responsive.
 
+### Manual deep-sleep test
+
+Settings → **Deep sleep** opens a dedicated status screen and arms the same
+request. The screen shows remaining time, the current blocker and any final
+entry stage/error without a UART connection. Radio blockers require a fresh C5
+status observation; other rejected idle requests show the board-service reason
+instead of incorrectly attributing every rejection to Wi-Fi/Bluetooth. It is eligible for manual sleep
+with the display on; automatic sleep remains restricted to Home/main menu.
+BACK or programmatic navigation cancels a pending request; OK retries after
+failure/expiry. The last failure stays visible until retry/cancellation. No
+settings are written. It sleeps as soon as admission permits, not after a fixed
+30-second delay.
+
+Run `p4 light-sleep` from Home/main menu to turn the display off immediately
+and evaluate the normal light-sleep guards. The UI timer consumes the request;
+the console never touches LVGL. Battery saver, USB, radio and resource checks
+still apply. Unplugging USB after this command allows admission once guards clear.
+Any button wakes the display. Saved brightness and inactivity settings are unchanged,
+even when automatic screen-off is disabled. This does not arm manual deep sleep;
+the normal automatic deep-sleep policy remains active. Requests from other screens,
+with a dialog/display hold or held buttons are refused.
+
+Run `p4 sleep` at the P4 console. It arms a one-shot request for 30 seconds,
+with a minimum two-second delay for console output. Enable Battery saver, return to Home/main menu,
+stop radios and apps, then unplug USB power. Once the existing idle/resource
+checks permit it, the board-service worker uses the normal SD/C5 sleep sequence
+without waiting for display-off or the ten-minute idle timer. It does not write
+settings or force-close active work. `p4 sleep-cancel` cancels a pending request.
+A timeout or failed entry consumes the request and reports a warning; issue the
+command again to retry. BACK remains the wake source. This command does not
+change the automatic sleep timeout or BACK hold behavior.
+
 ## P4 automatic sleep and wake
 
 `power_sleep.c` coordinates sleep from the existing board-service worker, whose
@@ -235,6 +271,41 @@ C5 idle acknowledgement veto it. The C5 checks Wi-Fi, BLE, captures, audio,
 haptics and its other owners as documented above. Active operations are never
 stopped merely to obtain sleep. Other screens conservatively keep CPU sleep
 disabled. Disabling screen auto-off also prevents this automatic sleep policy.
+
+The C5 ESP-NOW sleep guard checks actual driver ownership, not the saved chat online
+preference. An unused chat configured online does not block idle or deep sleep.
+
+On the first successful automatic light-sleep enable per screen-off cycle, P4
+requests the configured error/warning/info LED sequence. This indicates admission,
+not proof that the CPU has already slept. When the display wakes, a themed toast
+reports `Light sleep: X.Y s` (milliseconds below 0.1 s). If no successful sleep
+occurred, the toast instead reports the last SDK rejection, timer gaps too short,
+or no attempts (busy/blocked). Early returns before the SDK records a result are
+reported as `Sleep failed before entry`, never as a fabricated error code. The last category is not a diagnosis of a particular
+driver. Cumulative completed/rejected/skipped counters are sampled at screen off
+and wake, so earlier sessions cannot supply the reason for a later zero-duration cycle.
+`CONFIG_PM_LIGHT_SLEEP_CALLBACKS` and `CONFIG_ESP_SLEEP_DEBUG` supply the SDK's
+measured sleep-call duration and result. The exit callback accumulates only successful
+attempts under a short critical section; it never logs, allocates or touches LED/UI.
+The duration includes SDK entry/exit overhead and is not a hardware clock-gated-time
+measurement. Time awake with the screen off and rejected attempts are excluded.
+While automatic sleep is enabled, the board worker samples SDK PM locks every
+five seconds, outside SPI/UI critical sections. `esp_pm_dump_locks()` writes into
+a bounded streaming parser in task context, not to UART or storage. Only the first
+active lock name and cumulative sampled/blocked counts are retained. The parser
+expects the pinned IDF dump columns; inactive locks and headings are ignored.
+The SDK `rtos0/rtos1` locks are excluded: the sampling task itself necessarily
+holds its core awake, so those names cannot diagnose a peripheral blocker.
+If no sleep callback ran, wake feedback shows an observed lock name, or explicitly
+states that no PM lock was observed. An observed lock is evidence at sample time,
+not proof it remained held for the entire screen-off interval. Busy tasks or a
+peripheral skip callback can still prevent sleep without a persistent PM lock.
+The transient stdio stream is closed after each sample; no bulk buffer or worker
+is added. Host tests cover active/inactive locks and previous-session isolation.
+
+The diagnostic context uses the pinned IDF 6.1 private sleep-context API; reassess
+its result semantics when upgrading IDF. Host policy tests cover rejection and
+accumulation; LED/display tests cover sequence order, mute, cancellation and toast.
 
 The SDK still decides actual light-sleep intervals from runnable tasks, timers
 and peripheral PM locks. Board output pads retain their configuration so chip
@@ -343,7 +414,8 @@ True while external power (VBUS) is present. Always valid regardless of `CONFIG_
 
 | Symbol | Location | Value | Meaning |
 |--------|----------|-------|---------|
-| `PM_FREQ_MHZ` | `power_manager.c` | SDK configured maximum | Fixed awake CPU frequency; idle minimum equals this value. |
+| `PM_FREQ_MHZ` | `power_manager.c` | SDK configured maximum | Awake CPU frequency and sleep-policy maximum. |
+| `PM_SLEEP_MIN_FREQ_MHZ` | `power_manager.c` | 100 MHz | Minimum only while automatic light sleep is enabled. |
 | `CONFIG_PM_ENABLE` | P4 sdkconfig | - | P4 CPU PM gate; companion policy is independent. |
 
 

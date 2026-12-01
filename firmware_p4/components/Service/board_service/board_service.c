@@ -59,6 +59,7 @@ static atomic_flag s_poll_busy = ATOMIC_FLAG_INIT;
 static uint64_t s_client;
 static int64_t s_observed_at;
 static int64_t s_idle_confirmed_at;
+static const char *s_idle_blocker = "C5 idle state not confirmed";
 static board_control_status_t s_status = {.link_result = ESP_ERR_INVALID_STATE};
 
 static esp_err_t exchange(const board_service_rpc_t *request, void *out) {
@@ -78,6 +79,7 @@ static esp_err_t exchange(const board_service_rpc_t *request, void *out) {
 static void invalidate(esp_err_t result) {
   portENTER_CRITICAL(&s_lock);
   s_idle_confirmed_at = 0;
+  s_idle_blocker = "C5 connection unavailable";
   s_status.is_compatible = false;
   s_status.is_input_known = false;
   s_status.link_result = result;
@@ -283,8 +285,16 @@ bool board_service_idle_confirmed(void) {
   return confirmed != 0 && esp_timer_get_time() - confirmed < BOARD_FRESH_MS * BOARD_US_PER_MS;
 }
 
-static uint32_t deny_idle(void) {
+const char *board_service_idle_blocker(void) {
   portENTER_CRITICAL(&s_lock);
+  const char *reason = s_idle_blocker;
+  portEXIT_CRITICAL(&s_lock);
+  return reason;
+}
+
+static uint32_t deny_idle(const char *reason) {
+  portENTER_CRITICAL(&s_lock);
+  s_idle_blocker = reason;
   s_idle_confirmed_at = 0;
   portEXIT_CRITICAL(&s_lock);
   return BOARD_POLL_MS;
@@ -294,13 +304,19 @@ static uint32_t request_idle(void) {
   board_control_status_t view;
   (void)get_status(&view);
   uint8_t state = power_manager_companion_state();
-  if (state == SPI_POWER_ACTIVE || !view.is_compatible ||
-      !(view.capabilities & SPI_BOARD_CAP_SLEEP) || !spi_bridge_recovery_permitted())
-    return deny_idle();
+  if (state == SPI_POWER_ACTIVE)
+    return deny_idle("Enable Battery saver");
+  if (!view.is_compatible)
+    return deny_idle("C5 board state unavailable");
+  if (!(view.capabilities & SPI_BOARD_CAP_SLEEP))
+    return deny_idle("C5 sleep unsupported");
+  if (!spi_bridge_idle_request_permitted())
+    return deny_idle("C5 bridge unavailable or busy");
   for (uint8_t control = BOARD_CONTROL_AMP; control <= BOARD_CONTROL_HAPTIC; control++) {
     if (!view.outputs[control].is_known || view.outputs[control].confirmed ||
         view.outputs[control].is_pending)
-      return deny_idle();
+      return deny_idle(control == BOARD_CONTROL_AMP ? "C5 amplifier not idle"
+                                                    : "C5 haptic not idle");
   }
   const uint8_t request[SPI_POWER_REQUEST_SIZE] = {state, SPI_POWER_REVISION};
   spi_header_t header;
@@ -308,7 +324,9 @@ static uint32_t request_idle(void) {
   esp_err_t error = spi_bridge_send_command(
       SPI_ID_SYSTEM_POWER_STATE, request, sizeof(request), &header, NULL, 0, BOARD_RPC_MS);
   if (error != ESP_OK)
-    return deny_idle();
+    return deny_idle(error == ESP_ERR_TIMEOUT         ? "C5 sleep request timed out"
+                     : error == ESP_ERR_NOT_SUPPORTED ? "C5 sleep unsupported"
+                                                      : "C5 rejected idle; active operation");
   if (error == ESP_OK) {
     portENTER_CRITICAL(&s_lock);
     s_idle_confirmed_at = esp_timer_get_time();

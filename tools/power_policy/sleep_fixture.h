@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(lock) ((void)(lock))
@@ -26,6 +27,9 @@ typedef int portMUX_TYPE;
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
+#define ESP_ERR_TIMEOUT 7
+#define SPI_POWER_ACTIVE 0
+static inline uint8_t power_manager_companion_state(void) {return 1;}
 #define ESP_ERR_INVALID_STATE 3
 #define ESP_ERR_NOT_SUPPORTED 4
 #define ESP_ERR_INVALID_ARG 5
@@ -51,6 +55,9 @@ static inline bool battery_service_get(battery_snapshot_t *b) {*b=(battery_snaps
 static inline int64_t esp_timer_get_time(void) {return now_us;}
 static inline bool power_manager_is_idle(void) {return !busy && !usb;}
 static inline bool board_service_deep_sleep_supported(void) {return peer_capable;}
+typedef struct {bool is_known,wifi_on,ble_on;} connection_settings_radio_state_t;
+static inline void connection_settings_get_radios(connection_settings_radio_state_t *out){*out=(connection_settings_radio_state_t){true,false,false};}
+static inline const char *board_service_idle_blocker(void){return "C5 other operation";}
 static inline bool board_service_idle_confirmed(void) {return !peer_busy;}
 static inline bool busb_host_owned(void) {return usb;}
 static inline bool usb_mux_is_native(void) {return usb;}
@@ -85,6 +92,9 @@ static inline void power_manager_suspend_cancel(void) {power_held=false;}
 static inline void resource_suspend_cancel(void) {resource_held=false;}
 static inline void led_clear(void) {}
 static inline void led_signal_warning(void) {}
+static inline void power_manager_sample_sleep_locks(void) {}
+static unsigned sleep_led_calls;
+static inline void led_signal_sleep(void) {++sleep_led_calls;}
 static inline bool power_manager_external_power(void) {return usb;}
 static inline int input_configure_wake_source(void) {return fail_stage==8?ESP_FAIL:ESP_OK;}
 static inline int board_pins_prepare_light_sleep(void) {return fail_stage==9?ESP_FAIL:ESP_OK;}

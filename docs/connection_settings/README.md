@@ -23,9 +23,13 @@ persistence of the user's preferences. Controls live at **Settings → Connectio
 and Bluetooth switches. This gesture does not open the panel in submenus or lists.
 Select the radio with LEFT/RIGHT in the top row and press OK to toggle it. These
 switches use the same asynchronous service and persist only after application;
-names, passwords, visibility and client limits remain unchanged. Filled radio
-icons reflect the applied preference, and dimmed icons indicate an in-flight
-request. Progress, apply failures and save failures appear as notifications.
+names, passwords, visibility and client limits remain unchanged. Filled radio icons reflect the confirmed C5 runtime state, not saved boot
+preferences. A question mark means the state is unknown; dimming also indicates
+an in-flight request. A background query uses the existing `SYSTEM_STATUS`
+response, validates its size and flags, and expires observations after three
+seconds. Failed queries invalidate the observation immediately. UI getters never
+perform SPI calls. Bluetooth is considered on while its host/controller remains
+initialized, even when not ready for operations. Progress, apply failures and save failures appear as notifications.
 BACK can close the panel while the service finishes the request.
 
 ## Controls
@@ -34,6 +38,13 @@ BACK can close the panel while the service finishes the request.
 | --- | --- |
 | Wi-Fi | Radio on/off; network name (1–32 bytes); hotspot password (empty for open, otherwise 8–63 bytes); maximum 1–8 clients; Connect to network |
 | Bluetooth | Radio on/off; device name (1–29 bytes); maximum 1–3 clients; Visible advertising on/off |
+
+Names and settings remain drafts until **Save & apply**. The Radio row shows
+the confirmed C5 state; an unapplied change is explicitly shown in the status
+row as `Set radio Off: apply` or `Set radio On: apply`. With no edits, application-driven radio changes
+are reflected automatically. The quick switch toggles the confirmed runtime state
+and refuses to guess when it is unknown. Saved boot preferences remain separate;
+observing a runtime change does not overwrite configuration.
 
 Values are drafts until **Save & apply**. BACK discards unapplied edits. The
 password editor masks its input; the list only shows a mask or Open network.
@@ -74,6 +85,12 @@ Bluetooth applies deinit, checked config save, start if enabled, and advertising
 if enabled and visible. Lifecycle failures remain retryable; resources retained
 by a timed-out SDK stop are not freed prematurely. See the
 [Bluetooth lifecycle](../bluetooth/README.md#initialization--lifecycle).
+
+After an application command succeeds, P4 queries C5 again (bounded retries) and
+requires the requested state before updating/saving configuration or reporting
+success. BLE off requires both host/controller released, not just stopped
+advertising. A mismatching or unavailable readback reports failure and preserves
+the boot preference. The existing status poller also refreshes header icons.
 
 P4 updates and saves the canonical config only after successful radio application.
 A failed P4 SD save leaves the applied in-memory values intact and reports
@@ -124,3 +141,14 @@ installed. No new assets or wire-format changes are required. Hardware validatio
 remains necessary for on/off across reboot,
 real AP connections with the new password/client limit, BLE visibility and HID
 pairing, and a failed/retried operation over the physical SPI bridge.
+
+The deep-sleep screen only identifies a radio as the blocker when a fresh C5
+observation confirms that it is on. Otherwise it reports the board-service
+admission reason (unavailable board state, amplifier/haptic output, unsupported
+sleep, bridge maintenance, request timeout or another C5 operation). An idle
+request rejection alone is not evidence that Wi-Fi/Bluetooth is enabled.
+
+This runtime-state correction uses the existing four-byte system-status contract;
+only P4 needs updating on the paired firmware. Host tests include retained BLE
+initialization, stale/truncated/failed responses, successful commands with a
+mismatching readback, and runtime state differing from saved preferences.

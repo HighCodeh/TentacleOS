@@ -16,6 +16,8 @@
 #include "power_manager.h"
 
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 #include <stdatomic.h>
 #include "spi_protocol.h"
 
@@ -24,11 +26,24 @@
 #include "freertos/FreeRTOS.h"
 #if CONFIG_PM_ENABLE
 #include "esp_pm.h"
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+#include "esp_private/esp_sleep_internal.h"
+#endif
 #endif
 
-#define PM_FREQ_MHZ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ
-// Keep the memory bus at its boot rate with 200 MHz PSRAM.
-#define PM_IDLE_FREQ_MHZ PM_FREQ_MHZ
+#define PM_FREQ_MHZ           CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ
+#define PM_SLEEP_MIN_FREQ_MHZ 100
+#define PM_LOCK_LINE_BYTES    160
+#define PM_LOCK_TYPE_BYTES    16
+
+#if CONFIG_PM_ENABLE
+typedef struct {
+  char line[PM_LOCK_LINE_BYTES];
+  size_t used;
+  bool overflow;
+  char first_lock[POWER_MANAGER_SLEEP_LOCK_NAME_BYTES];
+} power_manager_lock_probe_t;
+#endif
 
 static const char *TAG = "POWER_MGR";
 static portMUX_TYPE s_state_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -36,6 +51,13 @@ static atomic_bool s_saver_enabled = true;
 static atomic_bool s_display_asleep;
 static bool s_external_power;
 static bool s_usb_suspended;
+static power_manager_sleep_stats_t s_sleep_stats;
+static portMUX_TYPE s_sleep_stats_lock = portMUX_INITIALIZER_UNLOCKED;
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+static bool s_sleep_callback_registered;
+static esp_sleep_context_t s_sleep_context;
+
+#endif
 #if CONFIG_PM_ENABLE
 static bool s_usb_hold;
 static bool s_is_initializing;
@@ -45,6 +67,102 @@ static bool s_pending_held;
 static uint32_t s_client_holds;
 static bool s_is_suspending;
 #endif
+
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+static esp_err_t sleep_enter(int64_t sleep_time_us, void *arg) {
+  (void)sleep_time_us;
+  (void)arg;
+  s_sleep_context.sleep_request_result = POWER_MANAGER_SLEEP_RESULT_UNAVAILABLE;
+  return ESP_OK;
+}
+
+static esp_err_t sleep_exit(int64_t sleep_time_us, void *arg) {
+  (void)arg;
+  portENTER_CRITICAL(&s_sleep_stats_lock);
+  if (sleep_time_us <= 0) {
+    s_sleep_stats.skipped++;
+  } else if (s_sleep_context.sleep_request_result == ESP_OK) {
+    s_sleep_stats.slept_us += (uint64_t)sleep_time_us;
+    s_sleep_stats.completed++;
+  } else {
+    s_sleep_stats.rejected++;
+    s_sleep_stats.last_error = s_sleep_context.sleep_request_result;
+  }
+  portEXIT_CRITICAL(&s_sleep_stats_lock);
+  return ESP_OK;
+}
+#endif
+
+uint64_t power_manager_light_sleep_us(void) {
+  portENTER_CRITICAL(&s_sleep_stats_lock);
+  uint64_t total = s_sleep_stats.slept_us;
+  portEXIT_CRITICAL(&s_sleep_stats_lock);
+  return total;
+}
+
+power_manager_sleep_stats_t power_manager_get_sleep_stats(void) {
+  portENTER_CRITICAL(&s_sleep_stats_lock);
+  power_manager_sleep_stats_t stats = s_sleep_stats;
+  portEXIT_CRITICAL(&s_sleep_stats_lock);
+  return stats;
+}
+#if CONFIG_PM_ENABLE
+static void parse_lock_line(power_manager_lock_probe_t *probe) {
+  char name[POWER_MANAGER_SLEEP_LOCK_NAME_BYTES] = {0};
+  char type[PM_LOCK_TYPE_BYTES];
+  int arg;
+  unsigned active;
+  probe->line[probe->used] = '\0';
+  if (!probe->overflow && probe->first_lock[0] == '\0' &&
+      sscanf(probe->line, "%15s %15s %d %u", name, type, &arg, &active) == 4 && active != 0 &&
+      strcmp(name, "rtos0") != 0 && strcmp(name, "rtos1") != 0 &&
+      (strcmp(type, "CPU_FREQ_MAX") == 0 || strcmp(type, "APB_FREQ_MAX") == 0 ||
+       strcmp(type, "NO_LIGHT_SLEEP") == 0))
+    memcpy(probe->first_lock, name, sizeof(probe->first_lock));
+  probe->used = 0;
+  probe->overflow = false;
+}
+
+static int write_lock_probe(void *cookie, const char *data, int size) {
+  power_manager_lock_probe_t *probe = cookie;
+  for (int i = 0; i < size; ++i) {
+    if (data[i] == '\n')
+      parse_lock_line(probe);
+    else if (probe->used < sizeof(probe->line) - 1)
+      probe->line[probe->used++] = data[i];
+    else
+      probe->overflow = true;
+  }
+  return size;
+}
+#endif
+
+void power_manager_sample_sleep_locks(void) {
+#if CONFIG_PM_ENABLE
+  power_manager_lock_probe_t probe = {0};
+  FILE *stream = funopen(&probe, NULL, write_lock_probe, NULL, NULL);
+  if (stream == NULL) {
+    ESP_LOGE(TAG, "Sleep lock diagnostic stream allocation failed");
+    return;
+  }
+  // The SDK dump is consumed in RAM; sampling never transmits UART data.
+  if (setvbuf(stream, NULL, _IONBF, 0) != 0) {
+    fclose(stream);
+    return;
+  }
+  esp_err_t result = esp_pm_dump_locks(stream);
+  int close_result = fclose(stream);
+  if (result != ESP_OK || close_result != 0)
+    return;
+  portENTER_CRITICAL(&s_sleep_stats_lock);
+  s_sleep_stats.lock_samples++;
+  if (probe.first_lock[0] != '\0') {
+    s_sleep_stats.blocked_samples++;
+    memcpy(s_sleep_stats.last_lock, probe.first_lock, sizeof(s_sleep_stats.last_lock));
+  }
+  portEXIT_CRITICAL(&s_sleep_stats_lock);
+#endif
+}
 
 static esp_err_t update_usb_hold(void) {
 #if CONFIG_PM_ENABLE
@@ -145,7 +263,17 @@ void power_manager_init(void) {
     goto cleanup;
   s_pending_held = true;
   const esp_pm_config_t config = {
-      .max_freq_mhz = PM_FREQ_MHZ, .min_freq_mhz = PM_IDLE_FREQ_MHZ, .light_sleep_enable = false};
+      .max_freq_mhz = PM_FREQ_MHZ, .min_freq_mhz = PM_FREQ_MHZ, .light_sleep_enable = false};
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+  if (!s_sleep_callback_registered) {
+    esp_pm_sleep_cbs_register_config_t callbacks = {.enter_cb = sleep_enter, .exit_cb = sleep_exit};
+    error = esp_pm_light_sleep_register_cbs(&callbacks);
+    if (error != ESP_OK)
+      goto cleanup;
+    esp_sleep_set_sleep_context(&s_sleep_context);
+    s_sleep_callback_registered = true;
+  }
+#endif
   error = esp_pm_configure(&config);
   if (error != ESP_OK)
     goto cleanup;
@@ -160,8 +288,7 @@ void power_manager_init(void) {
   portEXIT_CRITICAL(&s_state_lock);
   if (error != ESP_OK)
     ESP_LOGW(TAG, "Initial wake hold retained: %s", esp_err_to_name(error));
-  ESP_LOGI(
-      TAG, "Power manager: CPU %d-%d MHz (fixed), light sleep off", PM_IDLE_FREQ_MHZ, PM_FREQ_MHZ);
+  ESP_LOGI(TAG, "Power manager: CPU %d MHz, light sleep off", PM_FREQ_MHZ);
   return;
 cleanup:
   if (s_pending_lock != NULL) {
@@ -224,7 +351,7 @@ esp_err_t power_manager_set_light_sleep(bool enabled) {
 #if CONFIG_PM_ENABLE
   const esp_pm_config_t config = {
       .max_freq_mhz = PM_FREQ_MHZ,
-      .min_freq_mhz = PM_IDLE_FREQ_MHZ,
+      .min_freq_mhz = enabled ? PM_SLEEP_MIN_FREQ_MHZ : PM_FREQ_MHZ,
       .light_sleep_enable = enabled,
   };
   return esp_pm_configure(&config);

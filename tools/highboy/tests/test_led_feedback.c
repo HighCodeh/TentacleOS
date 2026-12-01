@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include <assert.h>
+#include <string.h>
 #include <stdio.h>
 #include "led_control.c"
 static int64_t now;
@@ -84,6 +85,17 @@ static void lcd_display_sleep(bool is_asleep) { s_is_panel_asleep = is_asleep; }
 static bool companion_asleep;
 static void power_manager_set_display_asleep(bool asleep) {companion_asleep=asleep;}
 static void ui_home_set_idle(bool is_idle) {(void)is_idle;}
+#include "power_manager.h"
+static power_manager_sleep_stats_t test_sleep_stats;
+static power_manager_sleep_stats_t power_manager_get_sleep_stats_mock(void) {return test_sleep_stats;}
+#define power_manager_get_sleep_stats power_manager_get_sleep_stats_mock
+#define NOTIFY_WARNING 1
+#define NOTIFY_INFO 0
+static char test_sleep_notice[64];
+static void notify(int type, const char *message) {
+ assert(type==NOTIFY_INFO || type==NOTIFY_WARNING);
+ snprintf(test_sleep_notice,sizeof(test_sleep_notice),"%s",message);
+}
 #include "display_policy.h"
 
 static void test_display_sleep_feedback(void) {
@@ -234,7 +246,36 @@ int main(void) {
  led_set_activity(LED_ACTIVITY_NFC,true);
  assert(s_power==previous_power && s_display_active==previous_display && s_activity==0);
  assert(desired_color(now)!=3);
+ is_isr=0;now+=1000000;led_clear();led_set_power_state(LED_POWER_OFF);
+ led_set_signal_config(0x123456,0xabcdef,0x654321,100);
+ led_signal_sleep();int64_t start=now;
+ assert(desired_color(start)==0x654321);
+ assert(desired_color(start+300000)==0);
+ assert(desired_color(start+500000)==0xabcdef);
+ assert(desired_color(start+800000)==0);
+ assert(desired_color(start+1000000)==0x123456);
+ assert(desired_color(start+1300000)==0);
+ assert(desired_color(start+1500000)==0);
+ led_set_signal_config(1,2,3,0);assert(desired_color(start)==0);
+ led_set_display_active(true);assert(s_sleep_sequence_until==0);
  test_display_sleep_feedback();
+ s_wake_guard=false;s_display_hold_owner=NULL;
+ g_config_screen.auto_lock_seconds=0;
+ s_manual_display_sleep=true;display_sleep(input_last_activity_ms());
+ check_display_inactivity();assert(s_display_asleep);
+ display_wake();assert(!s_manual_display_sleep && !s_display_asleep);
+ now+=1000000;display_sleep(0);test_sleep_stats.slept_us+=12345678;test_sleep_stats.completed++;display_wake();
+ assert(strcmp(test_sleep_notice,"Light sleep: 12.3 s")==0);
+ display_sleep(0);display_wake();assert(strcmp(test_sleep_notice,"No sleep: busy or blocked")==0);
+ display_sleep(0);test_sleep_stats.skipped++;display_wake();
+ assert(strcmp(test_sleep_notice,"No sleep: timer gaps too short")==0);
+ display_sleep(0);test_sleep_stats.rejected++;test_sleep_stats.last_error=ESP_FAIL;display_wake();
+ assert(strstr(test_sleep_notice,"Sleep rejected:")!=NULL);
+ display_sleep(0);test_sleep_stats.rejected++;
+ test_sleep_stats.last_error=POWER_MANAGER_SLEEP_RESULT_UNAVAILABLE;display_wake();
+ assert(strcmp(test_sleep_notice,"Sleep failed before entry")==0);
+ display_sleep(0);test_sleep_stats.completed++;test_sleep_stats.slept_us+=15000;display_wake();
+ assert(strcmp(test_sleep_notice,"Light sleep: 15 ms")==0);
  puts("PASS: LED charge screen gating, 200ms/10s cadence, one-shot full, backlight failures, app priority, dimming/mute and ISR rejection");
  puts("PASS: display sleep preserves charging pulses across repeated policy ticks, with/without auto-dim and guarded input wake");
 }

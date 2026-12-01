@@ -29,7 +29,10 @@ def main():
     driver = driver[driver.index("#define SPI_PENDING_COUNT"):driver.index("static bool release_pending(")]
     policy = (ROOT / "firmware_c5/components/Service/power_manager/power_manager.c").read_text()
     policy = policy[policy.index("static const char *TAG"):]
-    fixture = (HERE / "test_companion_sleep.c").read_text().replace("/* DRIVER */", driver).replace("/* POLICY */", policy)
+    esp_now = (ROOT / "firmware_c5/components/Service/esp_now/service_esp_now.c").read_text()
+    state = esp_now[esp_now.index("static bool s_is_online"):esp_now.index("static service_esp_now_recv_cb_t s_recv_cb")]
+    lifecycle = esp_now[esp_now.index("esp_err_t service_esp_now_init(void)"):esp_now.index("esp_err_t service_esp_now_set_nick(")]
+    fixture = (HERE / "test_companion_sleep.c").read_text().replace("/* DRIVER */", driver).replace("/* POLICY */", policy).replace("/* ESP_NOW */", state + lifecycle)
     with tempfile.TemporaryDirectory(prefix="companion-sleep-") as directory:
         source = Path(directory) / "test.c"
         binary = Path(directory) / "test"

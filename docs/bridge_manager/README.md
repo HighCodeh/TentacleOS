@@ -92,6 +92,13 @@ a silent ROM loader/flash writer from being mistaken for a hung app. Definitive
 C5 DONE/ERROR and preflight failures release the scoped maintenance hold.
 Manual SPI commands/updates remain available when recovery is disabled.
 
+Idle requests use `spi_bridge_idle_request_permitted()`, independently of automatic
+reset inhibition and its grace period. A live, unsuspended bridge with no maintenance
+or recovery owner may request idle; the C5 must still acknowledge its actual idle
+state. An active maintenance hold, ongoing recovery, suspended transport or unavailable
+peer blocks the request. Programming C5 and returning to its application therefore
+cannot permanently block sleep merely because automatic reset remains inhibited.
+
 External programming uses C5's independent CP2105 port. Before deliberate external
 programming with P4 running, explicitly enter download mode through the firmware
 so recovery is inhibited, or keep P4 off. P4 cannot observe an external programmer's

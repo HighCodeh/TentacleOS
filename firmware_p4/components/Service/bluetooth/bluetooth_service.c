@@ -22,6 +22,7 @@
 #include "esp_log.h"
 
 #include "spi_bridge.h"
+#include "connection_settings.h"
 #include "spi_session.h"
 #include "spi_timeouts.h"
 
@@ -77,7 +78,9 @@ bool bluetooth_service_is_running(void) {
 }
 
 bool bluetooth_service_is_running_cached(void) {
-  return s_running_cached;
+  connection_settings_radio_state_t state;
+  connection_settings_get_radios(&state);
+  return state.is_known && state.ble_ready;
 }
 
 void bluetooth_service_set_running_cached(bool running) {

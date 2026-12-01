@@ -171,6 +171,7 @@
 #include "interface_settings_ui.h"
 #include "sound_settings_ui.h"
 #include "battery_settings_ui.h"
+#include "deep_sleep_ui.h"
 #include "about_settings_ui.h"
 #include "storage_settings_ui.h"
 #include "theme_selector_ui.h"
@@ -454,6 +455,8 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
     case SCREEN_WIFI_SETTINGS:
     case SCREEN_BLUETOOTH_SETTINGS:
       return ui_connection_radio_close;
+    case SCREEN_DEEP_SLEEP:
+      return ui_deep_sleep_close;
     case SCREEN_BATTERY_SETTINGS:
       return ui_battery_settings_close;
     case SCREEN_DEV_DIAG:
@@ -733,6 +736,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_interface_settings_open;
     case SCREEN_SOUND_SETTINGS:
       return ui_sound_settings_open;
+    case SCREEN_DEEP_SLEEP:
+      return ui_deep_sleep_open;
     case SCREEN_BATTERY_SETTINGS:
       return ui_battery_settings_open;
     case SCREEN_ABOUT_SETTINGS:

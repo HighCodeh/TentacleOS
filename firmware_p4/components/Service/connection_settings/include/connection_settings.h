@@ -47,6 +47,20 @@ typedef struct {
   uint32_t revision;
 } connection_settings_status_t;
 
+typedef struct {
+  bool is_known;
+  bool wifi_on;
+  bool wifi_connected;
+  bool ble_on;
+  bool ble_ready;
+  esp_err_t error;
+} connection_settings_radio_state_t;
+
+// Cached confirmed C5 state; no transport calls from UI getters.
+void connection_settings_get_radios(connection_settings_radio_state_t *out_state);
+// Background poller and apply worker only; never call while holding LVGL.
+esp_err_t connection_settings_refresh_radios(void);
+
 esp_err_t connection_settings_request_wifi(const tos_config_wifi_t *config);
 esp_err_t connection_settings_request_ble(const tos_config_ble_t *config);
 void connection_settings_get_status(connection_settings_status_t *out_status);

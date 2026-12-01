@@ -84,6 +84,7 @@ static lv_obj_t *badge_lbl[BADGE_COUNT] = {NULL};
 static const bool BADGE_ACTION[BADGE_COUNT] = {false, false, true, true};
 static bool s_radio_on[CONNECTION_SETTINGS_COUNT];
 static bool s_radio_busy;
+static bool s_radio_known;
 static bool s_radio_pending;
 static connection_settings_kind_t s_radio_kind;
 static uint32_t s_radio_revision;
@@ -180,12 +181,17 @@ static void refresh_focus(void) {
         lv_obj_set_style_text_color(badge_lbl[i], sel ? current_theme.border_accent : acc, 0);
       continue;
     }
-    bool is_on = s_radio_on[i == BADGE_WIFI ? CONNECTION_SETTINGS_WIFI : CONNECTION_SETTINGS_BLE];
+    lv_label_set_text(badge_ic[i],
+                      !s_radio_known ? "?"
+                                     : (i == BADGE_WIFI ? LV_SYMBOL_WIFI : LV_SYMBOL_BLUETOOTH));
+    bool is_on = s_radio_known &&
+                 s_radio_on[i == BADGE_WIFI ? CONNECTION_SETTINGS_WIFI : CONNECTION_SETTINGS_BLE];
     lv_color_t accent = is_on ? current_theme.border_accent : current_theme.border_inactive;
     lv_obj_set_style_border_color(badge_dot[i], sel ? current_theme.text_main : accent, 0);
     lv_obj_set_style_border_width(badge_dot[i], sel ? 3 : 2, 0);
     lv_obj_set_style_bg_color(badge_dot[i], is_on ? accent : CHIP_BG, 0);
-    lv_obj_set_style_opa(badge_dot[i], s_radio_busy ? LV_OPA_50 : LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(
+        badge_dot[i], (s_radio_busy || !s_radio_known) ? LV_OPA_50 : LV_OPA_COVER, 0);
     if (badge_ic[i])
       lv_obj_set_style_text_color(
           badge_ic[i], is_on ? current_theme.screen_base : current_theme.text_main, 0);
@@ -353,8 +359,11 @@ static void refresh_radios(void) {
   tos_config_wifi_t wifi;
   tos_config_ble_t ble;
   connection_settings_get_config(&wifi, &ble);
-  s_radio_on[CONNECTION_SETTINGS_WIFI] = wifi.enabled;
-  s_radio_on[CONNECTION_SETTINGS_BLE] = ble.enabled;
+  connection_settings_radio_state_t actual;
+  connection_settings_get_radios(&actual);
+  s_radio_known = actual.is_known;
+  s_radio_on[CONNECTION_SETTINGS_WIFI] = actual.wifi_on;
+  s_radio_on[CONNECTION_SETTINGS_BLE] = actual.ble_on;
   s_radio_busy = status.is_busy;
   if (s_radio_pending && !status.is_busy && status.revision != s_radio_revision) {
     s_radio_pending = false;
@@ -377,17 +386,23 @@ static void toggle_radio(connection_settings_kind_t kind) {
     notify(NOTIFY_WARNING, "Radio settings busy");
     return;
   }
+  connection_settings_radio_state_t actual;
+  connection_settings_get_radios(&actual);
+  if (!actual.is_known) {
+    notify(NOTIFY_WARNING, "C5 radio state unknown; retry");
+    return;
+  }
   s_radio_revision = status.revision;
   esp_err_t error;
   if (kind == CONNECTION_SETTINGS_WIFI) {
     tos_config_wifi_t wifi;
     connection_settings_get_config(&wifi, NULL);
-    wifi.enabled = !wifi.enabled;
+    wifi.enabled = !actual.wifi_on;
     error = connection_settings_request_wifi(&wifi);
   } else {
     tos_config_ble_t ble;
     connection_settings_get_config(NULL, &ble);
-    ble.enabled = !ble.enabled;
+    ble.enabled = !actual.ble_on;
     error = connection_settings_request_ble(&ble);
   }
   if (error == ESP_OK) {

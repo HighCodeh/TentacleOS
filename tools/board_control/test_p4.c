@@ -113,8 +113,12 @@ int main(void) {
   test_power_state=SPI_POWER_SLEEP;
   s_status.capabilities &= ~SPI_BOARD_CAP_SLEEP;request_idle();assert(rpc_calls==idle_calls);
   s_status.capabilities |= SPI_BOARD_CAP_SLEEP;
-  test_recovery_permitted=false;request_idle();assert(rpc_calls==idle_calls);
-  test_recovery_permitted=true;test_power_state=SPI_POWER_ACTIVE;
+  test_idle_request_permitted=false;request_idle();assert(rpc_calls==idle_calls);
+  assert(!board_service_idle_confirmed());
+  test_idle_request_permitted=true;
+  assert(request_idle()==BOARD_SLEEP_POLL_MS && rpc_calls==++idle_calls);
+  assert(board_service_idle_confirmed());
+  test_power_state=SPI_POWER_ACTIVE;
   assert(!snapshot().outputs[BOARD_CONTROL_USB].has_request);
   unsigned before = rpc_calls;
   assert(request_amplifier(true) == ESP_OK);

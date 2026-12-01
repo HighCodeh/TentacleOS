@@ -31,6 +31,23 @@ extern "C" {
 
 /** @brief Configure fixed CPU frequency with guarded initialization and retryable cleanup. */
 void power_manager_init(void);
+// Accumulated actual automatic light-sleep time reported by the SDK exit callback.
+uint64_t power_manager_light_sleep_us(void);
+#define POWER_MANAGER_SLEEP_RESULT_UNAVAILABLE INT32_MIN
+#define POWER_MANAGER_SLEEP_LOCK_NAME_BYTES    16
+typedef struct {
+  uint64_t slept_us;
+  uint32_t completed;
+  uint32_t skipped;
+  uint32_t rejected;
+  esp_err_t last_error;
+  uint32_t lock_samples;
+  uint32_t blocked_samples;
+  char last_lock[POWER_MANAGER_SLEEP_LOCK_NAME_BYTES];
+} power_manager_sleep_stats_t;
+power_manager_sleep_stats_t power_manager_get_sleep_stats(void);
+// Task-only, outside SPI/UI locks and SDK sleep callbacks.
+void power_manager_sample_sleep_locks(void);
 // Serialized sleep-policy caller; deep admission rejects new resource leases.
 bool power_manager_is_idle(void);
 esp_err_t power_manager_set_light_sleep(bool enabled);

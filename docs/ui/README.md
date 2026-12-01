@@ -392,6 +392,11 @@ Wi-Fi scan → results/configuration, and cancelling shutdown from each screen.
 
 ## Screen power policy (auto-dim / sleep)
 
+Screen wake shows a brief themed `Light sleep: X.Y s` notification for the preceding
+screen-off interval, or a diagnostic when no sleep completed (rejection, short timer
+gaps, an observed PM lock name, or busy/blocked). Measurement and LED admission feedback are documented in
+[Power manager](../power_manager/README.md).
+
 The default screen-off timeout is 120 seconds. Existing saved
 `auto_lock_seconds` values are preserved; change Display settings to apply the
 new duration to an already configured device.
@@ -677,8 +682,10 @@ The supply field shows USB voltage and the sampled input current limit on two li
 this limit is separate from net cell current. Automatic source policy is documented
 in [power management](../power_manager/README.md#usb-input-budget-on-v203).
 The footer names the actual Pause/Resume action; the card shows the actual charge
-state and blocked reason. The active model and nominal capacity are read-only;
-LEFT/RIGHT does not change the battery profile. Use `battery profiles` and
+state and blocked reason. LEFT/RIGHT selects and persists a charge-current ceiling of 300, 500, 600,
+700 or 900 mA. The default is 900 mA. The charger rounds downward in 64 mA
+steps (256, 448, 576, 640 or 896 mA); existing source/profile/fault guards may
+reduce it further. OK retains Pause/Resume. Selection does not change the battery profile. Use `battery profiles` and
 `battery profile <id>` in the P4 console to select and persist a catalog entry.
 The next refresh displays the selected profile. Block reasons come from the
 service; the screen does not impose its own 3200 mV rule. Selecting the confirmed
@@ -1162,3 +1169,12 @@ idle resource release provides a separate runtime benefit. The 32 KiB USB MSC
 transfer buffer, display DMA buffers, ISR storage and task synchronization
 objects retain their required internal placement. Hardware Home stability and
 heap recovery still require validation after flashing.
+
+### Deep sleep settings
+
+Settings → Deep sleep uses `Service/power_manager/power_sleep` to request manual
+sleep, displaying the pending 30-second window, blocking reason and final error.
+The service performs SD/C5 preparation outside LVGL. BACK and the registered
+screen-close hook cancel pending entry and delete the refresh timer; OK retries.
+The screen uses chrome content bounds, wrapping flex labels and theme colors in
+both orientations. See [power policy](../power_manager/README.md#manual-deep-sleep-test).

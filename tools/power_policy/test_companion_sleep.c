@@ -89,7 +89,30 @@ static bool wifi_service_is_busy(void){return active[1];}
 static bool bluetooth_service_is_initialized(void){return active[2];}
 static bool session_manager_is_active(void){return active[3];}
 static bool grok_wifi_is_active(void){return active[4];}
-static bool service_esp_now_is_online(void){return active[5];}
+static esp_err_t init_result, recv_result, send_result, deinit_result;
+static unsigned deinit_calls;
+static bool esp_now_driver_active;
+static void load_chat_config(void) {}
+static void load_peers_from_conf(void) {}
+static void internal_on_data_recv(void) {}
+static void internal_on_data_sent(void) {}
+static int esp_now_init(void) {
+  if (init_result == ESP_OK) esp_now_driver_active = true;
+  return init_result;
+}
+static int esp_now_deinit(void) {
+  deinit_calls++;
+  if (deinit_result == ESP_OK) esp_now_driver_active = false;
+  return deinit_result;
+}
+static int esp_now_register_recv_cb(void (*cb)(void)) { assert(cb);return recv_result; }
+static int esp_now_register_send_cb(void (*cb)(void)) { assert(cb);return send_result; }
+#define ESP_LOGE(tag, ...) ((void)(tag))
+void service_esp_now_deinit(void);
+static const char *esp_now_tag = "ESP_NOW_SERVICE";
+#define TAG esp_now_tag
+/* ESP_NOW */
+#undef TAG
 static bool ir_remote_can_sleep(void){return !active[6];}
 static bool board_service_can_sleep(void){return !active[7];}
 static bool spi_bridge_async_scan_busy(void){return active[8];}
@@ -102,7 +125,31 @@ int main(void) {
   configure_fail=false;holds=0;s_wake_held=false;
   assert(init_sleep()==ESP_OK && holds==1 && spi_slave_driver_sleep_ready());
   assert(!power_manager_can_sleep());power_manager_set_ready();assert(power_manager_can_sleep());
-  for(unsigned i=0;i<10;i++){active[i]=true;assert(!power_manager_can_sleep());active[i]=false;}
+  for(unsigned i=0;i<10;i++){if(i==5)continue;active[i]=true;assert(!power_manager_can_sleep());active[i]=false;}
+  // Saved/default online preference must not make an unused radio busy.
+  assert(s_is_online && !service_esp_now_is_active() && power_manager_can_sleep());
+  init_result=ESP_FAIL;
+  assert(service_esp_now_init()==ESP_FAIL && !service_esp_now_is_active());
+  assert(power_manager_can_sleep() && !esp_now_driver_active);
+  init_result=ESP_OK;recv_result=ESP_FAIL;
+  assert(service_esp_now_init()==ESP_FAIL && !service_esp_now_is_active());
+  assert(power_manager_can_sleep() && !esp_now_driver_active && deinit_calls==1);
+  recv_result=ESP_OK;send_result=ESP_FAIL;deinit_result=ESP_FAIL;
+  assert(service_esp_now_init()==ESP_FAIL && service_esp_now_is_active());
+  assert(!power_manager_can_sleep() && esp_now_driver_active);
+  deinit_result=ESP_OK;service_esp_now_deinit();
+  assert(power_manager_can_sleep() && !esp_now_driver_active);
+  send_result=ESP_OK;
+  assert(service_esp_now_init()==ESP_OK && !power_manager_can_sleep());
+  assert(service_esp_now_init()==ESP_ERR_INVALID_STATE);
+  s_is_online=false;
+  assert(service_esp_now_is_active() && !power_manager_can_sleep());
+  deinit_result=ESP_FAIL;service_esp_now_deinit();
+  assert(service_esp_now_is_active() && !power_manager_can_sleep());
+  deinit_result=ESP_OK;service_esp_now_deinit();
+  assert(power_manager_can_sleep() && !esp_now_driver_active);
+  unsigned prior_deinit_calls=deinit_calls;
+  service_esp_now_deinit();assert(deinit_calls==prior_deinit_calls);
   for(ota_state=SPI_OTA_STATE_ERASING;ota_state<=SPI_OTA_STATE_ERROR;ota_state++)assert(!power_manager_can_sleep());
   ota_state=SPI_OTA_STATE_IDLE;
   spi_slave_transaction_t transaction;

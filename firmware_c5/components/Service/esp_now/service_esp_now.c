@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "service_esp_now.h"
+#include <stdatomic.h>
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
@@ -48,6 +49,7 @@ static int s_session_peer_count = 0;
 static char s_current_nick[ESP_NOW_NICK_MAX_LEN] = "Highboy";
 static char s_encryption_key[KEY_MAX_LEN] = ""; // Empty means no encryption
 static bool s_is_online = true;
+static atomic_bool s_is_active = false;
 static service_esp_now_recv_cb_t s_recv_cb = NULL;
 static service_esp_now_send_cb_t s_send_cb = NULL;
 
@@ -328,35 +330,55 @@ esp_err_t service_esp_now_secure_pair(const uint8_t *target_mac) {
 }
 
 esp_err_t service_esp_now_init(void) {
+  if (atomic_exchange(&s_is_active, true))
+    return ESP_ERR_INVALID_STATE;
+
   load_chat_config();
 
   esp_err_t ret = esp_now_init();
   if (ret != ESP_OK) {
     ESP_LOGE(TAG, "Error initializing ESP-NOW: %s", esp_err_to_name(ret));
+    atomic_store(&s_is_active, false);
     return ret;
   }
 
   ret = esp_now_register_recv_cb(internal_on_data_recv);
   if (ret != ESP_OK) {
     ESP_LOGE(TAG, "Error registering recv cb: %s", esp_err_to_name(ret));
-    return ret;
+    goto cleanup;
   }
 
   ret = esp_now_register_send_cb(internal_on_data_sent);
   if (ret != ESP_OK) {
     ESP_LOGE(TAG, "Error registering send cb: %s", esp_err_to_name(ret));
-    return ret;
+    goto cleanup;
   }
 
   load_peers_from_conf();
 
   ESP_LOGI(TAG, "ESP-NOW Initialized. Nick: %s, Online: %d", s_current_nick, s_is_online);
   return ESP_OK;
+
+cleanup:
+  service_esp_now_deinit();
+  return ret;
 }
 
 void service_esp_now_deinit(void) {
-  esp_now_deinit();
+  if (!atomic_load(&s_is_active))
+    return;
+
+  esp_err_t ret = esp_now_deinit();
+  if (ret != ESP_OK) {
+    ESP_LOGE(TAG, "Error deinitializing ESP-NOW: %s", esp_err_to_name(ret));
+    return;
+  }
+  atomic_store(&s_is_active, false);
   ESP_LOGI(TAG, "ESP-NOW De-initialized");
+}
+
+bool service_esp_now_is_active(void) {
+  return atomic_load(&s_is_active);
 }
 
 esp_err_t service_esp_now_set_nick(const char *nick) {

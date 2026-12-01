@@ -18,13 +18,33 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "esp_err.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+typedef struct {
+  bool is_pending;
+  uint32_t remaining_seconds;
+  const char *reason;
+  esp_err_t error;
+} power_sleep_status_t;
+
+power_sleep_status_t power_sleep_get_status(void);
+
+// Arm a bounded manual request, or cancel it; existing idle/resource guards still apply.
+void power_sleep_request_deep(bool is_requested);
+
+// Thread-safe one-shot display request, consumed only by the UI timer.
+void power_sleep_request_light(void);
+bool power_sleep_take_light_request(void);
+
 // UI publishes only a snapshot; hardware/storage work never holds the LVGL lock.
-void power_sleep_update_ui(bool is_idle_screen, bool is_display_asleep, uint32_t activity_ms);
+void power_sleep_update_ui(bool is_idle_screen,
+                           bool is_display_asleep,
+                           uint32_t activity_ms,
+                           bool is_manual_screen);
 // Single board-service worker, after its SPI idle request and outside its poll gate.
 void power_sleep_process(void);
 // Periodic storage diagnostics wait until the display wakes.

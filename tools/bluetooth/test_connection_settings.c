@@ -26,6 +26,23 @@
 #define ESP_ERR_NO_MEM 0x101
 #define ESP_ERR_INVALID_ARG 0x102
 #define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_TIMEOUT 0x107
+#define ESP_ERR_INVALID_RESPONSE 0x108
+#define SPI_ID_SYSTEM_STATUS 1
+#define pdMS_TO_TICKS(ms) (ms)
+typedef struct {uint16_t length;} spi_header_t;
+typedef struct {uint8_t wifi_active,wifi_connected,bt_running,bt_initialized;} spi_system_status_t;
+static spi_system_status_t hardware;
+static int query_error, query_length = sizeof(hardware);
+static bool stuck_radio;
+static int64_t now = 1;
+static int64_t esp_timer_get_time(void){return now;}
+static void vTaskDelay(unsigned ticks){now += ticks * 1000;}
+static esp_err_t spi_bridge_send_command(int id,const void *data,unsigned length,
+ spi_header_t *header,void *reply,unsigned capacity,unsigned timeout){
+ assert(id==SPI_ID_SYSTEM_STATUS && capacity>sizeof(hardware));
+ header->length=query_length;memcpy(reply,&hardware,sizeof(hardware));return query_error;
+}
 #define ESP_LOGI(tag, ...) ((void)(tag))
 #define ESP_LOGE(tag, ...) ((void)(tag))
 #define MALLOC_CAP_SPIRAM 1
@@ -64,10 +81,11 @@ static void vTaskDeleteWithCaps(void *task) { assert(task == NULL); }
 static int wifi_service_save_ap_config(const char *name, const char *password, unsigned clients,
                                        const char *ip, bool enabled) {
   assert(strlen(name) <= 32 && strlen(password) <= 63 && clients >= 1 && clients <= 8);
+  if(!wifi_error && !stuck_radio)hardware.wifi_active=enabled;
   return wifi_error;
 }
-static int bluetooth_service_deinit(void) { ++stops; return stop_error; }
-static int bluetooth_service_start(void) { ++starts; return start_error; }
+static int bluetooth_service_deinit(void) { ++stops; if(!stop_error && !stuck_radio)hardware.bt_initialized=hardware.bt_running=0; return stop_error; }
+static int bluetooth_service_start(void) { ++starts; if(!start_error && !stuck_radio)hardware.bt_initialized=hardware.bt_running=1; return start_error; }
 static int bluetooth_service_save_announce_config(const char *name, unsigned clients) {
   assert(strlen(name) <= 29 && clients >= 1 && clients <= 3);
   return config_error;
@@ -140,5 +158,20 @@ int main(void) {
   ble.enabled=false;
   assert(connection_settings_request_ble(&ble) == ESP_OK);
   assert(finish().error == ESP_OK && starts==started && !g_config_ble.enabled);
+  connection_settings_radio_state_t actual;
+  hardware.bt_initialized=1;hardware.bt_running=0;
+  assert(connection_settings_refresh_radios()==ESP_OK);
+  connection_settings_get_radios(&actual);assert(actual.is_known && actual.ble_on && !actual.ble_ready);
+  stuck_radio=true;previous=saves;
+  assert(connection_settings_request_ble(&ble)==ESP_OK);
+  assert(finish().error==ESP_ERR_INVALID_STATE && saves==previous);
+  stuck_radio=false;hardware.bt_initialized=0;
+  query_length=1;assert(connection_settings_refresh_radios()==ESP_ERR_INVALID_RESPONSE);
+  connection_settings_get_radios(&actual);assert(!actual.is_known);
+  query_length=sizeof(hardware);query_error=ESP_ERR_TIMEOUT;
+  assert(connection_settings_refresh_radios()==ESP_ERR_TIMEOUT);
+  connection_settings_get_radios(&actual);assert(!actual.is_known);
+  query_error=0;assert(connection_settings_refresh_radios()==ESP_OK);
+  now+=RADIO_FRESH_US;connection_settings_get_radios(&actual);assert(!actual.is_known);
   puts("PASS: settings validation, PSRAM/task failures, overlap, radio failures, save failure, visibility and on/off persistence");
 }

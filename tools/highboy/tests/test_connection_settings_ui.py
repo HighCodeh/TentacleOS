@@ -123,6 +123,12 @@ void keyboard_open_config(const keyboard_config_t *config, keyboard_submit_cb_t 
 }
 bool keyboard_is_open(void) { return keyboard_visible; }
 void keyboard_close(void) { keyboard_visible = false; }
+static bool override_radios;
+static connection_settings_radio_state_t hardware_radios;
+void connection_settings_get_radios(connection_settings_radio_state_t *out) {
+  if(override_radios){*out=hardware_radios;return;}
+  *out=(connection_settings_radio_state_t){.is_known=true,.wifi_on=mock_wifi.enabled,.ble_on=mock_ble.enabled,.ble_ready=mock_ble.enabled};
+}
 void connection_settings_get_status(connection_settings_status_t *out) { *out = mock_status; }
 void connection_settings_get_config(tos_config_wifi_t *wifi, tos_config_ble_t *ble) {
   if (wifi) *wifi = mock_wifi; if (ble) *ble = mock_ble;
@@ -234,6 +240,12 @@ int main(void) {
       close_screen(blank);
     }
   }
+  override_radios=true;hardware_radios=(connection_settings_radio_state_t){.is_known=true,.wifi_on=true,.ble_on=true};
+  mock_wifi.enabled=false;mock_ble.enabled=false;
+  ui_connection_radio_wifi_open();assert(strstr(lv_label_get_text(s_menu.val_labels[CONNECTION_RADIO_POWER]),"On"));
+  hardware_radios.is_known=false;refresh(NULL);
+  assert(strstr(lv_label_get_text(s_menu.val_labels[CONNECTION_RADIO_POWER]),"Unknown"));
+  close_screen(blank);override_radios=false;
   puts("PASS: real LVGL connection settings, drafts, password masking, failures/retry, background completion, exit/re-entry, themes and orientations");
 }
 """

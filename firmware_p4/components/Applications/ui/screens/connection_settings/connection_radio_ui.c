@@ -110,7 +110,7 @@ static void open(connection_settings_kind_t kind) {
       menu_component_create(s_screen,
                             is_wifi ? "WI-FI SETTINGS" : "BLUETOOTH SETTINGS",
                             is_wifi ? "/assets/icons/wifi.bin" : "/assets/icons/bluetooth.bin");
-  menu_component_add_toggle(&s_menu, NULL, "Radio", is_wifi ? s_wifi.enabled : s_ble.enabled);
+  menu_component_add_selector(&s_menu, NULL, "Radio (C5)", "Checking...");
   menu_component_add_selector(&s_menu, NULL, is_wifi ? "Network name" : "Device name", "");
   menu_component_add_selector(&s_menu, NULL, "Max clients", "");
   if (is_wifi)
@@ -158,8 +158,18 @@ static void refresh(lv_timer_t *timer) {
   char clients[SETTINGS_NUMBER_LENGTH];
   snprintf(
       clients, sizeof(clients), "%u", (unsigned)(is_wifi ? s_wifi.ap.max_conn : s_ble.max_conn));
-  menu_component_set_toggle(
-      &s_menu, CONNECTION_RADIO_POWER, is_wifi ? s_wifi.enabled : s_ble.enabled);
+  connection_settings_radio_state_t actual;
+  connection_settings_get_radios(&actual);
+  bool is_on = is_wifi ? actual.wifi_on : actual.ble_on;
+  if (!s_is_dirty && actual.is_known && !status.is_busy) {
+    if (is_wifi)
+      s_wifi.enabled = is_on;
+    else
+      s_ble.enabled = is_on;
+  }
+  bool desired = is_wifi ? s_wifi.enabled : s_ble.enabled;
+  const char *radio_text = !actual.is_known ? "Unknown" : is_on ? "On" : "Off";
+  menu_component_set_selector_value(&s_menu, CONNECTION_RADIO_POWER, radio_text);
   menu_component_set_selector_value(
       &s_menu, CONNECTION_RADIO_NAME, is_wifi ? s_wifi.ap.ssid : s_ble.name);
   menu_component_set_selector_value(&s_menu, CONNECTION_RADIO_LIMIT, clients);
@@ -168,7 +178,9 @@ static void refresh(lv_timer_t *timer) {
         &s_menu, CONNECTION_RADIO_OPTION, s_wifi.ap.password[0] ? "********" : "Open network");
   else
     menu_component_set_toggle(&s_menu, CONNECTION_RADIO_OPTION, s_ble.advertising);
+  bool radio_change = s_is_dirty && (!actual.is_known || desired != is_on);
   const char *text = status.is_busy ? "Applying..."
+                     : radio_change ? (desired ? "Set radio On: apply" : "Set radio Off: apply")
                      : s_has_result ? s_result
                      : s_is_dirty   ? "Unsaved changes"
                                     : "Saved settings";
@@ -250,6 +262,14 @@ static void input(const input_event_t *event, void *context) {
     bool is_change = is_ok || event->button == INPUT_BTN_LEFT || event->button == INPUT_BTN_RIGHT;
     bool is_wifi = s_kind == CONNECTION_SETTINGS_WIFI;
     if (selected == CONNECTION_RADIO_POWER && is_change) {
+      connection_settings_radio_state_t actual;
+      connection_settings_get_radios(&actual);
+      if (!actual.is_known) {
+        s_has_result = true;
+        s_result = "C5 state unknown; retry";
+        refresh(NULL);
+        return;
+      }
       if (is_wifi)
         s_wifi.enabled = !s_wifi.enabled;
       else

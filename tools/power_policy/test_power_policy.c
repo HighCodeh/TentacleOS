@@ -15,6 +15,15 @@
 
 #include "test_platform.h"
 #include "power_manager.c"
+esp_err_t esp_pm_light_sleep_register_cbs(esp_pm_sleep_cbs_register_config_t *config) {
+ assert(config->enter_cb && config->exit_cb);return ESP_OK;
+}
+void esp_sleep_set_sleep_context(esp_sleep_context_t *context) {assert(context);}
+static unsigned s_test_active_lock;
+esp_err_t esp_pm_dump_locks(FILE *stream) {
+ fprintf(stream,"Lock stats:\nName Type Arg Active\nrtos0 CPU_FREQ_MAX 0 1\nrtos1 CPU_FREQ_MAX 0 1\nspi_master CPU_FREQ_MAX 0 %u\n",s_test_active_lock);
+ return ESP_OK;
+}
 static unsigned s_pm_holds,s_configures,s_creates;
 static bool s_live,s_sleep;
 static esp_err_t s_create_error,s_acquire_error,s_release_error,s_delete_error,s_configure_error;
@@ -42,7 +51,7 @@ esp_err_t esp_pm_lock_delete(esp_pm_lock_handle_t handle) {
 }
 esp_err_t esp_pm_configure(const esp_pm_config_t *cfg) {
   assert(s_live);
-  assert(cfg->min_freq_mhz==CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ && cfg->max_freq_mhz==CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);++s_configures;
+  assert(cfg->min_freq_mhz==(cfg->light_sleep_enable ? 100 : CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ) && cfg->max_freq_mhz==CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);++s_configures;
   s_config_entered=true;while(!s_config_release) {}
   if (s_configure_error == ESP_OK) {
     s_sleep = true;
@@ -119,6 +128,28 @@ int main(void) {
   s_release_error=ESP_OK;power_manager_set_usb_suspended(true);assert(!s_usb_hold && s_pm_holds==0);
   reset();power_manager_set_saver(true);power_manager_init();
   assert(power_manager_is_idle());
+  sleep_enter(500000,NULL);sleep_exit(100,NULL);
+  power_manager_sleep_stats_t stats_before=power_manager_get_sleep_stats();
+  sleep_enter(100,NULL);sleep_exit(0,NULL);
+  assert(power_manager_get_sleep_stats().skipped==stats_before.skipped+1);
+  sleep_enter(100,NULL);sleep_exit(10,NULL);
+  assert(power_manager_get_sleep_stats().rejected==stats_before.rejected+1);
+  assert(power_manager_get_sleep_stats().last_error==POWER_MANAGER_SLEEP_RESULT_UNAVAILABLE);
+  power_manager_sample_sleep_locks();
+  power_manager_sleep_stats_t before_probe=power_manager_get_sleep_stats();
+  s_test_active_lock=1;power_manager_sample_sleep_locks();
+  assert(power_manager_get_sleep_stats().lock_samples==before_probe.lock_samples+1);
+  assert(power_manager_get_sleep_stats().blocked_samples==before_probe.blocked_samples+1);
+  assert(strcmp(power_manager_get_sleep_stats().last_lock,"spi_master")==0);
+  s_test_active_lock=0;power_manager_sample_sleep_locks();
+  assert(power_manager_get_sleep_stats().blocked_samples==before_probe.blocked_samples+1);
+  uint64_t before_sleep=power_manager_light_sleep_us();
+  s_sleep_context.sleep_request_result=ESP_OK;sleep_exit(250000,NULL);
+  assert(power_manager_light_sleep_us()==before_sleep+250000);
+  sleep_enter(500000,NULL);sleep_exit(100,NULL);
+  assert(power_manager_light_sleep_us()==before_sleep+250000);
+  assert(power_manager_set_light_sleep(true)==ESP_OK);
+  assert(power_manager_set_light_sleep(false)==ESP_OK);
   assert(power_manager_set_light_sleep(true)==ESP_OK);
   assert(power_manager_no_sleep_acquire()==ESP_OK);
   assert(!power_manager_is_idle() && power_manager_suspend_begin()==ESP_ERR_INVALID_STATE);

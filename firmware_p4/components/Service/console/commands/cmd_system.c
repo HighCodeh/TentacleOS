@@ -35,6 +35,7 @@
 #include "c5_flasher.h"
 #include "hb_muse_p4_service.h"
 #include "led_control.h"
+#include "power_sleep.h"
 #include "spi_bridge.h"
 #include "spi_protocol.h"
 #include "sys_time.h"
@@ -343,8 +344,31 @@ static int cmd_reboot(int argc, char **argv) {
 }
 
 static int cmd_p4(int argc, char **argv) {
+  if (argc == P4_BOOT_ARG_COUNT && strcmp(argv[1], "light-sleep") == 0) {
+    power_sleep_request_light();
+    ESP_LOGI(TAG,
+             "Light sleep requested. Return Home/main menu first; enable Battery saver, "
+             "stop radios/apps and unplug USB. Any button wakes the display.");
+    led_signal_info();
+    return 0;
+  }
+  if (argc == P4_BOOT_ARG_COUNT && strcmp(argv[1], "sleep") == 0) {
+    power_sleep_request_deep(true);
+    ESP_LOGI(TAG,
+             "Deep sleep armed for 30 seconds (2-second minimum delay). Enable Battery saver, "
+             "return Home, stop "
+             "radios/apps and unplug USB. BACK wakes; p4 sleep-cancel cancels.");
+    led_signal_info();
+    return 0;
+  }
+  if (argc == P4_BOOT_ARG_COUNT && strcmp(argv[1], "sleep-cancel") == 0) {
+    power_sleep_request_deep(false);
+    ESP_LOGI(TAG, "Manual deep sleep cancelled");
+    led_signal_info();
+    return 0;
+  }
   if (argc != P4_BOOT_ARG_COUNT || strcmp(argv[1], "boot") != 0) {
-    ESP_LOGW(TAG, "Usage: p4 boot");
+    ESP_LOGW(TAG, "Usage: p4 <boot|light-sleep|sleep|sleep-cancel>");
     led_signal_warning();
     return 1;
   }
@@ -699,7 +723,7 @@ void register_system_commands(void) {
 
   const esp_console_cmd_t cmd_p4_def = {
       .command = "p4",
-      .help = "P4: boot (enter ROM download mode for flashing)",
+      .help = "P4: boot, light-sleep (display off), sleep (deep sleep), sleep-cancel",
       .hint = NULL,
       .func = &cmd_p4,
   };

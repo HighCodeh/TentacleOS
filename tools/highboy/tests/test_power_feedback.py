@@ -16,7 +16,7 @@
 
 """Host execution of production battery and LED services with fault injection."""
 from pathlib import Path
-import os,subprocess,tempfile
+import os,subprocess,tempfile,sys
 ROOT=Path(__file__).resolve().parents[3]
 NOTICE=(ROOT/'firmware_p4/components/Drivers/aw8623/aw8623.c').read_text().split('#include')[0]
 MOCKS={
@@ -45,12 +45,12 @@ with tempfile.TemporaryDirectory() as tmpdir:
  display_defines='\n'.join(line for line in display_source.splitlines() if line.startswith(('#define BL_', '#define MAX_BRIGHTNESS ')))
  (tmp/'backlight_apply.h').write_text(NOTICE+display_defines+'\n'+display_source[display_start:display_end])
  policy_source=(ROOT/'firmware_p4/components/Applications/ui/components/power_policy/power_policy.c').read_text()
- policy_defines='\n'.join(line for line in policy_source.splitlines() if line.startswith(('#define DISPLAY_', '#define POWER_POLL_MS ')))
+ policy_defines='\n'.join(line for line in policy_source.splitlines() if line.startswith(('#define DISPLAY_', '#define POWER_POLL_MS ', '#define SLEEP_')))
  policy_state=policy_source[policy_source.index('static bool s_display_dimmed'):policy_source.index('static void display_hold_owner_deleted_cb')]
  policy_functions=policy_source[policy_source.index('static uint32_t monotonic_ms('):policy_source.index('static void shutdown_display_off_cb(')]
  (tmp/'display_policy.h').write_text(NOTICE+policy_defines+'\n'+policy_state+policy_functions)
  inc=[tmp,ROOT/'firmware_p4/components/Drivers/bq25896',ROOT/'firmware_p4/components/Drivers/bq25896/include',ROOT/'firmware_p4/components/Drivers/led',ROOT/'firmware_p4/components/Drivers/led/include',ROOT/'firmware_p4/components/Service/power_manager/include']
- for name in ['test_pack_service','test_led_feedback']:
+ for name in (['test_led_feedback'] if '--led-only' in sys.argv else ['test_pack_service','test_led_feedback']):
   command=[os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-DCONFIG_HIGHBOY_BOARD_V203=1']
   for p in inc:command+=['-I',str(p)]
   command += [str(Path(__file__).with_name(name+'.c')),'-o',str(tmp/'test')]

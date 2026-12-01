@@ -42,13 +42,17 @@ esp_err_t spi_bridge_stream_barrier(uint32_t timeout) { assert(!locked); return 
 /* PRODUCTION */
 int main(void) {
   assert(!spi_bridge_recovery_permitted());
+  assert(spi_bridge_idle_request_permitted());
   now = 10000000; assert(spi_bridge_recovery_permitted());
   assert(spi_bridge_maintenance_begin() == ESP_OK);
   assert(spi_bridge_maintenance_begin() == ESP_OK);
   assert(!spi_bridge_recovery_permitted() && recovery_allows_traffic());
+  assert(!spi_bridge_idle_request_permitted());
   assert(spi_bridge_recovery_begin(500) == ESP_ERR_INVALID_STATE);
   spi_bridge_maintenance_end(); assert(!spi_bridge_recovery_permitted());
+  assert(!spi_bridge_idle_request_permitted());
   spi_bridge_maintenance_end(); assert(!spi_bridge_recovery_permitted());
+  assert(spi_bridge_idle_request_permitted());
   now += 10000000; assert(spi_bridge_recovery_permitted());
   lock_result = ESP_ERR_TIMEOUT;
   assert(spi_bridge_recovery_begin(500) == ESP_ERR_TIMEOUT);
@@ -61,6 +65,7 @@ int main(void) {
   assert(!locked && !s_bridge_alive && !s_transport_ready && s_master_session == 0 && s_slave_session == 0);
   assert(s_transaction == 0 && s_recovery_quiet_until == 0);
   assert(spi_bridge_link_generation() == 1);
+  assert(!spi_bridge_idle_request_permitted());
   assert(spi_bridge_maintenance_begin() == ESP_ERR_INVALID_STATE);
   assert(recovery_allows_traffic());
   assert(recovery_allows_command(SPI_ID_BOARD_NEGOTIATE));
@@ -74,6 +79,7 @@ int main(void) {
   assert(spi_bridge_recovery_begin(500) == ESP_OK);
   spi_bridge_recovery_finish(true); assert(s_bridge_alive);
   s_suspended = true;
+  assert(!spi_bridge_idle_request_permitted());
   assert(spi_bridge_recovery_begin(500) == ESP_ERR_INVALID_STATE);
   assert(spi_bridge_link_generation() == 2);
   s_suspended = false;
@@ -86,5 +92,14 @@ int main(void) {
   assert(spi_bridge_maintenance_begin() == ESP_OK);
   spi_bridge_maintenance_end();
   assert(!spi_bridge_recovery_permitted());
+  // Programming may inhibit resets permanently, but an idle app can sleep again.
+  assert(!spi_bridge_idle_request_permitted());
+  s_bridge_alive = true;
+  assert(spi_bridge_idle_request_permitted());
+  assert(!spi_bridge_recovery_permitted());
+  assert(spi_bridge_maintenance_begin() == ESP_OK);
+  assert(!spi_bridge_idle_request_permitted());
+  spi_bridge_maintenance_end();
+  assert(spi_bridge_idle_request_permitted());
   puts("PASS: recovery exclusion, maintenance nesting, drain failure, CS idle gate, generation invalidation and owner-only completion");
 }

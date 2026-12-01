@@ -16,6 +16,8 @@
 #include "power_policy.h"
 #include "spi_bridge.h"
 
+#include <stdio.h>
+
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lvgl.h"
@@ -39,6 +41,10 @@
 
 // Battery discharge policy, manual shutdown handling, and display inactivity.
 
+#define SLEEP_REPORT_BYTES   64
+#define SLEEP_US_PER_SECOND  1000000
+#define SLEEP_US_PER_TENTH   100000
+#define SLEEP_US_PER_MS      1000
 #define POWER_POLL_MS        100
 #define BATT_CHECK_MS        2000
 #define DISPLAY_OFF_DELAY_MS 1600
@@ -66,6 +72,8 @@ static uint32_t s_back_pressed_at = 0;
 static bool s_shutdown_started = false;
 static bool s_display_dimmed = false;
 static bool s_display_asleep = false;
+static bool s_manual_display_sleep;
+static power_manager_sleep_stats_t s_sleep_stats_at_screen_off;
 static bool s_wake_guard = false;
 static uint32_t s_state_activity_ms = 0;
 static const lv_obj_t *s_display_hold_owner = NULL;
@@ -116,6 +124,58 @@ static uint8_t configured_brightness(void) {
 }
 
 static void display_wake(void) {
+  s_manual_display_sleep = false;
+  if (s_display_asleep) {
+    power_manager_sleep_stats_t stats = power_manager_get_sleep_stats();
+    uint64_t slept_us = stats.slept_us - s_sleep_stats_at_screen_off.slept_us;
+    uint32_t completed = stats.completed - s_sleep_stats_at_screen_off.completed;
+    uint32_t rejected = stats.rejected - s_sleep_stats_at_screen_off.rejected;
+    uint32_t skipped = stats.skipped - s_sleep_stats_at_screen_off.skipped;
+    char message[SLEEP_REPORT_BYTES];
+    if (completed != 0) {
+      if (slept_us < SLEEP_US_PER_TENTH)
+        snprintf(message,
+                 sizeof(message),
+                 "Light sleep: %llu ms",
+                 (unsigned long long)(slept_us / SLEEP_US_PER_MS));
+      else
+        snprintf(message,
+                 sizeof(message),
+                 "Light sleep: %llu.%llu s",
+                 (unsigned long long)(slept_us / SLEEP_US_PER_SECOND),
+                 (unsigned long long)((slept_us % SLEEP_US_PER_SECOND) / SLEEP_US_PER_TENTH));
+      ESP_LOGI(TAG,
+               "%s (%lu wakes, %lu rejected, %lu short gaps)",
+               message,
+               (unsigned long)completed,
+               (unsigned long)rejected,
+               (unsigned long)skipped);
+      notify(NOTIFY_INFO, message);
+      led_signal_info();
+    } else {
+      if (rejected != 0 && stats.last_error == POWER_MANAGER_SLEEP_RESULT_UNAVAILABLE)
+        snprintf(message, sizeof(message), "Sleep failed before entry");
+      else if (rejected != 0)
+        snprintf(message, sizeof(message), "Sleep rejected: %s", esp_err_to_name(stats.last_error));
+      else if (skipped != 0)
+        snprintf(message, sizeof(message), "No sleep: timer gaps too short");
+      else if (stats.blocked_samples != s_sleep_stats_at_screen_off.blocked_samples)
+        snprintf(message, sizeof(message), "Sleep lock observed: %.15s", stats.last_lock);
+      else if (stats.lock_samples != s_sleep_stats_at_screen_off.lock_samples)
+        snprintf(message, sizeof(message), "No sleep: no PM lock observed");
+      else
+        snprintf(message, sizeof(message), "No sleep: busy or blocked");
+      ESP_LOGW(TAG,
+               "%s (%lu rejected, %lu short gaps, %lu/%lu samples blocked)",
+               message,
+               (unsigned long)rejected,
+               (unsigned long)skipped,
+               (unsigned long)(stats.blocked_samples - s_sleep_stats_at_screen_off.blocked_samples),
+               (unsigned long)(stats.lock_samples - s_sleep_stats_at_screen_off.lock_samples));
+      notify(NOTIFY_WARNING, message);
+      led_signal_warning();
+    }
+  }
   ui_home_set_idle(false);
   power_manager_set_display_asleep(false);
   if (s_display_asleep)
@@ -142,6 +202,7 @@ static void display_sleep(uint32_t activity_ms) {
   ui_home_set_idle(true);
   lcd_apply_brightness(0);
   lcd_display_sleep(true);
+  s_sleep_stats_at_screen_off = power_manager_get_sleep_stats();
   s_display_asleep = true;
   power_manager_set_display_asleep(true);
   s_display_dimmed = false;
@@ -172,6 +233,9 @@ static void check_display_inactivity(void) {
       display_wake();
     return;
   }
+
+  if (s_manual_display_sleep && s_display_asleep)
+    return;
 
   int timeout_seconds = g_config_screen.auto_lock_seconds;
   if (timeout_seconds <= 0) {
@@ -386,10 +450,26 @@ static void tick_cb(lv_timer_t *timer) {
   check_manual_shutdown_gestures();
   check_display_inactivity();
   screen_id_t screen = ui_current_screen();
+  if (power_sleep_take_light_request()) {
+    if ((screen == SCREEN_HOME || screen == SCREEN_MENU) && !msgbox_is_open() &&
+        s_display_hold_owner == NULL && !any_button_down()) {
+      s_wake_guard = false;
+      s_manual_display_sleep = true;
+      if (!s_display_asleep)
+        display_sleep(input_last_activity_ms());
+      ESP_LOGI(TAG, "Light sleep requested; display off, normal power guards remain active");
+    } else {
+      ESP_LOGW(TAG, "Light sleep request refused: return Home/main menu and release buttons");
+      led_signal_warning();
+      notify(NOTIFY_WARNING, "Return Home and retry light sleep");
+    }
+  }
   power_sleep_update_ui((screen == SCREEN_HOME || screen == SCREEN_MENU) && !msgbox_is_open() &&
                             s_display_hold_owner == NULL && !any_button_down(),
                         s_display_asleep,
-                        input_last_activity_ms());
+                        input_last_activity_ms(),
+                        screen == SCREEN_DEEP_SLEEP && !msgbox_is_open() &&
+                            s_display_hold_owner == NULL);
 
   s_batt_accum_ms += POWER_POLL_MS;
   if (s_batt_accum_ms >= BATT_CHECK_MS) {

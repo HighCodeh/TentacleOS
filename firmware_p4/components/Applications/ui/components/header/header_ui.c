@@ -32,6 +32,7 @@
 #include "battery_service.h"
 #include "led_control.h"
 #include "bluetooth_service.h"
+#include "connection_settings.h"
 #include "bq25896.h"
 #include "tos_config.h"
 #include "msgbox_ui.h"
@@ -102,9 +103,15 @@ static void apply_active_tint(lv_obj_t *obj, bool active) {
   lv_obj_set_style_text_opa(obj, active ? LV_OPA_COVER : LV_OPA_50, 0);
 }
 
+static bool bluetooth_visible(void) {
+  connection_settings_radio_state_t state;
+  connection_settings_get_radios(&state);
+  return state.is_known && state.ble_on;
+}
+
 static void header_sync_ble_icon(void) {
   bool running = bluetooth_service_is_running_cached();
-  bool shown = g_config_ble.enabled || running;
+  bool shown = bluetooth_visible();
   if (shown == s_ble_active && running == s_bt_tint_last)
     return;
   s_ble_active = shown;
@@ -415,7 +422,7 @@ static void update_wifi_icon_static(void) {
 // is not an SPI transaction. Replaces the old 2 Hz timer that wrote variables
 // nobody read.
 static void header_sync_wifi_icon(void) {
-  bool shown = g_config_wifi.enabled || wifi_service_is_active();
+  bool shown = wifi_service_is_active();
   bool connected = wifi_service_is_connected();
   if (shown == s_wifi_shown_last && connected == s_wifi_connected_last) {
     return;
@@ -607,7 +614,7 @@ void header_ui_attach_status(lv_obj_t *parent, int y_offset) {
   set_card_icon_shown(s_sd_mounted);
   s_card_shown_last = s_sd_mounted;
   s_bt_tint_last = bluetooth_service_is_running_cached();
-  s_ble_active = g_config_ble.enabled || s_bt_tint_last;
+  s_ble_active = bluetooth_visible();
   if (s_ble_active) {
     lv_obj_remove_flag(bt_img_ref, LV_OBJ_FLAG_HIDDEN);
     apply_active_tint(bt_img_ref, s_bt_tint_last);
@@ -622,7 +629,7 @@ void header_ui_attach_status(lv_obj_t *parent, int y_offset) {
   battery_img = battery_cluster_create(icon_cont, &power_img);
   battery_cont = lv_obj_get_parent(battery_img);
 
-  s_wifi_shown_last = g_config_wifi.enabled || wifi_service_is_active();
+  s_wifi_shown_last = wifi_service_is_active();
   s_wifi_connected_last = wifi_service_is_connected();
   update_wifi_icon_static();
 
@@ -680,7 +687,7 @@ void header_ui_attach_status_snapshot(lv_obj_t *parent, int y_offset) {
     if (!wifi_dscs[i])
       wifi_dscs[i] = assets_get(wifi_paths[i]);
   }
-  bool wifi_on = g_config_wifi.enabled || wifi_service_is_active();
+  bool wifi_on = wifi_service_is_active();
   bool wifi_conn = wifi_service_is_connected();
   lv_obj_t *w = lv_image_create(icon_cont);
   if (wifi_dscs[wifi_conn ? 3 : 2])
@@ -694,7 +701,7 @@ void header_ui_attach_status_snapshot(lv_obj_t *parent, int y_offset) {
   lv_obj_set_style_text_font(bt, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(bt, current_theme.text_main, 0);
   bool ble_run = bluetooth_service_is_running_cached();
-  if (g_config_ble.enabled || ble_run)
+  if (bluetooth_visible())
     apply_active_tint(bt, ble_run);
   else
     lv_obj_add_flag(bt, LV_OBJ_FLAG_HIDDEN);

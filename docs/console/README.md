@@ -135,6 +135,36 @@ require device acceptance.
 | `firstboot` | Clears the first-boot onboarding + screen-tips flags so they run on the next reset. | `firstboot` |
 | `capprep` | Skips onboarding (wizard + tips) and restarts clean, for screen capture. | `capprep` |
 
+### Manual deep-sleep test
+
+Settings → **Deep sleep** opens a dedicated status screen and arms the same
+request. The screen shows remaining time, the current blocker and any final
+entry stage/error without a UART connection. It is eligible for manual sleep
+with the display on; automatic sleep remains restricted to Home/main menu.
+BACK or programmatic navigation cancels a pending request; OK retries after
+failure/expiry. The last failure stays visible until retry/cancellation. No
+settings are written. It sleeps as soon as admission permits, not after a fixed
+30-second delay.
+
+Run `p4 light-sleep` from Home/main menu to turn the display off immediately
+and evaluate the normal light-sleep guards. The UI timer consumes the request;
+the console never touches LVGL. Battery saver, USB, radio and resource checks
+still apply. Unplugging USB after this command allows admission once guards clear.
+Any button wakes the display. Saved brightness and inactivity settings are unchanged,
+even when automatic screen-off is disabled. This does not arm manual deep sleep;
+the normal automatic deep-sleep policy remains active. Requests from other screens,
+with a dialog/display hold or held buttons are refused.
+
+Run `p4 sleep` at the P4 console. It arms a one-shot request for 30 seconds,
+with a minimum two-second delay for console output. Enable Battery saver, return to Home/main menu,
+stop radios and apps, then unplug USB power. Once the existing idle/resource
+checks permit it, the board-service worker uses the normal SD/C5 sleep sequence
+without waiting for display-off or the ten-minute idle timer. It does not write
+settings or force-close active work. `p4 sleep-cancel` cancels a pending request.
+A timeout or failed entry consumes the request and reports a warning; issue the
+command again to retry. BACK remains the wake source. This command does not
+change the automatic sleep timeout or BACK hold behavior.
+
 ### P4 download mode (`p4 boot`)
 
 Run `p4 boot` at the `highboy>` prompt to request ROM download mode without

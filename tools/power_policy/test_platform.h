@@ -29,7 +29,14 @@
 #define ESP_ERR_INVALID_STATE 0x103
 #define ESP_PM_CPU_FREQ_MAX 0
 #define CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 400
+#define CONFIG_PM_LIGHT_SLEEP_CALLBACKS CONFIG_PM_ENABLE
+#define CONFIG_ESP_SLEEP_DEBUG CONFIG_PM_ENABLE
+typedef struct {int sleep_request_result;} esp_sleep_context_t;
+
 typedef int esp_err_t;
+typedef struct {esp_err_t (*enter_cb)(int64_t,void*);esp_err_t (*exit_cb)(int64_t,void*);} esp_pm_sleep_cbs_register_config_t;
+esp_err_t esp_pm_light_sleep_register_cbs(esp_pm_sleep_cbs_register_config_t *);
+void esp_sleep_set_sleep_context(esp_sleep_context_t *);
 typedef pthread_mutex_t portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
 #define portENTER_CRITICAL(lock) assert(pthread_mutex_lock(lock)==0)
@@ -46,4 +53,5 @@ esp_err_t esp_pm_lock_acquire(esp_pm_lock_handle_t);
 esp_err_t esp_pm_lock_release(esp_pm_lock_handle_t);
 esp_err_t esp_pm_lock_delete(esp_pm_lock_handle_t);
 esp_err_t esp_pm_configure(const esp_pm_config_t *);
+esp_err_t esp_pm_dump_locks(FILE *);
 #endif

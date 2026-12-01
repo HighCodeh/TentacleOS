@@ -61,6 +61,9 @@ esp_err_t service_esp_now_init(void);
 /** @brief Deinitialize the ESP-NOW service. */
 void service_esp_now_deinit(void);
 
+/** @brief Whether ESP-NOW owns the driver, including initialization or failed cleanup. */
+bool service_esp_now_is_active(void);
+
 /** @brief Set the local nickname. */
 esp_err_t service_esp_now_set_nick(const char *nick);
 

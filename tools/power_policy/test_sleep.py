@@ -27,7 +27,7 @@ def main():
     notice=(HERE/'sleep_fixture.h').read_text().split('#ifndef')[0]
     with tempfile.TemporaryDirectory(prefix='highboy-sleep-') as tmp:
         tmp=Path(tmp)
-        for name in ('esp_log','esp_sleep','esp_timer','board_pins','board_service','battery_service',
+        for name in ('esp_err','spi_protocol','esp_log','esp_sleep','esp_timer','board_pins','board_service','connection_settings','battery_service',
                      'input_manager','led_control','power_manager','resource_mgr','spi_bridge',
                      'storage_init','tos_app_mgr','tusb_desc'):
             (tmp/(name+'.h')).write_text(notice+'#include "sleep_fixture.h"\n')

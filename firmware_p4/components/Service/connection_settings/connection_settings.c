@@ -20,6 +20,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
@@ -29,9 +30,14 @@
 #include "sys_prio.h"
 #include "tos_storage_paths.h"
 #include "wifi_service.h"
+#include "spi_bridge.h"
 
-#define SETTINGS_STACK_SIZE 4096
-#define WIFI_SSID_MAX       32
+#define SETTINGS_STACK_SIZE   4096
+#define RADIO_FRESH_US        3000000LL
+#define RADIO_QUERY_MS        750U
+#define RADIO_VERIFY_ATTEMPTS 5U
+#define RADIO_VERIFY_DELAY_MS 100U
+#define WIFI_SSID_MAX         32
 
 static const char *TAG = "CONNECTION_SETTINGS";
 
@@ -45,11 +51,64 @@ typedef struct {
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static connection_settings_status_t s_status;
+static connection_settings_radio_state_t s_radios;
+static int64_t s_radios_observed_at;
+static uint32_t s_radio_generation;
 
 static esp_err_t request(connection_settings_kind_t kind, const void *config, size_t size);
 static void apply_task(void *argument);
 static esp_err_t apply_wifi(const tos_config_wifi_t *config);
 static esp_err_t apply_ble(const tos_config_ble_t *config);
+
+void connection_settings_get_radios(connection_settings_radio_state_t *out_state) {
+  if (!out_state)
+    return;
+  portENTER_CRITICAL(&s_lock);
+  *out_state = s_radios;
+  int64_t observed_at = s_radios_observed_at;
+  portEXIT_CRITICAL(&s_lock);
+  if (!observed_at || esp_timer_get_time() - observed_at >= RADIO_FRESH_US) {
+    out_state->is_known = false;
+    out_state->error = ESP_ERR_TIMEOUT;
+  }
+}
+
+esp_err_t connection_settings_refresh_radios(void) {
+  portENTER_CRITICAL(&s_lock);
+  uint32_t generation = s_radio_generation;
+  portEXIT_CRITICAL(&s_lock);
+  spi_header_t header = {0};
+  uint8_t reply[sizeof(spi_system_status_t) + 1] = {0};
+  esp_err_t error = spi_bridge_send_command(
+      SPI_ID_SYSTEM_STATUS, NULL, 0, &header, reply, sizeof(reply), RADIO_QUERY_MS);
+  spi_system_status_t state = {0};
+  if (error == ESP_OK) {
+    if (header.length != sizeof(state))
+      error = ESP_ERR_INVALID_RESPONSE;
+    else {
+      memcpy(&state, reply, sizeof(state));
+      if (state.wifi_active > 1 || state.wifi_connected > 1 || state.bt_running > 1 ||
+          state.bt_initialized > 1 || (state.bt_running && !state.bt_initialized) ||
+          (state.wifi_connected && !state.wifi_active))
+        error = ESP_ERR_INVALID_RESPONSE;
+    }
+  }
+  portENTER_CRITICAL(&s_lock);
+  if (generation == s_radio_generation) {
+    s_radios.is_known = error == ESP_OK;
+    s_radios.error = error;
+    if (error == ESP_OK) {
+      s_radios.wifi_on = state.wifi_active != 0;
+      s_radios.wifi_connected = state.wifi_connected != 0;
+      s_radios.ble_on = state.bt_initialized != 0;
+      s_radios.ble_ready = state.bt_running != 0;
+      s_radios_observed_at = esp_timer_get_time();
+    }
+  } else
+    error = ESP_ERR_INVALID_STATE;
+  portEXIT_CRITICAL(&s_lock);
+  return error;
+}
 
 esp_err_t connection_settings_validate_wifi(const tos_config_wifi_t *config) {
   if (config == NULL)
@@ -108,6 +167,8 @@ static esp_err_t request(connection_settings_kind_t kind, const void *config, si
     return ESP_ERR_INVALID_STATE;
   }
   s_status.is_busy = true;
+  ++s_radio_generation;
+  s_radios.is_known = false;
   s_status.has_result = false;
   s_status.is_applied = false;
   s_status.kind = kind;
@@ -170,6 +231,24 @@ static void apply_task(void *argument) {
   connection_settings_request_t *pending = argument;
   bool is_wifi = pending->kind == CONNECTION_SETTINGS_WIFI;
   esp_err_t error = is_wifi ? apply_wifi(&pending->config.wifi) : apply_ble(&pending->config.ble);
+  if (error == ESP_OK) {
+    bool expected = is_wifi ? pending->config.wifi.enabled : pending->config.ble.enabled;
+    for (uint32_t attempt = 0; attempt < RADIO_VERIFY_ATTEMPTS; ++attempt) {
+      error = connection_settings_refresh_radios();
+      connection_settings_radio_state_t actual;
+      connection_settings_get_radios(&actual);
+      bool matches = is_wifi ? actual.wifi_on == expected
+                             : (expected ? actual.ble_on && actual.ble_ready : !actual.ble_on);
+      if (error == ESP_OK && actual.is_known && matches)
+        break;
+      if (error == ESP_OK)
+        error = ESP_ERR_INVALID_STATE;
+      if (attempt + 1 < RADIO_VERIFY_ATTEMPTS)
+        vTaskDelay(pdMS_TO_TICKS(RADIO_VERIFY_DELAY_MS));
+    }
+  } else {
+    (void)connection_settings_refresh_radios();
+  }
   bool is_applied = error == ESP_OK;
   if (is_applied) {
     portENTER_CRITICAL(&s_lock);

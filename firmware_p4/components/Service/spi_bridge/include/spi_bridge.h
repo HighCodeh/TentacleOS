@@ -117,6 +117,8 @@ void spi_bridge_recovery_finish(bool alive);
 uint32_t spi_bridge_link_generation(void);
 // Scoped maintenance excludes automatic recovery, but permits normal SPI OTA.
 bool spi_bridge_recovery_permitted(void);
+// Idle RPC admission is independent of automatic-reset inhibition and its grace period.
+bool spi_bridge_idle_request_permitted(void);
 // Permanent until P4 restart: shutdown, ROM programming or uncertain OTA state.
 void spi_bridge_recovery_disable(void);
 bool spi_bridge_recovery_is_disabled(void);

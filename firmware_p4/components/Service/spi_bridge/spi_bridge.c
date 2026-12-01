@@ -664,6 +664,10 @@ bool spi_bridge_recovery_is_disabled(void) {
   return atomic_load(&s_recovery_disabled);
 }
 
+bool spi_bridge_idle_request_permitted(void) {
+  return s_bridge_alive && !s_suspended && atomic_load(&s_maintenance_count) == 0;
+}
+
 bool spi_bridge_recovery_permitted(void) {
   uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
   return !s_suspended && !spi_bridge_recovery_is_disabled() &&

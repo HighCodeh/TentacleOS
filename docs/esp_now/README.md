@@ -72,8 +72,15 @@ The service relies on the **Assets Partition** for configuration:
 ```c
 esp_err_t service_esp_now_init(void);
 void service_esp_now_deinit(void);
+bool service_esp_now_is_active(void);
 ```
 Initializes ESP-NOW, registers callbacks, loads configuration, and allocates memory for the session list.
+
+`service_esp_now_is_active()` reports runtime driver ownership, including initialization.
+The C5 sleep policy uses this state, not the saved chat `online` preference (which defaults
+to true even before the service starts). Callback registration failure unwinds the driver;
+failed deinitialization retains the active state and blocks sleep until cleanup succeeds.
+Repeated initialization while active returns `ESP_ERR_INVALID_STATE`.
 
 ### Configuration
 ```c

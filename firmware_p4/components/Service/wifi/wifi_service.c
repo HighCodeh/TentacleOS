@@ -22,8 +22,10 @@
 #include "freertos/task.h"
 
 #include "bluetooth_service.h"
+#include "connection_settings.h"
 #include "spi_bridge.h"
 #include "sys_prio.h"
+#include "led_control.h"
 
 static const char *TAG = "WIFI_SERVICE_P4";
 
@@ -38,39 +40,28 @@ static char s_connected_ssid[SSID_MAX_LEN] = {0};
 // the bridge was busy (e.g. during a scan, which holds the bridge mutex for
 // seconds). A background task refreshes this cache off the UI thread, and the
 // getters just read it, so the UI never blocks on the bridge.
-static volatile bool s_status_active = false;
-static volatile bool s_status_connected = false;
 static TaskHandle_t s_status_task = NULL;
 
 static void status_poll_task(void *arg) {
   (void)arg;
   while (1) {
-    spi_header_t resp;
-    spi_system_status_t sys = {0};
-    if (spi_bridge_send_command(SPI_ID_SYSTEM_STATUS,
-                                NULL,
-                                0,
-                                &resp,
-                                (uint8_t *)&sys,
-                                sizeof(sys),
-                                spi_bridge_get_timeout(SPI_ID_SYSTEM_STATUS)) == ESP_OK) {
-      s_status_active = sys.wifi_active != 0;
-      s_status_connected = sys.wifi_connected != 0;
-      bluetooth_service_set_running_cached(sys.bt_running != 0);
-    }
+    (void)connection_settings_refresh_radios();
     vTaskDelay(pdMS_TO_TICKS(STATUS_POLL_MS));
   }
 }
 
 void wifi_service_init(void) {
   if (s_status_task == NULL) {
-    xTaskCreatePinnedToCore(status_poll_task,
-                            "wifi_status",
-                            4096,
-                            NULL,
-                            SYS_PRIO_BACKGROUND,
-                            &s_status_task,
-                            SYS_CORE_RADIO);
+    if (xTaskCreatePinnedToCore(status_poll_task,
+                                "wifi_status",
+                                4096,
+                                NULL,
+                                SYS_PRIO_BACKGROUND,
+                                &s_status_task,
+                                SYS_CORE_RADIO) != pdPASS) {
+      ESP_LOGE(TAG, "Cannot start radio status poller");
+      led_signal_error();
+    }
   }
 }
 
@@ -177,7 +168,9 @@ esp_err_t wifi_service_connect_to_ap(const char *ssid, const char *password) {
 }
 
 bool wifi_service_is_connected(void) {
-  return s_status_connected;
+  connection_settings_radio_state_t state;
+  connection_settings_get_radios(&state);
+  return state.is_known && state.wifi_connected;
 }
 
 const char *wifi_service_get_connected_ssid(void) {
@@ -197,7 +190,9 @@ const char *wifi_service_get_connected_ssid(void) {
 }
 
 bool wifi_service_is_active(void) {
-  return s_status_active;
+  connection_settings_radio_state_t state;
+  connection_settings_get_radios(&state);
+  return state.is_known && state.wifi_on;
 }
 
 esp_err_t wifi_service_get_ip(uint8_t interface, uint8_t out_ip[4]) {

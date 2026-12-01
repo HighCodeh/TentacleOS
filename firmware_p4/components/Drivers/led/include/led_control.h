@@ -123,6 +123,8 @@ typedef struct {
 /** Read actual PWM registers; this is not an optical measurement. Task-only. */
 esp_err_t led_get_status(led_status_t *out);
 
+// One non-blocking error/warning/info sequence, using configured colors and brightness.
+void led_signal_sleep(void);
 void led_signal_info(void);
 void led_signal_warning(void);
 void led_signal_error(void);
