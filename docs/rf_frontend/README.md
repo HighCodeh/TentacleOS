@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 # Shared RF frontend
 
 The High Boy V2 LF 125 kHz and NFC 13.56 MHz stages share one physical antenna.
@@ -34,6 +51,10 @@ Run `python3 tools/highboy/test_rf_ownership.py` for concurrent LF/HF claims,
 failed NFC OFF/startup rollback/deinit, and RFID result/cancel/reopen/failure
 regressions. These tests use real host mutexes and explicit hardware/scheduler
 fakes. They do not certify antenna switching electrically.
+
+The LF carrier PCNT unit remains disabled after boot. Carrier measurements enable
+it only for their sampling window and disable it on success or error, releasing
+the SDK power lock (`pcnt0`) so an idle LF driver does not prevent light sleep.
 
 ## Exclusive companion reservations
 

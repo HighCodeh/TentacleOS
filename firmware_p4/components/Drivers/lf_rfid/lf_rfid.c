@@ -172,7 +172,6 @@ esp_err_t lf_rfid_init(void) {
                                                     PCNT_CHANNEL_LEVEL_ACTION_KEEP),
                       TAG,
                       "LF PCNT level action failed");
-  ESP_RETURN_ON_ERROR(pcnt_unit_enable(s_carrier_counter), TAG, "LF PCNT unit enable failed");
 
   ledc_timer_config_t timer = {
       .speed_mode = LF_LEDC_MODE,
@@ -225,10 +224,6 @@ void lf_rfid_deinit(void) {
   lf_rfid_field_stop();
   set_measurement_interrupts(false, false);
   gpio_isr_handler_remove(GPIO_RFID_LF_DATA_PIN);
-  if (s_carrier_counter != NULL) {
-    pcnt_unit_stop(s_carrier_counter);
-    pcnt_unit_disable(s_carrier_counter);
-  }
   if (s_carrier_channel != NULL) {
     pcnt_del_channel(s_carrier_channel);
     s_carrier_channel = NULL;
@@ -330,6 +325,12 @@ static esp_err_t measure_feedback(uint32_t window_ms,
     return err;
   }
 
+  err = pcnt_unit_enable(s_carrier_counter);
+  if (err != ESP_OK) {
+    set_measurement_interrupts(false, false);
+    return err;
+  }
+
   uint32_t remaining_ms = window_ms;
   uint64_t elapsed_us = 0;
   uint64_t carrier_pulses = 0;
@@ -366,6 +367,12 @@ static esp_err_t measure_feedback(uint32_t window_ms,
   }
   if (counter_running) {
     (void)pcnt_unit_stop(s_carrier_counter);
+  }
+  esp_err_t disable_err = pcnt_unit_disable(s_carrier_counter);
+  if (disable_err != ESP_OK) {
+    ESP_LOGE(TAG, "LF PCNT disable failed: %s", esp_err_to_name(disable_err));
+    if (err == ESP_OK)
+      err = disable_err;
   }
   set_measurement_interrupts(false, false);
   if (err != ESP_OK) {
