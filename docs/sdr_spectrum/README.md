@@ -22,6 +22,42 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 baseband initialization, tuner PLL/calibration, gain, IQ acquisition, FFT and the
 waterfall all live inside the app. This build deliberately rejects other tuners.
 
+USB identity is read automatically from each enumerated device descriptor. The app
+skips and closes devices outside the supported `0BDA:2832` / `0BDA:2838` identities,
+including a hub enumerated before the dongle, and waits for a compatible device.
+It does not send RTL vendor requests to arbitrary USB devices. No user-entered
+VID/PID is required. The display reports the current descriptor, interface, tuner
+or IQ stage; `0x0107` means a timeout, not an identity mismatch. This discovery
+change is covered by host mocks, including a non-SDR device before the dongle.
+The user confirmed reception on Highboy after the session-contention fix;
+physical hub discovery has not been separately validated.
+
+A timeout returned directly by `usb_host->snapshot` means the session/gate was
+busy, not that a device transfer failed. The app retries cooperatively until a
+snapshot is available or BACK is pressed, without stopping the session or cutting
+VBUS because of lock contention. This does not force the rail on before attachment
+or after a power guard/terminal USB failure; those remain firmware-owned. Error
+stage retrieval likewise tolerates contention and retains a visible fallback.
+
+## Spectrum layout
+
+The app uses the current display dimensions: the graph fills the available width
+in both 240×320 portrait and 320×240 landscape. A compact frequency header and
+LIVE/HOLD indicator sit above the spectrum; frequency ticks separate the spectrum
+from the scrolling waterfall. UP/DOWN changes the relative dBFS floor, OK pauses
+only the display, and BACK stops USB. UI chrome and trace follow the selected theme;
+the fixed heat palette encodes signal intensity. Error stages use a two-line area
+and hide the graph so messages are not obscured. Graph buffers remain bounded,
+allocated through the app memory API, and are released after USB cleanup.
+
+The P4 UI ABI `metrics` previously reported a fixed portrait size. Firmware now
+reads the active LVGL display resolution under its UI lock. Retained image creation
+also validates against that resolution, rather than a fixed 240-pixel width. Install this P4 fix
+once for landscape dimensions; C5 firmware is unaffected. The ABI layout/version
+is unchanged. Host tests exercise both orientations and image-allocation cleanup.
+The user confirmed the updated app works on Highboy after the image-bound fix;
+this is functional confirmation, not a sustained-throughput benchmark.
+
 ## Install and controls
 
 Requires the already-published **ABI 1.27**, with generic USB host and UI. Build

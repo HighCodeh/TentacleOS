@@ -36,6 +36,8 @@ static void metrics(int32_t *w, int32_t *h) { *w=240; *h=320; }
 static tos_ui_obj_t make_label(tos_ui_obj_t p,int32_t x,int32_t y,const char *t) { (void)p;(void)x;(void)y;(void)t;return 1; }
 static tos_ui_obj_t make_rect(tos_ui_obj_t p,int32_t x,int32_t y,int32_t w,int32_t h) { (void)p;(void)x;(void)y;(void)w;(void)h;return 2; }
 static esp_err_t size_obj(tos_ui_obj_t o,int32_t w,int32_t h) { (void)o;(void)w;(void)h;return ESP_OK; }
+static esp_err_t pos_obj(tos_ui_obj_t o,int32_t x,int32_t y) { (void)o;(void)x;(void)y;return ESP_OK; }
+static esp_err_t hidden_obj(tos_ui_obj_t o,bool hidden) { (void)o;(void)hidden;return ESP_OK; }
 static esp_err_t text_obj(tos_ui_obj_t o,const char *t) { (void)o;assert(t);return ESP_OK; }
 static esp_err_t color_obj(tos_ui_obj_t o,tos_rgb_t c) { (void)o;(void)c;return ESP_OK; }
 static esp_err_t palette(tos_ui_palette_t *p) { *p=(tos_ui_palette_t){0};return ESP_OK; }
@@ -53,7 +55,7 @@ static esp_err_t stop(uint32_t session) { assert(session==1);++startup_stops;ret
 static esp_err_t diagnostics(uint32_t session,char *out,uint32_t size) { assert(session==1 && size>1);out[0]='W';out[1]=0;return ESP_OK; }
 static void test_empty_startup(void) {
   tos_ui_api_t ui={.screen_open=open_screen,.screen_close=close_screen,.metrics=metrics,
-    .label=make_label,.rect=make_rect,.set_size=size_obj,.set_text=text_obj,
+    .label=make_label,.rect=make_rect,.set_size=size_obj,.set_pos=pos_obj,.set_hidden=hidden_obj,.set_text=text_obj,
     .set_text_color=color_obj,.set_bg_color=color_obj,.palette=palette,.batch=batch,.poll_event=event};
   tos_usb_host_api_t usb={.start=start,.snapshot=snapshot,.stop=stop,.diagnostics=diagnostics};
   tos_api_t api={.abi_major=TOS_ABI_VERSION_MAJOR,.abi_minor=28,.ui=&ui,.usb_host=&usb,
@@ -71,7 +73,7 @@ int main(void) {
   s_api = &api;
   s_colors = (tos_ui_palette_t){.background=0x101010,.text=0xffffff,.accent=0xaabbcc,.grid=0x333333};
   for (int orientation=0; orientation<2; ++orientation) {
-    s_width=224;s_height=orientation ? 114 : 190;s_plot_height=s_height/3;
+    s_width=(orientation?320:240)-2*UI_PAD;s_height=(orientation?240:320)-UI_GRAPH_Y-UI_GRAPH_BOTTOM;s_plot_height=s_height/3;
     s_pixels=calloc((size_t)(s_width*s_height),sizeof(*s_pixels));assert(s_pixels);
     tos_sdr_frame_t frame={0};
     for(unsigned i=0;i<TOS_SDR_BINS;++i)frame.dbfs[i]=(int8_t)(-(i%101));
