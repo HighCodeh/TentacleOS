@@ -61,6 +61,11 @@ typedef struct {
  */
 void battery_service_init(void);
 
+#define BATTERY_SERVICE_LIMIT_COUNT 5U
+uint16_t battery_service_charge_limit_option(uint32_t index);
+uint16_t battery_service_charge_limit(void);
+esp_err_t battery_service_set_charge_limit(uint16_t limit_ma);
+
 /** Immutable catalog; only the confirmed 604858 permits normal charge below 3.2 V. */
 const battery_service_profile_t *battery_service_profile_at(uint32_t index);
 const battery_service_profile_t *battery_service_profile_find(const char *id);

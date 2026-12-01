@@ -59,9 +59,14 @@ typedef struct {bool requested,current_valid;int battery_current_ma;const char *
 static struct {lv_color_t screen_base,bg_secondary,border_accent,text_main,text_secondary;} current_theme;
 static bool valid=true;
 typedef struct {const char *name;uint16_t capacity_mah;} battery_service_profile_t;
-static const battery_service_profile_t profiles[]={{"Generic",2450},{"Generic",2000},{"KNLYPOW 604858",2000}};
+
 static unsigned profile_index;
-static const battery_service_profile_t *battery_service_profile_get(void){return &profiles[profile_index];}
+#define BATTERY_SERVICE_LIMIT_COUNT 5U
+static uint16_t selected_limit=900;
+static uint16_t battery_service_charge_limit(void){return selected_limit;}
+static uint16_t battery_service_charge_limit_option(uint32_t i){const uint16_t options[]={300,500,600,700,900};return options[i];}
+static int battery_service_set_charge_limit(uint16_t limit){selected_limit=limit;return 0;}
+static void led_signal_info(void){}
 static unsigned backs;
 static battery_snapshot_t snapshot={.soc=50,.vbat_mv=3700,.present=true,.is_soc_estimated=true};
 static battery_charge_snapshot_t charge={.requested=true,.current_valid=true,.battery_current_ma=-120,.status="On battery",.charger={3700,5100,true,900}};
@@ -123,7 +128,7 @@ int main(void){
         battery_settings_input(&event,NULL);check_bounds();
         for(profile_index=0;profile_index<3;profile_index++) {
           refresh_cb(NULL);check_bounds();
-          assert(strstr(lv_label_get_text(s_note),profiles[profile_index].name));
+          assert(strstr(lv_label_get_text(s_note),"Charge limit:"));
           event.button=INPUT_BTN_LEFT;battery_settings_input(&event,NULL);check_bounds();
         }
         profile_index=0;charge.status="Low cell: recovery unsupported";refresh_cb(NULL);check_bounds();

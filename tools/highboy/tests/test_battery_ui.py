@@ -57,9 +57,13 @@ static lv_obj_t *s_screen=nodes,*s_pct=nodes+1,*s_source=nodes+2,*s_state=nodes+
  *s_current=nodes+4,*s_reason=nodes+5,*s_note=nodes+6,*s_caption=nodes+7,*s_footer=nodes+8;
 static lv_timer_t timer,*s_refresh_timer=&timer;
 static int deletions;
-typedef struct {const char *name;uint16_t capacity_mah;} battery_service_profile_t;
-static const battery_service_profile_t profile={"KNLYPOW 604858",2000};
-static const battery_service_profile_t *battery_service_profile_get(void){return &profile;}
+#define BATTERY_SERVICE_LIMIT_COUNT 5U
+static uint16_t selected_limit=900;
+static uint16_t battery_service_charge_limit(void){return selected_limit;}
+static uint16_t battery_service_charge_limit_option(uint32_t i){const uint16_t options[]={300,500,600,700,900};return options[i];}
+static int battery_service_set_charge_limit(uint16_t limit){selected_limit=limit;return 0;}
+static void led_signal_info(void){}
+static void led_signal_error(void){}
 static int warnings, screens, requests;
 typedef int esp_err_t;
 #define ESP_OK 0
@@ -108,9 +112,9 @@ int main(void){
  valid=false;charge_valid=false;refresh_cb(NULL);assert(!strcmp(s_pct->text,"--"));
  input_event_t event={INPUT_ACTION_PRESS,INPUT_BTN_RIGHT};
  battery_settings_input(&event,NULL);assert(requests==0 && screens==0);
- assert(strstr(s_note->text,"KNLYPOW 604858") && strstr(s_note->text,"2000 mAh"));
+ assert(selected_limit==300 && strstr(s_note->text,"300 mA"));
  event.button=INPUT_BTN_LEFT;battery_settings_input(&event,NULL);assert(requests==0 && screens==0);
- assert(strstr(s_note->text,"KNLYPOW 604858"));
+ assert(selected_limit==900 && strstr(s_note->text,"900 mA"));
  event.action=INPUT_ACTION_PRESS;event.button=INPUT_BTN_OK;charge_valid=true;
  battery_settings_input(&event,NULL);assert(requests==1);
  event.button=INPUT_BTN_BACK;battery_settings_input(&event,NULL);assert(screens==1);

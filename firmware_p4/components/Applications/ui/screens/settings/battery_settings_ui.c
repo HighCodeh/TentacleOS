@@ -112,12 +112,12 @@ static void refresh_cb(lv_timer_t *timer) {
       lv_label_set_text(s_reason, "Percentage needs calibration");
   } else
     lv_label_set_text(s_reason, reason);
-  const battery_service_profile_t *profile = battery_service_profile_get();
-  lv_label_set_text_fmt(s_note, "%s  %u mAh", profile->name, profile->capacity_mah);
+  uint16_t limit_ma = battery_service_charge_limit();
+  lv_label_set_text_fmt(s_note, "< Charge limit: %u mA >", limit_ma);
   ui_chrome_footer_set_text(s_footer,
                             !charge_valid      ? "BACK Exit"
-                            : charge.requested ? "OK Pause charge   BACK"
-                                               : "OK Resume charge   BACK");
+                            : charge.requested ? "L/R Limit  OK Pause  BACK"
+                                               : "L/R Limit  OK Resume  BACK");
 }
 
 void ui_battery_settings_close(void) {
@@ -138,7 +138,28 @@ static void battery_settings_input(const input_event_t *event, void *context) {
     return;
   if (event->button == INPUT_BTN_BACK)
     ui_switch_screen(SCREEN_SETTINGS);
-  else if (event->button == INPUT_BTN_OK) {
+  else if (event->button == INPUT_BTN_LEFT || event->button == INPUT_BTN_RIGHT) {
+    uint32_t index = 0;
+    uint16_t current = battery_service_charge_limit();
+    while (index + 1 < BATTERY_SERVICE_LIMIT_COUNT &&
+           battery_service_charge_limit_option(index) != current)
+      ++index;
+    if (event->button == INPUT_BTN_RIGHT)
+      index = (index + 1) % BATTERY_SERVICE_LIMIT_COUNT;
+    else
+      index = (index + BATTERY_SERVICE_LIMIT_COUNT - 1) % BATTERY_SERVICE_LIMIT_COUNT;
+    uint16_t limit = battery_service_charge_limit_option(index);
+    esp_err_t result = battery_service_set_charge_limit(limit);
+    if (result == ESP_OK) {
+      ESP_LOGI(TAG, "Charge ceiling saved: %u mA", limit);
+      led_signal_info();
+      refresh_cb(NULL);
+    } else {
+      ESP_LOGE(TAG, "Charge ceiling save failed: %s", esp_err_to_name(result));
+      led_signal_error();
+      lv_label_set_text(s_reason, "Could not save charge limit");
+    }
+  } else if (event->button == INPUT_BTN_OK) {
     battery_charge_snapshot_t charge;
     if (battery_service_get_charge(&charge)) {
       esp_err_t result = battery_service_request_charge(!charge.requested);

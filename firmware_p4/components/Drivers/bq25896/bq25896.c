@@ -1049,6 +1049,22 @@ esp_err_t bq25896_set_input_current_limit(uint16_t requested_ma, uint16_t *actua
   return ret;
 }
 
+esp_err_t bq25896_set_profile_current_limit(uint16_t requested_ma, power_profile_charge_t profile) {
+  uint16_t ceiling = power_profile_current_ceiling_ma(profile);
+  if (requested_ma < POWER_PROFILE_BQ_CURRENT_STEP_MA || profile < POWER_PROFILE_CHARGE_GUARDED ||
+      profile >= POWER_PROFILE_CHARGE_COUNT)
+    return ESP_ERR_INVALID_ARG;
+  if (requested_ma > ceiling)
+    requested_ma = ceiling;
+  esp_err_t result = lock_driver();
+  if (result != ESP_OK)
+    return result;
+  result = pack_write_unlocked(
+      REG04_CHARGE_CURRENT, REG04_ICHG_MASK, requested_ma / POWER_PROFILE_BQ_CURRENT_STEP_MA);
+  unlock_driver();
+  return result;
+}
+
 esp_err_t bq25896_set_charge_current_limit(uint16_t requested_ma, uint16_t *actual_ma) {
 #ifdef CONFIG_HIGHBOY_BOARD_V203
   requested_ma = power_profile_charge_current_ma(requested_ma);

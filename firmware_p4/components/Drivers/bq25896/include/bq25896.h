@@ -180,6 +180,9 @@ esp_err_t bq25896_set_charge_enable_for_profile(bool enable, power_profile_charg
 /** Safe setters return the quantized value actually programmed when requested.
  */
 esp_err_t bq25896_set_input_current_limit(uint16_t requested_ma, uint16_t *actual_ma);
+/** Set a current ceiling without enabling charging or bypassing profile limits. */
+esp_err_t bq25896_set_profile_current_limit(uint16_t requested_ma, power_profile_charge_t profile);
+
 esp_err_t bq25896_set_charge_current_limit(uint16_t requested_ma, uint16_t *actual_ma);
 esp_err_t bq25896_set_charge_voltage_limit(uint16_t requested_mv, uint16_t *actual_mv);
 

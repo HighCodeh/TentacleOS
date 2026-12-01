@@ -128,6 +128,14 @@ is **not validated cell temperature**: the 10–45 C cell requirement has not be
 qualified on hardware. There is no claim of fully validated charging safety or
 calibrated voltage/current accuracy from host tests.
 
+Battery settings additionally impose a persistent user ceiling: 300, 500, 600,
+700 or 900 mA (900 mA by default). NVS namespace `battery`, key `charge_limit`,
+stores the selection. Changing it stops charging before committing; the worker
+then applies the lesser of this ceiling and the eligible profile ceiling before
+enabling charge. Hardware rounds down to 256, 448, 576, 640 or 896 mA.
+Source, voltage, thermal and fault checks remain unchanged. This setting does
+not qualify cell temperature or change the USB input-current budget.
+
 The default ceiling is 384 mA, the BQ25896 64 mA step below the 400 mA
 standard charge rating. For the confirmed `knlypow_604858` profile (1 A max
 charge), the battery worker automatically enables **960 mA nominal** turbo

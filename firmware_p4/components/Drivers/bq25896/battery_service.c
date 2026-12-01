@@ -29,6 +29,7 @@
 #include "sys_prio.h"
 
 #include "esp_log.h"
+#include "nvs.h"
 
 static const char *TAG = "BATTERY_SVC";
 typedef enum {
@@ -56,7 +57,13 @@ static unsigned s_auto_turbo_cooldown;
 #define LOW_EXIT_PCT     20 // release "low" at/above this SoC (hysteresis)
 #define LOW_ENTER_MV     3300
 #define LOW_EXIT_MV      3500
-#define PACK_NOMINAL_MV  3700
+#define CHARGE_LIMIT_DEFAULT_MA    900U
+#define CHARGE_LIMIT_NVS_NAMESPACE "battery"
+#define CHARGE_LIMIT_NVS_KEY       "charge_limit"
+static const uint16_t s_charge_limit_options[BATTERY_SERVICE_LIMIT_COUNT] = {
+    300, 500, 600, 700, 900};
+static atomic_uint s_charge_limit_ma = CHARGE_LIMIT_DEFAULT_MA;
+#define PACK_NOMINAL_MV         3700
 #define PACK_604858_RECOVERY_MA 20
 
 typedef struct {
@@ -153,6 +160,44 @@ esp_err_t battery_service_request_charge(bool enable) {
 }
 
 #define BATTERY_RESTORE_LOCK_MS 3000U
+
+uint16_t battery_service_charge_limit_option(uint32_t index) {
+  return index < BATTERY_SERVICE_LIMIT_COUNT ? s_charge_limit_options[index] : 0;
+}
+
+uint16_t battery_service_charge_limit(void) {
+  return atomic_load(&s_charge_limit_ma);
+}
+
+static bool charge_limit_valid(uint16_t limit_ma) {
+  for (uint32_t i = 0; i < BATTERY_SERVICE_LIMIT_COUNT; ++i)
+    if (s_charge_limit_options[i] == limit_ma)
+      return true;
+  return false;
+}
+
+esp_err_t battery_service_set_charge_limit(uint16_t limit_ma) {
+  if (!charge_limit_valid(limit_ma))
+    return ESP_ERR_INVALID_ARG;
+  if (!s_started || s_charge_control == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_charge_control, pdMS_TO_TICKS(BATTERY_RESTORE_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  nvs_handle_t handle;
+  esp_err_t result = nvs_open(CHARGE_LIMIT_NVS_NAMESPACE, NVS_READWRITE, &handle);
+  if (result == ESP_OK) {
+    result = bq25896_stop_charge();
+    if (result == ESP_OK)
+      result = nvs_set_u16(handle, CHARGE_LIMIT_NVS_KEY, limit_ma);
+    if (result == ESP_OK)
+      result = nvs_commit(handle);
+    nvs_close(handle);
+  }
+  if (result == ESP_OK)
+    atomic_store(&s_charge_limit_ma, limit_ma);
+  xSemaphoreGive(s_charge_control);
+  return result;
+}
 
 bool battery_service_lab_charge_enabled(void) {
   return atomic_load(&s_lab_charge);
@@ -340,6 +385,22 @@ static void battery_pack_task(void *arg) {
     if (atomic_load(&s_lab_charge) && profile == POWER_PROFILE_CHARGE_604858)
       profile = POWER_PROFILE_CHARGE_604858_LAB;
     if (error == ESP_OK) {
+      uint16_t target_ma = battery_service_charge_limit();
+      uint16_t ceiling_ma = power_profile_current_ceiling_ma(profile);
+      if (target_ma > ceiling_ma)
+        target_ma = ceiling_ma;
+      target_ma = target_ma / POWER_PROFILE_BQ_CURRENT_STEP_MA * POWER_PROFILE_BQ_CURRENT_STEP_MA;
+      if (next.charger.charge_current_limit_ma != target_ma) {
+        error = bq25896_set_profile_current_limit(target_ma, profile);
+        if (error == ESP_OK)
+          error = bq25896_read_telemetry(&next.charger);
+        if (error != ESP_OK) {
+          (void)bq25896_stop_charge();
+          next.status = "Charge limit update failed";
+        }
+      }
+    }
+    if (error == ESP_OK) {
       next.valid = true;
       const char *blocked = charge_block_reason(&next.charger, profile);
       bool desired = requested && blocked == NULL;
@@ -373,7 +434,7 @@ static void battery_pack_task(void *arg) {
       else if (next.charger.charging && next.charger.thermal_regulation)
         next.status = "Charging limited by charger temperature";
       else if (next.charger.charging)
-        next.status = atomic_load(&s_lab_charge) ? "Turbo charge: 960 mA" : "Charging";
+        next.status = atomic_load(&s_lab_charge) ? "Charging with selected limit" : "Charging";
       else
         next.status = "Charge enabled - waiting";
       bq27220_sample_t gauge;
@@ -617,6 +678,17 @@ void battery_service_init(void) {
     s_mtx = NULL;
     return;
   }
+  nvs_handle_t limit_handle;
+  esp_err_t limit_error = nvs_open(CHARGE_LIMIT_NVS_NAMESPACE, NVS_READONLY, &limit_handle);
+  if (limit_error == ESP_OK) {
+    uint16_t saved_ma = 0;
+    limit_error = nvs_get_u16(limit_handle, CHARGE_LIMIT_NVS_KEY, &saved_ma);
+    nvs_close(limit_handle);
+    if (limit_error == ESP_OK && charge_limit_valid(saved_ma))
+      atomic_store(&s_charge_limit_ma, saved_ma);
+  }
+  if (limit_error != ESP_OK && limit_error != ESP_ERR_NVS_NOT_FOUND)
+    ESP_LOGW(TAG, "Charge limit load failed: %s", esp_err_to_name(limit_error));
   if (xTaskCreatePinnedToCore(battery_pack_task,
                               "battery_svc",
                               TASK_STACK,
