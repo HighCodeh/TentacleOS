@@ -213,7 +213,8 @@ int main(void) {
  for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++)check_battery();
  assert(!s_crit_last && shutdowns==1);
  battery.vbus_present=false;battery.vbat_mv=3700;battery.soc=0;battery.is_soc_estimated=false;
- for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++)check_battery();assert(shutdowns==2);
+ for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++)check_battery();
+ assert(shutdowns==2);
  puts("PASS: consistent gauge/voltage-estimate/unknown display and unchanged voltage-based V203 shutdown");
 }
 '''

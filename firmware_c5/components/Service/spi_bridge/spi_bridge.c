@@ -397,7 +397,7 @@ static spi_transport_action_t transport_classify(const uint8_t *packet,
   if (available == SPI_TRANSPORT_STREAM_SIZE && out_request->kind != SPI_TRANSPORT_REQUEST)
     return SPI_TRANSPORT_DROP;
   if (out_request->kind == SPI_TRANSPORT_REQUEST &&
-      available != out_request->frame_size + SPI_TRANSPORT_HEADER_SIZE)
+      available != (size_t)out_request->frame_size + SPI_TRANSPORT_HEADER_SIZE)
     return SPI_TRANSPORT_DROP;
   if (out_request->frame_size == SPI_STREAM_FRAME_SIZE) {
     const spi_header_t *inner = (const spi_header_t *)(packet + SPI_TRANSPORT_HEADER_SIZE);

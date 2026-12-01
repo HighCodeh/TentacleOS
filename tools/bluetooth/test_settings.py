@@ -27,7 +27,7 @@ UI = ROOT / "firmware_p4/components/Applications/ui"
 notice_c = (ROOT / "tools/bluetooth/test_lifecycle.c").read_text().split("#include", 1)[0]
 config = (ROOT / "firmware_p4/components/Service/storage_api/tos_config.c").read_text()
 SERVICE = ROOT / "firmware_p4/components/Service"
-CJSON = ROOT / "firmware_p4/managed_components/espressif__cjson/cJSON"
+CJSON = ROOT / "tools/dependencies/build/managed_components/espressif__cjson/cJSON"
 signatures = ["static void json_get_str(cJSON *obj, const char *key, char *dst, size_t max)",
               "static int json_get_int(cJSON *obj, const char *key, int fallback)",
               "static bool json_get_bool(cJSON *obj, const char *key, bool fallback)",

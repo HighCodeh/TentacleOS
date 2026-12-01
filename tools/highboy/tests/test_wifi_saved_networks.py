@@ -304,7 +304,7 @@ static int xQueueReceive(QueueHandle_t queue,void *item,unsigned wait) {
  return pdTRUE;
 }
 '''
-worker_state = c5[c5.index('typedef struct {\n  char ssid[SSID_MAX_LEN + 1];'):c5.index('static wifi_ap_record_t s_stored_aps')]
+worker_state = c5[c5.index('typedef struct {\n  char ssid[SSID_MAX_LEN + 1];'):c5.index('static wifi_ap_record_t *s_stored_aps')]
 worker_defines = '\n'.join(re.findall(r'^#define KNOWN_NETWORK_.*$', c5, re.MULTILINE))
 BACKEND = BACKEND.replace('/* WORKER_FIXTURES */', WORKER_FIXTURES.replace('/* WORKER_STATE */', worker_defines+'\n'+worker_state))
 BACKEND = BACKEND.replace('/* ASSET_LOAD */', extract(assets, 'uint8_t *storage_assets_load_file(const char *filename, size_t *out_size) {'))
