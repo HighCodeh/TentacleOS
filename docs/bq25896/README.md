@@ -59,7 +59,7 @@ The confirmed [QR page](https://qr61.cn/oY4Nxr/qirer5U?format=md) links the
 [604858 A0 specification](https://ncstatic.clewm.net/rsrc/2026/1028/10/f365eb385c4c48af9d816db416b71eba.pdf),
 cover dated 2026-07-11, SHA-256
 `29b87db04d15839c23b57efe58296de13437a242f02c7a2aa7c269c79aaaf8da`.
-Page 3 specifies 2000 mAh / 3.7 V, 400 mA standard charge, a 4.2 V charge ceiling,
+Page 3 specifies 2000 mAh / 3.7 V, 400 mA standard charge, 1 A maximum charge, a 4.2 V charge ceiling,
 3.0 V discharge cutoff and 10–45 C charge temperature. Section 9.4 on page 12
 requires 0.01 C (20 mA) precharge for overdischarged cells, with a 15–30 minute
 limit to reach above 3.0 V. Normal charging above the cutoff is distinct from
@@ -81,10 +81,10 @@ The BQ25896 is I2C0 address 0x6B. On the V2.03 schematic CE_N is grounded;
 P4 GPIO33 controls OTG_IUSB, not CE. PSEL is pulled high by R99, so the
 `USB500 (PSEL)` status is not USB host/charger discovery.
 The BQ27220 gauge is sampled independently. `power_profile.h` records the
-reported nominal capacity and retained charge limits; the runtime retains 384 mA
+reported nominal capacity and retained charge limits; the default runtime retains 384 mA
 and 4176 mV. The profile-specific lower voltage boundary changes normal-charge eligibility;
-charger register limits, the gauge model, NTC interpretation, precharge, OTG,
-partitions and C5 firmware are unchanged.
+profile selection alone does not change charger register limits, the gauge model,
+NTC interpretation, precharge or OTG. Laboratory current selection is separate.
 
 ### USB input current
 
@@ -95,6 +95,26 @@ advertisement, with register readback and fallback on failures. Boot restores
 ILIM limit is retained. Dedicated REG00 ownership avoids waiting behind the ADC
 conversion mutex; cell-current, temperature and low-voltage policy are unchanged.
 The console separates CC advertisement from the BQ's PSEL-derived source code.
+
+The battery worker also maintains **absolute VINDPM = 4500 mV** for the board's
+5 V USB sink supply. A retained or automatically selected 5200 mV threshold on
+a 5200 mV input was observed with voltage DPM active, zero charger current and
+negative gauge current. Increasing ICHG would not resolve that input constraint.
+Before normal charge control, `bq25896_prepare_charge_input()` checks present
+charger, USB power-good and absence of host/OTG ownership under the charger lock,
+then writes only REG0D (FORCE_VINDPM plus the 4500 mV code), with readback. An
+already-correct value is not rewritten. Changed input settings require a new ADC
+snapshot; failure stops charging through the existing worker error path. This
+runs independently of the USB REG00 owner and preserves its 500/900 mA ceilings,
+EN_ILIM, cell limits, ICO setting and all fault/temperature guards. It does not
+identify the cause of the retained register changes or qualify higher cell current.
+The service distinguishes voltage/current DPM and charger thermal regulation in
+its status instead of reporting only “Charging”. See the
+[TI VINDPM description and REG0D](https://www.ti.com/lit/ds/symlink/bq25896.pdf).
+`tools/highboy/tests/test_battery_repair.py` covers the actual input preparation
+with register mocks: 5200→4500 mV, idempotence, host/OTG/unplugged refusal, failed
+reads/writes/readback and unchanged cell-current controls. Hardware must still
+confirm positive charge current after updating; these tests do not measure speed.
 
 ### Charging and protection
 
@@ -107,6 +127,34 @@ service rechecks the post-enable sample and stops if a guard changed. Board TS
 is **not validated cell temperature**: the 10–45 C cell requirement has not been
 qualified on hardware. There is no claim of fully validated charging safety or
 calibrated voltage/current accuracy from host tests.
+
+The default ceiling is 384 mA, the BQ25896 64 mA step below the 400 mA
+standard charge rating. For the confirmed `knlypow_604858` profile (1 A max
+charge), the battery worker automatically enables **960 mA nominal** turbo
+charging when both a fresh `usb_power_get()` snapshot confirms a capable USB-C
+source (`is_source_valid`, `is_attached`, `advertised_ma >= 1500 mA`,
+`applied_ma >= 900 mA`, no source/input error) and the charger reports
+`input_current_limit_ma >= 900 mA` with no input-voltage DPM, no thermal
+regulation, and no lower ICO effective limit. If the charger cannot sustain it
+(for example stale/missing USB-C detection, 500 mA USB input, VINDPM sag,
+thermal throttling, or ICO reduction), the worker automatically falls back to
+**384 mA** (with a 30-poll cooldown on DPM/thermal/ICO fallback to prevent
+oscillation until unplug). Failed turbo enable propagates the error, refreshes
+telemetry, and keeps charging off. It retains 4176 mV regulation and all
+existing voltage, fault, ADC and board-TS guards; board TS is not a qualified
+cell-temperature measurement.
+
+`battery turbo on` / `battery turbo off` remain available as manual overrides
+(volatile, not saved across reboot; unplugging clears a manual-off override).
+Reboot, observed USB power loss, invalid telemetry, a guard failure, pausing
+charge or changing battery profile cancels turbo. A failed transition stops
+charging. Use `battery` to inspect the programmed limit and measured current
+after the worker refreshes telemetry.
+
+The 4500 mV input threshold, 500/900 mA USB input budget and hardware ILIM remain
+active. System consumption shares that input budget, so a 960 mA cell-current
+target does not guarantee 960 mA actual charge current. Higher USB advertisement
+does not bypass the board limit or qualify cell temperature.
 
 `bq25896_set_charge_enable_for_profile()` independently enforces the selected
 minimum with fresh conversions before enabling charge. The existing
@@ -298,6 +346,12 @@ it does not qualify a full charge cycle, capacity, gauge accuracy, cell
 thermometry or overdischarge recovery.
 
 ### Host checks
+
+`test_battery_repair.py` checks laboratory current register programming, charge-off
+ordering, unchanged unrelated registers, guard rejection and failed readback.
+`test_power_feedback.py` executes the production charge worker with injected USB
+loss, invalid ADC, fault, pause and profile change, verifying restoration to 384 mA.
+These are host tests, not validation of cell temperature or physical current.
 
 `python3 tools/highboy/tests/test_battery_filter.py` retains the upstream
 regression cases for repeated cable transitions, stable voltage, real changes,

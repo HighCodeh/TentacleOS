@@ -86,6 +86,10 @@ esp_err_t battery_service_request_charge(bool enable);
 /** Manual confirmed-profile repair, serialized with polling; leaves charge request off. */
 esp_err_t battery_service_restore_profile(void);
 
+// Volatile supervised-lab mode for the confirmed 604858; does not persist across boot.
+esp_err_t battery_service_set_lab_charge(bool enable);
+bool battery_service_lab_charge_enabled(void);
+
 /**
  * @brief Copy the latest snapshot into @p out.
  *

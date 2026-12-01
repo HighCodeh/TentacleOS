@@ -20,7 +20,7 @@ import os,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[3]
 NOTICE=(ROOT/'firmware_p4/components/Drivers/aw8623/aw8623.c').read_text().split('#include')[0]
 MOCKS={
-'esp_err.h': '#pragma once\n#include <stddef.h>\ntypedef int esp_err_t;\nenum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_ARG,ESP_ERR_INVALID_STATE,ESP_ERR_TIMEOUT,ESP_ERR_NO_MEM};\nconst char *esp_err_to_name(esp_err_t);\n',
+'esp_err.h': '#pragma once\n#include <stddef.h>\ntypedef int esp_err_t;\nenum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_ARG,ESP_ERR_INVALID_STATE,ESP_ERR_TIMEOUT,ESP_ERR_NO_MEM,ESP_ERR_NOT_SUPPORTED};\nconst char *esp_err_to_name(esp_err_t);\n',
 'esp_log.h':'#define ESP_LOGI(tag,...) ((void)(tag))\n#define ESP_LOGW(tag,...) ((void)(tag))\n#define ESP_LOGE(tag,...) ((void)(tag))\n',
 'esp_timer.h':'#include <stdint.h>\nint64_t esp_timer_get_time(void);\n',
 'pin_def.h':'',
@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
  policy_state=policy_source[policy_source.index('static bool s_display_dimmed'):policy_source.index('static void display_hold_owner_deleted_cb')]
  policy_functions=policy_source[policy_source.index('static uint32_t monotonic_ms('):policy_source.index('static void shutdown_display_off_cb(')]
  (tmp/'display_policy.h').write_text(NOTICE+policy_defines+'\n'+policy_state+policy_functions)
- inc=[tmp,ROOT/'firmware_p4/components/Drivers/bq25896',ROOT/'firmware_p4/components/Drivers/bq25896/include',ROOT/'firmware_p4/components/Drivers/led',ROOT/'firmware_p4/components/Drivers/led/include']
+ inc=[tmp,ROOT/'firmware_p4/components/Drivers/bq25896',ROOT/'firmware_p4/components/Drivers/bq25896/include',ROOT/'firmware_p4/components/Drivers/led',ROOT/'firmware_p4/components/Drivers/led/include',ROOT/'firmware_p4/components/Service/power_manager/include']
  for name in ['test_pack_service','test_led_feedback']:
   command=[os.environ.get('CC','cc'),'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-DCONFIG_HIGHBOY_BOARD_V203=1']
   for p in inc:command+=['-I',str(p)]

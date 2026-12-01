@@ -83,6 +83,7 @@ static const lv_obj_t *lv_screen_active(void) { return NULL; }
 static void lcd_display_sleep(bool is_asleep) { s_is_panel_asleep = is_asleep; }
 static bool companion_asleep;
 static void power_manager_set_display_asleep(bool asleep) {companion_asleep=asleep;}
+static void ui_home_set_idle(bool is_idle) {(void)is_idle;}
 #include "display_policy.h"
 
 static void test_display_sleep_feedback(void) {

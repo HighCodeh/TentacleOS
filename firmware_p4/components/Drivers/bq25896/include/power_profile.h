@@ -60,6 +60,7 @@ extern "C" {
 typedef enum {
   POWER_PROFILE_CHARGE_GUARDED = 0,
   POWER_PROFILE_CHARGE_604858,
+  POWER_PROFILE_CHARGE_604858_LAB,
   POWER_PROFILE_CHARGE_COUNT,
 } power_profile_charge_t;
 
@@ -69,10 +70,26 @@ static inline uint16_t power_profile_charge_min_mv(power_profile_charge_t profil
     case POWER_PROFILE_CHARGE_GUARDED:
       return POWER_PROFILE_GUARDED_CHARGE_MIN_MV;
     case POWER_PROFILE_CHARGE_604858:
+    case POWER_PROFILE_CHARGE_604858_LAB:
       return POWER_PROFILE_604858_CHARGE_MIN_MV;
     default:
       return 0;
   }
+}
+
+#define POWER_PROFILE_STANDARD_LIMIT_MA   384U
+#define POWER_PROFILE_LAB_LIMIT_MA        960U
+#define POWER_PROFILE_STANDARD_ADC_MAX_MA 500U
+#define POWER_PROFILE_LAB_ADC_MAX_MA      1000U
+
+static inline uint16_t power_profile_current_ceiling_ma(power_profile_charge_t profile) {
+  return profile == POWER_PROFILE_CHARGE_604858_LAB ? POWER_PROFILE_LAB_LIMIT_MA
+                                                    : POWER_PROFILE_STANDARD_LIMIT_MA;
+}
+
+static inline uint16_t power_profile_current_adc_max_ma(power_profile_charge_t profile) {
+  return profile == POWER_PROFILE_CHARGE_604858_LAB ? POWER_PROFILE_LAB_ADC_MAX_MA
+                                                    : POWER_PROFILE_STANDARD_ADC_MAX_MA;
 }
 
 static inline uint16_t power_profile_charge_current_ma(uint16_t requested_ma) {

@@ -50,9 +50,11 @@ static void show_profile(const battery_service_profile_t *profile) {
   else
     ESP_LOGI(TAG, "Cell recovery specification unavailable");
   ESP_LOGI(TAG,
-           "Charge policy: %u-4200 mV, <=384 mA / 4176 mV; low-cell recovery "
+           "Charge policy: %u-4200 mV, <=%u mA / 4176 mV; low-cell recovery "
            "unavailable; gauge unqualified",
-           power_profile_charge_min_mv(profile->charge_profile));
+           power_profile_charge_min_mv(profile->charge_profile),
+           battery_service_lab_charge_enabled() ? POWER_PROFILE_LAB_LIMIT_MA
+                                                : POWER_PROFILE_STANDARD_LIMIT_MA);
 }
 
 static int profile_command(int argc, char **argv) {
@@ -164,6 +166,25 @@ static int print_registers(void) {
 }
 
 static int cmd_battery(int argc, char **argv) {
+  if (argc == 3 && strcmp(argv[1], "turbo") == 0 &&
+      (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+    bool enable = strcmp(argv[2], "on") == 0;
+    esp_err_t error = battery_service_set_lab_charge(enable);
+    if (error != ESP_OK) {
+      ESP_LOGE(TAG, "Lab charge change failed: %s; charging paused", esp_err_to_name(error));
+      led_signal_error();
+    } else if (enable) {
+      ESP_LOGW(TAG,
+               "LAB charge target 960 mA (1 A request rounded down); externally monitor cell "
+               "at 10-45 C. Board TS is not cell temperature. Input budget remains active. "
+               "Not saved; guarded charging requested.");
+      led_signal_warning();
+    } else {
+      ESP_LOGI(TAG, "Standard charge target restored: 384 mA");
+      led_signal_info();
+    }
+    return error == ESP_OK ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "repair") == 0) {
     esp_err_t error = battery_service_restore_profile();
     if (error == ESP_OK) {
@@ -188,7 +209,9 @@ static int cmd_battery(int argc, char **argv) {
     return error == ESP_OK ? 0 : 1;
   }
   if (argc != 1 && !(argc == 2 && strcmp(argv[1], "regs") == 0)) {
-    ESP_LOGW(TAG, "Usage: battery [regs|profiles|profile [ID]|repair|charge on|charge off]");
+    ESP_LOGW(TAG,
+             "Usage: battery [regs|profiles|profile [ID]|repair|charge on|charge off|turbo "
+             "on|turbo off]");
     led_signal_warning();
     return 1;
   }
@@ -351,7 +374,7 @@ void register_battery_commands(void) {
   const esp_console_cmd_t cmd = {
       .command = "battery",
       .help = "Battery telemetry, guarded charge control and persistent profile selection",
-      .hint = "[regs|profiles|profile [ID]|charge on|charge off]",
+      .hint = "[regs|profiles|profile [ID]|charge on|charge off|turbo on|turbo off]",
       .func = &cmd_battery,
   };
   ESP_ERROR_CHECK_WITHOUT_ABORT(esp_console_cmd_register(&cmd));

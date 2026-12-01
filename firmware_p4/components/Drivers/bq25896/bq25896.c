@@ -505,7 +505,7 @@ static esp_err_t pack_write_unlocked(uint8_t reg, uint8_t mask, uint8_t value) {
   return result;
 }
 
-static esp_err_t pack_limits_unlocked(const uint8_t *regs) {
+static esp_err_t pack_limits_unlocked(const uint8_t *regs, power_profile_charge_t profile) {
   if ((regs[REG07_TIMER_CONTROL] & (REG07_EN_TERM | REG07_EN_TIMER)) !=
       (REG07_EN_TERM | REG07_EN_TIMER))
     return ESP_ERR_INVALID_STATE;
@@ -513,8 +513,9 @@ static esp_err_t pack_limits_unlocked(const uint8_t *regs) {
     return ESP_ERR_INVALID_STATE;
   uint8_t current_code = regs[REG04_CHARGE_CURRENT] & REG04_ICHG_MASK;
   uint8_t voltage_code = (regs[REG06_CHARGE_VOLTAGE] & REG06_VREG_MASK) >> 2;
-  if (current_code > PACK_604858_CURRENT_CODE)
-    current_code = PACK_604858_CURRENT_CODE;
+  uint8_t ceiling = power_profile_current_ceiling_ma(profile) / POWER_PROFILE_BQ_CURRENT_STEP_MA;
+  if (current_code > ceiling)
+    current_code = ceiling;
   if (voltage_code > PACK_604858_VOLTAGE_CODE)
     voltage_code = PACK_604858_VOLTAGE_CODE;
   /* A watchdog expiry would undo these limits. Keep the charge safety timer. */
@@ -570,11 +571,12 @@ static esp_err_t limit_charge_profile(power_profile_charge_t profile) {
   uint8_t regs[BQ25896_REGISTER_COUNT], latched;
   result = read_all_unlocked(regs, &latched);
   if (result == ESP_OK)
-    result = pack_limits_unlocked(regs);
+    result = pack_limits_unlocked(regs, profile);
   unlock_driver();
   ESP_LOGW(TAG,
-           "604858 charge limits: <=384mA, <=4176mV, termination64mA; board TS is not cell "
+           "604858 charge limits: <=%umA, <=4176mV, termination64mA; board TS is not cell "
            "temperature: %s",
+           power_profile_current_ceiling_ma(profile),
            esp_err_to_name(result));
   return result;
 #endif
@@ -650,6 +652,43 @@ esp_err_t bq25896_restore_confirmed_604858(void) {
 #endif
 }
 
+esp_err_t bq25896_prepare_charge_input(bool *out_changed) {
+  if (out_changed == NULL)
+    return ESP_ERR_INVALID_ARG;
+  *out_changed = false;
+#ifndef CONFIG_HIGHBOY_BOARD_V203
+  return ESP_ERR_NOT_SUPPORTED;
+#else
+  esp_err_t result = lock_driver();
+  if (result != ESP_OK)
+    return result;
+  uint8_t power = 0, status = 0, limit = 0;
+  if (!s_present || husb320_host_mode()) {
+    result = ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  result = read_reg_unlocked(REG03_POWER_CONTROL, &power);
+  if (result == ESP_OK)
+    result = read_reg_unlocked(REG0B_STATUS, &status);
+  if (result != ESP_OK)
+    goto cleanup;
+  if ((power & REG03_OTG_CONFIG) || !(status & REG0B_POWER_GOOD)) {
+    result = ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  result = read_reg_unlocked(REG0D_VINDPM, &limit);
+  if (result == ESP_OK && limit != PACK_RESTORE_VINDPM_4500) {
+    // The board uses 5 V USB; retained/relative thresholds can otherwise starve charging.
+    result = pack_write_unlocked(REG0D_VINDPM, PACK_RESTORE_BYTE_MASK, PACK_RESTORE_VINDPM_4500);
+    if (result == ESP_OK)
+      *out_changed = true;
+  }
+cleanup:
+  unlock_driver();
+  return result;
+#endif
+}
+
 esp_err_t bq25896_stop_charge(void) {
   esp_err_t result = lock_driver();
   if (result != ESP_OK)
@@ -669,7 +708,7 @@ static esp_err_t pack_boot_unlocked(void) {
   if (result == ESP_OK)
     result = read_all_unlocked(regs, &latched);
   if (result == ESP_OK)
-    result = pack_limits_unlocked(regs);
+    result = pack_limits_unlocked(regs, POWER_PROFILE_CHARGE_GUARDED);
   /* Keep USB input available when the guarded charge service starts. */
   esp_err_t restored = pack_write_unlocked(REG00_INPUT,
                                            REG00_EN_HIZ | REG00_EN_ILIM | REG00_IINLIM_MASK,
@@ -686,8 +725,10 @@ static bool pack_sample_usable(const bq25896_telem_t *sample, power_profile_char
   return sample->adc_valid && sample->power_good && !sample->fault_live &&
          !sample->is_recovery_required && minimum_mv != 0 && sample->vbat_mv >= minimum_mv &&
          sample->vbat_mv <= PACK_604858_MAX_MV && sample->ts_milli_pct >= PACK_604858_TS_MIN &&
-         sample->ts_milli_pct <= PACK_604858_TS_MAX && sample->charge_current_limit_ma <= 384 &&
-         sample->charge_voltage_limit_mv <= 4176 && sample->ichg_ma <= 500 && !sample->otg_enabled;
+         sample->ts_milli_pct <= PACK_604858_TS_MAX &&
+         sample->charge_current_limit_ma <= power_profile_current_ceiling_ma(profile) &&
+         sample->charge_voltage_limit_mv <= 4176 &&
+         sample->ichg_ma <= power_profile_current_adc_max_ma(profile) && !sample->otg_enabled;
 }
 esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
   if (out == NULL) {
@@ -906,6 +947,46 @@ esp_err_t bq25896_set_charge_enable_for_profile(bool enable, power_profile_charg
     unlock_driver();
   }
   return ret;
+#endif
+}
+
+esp_err_t bq25896_configure_lab_charge(bool enable) {
+#ifndef CONFIG_HIGHBOY_BOARD_V203
+  (void)enable;
+  return ESP_ERR_NOT_SUPPORTED;
+#else
+  if (enable) {
+    bq25896_telem_t sample;
+    esp_err_t error = bq25896_read_telemetry(&sample);
+    if (error != ESP_OK)
+      return error;
+    if (!pack_sample_usable(&sample, POWER_PROFILE_CHARGE_604858_LAB) ||
+        !sample.charge_current_limit_ma || husb320_host_mode())
+      return ESP_ERR_INVALID_STATE;
+  }
+  esp_err_t result = lock_driver();
+  if (result != ESP_OK)
+    return result;
+  uint8_t regs[BQ25896_REGISTER_COUNT], latched;
+  result = read_all_unlocked(regs, &latched);
+  if (result == ESP_OK && enable &&
+      (husb320_host_mode() || s_is_recovery_required || !(regs[REG0B_STATUS] & REG0B_POWER_GOOD) ||
+       (regs[REG03_POWER_CONTROL] & REG03_OTG_CONFIG) || regs[REG0C_FAULT] ||
+       (regs[REG07_TIMER_CONTROL] & (REG07_EN_TERM | REG07_EN_TIMER)) !=
+           (REG07_EN_TERM | REG07_EN_TIMER)))
+    result = ESP_ERR_INVALID_STATE;
+  if (result == ESP_OK)
+    result = pack_write_unlocked(REG03_POWER_CONTROL, REG03_CHG_CONFIG, 0);
+  if (result == ESP_OK)
+    result = pack_write_unlocked(
+        REG04_CHARGE_CURRENT,
+        REG04_ICHG_MASK,
+        (enable ? POWER_PROFILE_LAB_LIMIT_MA : POWER_PROFILE_STANDARD_LIMIT_MA) /
+            POWER_PROFILE_BQ_CURRENT_STEP_MA);
+  if (result != ESP_OK)
+    (void)pack_write_unlocked(REG03_POWER_CONTROL, REG03_CHG_CONFIG, 0);
+  unlock_driver();
+  return result;
 #endif
 }
 
