@@ -124,6 +124,10 @@ That screen reuses saved Wi-Fi credentials and offers password editing after a
 failed join. Its synchronized completion timer is closed before navigation, so
 a late reply cannot open the keyboard on another screen. See
 [Wi-Fi connections](../wifi/README.md#connection--management).
+Quick-panel creation initializes both sliders from the loaded runtime configuration,
+including brightness, before applying their values. Creating or recreating the panel
+must not replace the saved brightness with a widget default or write configuration.
+
 Holding UP opens the quick panel only on Home and the main coverflow menu,
 including Wi-Fi and Bluetooth on/off switches backed by the same service.
 Submenus and lists retain held-UP navigation without opening the panel.
@@ -388,6 +392,10 @@ Wi-Fi scan → results/configuration, and cancelling shutdown from each screen.
 
 ## Screen power policy (auto-dim / sleep)
 
+The default screen-off timeout is 120 seconds. Existing saved
+`auto_lock_seconds` values are preserved; change Display settings to apply the
+new duration to an already configured device.
+
 `components/ui/components/power_policy` owns the always-on display power
 behaviour in a single `lv_timer`, started once from `ui_init` under the LVGL
 lock. It reads `input_last_activity_ms()` (from `input_manager`) and the
@@ -405,6 +413,12 @@ lock. It reads `input_last_activity_ms()` (from `input_manager`) and the
 - Any input wakes the screen. `power_policy_is_asleep()` gates the central input
   router so the wake press only wakes the display instead of also acting on the
   underlying screen.
+
+Brightness changes in the dropdown update the same runtime configuration used
+for DIM/wake and save it once through `tos_config`. A failed display-settings
+save reports failure instead of showing a saved confirmation. Brightness preview
+also updates that runtime preference immediately, so DIM/wake during editing
+restores the preview; persistence still happens on save.
 
 The display settings screen writes `auto_lock_seconds` / `auto_dim` / brightness
 through `tos_config`, which is the sole writer of the `screen` config file.
@@ -471,9 +485,9 @@ apps. Hold OK on a main-menu app to pin/unpin it; Settings cannot be unpinned.
 LEFT/RIGHT selects shortcuts, including additional pages, and OK opens the
 selection. No recent-app history is recorded or displayed. Portrait shows the
 date, mascot and shortcuts vertically; landscape places the mascot beside the
-date and shortcuts. Its 30-second date refresh is stopped by the central close
-hook
-and an idempotent screen-deletion callback. No binary font is loaded just for the
+date and shortcuts. The mascot animation and 30-second date refresh pause when
+the screen dims or sleeps and resume on wake. Both are stopped by the central
+close hook and an idempotent screen-deletion callback. No binary font is loaded just for the
 Home date. Home leaves the breadcrumb title empty; the redundant HIGH BOY caption is not shown below the status bar.
 
 The shared 22-pixel footer has a bounded, centered hint label. Long hints scroll
@@ -616,6 +630,15 @@ failures reject the image without retaining that buffer. See
 converter's Python environment, compares all generated frame pixels, exercises
 malformed files, SD preloads, cache eviction and allocation failure with real LVGL.
 
+### Octobit empty state
+
+The shared Octobit component used by Sub-GHz Saved/Send empty states loads
+`/assets/img/octobit_portrait.bin`, generated from the existing 41x42 portrait.
+Its scale and pivot match that image; there is no packaged `img/octobit.bin`.
+The portrait is already used by About and Octobit Status. An application-only
+update fixes this reference when the installed assets contain the portrait;
+otherwise the matching assets image must also be installed.
+
 ### USB Storage with an unavailable SD
 
 USB exit no longer depends on successfully mounting the card. After USB I/O has
@@ -630,13 +653,19 @@ successful return to Files are unchanged.
 Header, dropdown, Battery and Power consume the battery service. A qualified
 gauge supplies percent when available; otherwise valid voltage supplies the
 shared filtered estimate, displayed as `~NN%`. Unavailable telemetry shows `--`.
-The header and its static snapshots never show voltage beside the battery icon;
-when no percentage is available they show `--`. Voltage remains in the battery
-details and quick panel.
+The header and its static snapshots show only the battery icon and its power-state
+symbol, without percentage or voltage text. Percentage and voltage remain in the
+battery details and quick panel.
 The four header battery levels represent 0–24%, 25–49%, 50–74% and 75–100%.
 During actual charging, an object-owned LVGL animation cycles those frames at
-approximately 350 ms per frame while the percentage text retains the service value.
-Pausing, finishing charge or losing telemetry restores a static icon. Lightning
+approximately 350 ms per frame.
+Pausing, finishing charge or losing telemetry restores a static icon. The header
+and its snapshots retain the last valid battery level for at most five seconds
+during unavailable telemetry, without a charging/USB symbol or animation. The
+grace period is measured from the last successful read, never extended by failed
+reads. Persistent failure shows the gray icon and `?`; a valid absent-battery
+report clears the cache immediately. This presentation-only cache is not used
+by charge control, shutdown or sleep decisions. Lightning
 means actual charging, and USB means external power. Static overlays use the
 same renderer without rebinding or animating the live header. Header replacement
 cancels the old animation; object deletion also releases it. The dropdown's
@@ -658,10 +687,13 @@ This does not recalibrate the
 voltage curve or gauge, or enable low-cell recovery. Power uses the same cached,
 filtered value and queues charge requests through the service. Entering Power
 does not initialize the charger or perform ADC conversions in LVGL.
-Its **Battery saver** row persists the C5 idle-sleep preference (enabled by
-default). Active operations veto sleep; display-off selects a longer idle window.
+Its **Battery saver** row persists the power-saving preference (enabled by
+default). On P4 it allows guarded light sleep on a dark idle Home/main
+menu, and deep sleep after 10 eligible idle minutes (BACK wakes to a fresh boot).
+Disabling it pins maximum frequency and disables automatic CPU sleep. On C5,
+active operations veto sleep and display-off selects a longer idle window.
 The [power manager](../power_manager/README.md) owns this policy and the bridge
-worker applies it outside LVGL. A failed save retains the previous setting and
+worker applies it outside LVGL, including storage and deep-sleep preparation. A failed save retains the previous setting and
 is shown on screen. Its explicit
 Registers/I2C Scan diagnostics remain user-triggered. V2.03 low-cell alerts and
 shutdown still use voltage thresholds while the percentage is estimated.

@@ -15,10 +15,6 @@
 
 #include "st7789.h"
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
 #include "esp_log.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
@@ -28,10 +24,8 @@
 
 #include "pin_def.h"
 #include "led_control.h"
-#include "storage_assets.h"
-#include "storage_atomic.h"
-#include "tos_flash_paths.h"
-#include "cJSON.h"
+#include "tos_config.h"
+#include "tos_storage_paths.h"
 
 static const char *TAG = "ST7789";
 
@@ -44,11 +38,9 @@ static const char *TAG = "ST7789";
 #define BL_MAX_DUTY   8191 // (2^13) - 1
 
 // Display defaults
-#define DEFAULT_BRIGHTNESS 80
-#define DEFAULT_ROTATION   1
-#define MIN_ROTATION       1
-#define MAX_ROTATION       4
-#define MAX_BRIGHTNESS     100
+#define MIN_ROTATION   1
+#define MAX_ROTATION   4
+#define MAX_BRIGHTNESS 100
 
 // Rotation 3/4 gap offset for 240x320 -> 240x240 panel
 #define ROTATION_GAP_OFFSET 80
@@ -58,8 +50,6 @@ static const char *TAG = "ST7789";
 
 // Post-init settle time
 #define INIT_SETTLE_MS 100
-
-#define DISPLAY_CONFIG_PATH FLASH_CONFIG_SCREEN
 
 esp_lcd_panel_io_handle_t io_handle = NULL;
 esp_lcd_panel_handle_t panel_handle = NULL;
@@ -101,66 +91,17 @@ static esp_err_t init_backlight_pwm(void) {
 }
 
 static display_config_t load_display_config(void) {
-  display_config_t cfg = {
-      .brightness = DEFAULT_BRIGHTNESS,
-      .rotation = DEFAULT_ROTATION,
-  };
-
-  if (!storage_assets_is_mounted()) {
-    return cfg;
-  }
-
-  FILE *f = fopen(DISPLAY_CONFIG_PATH, "r");
-  if (f == NULL) {
-    return cfg;
-  }
-
-  fseek(f, 0, SEEK_END);
-  long fsize = ftell(f);
-  fseek(f, 0, SEEK_SET);
-
-  char *data = malloc(fsize + 1);
-  if (data == NULL) {
-    fclose(f);
-    return cfg;
-  }
-
-  fread(data, 1, fsize, f);
-  data[fsize] = '\0';
-  fclose(f);
-
-  cJSON *json = cJSON_Parse(data);
-  if (json != NULL) {
-    cJSON *br = cJSON_GetObjectItem(json, "brightness");
-    cJSON *rt = cJSON_GetObjectItem(json, "rotation");
-    if (cJSON_IsNumber(br)) {
-      cfg.brightness = br->valueint;
-    }
-    if (cJSON_IsNumber(rt)) {
-      cfg.rotation = rt->valueint;
-    }
-    cJSON_Delete(json);
-  }
-
-  free(data);
-  return cfg;
+  return (display_config_t){.brightness = g_config_screen.brightness,
+                            .rotation = g_config_screen.rotation};
 }
 
 static void save_display_config(display_config_t cfg) {
-  if (!storage_assets_is_mounted()) {
-    return;
+  g_config_screen.brightness = cfg.brightness;
+  g_config_screen.rotation = cfg.rotation;
+  if (tos_config_save(TOS_PATH_CONFIG_SCREEN, "screen") != ESP_OK) {
+    ESP_LOGE(TAG, "Display preference applied but not saved");
+    led_signal_error();
   }
-
-  cJSON *json = cJSON_CreateObject();
-  cJSON_AddNumberToObject(json, "brightness", cfg.brightness);
-  cJSON_AddNumberToObject(json, "rotation", cfg.rotation);
-  char *data = cJSON_PrintUnformatted(json);
-
-  if (data != NULL)
-    storage_write_atomic(DISPLAY_CONFIG_PATH, data, strlen(data));
-
-  cJSON_free(data);
-  cJSON_Delete(json);
 }
 
 void lcd_apply_brightness(uint8_t percent) {
@@ -205,16 +146,13 @@ uint8_t lcd_get_brightness(void) {
   return load_display_config().brightness;
 }
 
-void lcd_set_rotation(uint8_t rotation) {
+static void apply_rotation(uint8_t rotation) {
   if (rotation < MIN_ROTATION) {
     rotation = MIN_ROTATION;
   }
   if (rotation > MAX_ROTATION) {
     rotation = MAX_ROTATION;
   }
-
-  display_config_t cfg = load_display_config();
-  cfg.rotation = rotation;
 
   switch (rotation) {
     case 1:
@@ -240,7 +178,16 @@ void lcd_set_rotation(uint8_t rotation) {
     default:
       break;
   }
+}
 
+void lcd_set_rotation(uint8_t rotation) {
+  if (rotation < MIN_ROTATION)
+    rotation = MIN_ROTATION;
+  if (rotation > MAX_ROTATION)
+    rotation = MAX_ROTATION;
+  apply_rotation(rotation);
+  display_config_t cfg = load_display_config();
+  cfg.rotation = rotation;
   save_display_config(cfg);
 }
 
@@ -322,11 +269,9 @@ esp_err_t st7789_init(void) {
   }
 
   display_config_t saved_cfg = load_display_config();
-  // Apply only (no re-save): the screen config file is owned/written by
-  // tos_config ("screen" module, full schema). Persisting here would drop the
-  // auto_lock_seconds / auto_dim / theme fields it does not know about.
+  // Initialization must not replace SD preferences with fallback values after a read failure.
   lcd_apply_brightness(saved_cfg.brightness);
-  lcd_set_rotation(saved_cfg.rotation);
+  apply_rotation(saved_cfg.rotation);
   st7789_fill_screen(0x0000);
 
   vTaskDelay(pdMS_TO_TICKS(INIT_SETTLE_MS));

@@ -74,6 +74,10 @@ static void led_signal_info(void){}
 static lv_obj_t *s_pct=&pct,*s_volt=&volt,*s_src=&src,*s_state=&state;
 static lv_obj_t *s_row_val[]={&row,&saver},*bat_chip_val=&label,*bat_chip_fill=&fill;
 static battery_snapshot_t battery;
+static battery_snapshot_t s_battery_last_valid;
+static int64_t s_battery_last_valid_us, now_us;
+static bool s_has_battery_last_valid;
+static int64_t esp_timer_get_time(void){return now_us;}
 static battery_charge_snapshot_t charge;
 static bool available=true,request_failed,request_value;
 static bool s_low_last,s_crit_last;
@@ -92,7 +96,7 @@ static const char *TAG="test";
 static void led_signal_error(void) {}
 typedef struct {void *var;void (*exec)(void*,int32_t);int from,to,duration,repeat;} lv_anim_t;
 static lv_anim_t active_animation;
-static lv_obj_t *battery_cont=&icon,*battery_img=&icon,*power_img=&symbol,*s_battery_text=&label;
+static lv_obj_t *battery_cont=&icon,*battery_img=&icon,*power_img=&symbol;
 static bool s_battery_animation_failed;
 static bool lv_obj_is_valid(void *o){return o!=NULL;}
 static void lv_anim_init(lv_anim_t *a){memset(a,0,sizeof(*a));}
@@ -133,7 +137,7 @@ policy=(UI/'components/power_policy/power_policy.c').read_text()
 code+='\n'.join(line for line in policy.splitlines() if line.startswith('#define BATT_'))+'\n#define CONFIG_HIGHBOY_BOARD_V203 1\n'
 for path, signatures in (
     ('components/power_policy/power_policy.c', ['static void check_battery(void) {']),
-    ('components/header/header_ui.c', ['static int battery_level_frame(', 'static void battery_charge_anim_cb(', 'static void battery_render(', 'static void battery_apply(void) {']),
+    ('components/header/header_ui.c', ['static int battery_level_frame(', 'static void battery_charge_anim_cb(', 'static void battery_render(', 'static battery_snapshot_t battery_display_snapshot(', 'static void battery_apply(void) {']),
     ('components/dropdown/dropdown_ui.c', ['static void battery_tick(void) {']),
     ('screens/power/power_ui.c', ['static void refresh_telem(', 'static void do_action(']),
 ):
@@ -146,8 +150,8 @@ int main(void) {
  for(unsigned i=0;i<sizeof(levels)/sizeof(levels[0]);i++)assert(battery_level_frame(levels[i])==expected[i]);
  battery=(battery_snapshot_t){.soc=-1,.vbat_mv=3844,.valid=true,.present=true,.charging=true,.vbus_present=true};
  charge=(battery_charge_snapshot_t){.soc=-1,.requested=true,.charger={.soc=64,.vbat_mv=3844,.vbus_mv=5100,.power_good=true,.charging=true}};
- battery_render(&battery,&icon,&symbol,&label);
- assert(!strcmp(label.text,"--") && icon.frame==0 && icon.tint==255);
+ battery_render(&battery,&icon,&symbol);
+ assert(icon.frame==0 && icon.tint==255);
  assert(!strcmp(symbol.text,"CHARGE"));
  battery_tick();assert(!strcmp(label.text,"CHARGE 3.84V") && fill.width==1);
  refresh_telem();assert(!strcmp(pct.text,"--%") && !strcmp(volt.text,"3.84 V"));
@@ -157,16 +161,16 @@ int main(void) {
  refresh_telem();assert(!strcmp(state.text,"Charge paused") && !strcmp(row.text,"OFF"));
  do_action(ACT_CHARGE);assert(requests==2 && request_value);
  request_failed=true;do_action(ACT_CHARGE);assert(errors==1);
- battery_render(&battery,&icon,&symbol,&label);assert(!strcmp(symbol.text,"USB"));
+ battery_render(&battery,&icon,&symbol);assert(!strcmp(symbol.text,"USB"));
  battery.soc=45;charge.gauge_valid=true;charge.soc=45;battery.charging=true;
- battery_render(&battery,&icon,&symbol,&label);assert(!strcmp(label.text,"45%") && icon.frame==1);
+ battery_render(&battery,&icon,&symbol);assert(icon.frame==1);
  battery_tick();assert(fill.width==45);battery_tick();assert(fill.width==45);
  refresh_telem();assert(!strcmp(pct.text,"45%"));
  battery.is_soc_estimated=true;charge.gauge_valid=false;
- battery_render(&battery,&icon,&symbol,&label);assert(!strcmp(label.text,"~45%") && icon.frame==1);
+ battery_render(&battery,&icon,&symbol);assert(icon.frame==1);
  battery_tick();assert(!strcmp(label.text,"CHARGE ~45%") && fill.width==45);
  refresh_telem();assert(!strcmp(pct.text,"~45%"));
- battery.soc=100;battery_render(&battery,&icon,&symbol,&label);assert(icon.frame==3);
+ battery.soc=100;battery_render(&battery,&icon,&symbol);assert(icon.frame==3);
  battery.charging=true;battery_apply();assert(animation_starts==1);
  assert(active_animation.duration==1400 && active_animation.to==1399);
  for(int frame=0;frame<4;frame++){
@@ -174,22 +178,28 @@ int main(void) {
   battery_apply();assert(icon.frame==frame && animation_starts==1);
  }
  battery_charge_anim_cb(&icon,-1);battery_charge_anim_cb(&icon,1400);assert(icon.frame==3);
- lv_obj_t overlay_icon={0},overlay_symbol={0},overlay_label={0};
- battery_render(&battery,&overlay_icon,&overlay_symbol,&overlay_label);
+ lv_obj_t overlay_icon={0},overlay_symbol={0};
+ battery_render(&battery,&overlay_icon,&overlay_symbol);
  assert(overlay_icon.frame==3 && animation_starts==1);
  battery.charging=false;battery_apply();assert(animation_deletes==1 && icon.frame==3);
  assert(!strcmp(symbol.text,"USB"));
  battery.charging=true;battery_apply();battery.valid=false;battery_apply();
- assert(animation_deletes==2 && !active_animation.var && !strcmp(symbol.text,"?"));
+ assert(animation_deletes==2 && !active_animation.var && !strcmp(symbol.text,"") && icon.tint==0);
+ now_us=BATTERY_DISPLAY_GRACE_US-1;battery_apply();assert(icon.tint==0);
+ ++now_us;battery_apply();assert(!strcmp(symbol.text,"?") && icon.tint==255);
+ battery.valid=true;battery_apply();assert(!strcmp(symbol.text,"CHARGE"));
+ available=false;++now_us;battery_apply();assert(icon.tint==0 && !strcmp(symbol.text,""));
+ now_us+=BATTERY_DISPLAY_GRACE_US;battery_apply();assert(icon.tint==255);
+ available=true;
  battery.valid=true;battery.charging=true;animation_fail=true;
  battery_apply();int failed_starts=animation_starts;
  battery_apply();assert(animation_starts==failed_starts && !active_animation.var);
  battery.charging=false;battery_apply();animation_fail=false;battery.charging=true;
  battery_apply();assert(active_animation.var==&icon);
- battery.present=false;battery_apply();assert(!active_animation.var);
+ battery.present=false;battery_apply();assert(!active_animation.var && !s_has_battery_last_valid);
  battery.present=true;
- battery.valid=false;battery_render(&battery,&icon,&symbol,&label);
- assert(!strcmp(label.text,"--") && !strcmp(symbol.text,"?") && icon.tint==255);
+ battery.valid=false;battery_render(&battery,&icon,&symbol);
+ assert(!strcmp(symbol.text,"?") && icon.tint==255);
  available=false;refresh_telem();assert(!strcmp(pct.text,"--%") && !strcmp(volt.text,"-- V"));
  do_action(ACT_CHARGE);assert(requests==3 && errors==2);
  available=true;

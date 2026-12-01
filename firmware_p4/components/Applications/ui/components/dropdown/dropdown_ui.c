@@ -106,7 +106,7 @@ static lv_obj_t *sl_fill[SLIDER_COUNT] = {NULL};
 static lv_obj_t *sl_knob[SLIDER_COUNT] = {NULL};
 static lv_obj_t *sl_icon[SLIDER_COUNT] = {NULL};
 static lv_obj_t *sl_val[SLIDER_COUNT] = {NULL};
-static int sl_value[SLIDER_COUNT] = {80, 45};
+static int sl_value[SLIDER_COUNT] = {0};
 static bool s_vol_dirty = false;
 static bool s_brightness_dirty = false;
 
@@ -317,8 +317,6 @@ static void dropdown_close(void) {
   }
   if (s_brightness_dirty) {
     lcd_set_brightness((uint8_t)sl_value[SLIDER_BRIGHT]);
-    if (vfs_sdcard_is_mounted())
-      (void)tos_config_save(TOS_PATH_CONFIG_SCREEN, "screen");
     s_brightness_dirty = false;
   }
   slide_animating = true;
@@ -817,6 +815,7 @@ void dropdown_ui_create(lv_obj_t *parent) {
   make_badge(badges, BADGE_SD, LV_SYMBOL_SD_CARD, "Eject");
   make_badge(badges, BADGE_REBOOT, LV_SYMBOL_POWER, "Reboot");
 
+  sl_value[SLIDER_BRIGHT] = g_config_screen.brightness;
   sl_value[SLIDER_SOUND] = g_config_system.volume;
   make_slider(slide_panel, 0, "/assets/icons/brightness_6.bin");
   make_slider(slide_panel, 1, "/assets/icons/volume_up.bin");

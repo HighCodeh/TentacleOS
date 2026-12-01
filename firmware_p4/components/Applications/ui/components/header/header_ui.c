@@ -21,6 +21,7 @@
 #include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sys_prio.h"
@@ -52,13 +53,13 @@
 
 #define STATUS_POLL_MS            1000
 #define WIFI_ANIM_MS              800
-#define BATTERY_STATUS_WIDTH      72
+#define BATTERY_STATUS_WIDTH      28
 #define BATTERY_STATUS_HEIGHT     18
-#define BATTERY_TEXT_SIZE         12
 #define BATTERY_PERCENT_PER_FRAME 25
 #define BATTERY_FRAME_COUNT       4
 #define BATTERY_FULL_FRAME        (BATTERY_FRAME_COUNT - 1)
 #define BATTERY_CHARGE_ANIM_MS    350
+#define BATTERY_DISPLAY_GRACE_US  5000000LL
 
 #define SD_MOUNT_RETRIES        3
 #define SD_MOUNT_RETRY_DELAY_MS 150
@@ -70,6 +71,9 @@ static const char *TAG = "HEADER_UI";
 static lv_obj_t *bt_img_ref = NULL;
 static lv_obj_t *card_img_ref = NULL;
 static bool s_ble_active = false;
+static battery_snapshot_t s_battery_last_valid;
+static int64_t s_battery_last_valid_us;
+static bool s_has_battery_last_valid;
 static lv_timer_t *header_poll_timer = NULL;
 static lv_obj_t *s_lbl_time = NULL;
 
@@ -294,6 +298,31 @@ void header_ui_request_sd_remount(void) {
     xTaskNotifyGive(s_cd_task);
 }
 
+static battery_snapshot_t battery_display_snapshot(void) {
+  battery_snapshot_t snapshot = {.soc = -1};
+  int64_t now = esp_timer_get_time();
+  if (battery_service_get(&snapshot) && snapshot.valid) {
+    if (snapshot.present && snapshot.soc >= 0) {
+      s_battery_last_valid = snapshot;
+      s_battery_last_valid_us = now;
+      s_has_battery_last_valid = true;
+    } else {
+      s_has_battery_last_valid = false;
+    }
+    return snapshot;
+  }
+  if (s_has_battery_last_valid && now >= s_battery_last_valid_us &&
+      now - s_battery_last_valid_us < BATTERY_DISPLAY_GRACE_US) {
+    snapshot = s_battery_last_valid;
+    // Preserve only the level: stale telemetry must not claim active charging or USB.
+    snapshot.charging = false;
+    snapshot.vbus_present = false;
+    return snapshot;
+  }
+  snapshot.valid = false;
+  return snapshot;
+}
+
 static void battery_apply(void);
 
 static void header_set_clock_label(lv_obj_t *lbl) {
@@ -353,7 +382,6 @@ static lv_obj_t *battery_cont = NULL;
 static lv_obj_t *battery_img = NULL;
 static lv_obj_t *power_img = NULL;
 static lv_image_dsc_t *battery_dscs[BATTERY_FRAME_COUNT] = {NULL};
-static lv_obj_t *s_battery_text = NULL;
 static bool s_battery_animation_failed;
 
 static const char *battery_paths[BATTERY_FRAME_COUNT] = {
@@ -453,8 +481,7 @@ static void battery_charge_anim_cb(void *object, int32_t elapsed_ms) {
     lv_image_set_src(object, battery_dscs[frame]);
 }
 
-static void
-battery_render(const battery_snapshot_t *bs, lv_obj_t *icon, lv_obj_t *symbol, lv_obj_t *label) {
+static void battery_render(const battery_snapshot_t *bs, lv_obj_t *icon, lv_obj_t *symbol) {
   bool present = bs->valid && bs->present;
   bool known = present && bs->soc >= 0;
   int frame = known ? battery_level_frame(bs->soc) : 0;
@@ -470,16 +497,9 @@ battery_render(const battery_snapshot_t *bs, lv_obj_t *icon, lv_obj_t *symbol, l
                                          : "?";
   if (strcmp(lv_label_get_text(symbol), state) != 0)
     lv_label_set_text(symbol, state);
-  char value[BATTERY_TEXT_SIZE];
-  if (known)
-    snprintf(value, sizeof(value), "%s%d%%", bs->is_soc_estimated ? "~" : "", bs->soc);
-  else
-    snprintf(value, sizeof(value), "--");
-  if (strcmp(lv_label_get_text(label), value) != 0)
-    lv_label_set_text(label, value);
 }
 
-static lv_obj_t *battery_cluster_create(lv_obj_t *parent, lv_obj_t **symbol, lv_obj_t **label) {
+static lv_obj_t *battery_cluster_create(lv_obj_t *parent, lv_obj_t **symbol) {
   for (int i = 0; i < 4; ++i)
     if (!battery_dscs[i])
       battery_dscs[i] = assets_get(battery_paths[i]);
@@ -498,20 +518,13 @@ static lv_obj_t *battery_cluster_create(lv_obj_t *parent, lv_obj_t **symbol, lv_
   lv_obj_set_style_text_font(*symbol, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(*symbol, current_theme.text_main, 0);
   lv_obj_align_to(*symbol, icon, LV_ALIGN_CENTER, 0, 0);
-  *label = lv_label_create(cont);
-  lv_label_set_text(*label, "--");
-  lv_obj_set_style_text_font(*label, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(*label, current_theme.text_main, 0);
-  lv_obj_align(*label, LV_ALIGN_RIGHT_MID, 0, 0);
   return icon;
 }
 
 static void battery_apply(void) {
   if (!battery_cont || !lv_obj_is_valid(battery_cont))
     return;
-  battery_snapshot_t bs = {.soc = -1};
-  if (!battery_service_get(&bs))
-    bs.valid = false;
+  battery_snapshot_t bs = battery_display_snapshot();
   bool is_charging = bs.valid && bs.present && bs.soc >= 0 && bs.charging;
   if (!is_charging) {
     lv_anim_delete(battery_img, battery_charge_anim_cb);
@@ -531,7 +544,7 @@ static void battery_apply(void) {
       led_signal_error();
     }
   }
-  battery_render(&bs, battery_img, power_img, s_battery_text);
+  battery_render(&bs, battery_img, power_img);
 }
 
 // Safety net: when a status cluster is deleted (its screen/overlay is freed), null
@@ -550,7 +563,6 @@ static void header_status_del_cb(lv_event_t *e) {
     battery_cont = NULL;
     battery_img = NULL;
     power_img = NULL;
-    s_battery_text = NULL;
   }
 }
 
@@ -607,7 +619,7 @@ void header_ui_attach_status(lv_obj_t *parent, int y_offset) {
     header_poll_timer = lv_timer_create(header_poll_cb, STATUS_POLL_MS, NULL);
   }
 
-  battery_img = battery_cluster_create(icon_cont, &power_img, &s_battery_text);
+  battery_img = battery_cluster_create(icon_cont, &power_img);
   battery_cont = lv_obj_get_parent(battery_img);
 
   s_wifi_shown_last = g_config_wifi.enabled || wifi_service_is_active();
@@ -694,12 +706,10 @@ void header_ui_attach_status_snapshot(lv_obj_t *parent, int y_offset) {
   if (!s_sd_mounted)
     lv_obj_add_flag(sd, LV_OBJ_FLAG_HIDDEN);
 
-  lv_obj_t *symbol, *label;
-  lv_obj_t *icon = battery_cluster_create(icon_cont, &symbol, &label);
-  battery_snapshot_t bs = {.soc = -1};
-  if (!battery_service_get(&bs))
-    bs.valid = false;
-  battery_render(&bs, icon, symbol, label);
+  lv_obj_t *symbol;
+  lv_obj_t *icon = battery_cluster_create(icon_cont, &symbol);
+  battery_snapshot_t bs = battery_display_snapshot();
+  battery_render(&bs, icon, symbol);
 }
 
 void header_ui_create_snapshot(lv_obj_t *parent) {

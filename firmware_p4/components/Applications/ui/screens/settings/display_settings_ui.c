@@ -15,6 +15,8 @@
 
 #include "display_settings_ui.h"
 #include "esp_attr.h"
+#include "esp_log.h"
+#include "led_control.h"
 
 #include "lvgl_glue.h"
 #include "menu_component_ui.h"
@@ -25,6 +27,8 @@
 #include "ui_manager.h"
 #include "ui_theme.h"
 #include "ui_metrics.h"
+
+static const char *TAG = "DISPLAY_SETTINGS";
 
 #define ENTRY_FADE_MS UI_CONTENT_FADE_MS
 
@@ -67,6 +71,19 @@ static bool s_changed = false;
 // does not bounce the selection back to the top row. -1 = nothing pending.
 static int s_pending_row = -1;
 
+static void save_settings(void) {
+  esp_err_t result = tos_config_save(TOS_PATH_CONFIG_SCREEN, "screen");
+  if (result == ESP_OK) {
+    ESP_LOGI(TAG, "Display settings saved");
+    led_signal_info();
+    notify(NOTIFY_SAVED, "Display settings saved");
+  } else {
+    ESP_LOGE(TAG, "Display settings not saved: %s", esp_err_to_name(result));
+    led_signal_error();
+    notify(NOTIFY_WARNING, "Settings not saved. Check SD card");
+  }
+}
+
 static void cycle_selector(int sel, int dir) {
   if (sel == ROW_ROTATION) {
     s_rotation_idx = (s_rotation_idx + dir + ROTATION_COUNT) % ROTATION_COUNT;
@@ -83,8 +100,7 @@ static void cycle_selector(int sel, int dir) {
     g_config_screen.rotation = want_landscape ? 2 : 1;
     g_config_screen.auto_lock_seconds = TIMEOUT_SECS[s_timeout_idx];
     g_config_screen.auto_dim = menu_component_get_toggle(&s_menu, ROW_AUTODIM);
-    if (ui_sd_ready())
-      tos_config_save(TOS_PATH_CONFIG_SCREEN, "screen");
+    save_settings();
     s_pending_row = ROW_ROTATION;
     ui_relayout_current_screen();
     return;
@@ -93,6 +109,12 @@ static void cycle_selector(int sel, int dir) {
     menu_component_set_selector_value(&s_menu, sel, TIMEOUT_OPTS[s_timeout_idx]);
     s_changed = true;
   }
+}
+
+static void preview_brightness(void) {
+  g_config_screen.brightness =
+      menu_component_get_intensity(&s_menu, ROW_BRIGHTNESS) * BRIGHTNESS_STEP_PCT;
+  lcd_apply_brightness(g_config_screen.brightness);
 }
 
 static void display_settings_input(const input_event_t *ev, void *ctx) {
@@ -127,8 +149,7 @@ static void display_settings_input(const input_event_t *ev, void *ctx) {
                 menu_component_get_intensity(&s_menu, sel) > BRIGHTNESS_MIN_LEVEL)
               menu_component_intensity_dec(&s_menu, sel);
             if (sel == ROW_BRIGHTNESS)
-              lcd_apply_brightness(menu_component_get_intensity(&s_menu, sel) *
-                                   BRIGHTNESS_STEP_PCT);
+              preview_brightness();
             s_changed = true;
           } else if (s_menu.val_labels[sel] != NULL) {
             cycle_selector(sel, -1);
@@ -143,8 +164,7 @@ static void display_settings_input(const input_event_t *ev, void *ctx) {
           if (s_menu.has_intensity[sel]) {
             menu_component_intensity_inc(&s_menu, sel);
             if (sel == ROW_BRIGHTNESS)
-              lcd_apply_brightness(menu_component_get_intensity(&s_menu, sel) *
-                                   BRIGHTNESS_STEP_PCT);
+              preview_brightness();
             s_changed = true;
           } else if (s_menu.val_labels[sel] != NULL) {
             cycle_selector(sel, +1);
@@ -160,10 +180,7 @@ static void display_settings_input(const input_event_t *ev, void *ctx) {
           g_config_screen.rotation = (s_rotation_idx == 1) ? 2 : 1;
           g_config_screen.auto_lock_seconds = TIMEOUT_SECS[s_timeout_idx];
           g_config_screen.auto_dim = menu_component_get_toggle(&s_menu, ROW_AUTODIM);
-          if (ui_sd_ready()) {
-            tos_config_save(TOS_PATH_CONFIG_SCREEN, "screen");
-            notify(NOTIFY_SAVED, "Display settings saved");
-          }
+          save_settings();
         }
         ui_switch_screen(SCREEN_SETTINGS);
       }

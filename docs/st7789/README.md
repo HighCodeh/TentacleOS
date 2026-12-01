@@ -85,7 +85,8 @@ through `tos_config` (see below).
 ```c
 uint8_t lcd_get_brightness(void);
 ```
-Reads the persisted brightness back from the config file.
+Returns the configured runtime brightness from `g_config_screen`, independent of
+the temporary PWM level during DIM/sleep.
 
 ### `lcd_set_rotation`
 ```c
@@ -99,7 +100,7 @@ mirror / swap-xy / gap for the 240x320 panel and persists the value. Rotations
 ```c
 uint8_t lcd_get_rotation(void);
 ```
-Reads the persisted rotation index (1-4) back from the config file.
+Returns the configured runtime rotation index (1-4).
 
 ### `lcd_display_sleep`
 ```c
@@ -111,12 +112,19 @@ the backlight: the panel command cuts the pixels, the backlight cuts the light.
 
 ## Config file ownership
 
-`st7789` and `tos_config` both address the same file (`FLASH_CONFIG_SCREEN`).
-To avoid one clobbering the other's fields, **`tos_config` is the sole writer**
-of the `screen` schema (brightness, rotation, theme, `auto_lock_seconds`,
-`auto_dim`). `st7789_init` only **reads and applies** it; it never re-saves, so
-the auto-lock / auto-dim / theme fields survive a display init. The display
-settings screen writes via `tos_config_save(FLASH_CONFIG_SCREEN, "screen")`.
+`tos_config` owns the screen schema and loads the SD preference before display
+initialization, with the existing factory fallback. The driver reads that runtime
+configuration; it does not independently reload the flash defaults. Its persistent
+brightness/rotation setters update the same runtime state used by the DIM/wake
+policy and save the complete schema to `TOS_PATH_CONFIG_SCREEN`. Save failures
+are logged with error LED feedback; the user's runtime preference is retained.
+The dropdown uses this single setter, without a second save of stale values.
+Display settings reports a successful save only after `tos_config_save` succeeds.
+Transient `lcd_apply_brightness` calls never mutate or persist the preference.
+
+`tools/highboy/tests/test_display_storage.py` executes the production getter/setter
+with mocked storage, checking DIM/wake restoration, preservation of unrelated
+screen fields and failure feedback. Hardware persistence still needs validation.
 
 ## Global Handles
 - `panel_handle`: Handle to the abstract LCD panel.

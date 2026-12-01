@@ -20,10 +20,10 @@
 #include "assets_manager.h"
 #include "ui_theme.h"
 
-#define OCTOBIT_ASSET "/assets/img/octobit.bin"
-#define OCTOBIT_W     80
-#define OCTOBIT_H     115
-#define OCTOBIT_SCALE 448
+#define OCTOBIT_ASSET "/assets/img/octobit_portrait.bin"
+#define OCTOBIT_W     41
+#define OCTOBIT_H     42
+#define OCTOBIT_SCALE 896
 #define SCALED_W      (OCTOBIT_W * OCTOBIT_SCALE / 256)
 #define SCALED_H      (OCTOBIT_H * OCTOBIT_SCALE / 256)
 
