@@ -133,7 +133,7 @@ while (!api->should_stop() && !api->resource_lost()) {
 
 ## 4. The host API (`tos_api_t`)
 
-The full contract is `Service/app_runtime/include/tos_api.h`. ABI version 1.21.
+The full contract is `Service/app_runtime/include/tos_api.h`. ABI version 1.28.
 
 | Call | Capability | Notes |
 |------|-----------|-------|
@@ -149,6 +149,31 @@ The full contract is `Service/app_runtime/include/tos_api.h`. ABI version 1.21.
 
 The surface grows additively (minor ABI bumps); an app built against 1.x keeps
 running on any firmware with the same major and a >= minor.
+
+### Firmware-independent app drivers
+
+`api->usb_host` (ABI 1.26) exposes generic USB transport, independently of the
+specific `api->sdr` convenience service. See the [USB Host contract](../usb_app_host/README.md)
+for descriptors, interfaces, asynchronous transfers, cancellation and an app example.
+Once this ABI is installed, new USB drivers can ship inside `.hb` files without
+rebuilding P4 or C5, provided they use the published operations and supported
+hardware resources. An app checks `abi_major`/`abi_minor` before accessing appended
+fields. Existing API field offsets remain unchanged.
+
+| Processor / resource | Current published surface | Boundary |
+|---|---|---|
+| P4 runtime and UI | memory, lifecycle, logs, console/companion registration, widgets/canvas/images, theme | no direct LVGL/RTOS pointers |
+| P4 USB | generic control/bulk/interrupt/ISO; specific SDR spectrum | exclusive physical connector; class driver can live in app |
+| P4 external header | SPI plus reserved CS/control pins | no unrestricted board-pin reassignment |
+| P4 radios | IR, Sub-GHz, NFC, LF RFID and LoRa APIs in `tos_api.h` | supported operations differ by subsystem |
+| P4 storage | current `api->fs` listing and read handles | the declared fs-write capability alone does not add a write API |
+| C5 Wi-Fi/BLE | existing typed `api->wifi` and `api->ble` operations through SPI | no arbitrary SPI opcode or C5 executable upload |
+
+This is an extensible ABI, not an export of all ESP-IDF symbols. Features absent
+from the public interfaces (for example general UART/I2C, arbitrary C5 execution,
+or a new internal-radio primitive) still need an additive firmware API update.
+An app can implement new algorithms, protocols and external USB drivers using the
+available primitives; it cannot assume an unexposed hardware function exists.
 
 ### Subsystems (`api->wifi`, …)
 
@@ -216,6 +241,8 @@ call re-checks the grant. An ungranted call returns an error, it does not crash.
 | `0x20` | `ui` | screen / LED |
 | `0x40` | `hostlink` | register companion commands |
 | `0x80` | `console` | register console commands |
+| `0x100` | `header-spi/gpio` | reserved external header SPI and control pins |
+| `0x200` | `usb-host` | generic USB devices, class/vendor control and data transfers |
 
 Pass the OR of the bits your app uses as `--caps` when packing (§6). Request the
 minimum: the consent prompt shows exactly what you ask for.
@@ -822,3 +849,30 @@ for the native lifecycle and validation boundary.
 ## External SPI/GPIO (ABI 1.24)
 
 `api->header` requires `TOS_CAP_HEADER` (0x100). See the [header SPI contract and NRF24 example](../header_spi/README.md).
+
+## ABI 1.25: USB SDR and mutable images
+
+The appended `api->sdr` interface requires `RADIO_RX`. `start` reserves an
+exclusive USB session, `poll` returns a synchronized state/error and 256 dBFS
+bins, and `stop` returns `ESP_ERR_TIMEOUT` while teardown is pending. Sessions
+are scoped to the calling app; closing or killing it cancels the session before
+its context is released. See [RTL-SDR](../sdr_spectrum/README.md) for USB power,
+licensing, memory and deployment requirements.
+
+`api->ui->palette` snapshots the current theme. `image_update` requires `UI` and
+a valid RGB565 image handle, checks the exact pixel count, copies rows using the
+firmware image stride and invalidates the image cache under the LVGL lock. No
+app pointer is retained. Existing ABI fields keep their offsets. Apps using
+these appended interfaces must require minor version 25 or newer.
+
+ABI 1.27 appends `usb_host->diagnostics(session, buffer, capacity)` to read the
+retained failure stage as bounded NUL-terminated text. Existing ABI 1.26 layouts
+and calls are unchanged. USBProbe now requires 1.27 and displays this stage above
+the error code; charge/boost guard failures remain enforced. The firmware logs
+battery validity, ADC, voltage, boost and thermal status for power-check failures.
+
+ABI 1.28 appends `sdr->diagnostics(session, out_stage, capacity)` for an
+owner-checked, bounded copy of the current or failed SDR startup/stream stage.
+Existing SDR frame layouts are unchanged. The standalone RTLSDR.hb now uses
+`api->usb_host` (ABI 1.27), not this native SDR service; its FC0013 driver and FFT
+ship inside the app. See [RTL-SDR](../sdr_spectrum/README.md).

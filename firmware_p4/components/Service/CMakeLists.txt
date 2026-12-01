@@ -59,6 +59,9 @@ set(SCRIPT_ENGINE_SRCS
     ${SCRIPT_LUA_SRCS} ${SCRIPT_JS_SRCS})
 
 idf_component_register(SRCS
+  "usb_app_session/usb_app_session.c"
+  "sdr_spectrum/sdr_spectrum.c"
+  "sdr_spectrum/sdr_fft.c"
     "ethernet_share/ethernet_share.c"
   "frequency_analyzer/frequency_waterfall.c"
   "frequency_analyzer/frequency_waterfall_plan.c"
@@ -130,6 +133,8 @@ idf_component_register(SRCS
   "ota/ota_service.c"
 
   INCLUDE_DIRS
+  "usb_app_session/include"
+  "sdr_spectrum/include"
   "frequency_analyzer/include"
   "wardrive/include"
   "imu/include"
@@ -166,7 +171,7 @@ idf_component_register(SRCS
 
 
 
-  REQUIRES firmware_crypto
+  REQUIRES esp_rtl_sdr firmware_crypto
     sdmmc
     esp_driver_rmt
     esp_driver_sdmmc
@@ -230,3 +235,5 @@ set_source_files_properties(${SCRIPT_ENGINE_SRCS} PROPERTIES
     COMPILE_DEFINITIONS "_GNU_SOURCE;LUAI_MAXCCALLS=32")
 set_property(SOURCE ${SCRIPT_JS_SRCS} APPEND PROPERTY COMPILE_OPTIONS
     -include stddef.h -Wno-error=format -Wno-error=dangling-pointer)
+
+include("${CMAKE_CURRENT_LIST_DIR}/../Drivers/usb_sdr/compat.cmake")

@@ -127,6 +127,8 @@ extern const tos_ir_api_t tos_ir_api_impl;
 extern const tos_subghz_api_t tos_subghz_api_impl;
 extern const tos_lora_api_t tos_lora_api_impl;
 extern const tos_header_api_t tos_header_api_impl;
+extern const tos_usb_host_api_t tos_usb_host_api_impl;
+extern const tos_sdr_api_t tos_sdr_api_impl;
 
 static const tos_api_t s_api = {
     .abi_major = TOS_ABI_VERSION_MAJOR,
@@ -153,6 +155,8 @@ static const tos_api_t s_api = {
     .subghz = &tos_subghz_api_impl,
     .lora = &tos_lora_api_impl,
     .header = &tos_header_api_impl,
+    .sdr = &tos_sdr_api_impl,
+    .usb_host = &tos_usb_host_api_impl,
 };
 
 const tos_api_t *tos_api_get(void) {

@@ -34,6 +34,7 @@
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_ops.h"
 #include "lvgl.h"
+#include "src/misc/cache/instance/lv_image_cache.h"
 
 #include "input_manager.h"
 #include "lvgl_glue.h"
@@ -42,6 +43,7 @@
 #include "tos_api_ui.h"
 #include "tos_app_ctx.h"
 #include "ui_manager.h"
+#include "ui_theme.h"
 
 #define NEED(cap)                   \
   do {                              \
@@ -788,6 +790,46 @@ static int u_poll_event(tos_ui_event_t *out) {
   return xQueueReceive(s->evq, out, 0) == pdTRUE ? 1 : 0;
 }
 
+static esp_err_t u_image_update(tos_ui_obj_t image, const uint16_t *pixels, uint32_t count) {
+  NEED(TOS_CAP_UI);
+  if (pixels == NULL)
+    return ESP_ERR_INVALID_ARG;
+  ui_session_t *s = session_self();
+  if (s == NULL || !ui_acquire())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t result = ESP_ERR_NOT_FOUND;
+  lv_obj_t *object = resolve_t(s, image, UI_T_IMAGE);
+  if (object != NULL) {
+    const lv_image_dsc_t *dsc = lv_image_get_src(object);
+    if (dsc->header.cf != LV_COLOR_FORMAT_RGB565 || count != dsc->header.w * dsc->header.h) {
+      result = ESP_ERR_INVALID_SIZE;
+    } else {
+      for (uint32_t y = 0; y < dsc->header.h; ++y)
+        memcpy((uint8_t *)dsc->data + y * dsc->header.stride,
+               pixels + y * dsc->header.w,
+               dsc->header.w * sizeof(uint16_t));
+      lv_image_cache_drop(dsc);
+      lv_obj_invalidate(object);
+      result = ESP_OK;
+    }
+  }
+  ui_release();
+  return result;
+}
+static esp_err_t u_palette(tos_ui_palette_t *out_colors) {
+  NEED(TOS_CAP_UI);
+  if (out_colors == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (!ui_acquire())
+    return ESP_ERR_TIMEOUT;
+  out_colors->background = lv_color_to_u32(current_theme.bg_primary);
+  out_colors->text = lv_color_to_u32(current_theme.text_main);
+  out_colors->accent = lv_color_to_u32(current_theme.border_accent);
+  out_colors->grid = lv_color_to_u32(current_theme.border_inactive);
+  ui_release();
+  return ESP_OK;
+}
+
 const tos_ui_api_t tos_ui_api_impl = {
     .screen_open = u_screen_open,
     .screen_close = u_screen_close,
@@ -809,4 +851,6 @@ const tos_ui_api_t tos_ui_api_impl = {
     .canvas_blit = u_canvas_blit,
     .canvas_end = u_canvas_end,
     .image = u_image,
+    .image_update = u_image_update,
+    .palette = u_palette,
 };

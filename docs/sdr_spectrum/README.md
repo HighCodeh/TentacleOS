@@ -1,0 +1,107 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
+# RTL-SDR spectrum app
+
+`tools/app_sdk/rtlsdr/RTLSDR.hb` implements **RTL2832U + Fitipower FC0013** through
+`api->usb_host`. It does not call the native `api->sdr` service. Identification,
+baseband initialization, tuner PLL/calibration, gain, IQ acquisition, FFT and the
+waterfall all live inside the app. This build deliberately rejects other tuners.
+
+## Install and controls
+
+Requires the already-published **ABI 1.27**, with generic USB host and UI. Build
+only the app with `tools/app_sdk/rtlsdr/build.sh` (ESP RISC-V toolchain on PATH,
+`SYSTEM_PYTHON` with PyNaCl), then copy `RTLSDR.hb` to `/sdcard/apps/RTLSDR.hb`.
+No P4 or C5 rebuild/flash is needed on firmware already providing that ABI.
+Capabilities are `0x220` (UI and USB host). The native SDR service still exists
+for older apps; it is not part of this app's execution path.
+
+The app tunes **433.920 MHz**, samples **1.024 MS/s** and selects **19.7 dB manual
+gain**. It explicitly leaves GPIO0/Bias-T OFF. It uses a 1400 mA output limit,
+subject to the firmware's existing battery/USB attachment and power protections.
+This limit is not a measurement of adapter consumption.
+
+- Open the app, disconnect the Mac when prompted, then attach the SDR.
+- Spectrum above waterfall covers nominally 433.408–434.432 MHz.
+- OK pauses the display while USB reception continues.
+- UP/DOWN adjusts the display floor in 5 dB steps.
+- BACK cancels initialization or stops streaming and releases the USB session.
+- Failures display their stage and code; unsupported tuner identification fails
+  immediately instead of waiting for a native SDR profile timeout.
+
+The app checks VID/PID (`0BDA:2832` or `0BDA:2838`), interface 0/alternate 0 and
+bulk IN endpoint `0x81`, then probes the FC0013 chip ID `0xA3`. The first device
+in the session is used. Unknown devices are not configured with tuner writes.
+
+## Memory and lifecycle
+
+The firmware owns USB transfers and copies submitted requests; no application
+callback is installed in the USB driver. Control initialization waits cooperatively
+for each completion and checks BACK between requests. A failed request latches
+the error and stops subsequent register writes. Session stop owns cancellation,
+including EP0; app buffers are not USB DMA buffers.
+
+Four 16 KiB bulk requests are pipelined and collected in submission order. Short
+reads preserve I/Q byte pairing across completions. The latest 512 complex samples
+feed a DC-removed Hann-windowed FFT with 256 display bins. Levels are approximate,
+relative **dBFS**, not RF dBm. Rendering occurs every 25 completed bulk blocks;
+this is a visualization, not a lossless IQ recorder or calibrated analyzer.
+
+App scratch, FFT workspace, IQ staging and image history use the app memory arena
+(PSRAM). The image is created after samples arrive and freed on exit. No app-owned
+worker tasks are created. Host/RTOS and UI allocations remain governed by the
+firmware ABI. UI chrome follows the theme; intensity uses black/blue/cyan/green/
+yellow/red. Portrait and landscape use the available UI bounds.
+
+## Source and licensing
+
+FC0013 code under `tools/app_sdk/rtlsdr/protocol` is a scoped local adaptation of
+[librtlsdr v2.0.3](https://github.com/steve-m/librtlsdr/tree/v2.0.3),
+archive SHA-256 `851b87a62e548470c287c26669b83abb665d83bccb8d8492d07a697c7b9c4e37`.
+It retains Hans-Frieder Vogt, Fitipower and Steve Markgraf notices and its
+**GPL-2.0-or-later** license. Baseband register sequencing in `rtl_device.c` is
+adapted from librtlsdr by Steve Markgraf and Dimitri Stolnikov. First-party code
+retains the project's GPL-3.0-or-later notice.
+
+The exception is needed because a freestanding `.hb` cannot link libusb, stdio or
+an ESP-IDF component. Local changes remove the PLL failure's stdio call and use a
+32-bit VCO calculation bounded to 20 MHz–1 GHz tuning (VCO below 3.8 GHz), avoiding
+unsupported precompiled libgcc relocations. The app itself fixes RF at 433.920 MHz.
+The small `rtlsdr_i2c.h` adapter is first-party; I2C calls are adapted to checked,
+cancellation-aware generic USB requests. To update,
+review upstream driver changes and license, rerun host tests and the Mac adapter
+test before hardware deployment. Do not substitute R820T2 register sequences.
+
+## Validation
+
+`bash tools/app_sdk/rtlsdr/test.command` exercises every control failure position,
+unsupported tuner, complete mocked app initialization/streaming, split I/Q reads,
+malformed descriptors, control timeout and BACK during initialization/streaming.
+FFT tests check positive/negative tones, DC rejection and amplitude normalization.
+`tools/sdr_spectrum/test.command` also checks rendering and empty entry/exit.
+
+Hardware test on macOS, 2026-12-01: the user's dongle reports `Generic RTL2832U`
+(`0BDA:2832`) with **FC0013**, despite V3/R820T2 enclosure markings. librtlsdr's
+30-second counter test at 1.024 MS/s reported zero minimum samples per million
+lost. The new app's **same `rtl_device.c` and FC0013 source**, compiled for Mac and
+connected through libusb, initialized successfully with 160 control transfers and
+received 4 MiB of varying IQ samples in about 2.1 seconds at 433.920 MHz.
+
+This confirms the protocol initialization on that dongle. It does not prove the
+Highboy's power/USB transport under load, reception of a known RF source, or the
+cause of the previous Highboy resets. Those remain physical validation items.

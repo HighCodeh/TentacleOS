@@ -55,6 +55,9 @@ below; in-tree READMEs point to it.
 | `drv2605l` | [README.md](drv2605l/README.md) - TI DRV2605L haptic motor driver |
 | `ethernet_share` | [README.md](ethernet_share/README.md) - P4 USB Ethernet hotspot lifecycle |
 | `ethernet_router` | [README.md](ethernet_router/README.md) - C5 Ethernet uplink and IPv4 NAPT |
+| `usb_app_host` | [README.md](usb_app_host/README.md) - Generic USB Host ABI and native transport |
+| `usb_app_session` | [README.md](usb_app_session/README.md) - App USB ownership, power and teardown |
+| `sdr_spectrum` | [README.md](sdr_spectrum/README.md) - RTL-SDR V3 USB spectrum and `.hb` app |
 | `usb_ethernet` | [README.md](usb_ethernet/README.md) - CDC-NCM USB host driver |
 | `esp_now` | [README.md](esp_now/README.md)  |
 | `espnow_chat` | [README.md](espnow_chat/README.md)  |

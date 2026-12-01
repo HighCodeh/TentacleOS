@@ -58,6 +58,7 @@ static void caps_str(uint32_t caps, char *out, size_t cap) {
       {TOS_CAP_HOSTLINK, "hostlink"},
       {TOS_CAP_CONSOLE, "console"},
       {TOS_CAP_HEADER, "header-spi/gpio"},
+      {TOS_CAP_USB_HOST, "usb-host"},
   };
   out[0] = '\0';
   bool any = false;

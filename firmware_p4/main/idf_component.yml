@@ -29,3 +29,7 @@ dependencies:
   espressif/usb_host_cdc_acm: "==2.4.0"
   espressif/usb_host_ch34x_vcp: "==2.2.0"
   espressif/usb_host_cp210x_vcp: "==2.2.0"
+
+  esp_rtl_sdr:
+    git: https://github.com/hardcoreerik/esp-rtl-sdr.git
+    version: bf99e997f396623c017ae7db213db5903950a208

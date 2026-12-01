@@ -35,6 +35,7 @@ extern "C" {
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "tos_usb_host.h"
 
 #ifdef ESP_PLATFORM
 // Firmware build (inside ESP-IDF): use the real types.
@@ -69,7 +70,9 @@ typedef struct host_link_handler host_link_handler_t; // opaque to apps
 // 1.8 = read-only fs subsystem. NOTE: 1.7 was briefly a (removed) IMU subsystem in
 // dev; fs took a fresh minor so a firmware built during the IMU era rejects an
 // fs app at the load gate instead of mismatching its api->fs pointer.
-#define TOS_ABI_VERSION_MINOR 24
+#define TOS_ABI_VERSION_MINOR 28
+// 1.26 = generic USB host sessions and asynchronous transfers.
+// 1.25 = USB SDR spectrum sessions, image refresh and theme colors.
 // 1.24 = reserved external header SPI/GPIO sessions.
 
 /** Log levels; values match esp_log_level_t so they pass straight through. */
@@ -95,6 +98,7 @@ typedef enum {
   TOS_CAP_HID = 1u << 4,      // BadUSB / HID injection
   TOS_CAP_UI = 1u << 5,       // screen / LED / on-device UI
   TOS_CAP_HOSTLINK = 1u << 6, // register companion (host_link) commands
+  TOS_CAP_USB_HOST = 1u << 9, // raw USB host devices and class/vendor requests
   TOS_CAP_HEADER = 1u << 8,   // raw external header SPI/GPIO access
   TOS_CAP_CONSOLE = 1u << 7,  // register console commands
 } tos_cap_t;
@@ -215,6 +219,10 @@ typedef struct {
  *  short and non-blocking: no delay/yield/should_stop, no SD/SPI I/O. */
 typedef void (*tos_ui_batch_cb)(void *user);
 
+typedef struct {
+  tos_rgb_t background, text, accent, grid;
+} tos_ui_palette_t;
+
 typedef struct tos_ui_api {
   // Screen lifecycle. Opt-in: nothing exists until screen_open().
   esp_err_t (*screen_open)(void); ///< create + show the full-bleed 240x320 screen
@@ -264,6 +272,9 @@ typedef struct tos_ui_api {
   // freed with the widget, so the app's bytes need not outlive the call.
   tos_ui_obj_t (*image)(
       tos_ui_obj_t parent, int32_t x, int32_t y, const void *bin, uint32_t bin_len);
+  // RGB565 pixels only, exact image geometry; copied while rendering is locked.
+  esp_err_t (*image_update)(tos_ui_obj_t image, const uint16_t *pixels, uint32_t count);
+  esp_err_t (*palette)(tos_ui_palette_t *out_colors);
 } tos_ui_api_t;
 
 /** One directory entry from tos_fs_api.list(). */
@@ -568,6 +579,29 @@ typedef struct {
   esp_err_t (*close)(uint32_t session);
 } tos_header_api_t;
 
+#define TOS_SDR_BINS 256U
+typedef enum {
+  TOS_SDR_STARTING,
+  TOS_SDR_UNPLUG,
+  TOS_SDR_WAITING,
+  TOS_SDR_TUNING,
+  TOS_SDR_RECEIVING,
+  TOS_SDR_STOPPING,
+  TOS_SDR_ERROR,
+  TOS_SDR_STATE_COUNT
+} tos_sdr_state_t;
+typedef struct {
+  uint32_t state, sequence, sample_rate_hz, center_hz;
+  esp_err_t error;
+  int8_t dbfs[TOS_SDR_BINS];
+} tos_sdr_frame_t;
+typedef struct {
+  esp_err_t (*start)(uint32_t *out_session);
+  esp_err_t (*poll)(uint32_t session, tos_sdr_frame_t *out_frame);
+  esp_err_t (*stop)(uint32_t session);
+  esp_err_t (*diagnostics)(uint32_t session, char *out_stage, uint32_t capacity); ///< ABI 1.28
+} tos_sdr_api_t;
+
 typedef struct tos_api {
   uint32_t abi_major;
   uint32_t abi_minor;
@@ -605,8 +639,10 @@ typedef struct tos_api {
   const tos_ir_api_t *ir;     ///< decoded infrared (minor 11+); receive/send capabilities
   const tos_subghz_api_t
       *subghz; ///< native observations and owned sessions (minor 21+); per-call RX/TX caps
-  const tos_lora_api_t *lora;     ///< chat/text; copied nodes (minor 20+); per-call RX/TX caps
-  const tos_header_api_t *header; ///< external header, minor 24+, TOS_CAP_HEADER
+  const tos_lora_api_t *lora;         ///< chat/text; copied nodes (minor 20+); per-call RX/TX caps
+  const tos_header_api_t *header;     ///< external header, minor 24+, TOS_CAP_HEADER
+  const tos_sdr_api_t *sdr;           ///< USB RTL-SDR, ABI 1.25, radio-rx capability
+  const tos_usb_host_api_t *usb_host; ///< Generic USB host, ABI 1.26.
 } tos_api_t;
 
 /** @brief The shared, const host API table handed to every app at entry. */

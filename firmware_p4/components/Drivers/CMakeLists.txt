@@ -21,6 +21,7 @@ file(GLOB_RECURSE RF_FRONTEND_SRCS "rf_frontend/*.c")
 
 
 idf_component_register(SRCS
+  "usb_app_host/usb_app_host.c"
   "usb_ethernet/usb_ethernet.c"
   "usb_ethernet/usb_ethernet_ntb.c"
   "pins/board_pins.c"
@@ -55,6 +56,7 @@ idf_component_register(SRCS
   ${RF_FRONTEND_SRCS}
 
   INCLUDE_DIRS
+  "usb_app_host/include"
   "usb_ethernet/include"
   "sys_prio/include"
   "input_manager/include"
@@ -97,6 +99,7 @@ idf_component_register(SRCS
   Service
   esp_lcd
   PRIV_REQUIRES
+  nvs_flash
   efuse
   esp_timer
   usb
