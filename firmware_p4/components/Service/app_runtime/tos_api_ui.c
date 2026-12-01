@@ -401,9 +401,19 @@ static void u_screen_close(void) {
 
 static void u_metrics(int32_t *w, int32_t *h) {
   if (w != NULL)
-    *w = UI_SCREEN_W;
+    *w = 0;
   if (h != NULL)
-    *h = UI_SCREEN_H;
+    *h = 0;
+  if (!tos_app_cap_check(TOS_CAP_UI) || !ui_acquire())
+    return;
+  lv_display_t *display = lv_display_get_default();
+  if (display != NULL) {
+    if (w != NULL)
+      *w = lv_display_get_horizontal_resolution(display);
+    if (h != NULL)
+      *h = lv_display_get_vertical_resolution(display);
+  }
+  ui_release();
 }
 
 // --- canvas mode (direct panel) -----------------------------------------------
@@ -565,7 +575,12 @@ static lv_image_dsc_t *decode_image_bin(const void *bin, uint32_t len) {
       (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
   uint16_t w = (uint16_t)(b[4] | (b[5] << 8));
   uint16_t h = (uint16_t)(b[6] | (b[7] << 8));
-  if (w == 0 || h == 0 || w > UI_SCREEN_W || h > UI_SCREEN_H)
+  lv_display_t *display = lv_display_get_default();
+  if (display == NULL)
+    return NULL;
+  int32_t display_width = lv_display_get_horizontal_resolution(display);
+  int32_t display_height = lv_display_get_vertical_resolution(display);
+  if (w == 0 || h == 0 || w > display_width || h > display_height)
     return NULL;
   lv_color_format_t cf = LV_COLOR_FORMAT_ARGB8888;
   if ((magic_cf & 0xFF) == LV_IMAGE_HEADER_MAGIC)

@@ -227,7 +227,7 @@ typedef struct tos_ui_api {
   // Screen lifecycle. Opt-in: nothing exists until screen_open().
   esp_err_t (*screen_open)(void); ///< create + show the full-bleed 240x320 screen
   void (*screen_close)(void);     ///< dismiss now (a normal return / kill also reclaims it)
-  void (*metrics)(int32_t *w, int32_t *h); ///< usable size in px (240x320)
+  void (*metrics)(int32_t *w, int32_t *h); ///< active display size in px; zero if unavailable
 
   // Retained builders. parent == TOS_UI_NONE attaches to the screen root. Return a
   // handle to keep, or TOS_UI_NONE on error. Strings are COPIED by the firmware.

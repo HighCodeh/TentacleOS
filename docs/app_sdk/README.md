@@ -876,3 +876,10 @@ owner-checked, bounded copy of the current or failed SDR startup/stream stage.
 Existing SDR frame layouts are unchanged. The standalone RTLSDR.hb now uses
 `api->usb_host` (ABI 1.27), not this native SDR service; its FC0013 driver and FFT
 ship inside the app. See [RTL-SDR](../sdr_spectrum/README.md).
+
+`ui->metrics` reports the active display resolution, including landscape rotation,
+under the UI lock. It returns zero dimensions if the display cannot be queried;
+apps must reject invalid sizes before allocating/rendering. This applies to retained
+widgets; retained image validation uses the same active display bounds, including
+landscape images wider than 240 pixels. It does not change the legacy direct-canvas
+contract.
