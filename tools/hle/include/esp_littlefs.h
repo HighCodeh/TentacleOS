@@ -19,6 +19,7 @@ typedef struct {
 esp_err_t esp_vfs_littlefs_register(const esp_vfs_littlefs_conf_t *conf);
 esp_err_t esp_vfs_littlefs_unregister(const char *label);
 esp_err_t esp_littlefs_info(const char *label, size_t *total, size_t *used);
+bool esp_littlefs_mounted(const char *partition_label);
 
 #ifdef __cplusplus
 }

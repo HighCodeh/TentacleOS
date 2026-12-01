@@ -103,7 +103,7 @@ development without a connected High Boy.
 - Linux
 - CMake 3.16 or newer
 - A C11/C++17 toolchain
-- Git and the SDL2 development headers
+- Git, the SDL2 development headers and the OpenSSL (libcrypto) development headers
 - Internet access during the first configure, which downloads LVGL, cJSON, and
   GoogleTest
 
@@ -111,7 +111,7 @@ On Ubuntu or Debian:
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake git libsdl2-dev
+sudo apt install build-essential cmake git libsdl2-dev libssl-dev
 ```
 
 ESP-IDF, an ESP32 toolchain, and connected High Boy hardware are not required
