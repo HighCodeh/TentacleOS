@@ -448,7 +448,9 @@ running into the void if the P4 crashes or stops listening:
 1. **Session ID** - the C5 returns a random 32-bit `session_id` on START; both
    sides track it, and stream records carry it so stale data is discarded.
 2. **Heartbeat** - the P4 sends `SPI_ID_SESSION_HEARTBEAT` every **2 s** with its
-   `last_acked_seq`. A C5 watchdog (1 s tick) kills any session whose last
+   `last_acked_seq`. Passive RAW Wi-Fi observation opts into progress-driven ACKs
+   every **100 ms** using the same packet; idle streams still use 2 s. A C5 watchdog
+   (1 s tick) kills any session whose last
    heartbeat is older than **5 s** and emits `SPI_ID_SESSION_LOST`.
 3. **Backpressure window** - each record carries `{session_id, seq}`. The C5
    refuses to emit when `seq - last_acked_seq >= SPI_SESSION_WINDOW (64)`,
@@ -458,7 +460,7 @@ running into the void if the P4 crashes or stops listening:
 |-----------|------|--------|
 | P4→C5 | START | `op_id` + params |
 | C5→P4 | START reply | status + `spi_session_resp_t { session_id }` |
-| P4→C5 | every 2 s | `SPI_ID_SESSION_HEARTBEAT` + `{ session_id, last_acked_seq }` |
+| P4→C5 | every 2 s; observer progress every 100 ms | `SPI_ID_SESSION_HEARTBEAT` + `{ session_id, last_acked_seq }` |
 | C5→P4 | data | batched STREAM frame (§6); each record = `op` + meta + payload |
 | P4→C5 | STOP | `SPI_ID_SESSION_STOP` + `{ session_id }` |
 | C5→P4 | watchdog kill | `SPI_ID_SESSION_LOST` + `{ session_id, cmd }` |
@@ -1052,7 +1054,11 @@ a restart.
 
 ### 2. Heartbeat (anti-zombie)
 The P4 sends `SPI_ID_SESSION_HEARTBEAT { session_id, last_acked_seq }`
-every **2 seconds** while a session is active. The C5 has a watchdog task
+every **2 seconds** while a session is active. Passive RAW Wi-Fi observation
+opts into a **100 ms** worker check and acknowledges newly received stream
+sequences without waiting for the keepalive. Idle periods and retries after a
+failed ACK retain the two-second cadence. Other Wi-Fi capture and BLE operations
+retain the default cadence. The C5 has a watchdog task
 that runs every second and kills any session whose last heartbeat is older
 than **5 seconds**. When killed, the C5 emits `SPI_ID_SESSION_LOST` as a
 stream so the master can react (e.g., restart, show error UI).
@@ -1067,13 +1073,22 @@ Stream packets carry `{ session_id, seq }`. The master accumulates
 buffer overflow when the slave produces faster than the master drains.
 Drops are counted and logged.
 
+The observer's faster ACKs release this 64-record window more often; they do not
+change its size or prevent drops when radio traffic exceeds SPI capacity. A RAW
+frame can occupy multiple records. ACK RPCs run in the session worker, never in
+the stream callback. Fast-ACK sessions discard duplicate and older records before
+delivery. True 32-bit sequence wrap explicitly ends the local session and requires
+a new start, because the existing C5 ACK comparison cannot advance across wrap.
+FreeRTOS clock wrapping is supported independently. No wire shape or C5 change is
+required.
+
 ### Wire shapes
 
 | Direction | When | Packet |
 |-----------|------|--------|
 | P4 → C5 | START | `op_id` + op-specific params |
 | C5 → P4 | START reply | status byte + `spi_session_resp_t { session_id }` |
-| P4 → C5 | every 2s | `SPI_ID_SESSION_HEARTBEAT` + `spi_heartbeat_req_t` |
+| P4 → C5 | every 2s; observer progress every 100ms | `SPI_ID_SESSION_HEARTBEAT` + `spi_heartbeat_req_t` |
 | C5 → P4 | heartbeat reply | status + `spi_heartbeat_resp_t { alive }` |
 | C5 → P4 | data | batched STREAM frame (see "Stream Transport"); each record = `op` + `spi_stream_meta_t { session_id, seq }` + payload |
 | P4 → C5 | STOP | `SPI_ID_SESSION_STOP` + `spi_session_stop_req_t { session_id }` |
@@ -1087,6 +1102,9 @@ uint32_t spi_session_start(spi_id_t op_id,
                            const uint8_t *params, uint8_t params_len,
                            spi_session_stream_cb_t on_stream,  // peeled meta
                            spi_session_lost_cb_t on_lost);
+
+// Owned Wi-Fi sniffer stream only: 50..2000 ms, or 0 to restore default.
+esp_err_t spi_session_set_ack_interval(uint32_t session_id, uint32_t interval_ms);
 
 // Clean teardown. Kills heartbeat, sends STOP.
 esp_err_t spi_session_stop(uint32_t session_id);
@@ -1180,9 +1198,17 @@ The op emits a continuous stream of packets to the master.
 Defined in `session_manager.c` (slave) and `spi_session.c` (master):
 - `SESSION_TIMEOUT_MS` = 5000 - slave watchdog timeout
 - `WATCHDOG_PERIOD_MS` = 1000 - slave watchdog tick
-- `HEARTBEAT_INTERVAL_MS` = 2000 - master ping period
+- `HEARTBEAT_INTERVAL_MS` = 2000 - master idle/default ping and failed-ACK retry period
+- `ACK_INTERVAL_MIN_MS` = 50 - lower bound for opt-in progress ACK checks
+- `WIFI_SNIFFER_OBSERVER_ACK_MS` = 100 - passive RAW observer progress ACK check
 - `HEARTBEAT_FAIL_LIMIT` = 3 - master fails before declaring lost
 - `SPI_SESSION_WINDOW` = 64 - backpressure window (in `spi_protocol.h`)
+
+Host validation: `python3 tools/spi_transport/test_session_ack.py` runs the
+production worker against a simulated clock and C5 window under UBSan/bounds.
+It covers window release, sequence gaps/duplicates, idle and retry cadence,
+clock and sequence wrap, opt-in isolation, stop and session replacement. This is
+not a measurement of RF throughput or hardware timing.
 
 ### Migrated operations
 
