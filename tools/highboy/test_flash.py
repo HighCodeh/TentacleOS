@@ -16,6 +16,7 @@
 
 """Offline deployment guards; never opens a serial port."""
 import binascii
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -626,6 +627,140 @@ class OtaSelectionTests(unittest.TestCase):
             session.run(['verify_flash'], 2)
             session.run(['read_flash'], 2)
         self.assertEqual(session.esp.change_baud.call_args_list, [call(921600), call(230400)])
+
+
+class CachedCurrentAppTests(LayoutFixture, unittest.TestCase):
+    IMAGE_PAYLOAD_SIZE = 4 * 1024 * 1024
+    IMAGE_HEADER_SIZE = 24
+    SEGMENT_HEADER_SIZE = 8
+
+    def image(self, value=0x42, target='p4'):
+        from esptool import bin_image
+        image_class = getattr(bin_image, f'ESP32{target.upper()}FirmwareImage')
+        header = bytearray(self.IMAGE_HEADER_SIZE)
+        header[:2] = b'\xe9\x01'
+        header[8] = 0xee
+        header[23] = 1
+        struct.pack_into('<H', header, 12, image_class.ROM_LOADER.IMAGE_CHIP_ID)
+        content = bytes(header) + struct.pack('<II', 0x4ff00000, self.IMAGE_PAYLOAD_SIZE)
+        content += bytes([value]) * self.IMAGE_PAYLOAD_SIZE
+        # An even number of identical payload bytes leaves the initial XOR checksum unchanged.
+        content += b'\x00' * ((15 - len(content)) % 16) + b'\xef'
+        return content + hashlib.sha256(content).digest()
+
+    def exercise(self, cache=None, installed=None, check=False, mutate_source=False):
+        from types import SimpleNamespace
+        import ota_flash
+        installed = self.image() if installed is None else installed
+        cache = installed if cache is None else cache
+        parts = {p.name: p for p in self.gen.PartitionTable.from_binary(self.table)}
+        active = parts['ota_0'].offset
+        self.data[active:active + len(installed)] = installed
+        self.commands = []
+        cache_reads = []
+        original_read = Path.read_bytes
+        with tempfile.TemporaryDirectory() as directory:
+            temporary = Path(directory)
+            source = temporary / 'installed.bin'
+            source.write_bytes(cache)
+            bootloader = temporary / 'boot.bin'
+            bootloader.write_bytes(b'boot')
+            dest = temporary / 'update'
+            dest.mkdir()
+            args = SimpleNamespace(target='p4', current_app=source, bootloader=bootloader,
+                                   check=check)
+
+            def read_once(path):
+                if path == source:
+                    cache_reads.append(path)
+                return original_read(path)
+
+            def transport(_args, *command):
+                self.commands.append(command)
+                if command[0] == 'read_flash':
+                    offset, size = int(command[-3], 0), int(command[-2], 0)
+                    Path(command[-1]).write_bytes(self.data[offset:offset + size])
+                elif command[0] in ('verify_flash', 'write_flash'):
+                    for offset, filename in zip(command[1::2], command[2::2]):
+                        offset, path = int(offset, 0), Path(filename)
+                        content = path.read_bytes()
+                        if command[0] == 'write_flash':
+                            self.data[offset:offset + len(content)] = content
+                        else:
+                            if path.name == 'current.bin':
+                                self.assertEqual(path.stat().st_mode & 0o777, 0o400)
+                                if mutate_source:
+                                    source.write_bytes(b'changed after snapshot')
+                            if self.data[offset:offset + len(content)] != content:
+                                raise RuntimeError('cached image digest mismatch')
+                return ''
+
+            with patch.object(flash, 'run_tool', side_effect=transport), \
+                    patch('ota_flash.verify_bootloader'), \
+                    patch.object(Path, 'read_bytes', read_once):
+                ota_flash.update(args, b'new candidate', self.table, self.gen, dest, flash)
+            self.assertEqual(len(cache_reads), 1)
+        return active
+
+    def test_exact_cache_avoids_payload_read_and_retains_verification(self):
+        active = self.exercise(mutate_source=True)
+        reads = [command for command in self.commands if command[0] == 'read_flash']
+        self.assertLess(sum(int(command[-2], 0) for command in reads), 65536)
+        app_reads = [(int(command[-3], 0), int(command[-2], 0)) for command in reads
+                     if int(command[-3], 0) >= active]
+        self.assertEqual(app_reads, [(active, self.IMAGE_HEADER_SIZE),
+                                    (active + self.IMAGE_HEADER_SIZE, self.SEGMENT_HEADER_SIZE)])
+        operations = [command[0] for command in self.commands]
+        first_write = operations.index('write_flash')
+        self.assertEqual(operations[:first_write].count('verify_flash'), 2)
+        self.assertEqual(self.commands[-1][0], 'verify_flash')
+        self.assertTrue(self.commands[-1][-1].endswith('current.bin'))
+
+    def test_check_verifies_cache_without_writing(self):
+        self.exercise(check=True)
+        operations = [command[0] for command in self.commands]
+        self.assertEqual(operations.count('verify_flash'), 1)
+        self.assertNotIn('write_flash', operations)
+
+    def test_device_mismatch_fails_before_writes_even_in_check(self):
+        for check in (False, True):
+            with self.subTest(check=check):
+                with self.assertRaisesRegex(RuntimeError, 'cached image digest mismatch'):
+                    self.exercise(cache=self.image(value=0x44), check=check)
+                self.assertNotIn('write_flash', [command[0] for command in self.commands])
+                self.assertEqual(self.commands[-1][0], 'verify_flash')
+
+    def test_invalid_cached_image_rejected_before_device_verify(self):
+        valid = self.image()
+        header_mismatch = bytearray(valid)
+        header_mismatch[4] ^= 1
+        checksum_mismatch = bytearray(valid)
+        checksum_mismatch[-33] ^= 1
+        checksum_mismatch[-32:] = hashlib.sha256(checksum_mismatch[:-32]).digest()
+        digest_mismatch = bytearray(valid)
+        digest_mismatch[-1] ^= 1
+        cases = [(valid[:-1], 'length differs'), (valid + b'padding', 'length differs'),
+                 (header_mismatch, 'header differs'), (checksum_mismatch, 'checksum'),
+                 (digest_mismatch, 'SHA256')]
+        for cache, message in cases:
+            with self.subTest(message=message, size=len(cache)):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.exercise(cache=cache, check=True)
+                operations = [command[0] for command in self.commands]
+                self.assertNotIn('write_flash', operations)
+                self.assertNotIn('verify_flash', operations)
+
+    def test_wrong_chip_rejected_even_when_header_matches_device(self):
+        with self.assertRaisesRegex(ValueError, 'wrong chip target'):
+            self.exercise(installed=self.image(target='c5'))
+        self.assertNotIn('write_flash', [command[0] for command in self.commands])
+
+    def test_full_mode_rejects_flag_before_device_access(self):
+        args = ['flash.py', '-p', '/dev/test', '--mode', 'full', '--current-app', 'installed.bin']
+        with patch.object(sys, 'argv', args), patch.object(flash, 'run_tool') as run:
+            with self.assertRaisesRegex(ValueError, 'only supported with --mode app'):
+                flash.main()
+        run.assert_not_called()
 
 
 if __name__ == '__main__':

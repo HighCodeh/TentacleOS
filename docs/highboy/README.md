@@ -532,6 +532,18 @@ both generated configurations; otherwise use full mode to establish that contrac
 An unconfirmed, corrupt, or exhausted OTA selection is rejected. No assets
 filesystem is read or rewritten in application mode.
 
+When the exact installed image is already available locally, application mode
+accepts `--current-app /absolute/path/installed.bin`. The updater still reads the
+device header and every segment length to establish the current image size, then
+requires the local file's exact length and header to match. It validates the
+image checksum, SHA256 and chip ID, snapshots the file once into a read-only
+temporary copy, and verifies that copy against the active slot before any write,
+including under `--check`. Any mismatch aborts without falling back to a payload
+read. Later pre-write and post-write verification remain enabled. This avoids
+transferring the current image payload over serial; it does not skip device
+identity, security, partition, bootloader or OTA selection checks. Full mode
+rejects this option.
+
 The new application is written to the inactive OTA slot and verified first.
 Only then is a higher-sequence NEW entry written to the other OTA selection
 sector. The old selection sector and old application remain intact for rollback.
