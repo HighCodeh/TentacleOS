@@ -1010,6 +1010,7 @@ _deps
 
 # C/C++ binary extension file
 *.bin
+!/tools/highboy/tests/fixtures/lsm164x_460800_frames.bin
 
 ##### C
 # Prerequisites
