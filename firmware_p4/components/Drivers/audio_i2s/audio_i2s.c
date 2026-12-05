@@ -37,6 +37,7 @@
 #include "driver/i2s_std.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -80,6 +81,14 @@ static const char *TAG = "AUDIO_I2S";
 #define ENV_ATTACK_MS  4
 #define ENV_RELEASE_MS 8
 
+#define LOCATOR_CUE_MIN_HZ          900
+#define LOCATOR_CUE_MAX_HZ          2400
+#define LOCATOR_CUE_MIN_DURATION_MS 35
+#define LOCATOR_CUE_MAX_DURATION_MS 55
+#define LOCATOR_CUE_MAX_AGE_MS      1000
+#define LOCATOR_CUE_AMPLITUDE       0.40f
+#define LOCATOR_CUE_US_PER_MS       1000
+
 typedef struct {
   float freq_hz;
   uint16_t dur_ms;
@@ -89,6 +98,10 @@ typedef struct {
 typedef struct {
   tone_t tones[MAX_TONES_PER_FX];
   uint8_t count;
+  bool is_locator;
+  uint32_t locator_generation;
+  uint32_t queued_ms;
+  uint32_t max_age_ms;
 } fx_t;
 
 // The single TX channel and its current clock rate. Both are owned by s_tx_mux.
@@ -102,6 +115,8 @@ static QueueHandle_t s_fx_q = NULL;
 static int16_t *s_chunk_buf = NULL;
 static bool s_ready = false;
 static atomic_bool s_streaming;
+static atomic_bool s_locator_pending;
+static atomic_uint_least32_t s_locator_generation;
 
 static i2s_chan_handle_t s_rx_stream = NULL;
 
@@ -425,6 +440,36 @@ static void play_notes_locked(
 
 // ---------------------------------------------------------------------------
 
+static bool locator_current(const fx_t *fx) {
+  uint32_t now_ms = (uint32_t)(esp_timer_get_time() / LOCATOR_CUE_US_PER_MS);
+  return fx->locator_generation == atomic_load(&s_locator_generation) &&
+         now_ms - fx->queued_ms < fx->max_age_ms && atomic_load(&s_play_vol) > 0.0f;
+}
+
+static void play_effect(const fx_t *fx) {
+  if (fx->is_locator && !locator_current(fx))
+    goto complete;
+  if (atomic_load(&s_streaming) || !tx_lock(pdMS_TO_TICKS(FX_TX_WAIT_MS)))
+    goto complete;
+  if (!atomic_load(&s_streaming) && (!fx->is_locator || locator_current(fx)) &&
+      tx_begin(SAMPLE_RATE_HZ) == ESP_OK) {
+    if (!fx->is_locator || locator_current(fx)) {
+      write_silence(SAMPLE_RATE_HZ, ENV_RELEASE_MS);
+      for (uint8_t i = 0; i < fx->count; ++i) {
+        if (fx->is_locator && !locator_current(fx))
+          break;
+        render_note(fx->tones[i].freq_hz, fx->tones[i].dur_ms, fx->tones[i].amp);
+      }
+      write_silence(SAMPLE_RATE_HZ, ENV_RELEASE_MS);
+    }
+    tx_end();
+  }
+  tx_unlock();
+complete:
+  if (fx->is_locator)
+    atomic_store(&s_locator_pending, false);
+}
+
 static void audio_task(void *arg) {
   (void)arg;
   fx_t fx;
@@ -438,18 +483,7 @@ static void audio_task(void *arg) {
       }
       continue;
     }
-    if (s_streaming)
-      continue;
-    if (!tx_lock(pdMS_TO_TICKS(FX_TX_WAIT_MS)))
-      continue; // busy with a melody or a stream: drop this effect
-    if (!s_streaming && tx_begin(SAMPLE_RATE_HZ) == ESP_OK) {
-      write_silence(SAMPLE_RATE_HZ, 8);
-      for (int i = 0; i < fx.count; i++)
-        render_note(fx.tones[i].freq_hz, fx.tones[i].dur_ms, fx.tones[i].amp);
-      write_silence(SAMPLE_RATE_HZ, 8);
-      tx_end();
-    }
-    tx_unlock();
+    play_effect(&fx);
   }
 }
 
@@ -516,6 +550,36 @@ void audio_click(void) {
       .tones = {{2000.0f, 30, 0.18f}},
   };
   (void)xQueueSend(s_fx_q, &fx, 0);
+}
+
+bool audio_i2s_locator_cue(uint16_t hz, uint16_t duration_ms, uint32_t max_age_ms) {
+  if (!s_ready || s_fx_q == NULL || atomic_load(&s_streaming) || atomic_load(&s_play_vol) <= 0.0f ||
+      hz < LOCATOR_CUE_MIN_HZ || hz > LOCATOR_CUE_MAX_HZ ||
+      duration_ms < LOCATOR_CUE_MIN_DURATION_MS || duration_ms > LOCATOR_CUE_MAX_DURATION_MS ||
+      max_age_ms == 0 || max_age_ms > LOCATOR_CUE_MAX_AGE_MS)
+    return false;
+  uint32_t generation = atomic_load(&s_locator_generation);
+  bool expected = false;
+  if (!atomic_compare_exchange_strong(&s_locator_pending, &expected, true))
+    return false;
+  fx_t fx = {
+      .tones = {{hz, duration_ms, LOCATOR_CUE_AMPLITUDE}},
+      .count = 1,
+      .is_locator = true,
+      .locator_generation = generation,
+      .queued_ms = (uint32_t)(esp_timer_get_time() / LOCATOR_CUE_US_PER_MS),
+      .max_age_ms = max_age_ms,
+  };
+  if (xQueueSend(s_fx_q, &fx, 0) == pdTRUE)
+    return true;
+  atomic_store(&s_locator_pending, false);
+  return false;
+}
+
+void audio_i2s_locator_cancel(void) {
+  // Keep the slot claimed until its queued/in-flight item drains; repeated mute
+  // and resume cannot fill the shared queue with canceled locator requests.
+  atomic_fetch_add(&s_locator_generation, 1);
 }
 
 esp_err_t audio_i2s_play_tone(float freq_hz, int dur_ms, float amp) {
