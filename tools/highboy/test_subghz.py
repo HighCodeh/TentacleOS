@@ -22,6 +22,7 @@ import json
 import argparse
 import subprocess
 import tempfile
+import re
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -45,6 +46,21 @@ def main():
         binary = Path(temp) / "test_subghz"
         work = Path(temp)
         notice = (STUBS / "esp_heap_caps.h").read_text().split("#pragma", 1)[0]
+        reference = "lib/subghz/protocols/princeton.c"
+        adaptation = manifest["local_patches"][reference]
+        patch = port / adaptation["patch"]
+        assert hashlib.sha256(patch.read_bytes()).hexdigest() == adaptation["patch_sha256"]
+        original_dir = work / "upstream-reference"
+        original = original_dir / reference
+        original.parent.mkdir(parents=True)
+        original.write_bytes((port / "upstream" / reference).read_bytes())
+        subprocess.run(["git", "apply", "--reverse", str(patch)], cwd=original_dir, check=True)
+        assert hashlib.sha256(original.read_bytes()).hexdigest() == adaptation["upstream_sha256"]
+        original_source = original.read_text()
+        names = sorted(set(re.findall(
+            r"\bsubghz_protocol_(?:princeton(?:_\w+)?\b|(?:decoder|encoder)_princeton_\w+)", original_source)))
+        isolation = "".join(f"#define {name} reference_{name}\n" for name in names)
+        (work / "princeton_reference.c").write_text(isolation + original_source)
         (work / "tos_storage_paths.h").write_text(notice + '#define TOS_PATH_SUBGHZ "' + temp + '/captures"\n')
         (work / "storage_mkdir.h").write_text(notice + '#include <sys/stat.h>\n#include <errno.h>\n#include "esp_err.h"\nstatic inline esp_err_t storage_mkdir_recursive(const char *path) { return mkdir(path, 0700) == 0 || errno == EEXIST ? ESP_OK : ESP_FAIL; }\n')
         (work / "esp_attr.h").write_text(notice + "#define EXT_RAM_BSS_ATTR\n")
@@ -63,13 +79,14 @@ def main():
                         str(SOURCE / "subghz_storage.c"), "-o", str(storage_object)], check=True)
         command.insert(command.index("-o"), str(storage_object))
         openssl = Path(os.environ.get("OPENSSL_ROOT", "/opt/homebrew/opt/openssl@3"))
-        port_sources = sorted(port.glob("*.c")) + sorted((port / "upstream").rglob("*.c")) + [HERE / "test_flipper_platform.c"]
+        port_sources = sorted(port.glob("*.c")) + sorted((port / "upstream").rglob("*.c")) + [HERE / "test_flipper_platform.c", HERE / "test_princeton_upstream.c"]
         for index, source in enumerate(port_sources):
             obj = work / f"codec_{index}.o"
             subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-g",
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                             "-Wno-format", "-Wno-deprecated-declarations", "-Wno-unused-value",
                             "-I", str(STUBS), "-I", str(port / "include"),
+                            "-I", str(work), "-I", str(port / "upstream/lib/subghz/protocols"),
                             "-I", str(port / "compat"), "-I", str(port / "upstream"),
                             "-I", str(port / "upstream/lib/subghz"), "-I", str(openssl / "include"),
                             "-c", str(source), "-o", str(obj)], check=True)

@@ -98,6 +98,21 @@ for gain semantics and configuration validation.
 
 ### Receiver (`subghz_receiver`)
 
+Read keeps a bounded capture history with duplicate reception counts, stable selection,
+per-signal RSSI, detail views, and an editable filename. Capture pauses for details
+and save, then resumes from the same list. Saving runs outside the UI task;
+failed writes retain the capture and allow retry. Exiting an unsaved session asks
+before discarding it. The dev receiver's partial-RMT rearming and six-frequency
+hopping remain intact.
+
+Read RAW starts in preview; OK starts/stops recording and LEFT opens frequency,
+preset and RSSI threshold controls. The solid colored graph represents RSSI over
+time, not an FFT spectrum. The existing waterfall palette and sweep rendering
+are retained. An empty Read session shows the embedded listening animation,
+anchored at the screen bottom without a footer over the character; the capture
+list restores its navigation footer.
+
+
 Captures RF signals via the CC1101 GDO0 pin routed to the ESP32 RMT RX peripheral. Runs as a FreeRTOS task pinned to `SYS_CORE_RADIO` (core 0).
 
 **Operating Modes:**
@@ -105,6 +120,7 @@ Captures RF signals via the CC1101 GDO0 pin routed to the ESP32 RMT RX periphera
 | Mode | Behavior |
 |------|----------|
 | `SUBGHZ_MODE_SCAN` | Collects a bounded burst before decoding. Plausible unknown or conflicting captures remain RAW in memory until explicitly saved; unrecognized noise resumes listening. |
+| `SUBGHZ_MODE_READ` | Uses the same capture pipeline and retains bounded history while continuing to listen. |
 | `SUBGHZ_MODE_RAW` | Streams RAW blocks to a hidden temporary SD file until OK/finish; Save names the file, Back discards it. |
 
 **Frequency Hopping:** When `freq == 0` is passed to `subghz_receiver_start`, the receiver cycles through six predefined frequencies in order (315, 390, 430.50, 433.92, 434.42 and 868.35 MHz), matching the local Flipper reference list, with a nominal 100 ms dwell per quiet frequency (about 0.6 seconds per six-frequency
@@ -119,21 +135,30 @@ visits. This follows the RSSI-pause approach in
 without copying its implementation.
 
 **Signal Processing Pipeline:**
-1. RMT hardware captures pulse timings (min 1 us, idle timeout 30 ms)
+1. RMT hardware captures pulse timings (min 1 us, idle timeout 30 ms). Read uses
+   partial DMA callbacks copied into a bounded 32-block ring before DMA reuse.
+   Only LAST callbacks rearm the transaction; the one-item queue only wakes the
+   worker and never owns captured data.
 2. Software filter removes pulses < 15 us
 3. Pulses converted to signed int32 buffer (positive = HIGH, negative = LOW)
 4. **SCAN / Read:** After at least eight filtered pulses, freeze channel hopping and
-   append RMT blocks in PSRAM. No decoder or file write runs while collecting.
+   append completed RMT blocks in PSRAM. The ISR continues filling the separate
+   copied ring while the worker decodes an immutable collected window. No file
+   write runs during acquisition.
    Poll RSSI every 50 ms and publish a synchronized 64-sample chronological history
    plus pulse/block counts, frequency and elapsed time for the UI.
 5. Finalize after 350 ms without qualifying activity. New pulse blocks reset that
-   interval; RSSI more than 8 dB above the pre-capture noise estimate also postpones
+   interval; queued completed blocks must drain before silence can finalize a
+   window. RSSI more than 8 dB above the pre-capture noise estimate also postpones
    it. This is a silence heuristic, not proof that every transmitter has stopped.
    The waiting noise estimate uses a 1/8 exponential update and resets on hopping.
-6. Disable RMT before analysis. Decode each collected block, group matches by
+6. Keep RMT armed during analysis. Decode each collected block, group matches by
    protocol/key/bit count/serial/button, and choose the uniquely most frequent
-   candidate. Ties remain unknown; if no block decodes, try the aggregate buffer
-   to recover a frame crossing a block boundary. Single matches are reported as
+   candidate. Ties remain unknown; if no block decodes, try each contiguous
+   segment to recover a frame crossing a partial callback boundary. LAST, a new
+   arm and retuning separate segments; a missing event is an explicit capture
+   error. Independent acquisitions are never joined by an invented idle pulse.
+   Single matches are reported as
    such, not as verified repeat consensus. Known decoded signals bypass the noise
    gate, including fast protocols. An unrecognized burst must contain a run of
    16 alternating pulses, each 80..4000 us, with adjacent duration ratios at most
@@ -141,8 +166,11 @@ without copying its implementation.
    heuristic, not protocol identification or proof of a real transmitter. No pulse
    is edited and no missing bit is reconstructed. Explicit finish bypasses this
    gate; Read RAW keeps its existing capture path for unusual/fast signals.
-   Rejected bursts reset only burst counters/timestamps, rearm the same RMT buffer,
-   release hopping hold and return to listening. BACK still cancels; rearm failures
+   A full pulse window retains up to 1024 pulses from its last contiguous segment
+   before accepting further copied blocks, so a frame crossing the 8192-pulse
+   boundary is not cut by analysis. Other completed/rejected windows reset their
+   counters; hopping resumes once no retained context or queued block remains.
+   BACK still cancels; rearm failures
    follow normal error cleanup. The UI reports "Noise filtered / listening";
    rejections are DEBUG-only to avoid repeated warning/LED activity. RSSI values
    remain unsmoothed and are not used as a hard minimum signal-strength gate.
@@ -180,13 +208,16 @@ reuse or overwrite it. Temporary files are excluded from the Saved list.
 
 **Read bounds and RAW streaming memory.**
 
-Decoded Read remains bounded to 8192 pulses, 128 RMT blocks or 10 seconds after
-its first qualifying block, with explicit `is_limited` feedback. A full 1024-symbol
-DMA block alone does not finish Read: the worker rearms RX and keeps subsequent
-blocks on the same frequency until silence, explicit finish or the overall bound.
-This permits later complete repetitions to be decoded after entering a transmission
-mid-frame during hopping; it cannot recover pulses received before tuning or during
-rearming. Its collector,
+Each decoded Read analysis window remains bounded to 8192 pulses, 128 RMT blocks
+or 10 seconds after its first qualifying block, with explicit `is_limited`
+feedback. A full pulse window can advance with 1024 pulses of overlap within the
+same acquisition; frame/time bounds and finish reset that context. A completed
+DMA block alone does not restart RX. The copied ring holds 32 blocks of at most
+1024 symbols (128 KiB PSRAM), separate from the window. An incoming block that
+does not fit remains acquired and immutable until the next window; no suffix is
+silently truncated. Ring overflow, malformed callbacks and rearm failures stop
+with an explicit error. There is no overwrite policy or unbounded backlog.
+Its collector,
 candidate table and 64 KiB serialized snapshot use checked PSRAM allocations.
 Read RAW instead uses a 16 KiB, 64-byte-aligned DMA buffer and a 256 KiB PSRAM ring.
 Its write batch and bounded pulse conversion workspace also use PSRAM. Progress
@@ -197,7 +228,7 @@ there is no bulk allocation fallback to internal RAM. These buffers are freed
 only after the RMT channel has stopped and been deleted.
 
 IDF 6.1's P4 RX driver supports external GDMA buffers and cache invalidation before
-callbacks. In RAW partial mode, a full DMA block does not require restarting RX.
+callbacks. In both Read and RAW partial modes, a full DMA block does not require restarting RX.
 The 30 ms hardware idle boundary still requires rearming, done in the callback
 before SD work. This does not promise zero lost edges across rearming intervals,
 nor exact wall-clock preservation of long idle gaps between separate acquisitions.
@@ -206,10 +237,22 @@ completed blocks are drained. This is streaming capture, not SDR/IQ acquisition.
 
 `subghz_receiver_get_progress()` returns a snapshot; the UI never reads CC1101
 registers. Back cancels collection and does not analyze a partial cancelled burst.
+Read reports `Read armed` only after a successful initial RMT arm. On teardown,
+`Read ring high-water=.../32 max-decode=... us` reports actual maximum occupancy
+and the maximum measured `decode_burst` duration for the session. These are
+observations, not a worst-case timing guarantee. Decoder cost and sustained ring
+margin still require P4 measurements, including signals with no known protocol.
 Worker errors, teardown retries and resource ownership follow the same lifecycle
 as before. The host lifecycle tests exercise quiet completion, deferred decoding,
 majority evidence, frame/time bounds, live RSSI and cancellation; RF timing and
-reception quality still require board tests.
+reception quality still require board tests. The synthetic measured FSK fixture
+in `tools/highboy/fixtures/subghz_fsk_partial_433.h` fails the first 8192-pulse
+window and each 512-pulse callback; production `decode_all` recovers the exact
+Princeton key in the overlapping next window without pulse edits. Lifecycle
+tests also inject 16 callback arrivals during decoding, explicit overflow,
+cancellation, changed arms/LAST, sequence gaps and malformed callbacks. Their
+simulated stalls do not establish P4 execution time. Existing long RAW streaming
+and storage-failure tests remain unchanged in scope.
 
 **LED feedback:** The RX pipeline drives the status LED as it processes signals: `led_signal_info()` fires when a known protocol is decoded, and `led_signal_warning()` fires when RF is captured but no registered protocol matches.
 
@@ -241,11 +284,35 @@ Failed cleanup retries while retaining the DMA buffer, callback queue and radio
 grant; callers cannot start another RX worker during this interval. A cancellation
 before the worker starts is preserved. Queue/result-mutex allocation failures
 abort without publishing an unusable receiver. The decoding buffer uses explicit
-PSRAM; the aligned DMA capture buffer remains internal. The worker stops on radio
+PSRAM; the aligned DMA capture buffer also uses PSRAM under the pinned P4 driver.
+The worker stops on radio
 initialization, tuning, RX entry or RMT errors and exposes the first failure through
 `subghz_receiver_get_error()`. A new accepted start resets this error. Before a hop,
 RMT is disabled and old-channel queue events are discarded; the frequency is
 published only after successful tuning/RX entry, followed by fresh RMT capture.
+
+The finite console command
+`subghz rx <freq_hz> [seconds] [scan|read|raw] [preset1..4]` defaults to the existing
+SCAN/AM650 behavior; the legacy trailing `raw` form remains valid. Explicit
+`read` uses the same production Read backend and history as the UI. Presets
+1..4 select OOK270, OOK650, FSK2.38 and FSK47.6 respectively. For example,
+`subghz rx 433920000 5 read 3` tests normal Read on FSK2.38. The command reports
+newly completed results while listening, then requests
+finish for up to 1000 ms, including when a previously pending DMA block arrives.
+It next requests cooperative cancellation and waits up to another 1000 ms for
+IDLE. Deadlines use monotonic time; polling may add one scheduler tick/interval.
+The final result and worker error are reported before discard. No completed
+capture, unfinished finalization or a worker error returns failure. A RAW result
+means captured data, not a decoded protocol. If cleanup is still running, the
+command reports failure and keeps the receiver-owned capture/resources intact;
+it does not print `stopped` or force the radio IDLE. Undelivered DMA data is not
+reported as a completed capture. This does not change the native SCAN contract:
+the worker ends after its first accepted known or plausible unknown burst.
+
+`HIGHBOY_SANITIZERS=undefined python3 tools/highboy/test_subghz_console.py`
+checks the production command with asynchronous receiver fakes: late/final
+results, empty/pending DMA, finish/cleanup timeouts, worker errors, busy ownership,
+duplicate reporting and 1/10/100 ms scheduler ticks. It does not measure RF.
 
 `python3 tools/highboy/test_subghz_lifecycle.py` exercises the production worker
 with explicit hardware/RTOS fakes and Address/UndefinedBehaviorSanitizer. It covers
@@ -678,34 +745,36 @@ app backend rather than the native UI receiver, which exposes pending captures f
 app session, a persistent 4096-byte service worker on `SYS_CORE_RADIO` at
 `SYS_PRIO_SERVICE_LO`, and one latest complete copied result.
 
-RX repeats 100 ms receive windows; spectrum repeats full 80-bin sweeps. Each
-iteration uses the persistent RF worker, exclusive CC1101 lease, checked power
-hold and normal RMT teardown, then yields for 10 ms. Setup/recovery/cleanup add
-time: this is asynchronous **windowed** capture with gaps, not a gap-free RF
-receiver or a sample-rate guarantee. No capture is automatically saved to SD
+Owned RX retains its RMT channel, exclusive CC1101 lease and checked power hold
+across empty 100 ms callback waits. Its RMT idle threshold is 30 ms; a completed
+block is copied and RX is rearmed before decoding. Retune, stop and errors perform
+normal checked teardown. Callback/rearm and decoder scheduling still add gaps;
+this is not a gap-free RF receiver or a sample-rate guarantee. Spectrum repeats
+full 80-bin sweeps with teardown and a 10 ms yield between sweeps. No capture is automatically saved to SD
 or injected into the native UI's history. Native UI/companion services remain
 independent and share physical ownership through the existing lease.
 
-Startup waits for the first completed window/sweep or an actual setup error
-(up to 3000 ms to observe readiness). An empty RX window is normal only if its
-cleanup completed; a SPI/setup/cleanup timeout fails the session. Error results
+Startup waits for the first completed callback wait/sweep or an actual setup error
+(up to 3000 ms to observe readiness). An empty RX wait is normal while the owned
+channel remains armed; a SPI/setup/cleanup error fails the session. Error results
 remain negative even for ESP_FAIL. Failed startup returns session zero and
 requests background cleanup. Timeout does not assert that the hardware stopped.
 
 Only the originating task can retune, stop or poll its session. IDs are never
-reused before reboot; exhaustion fails. `set_frequency` applies to the next RX
-window and discards the pending old-frequency record. Spectrum must be stopped
+reused before reboot; exhaustion fails. `set_frequency` applies after the current RX
+callback wait and discards the pending old-frequency record. Spectrum must be stopped
 and restarted to change its range. `rx_poll` observes the owned session when
 one exists; other callers retain the previous native UI observation contract.
-`get_raw` remains the global last successful app-backend capture, now including
-background windows. It is not a per-app history or an atomic pair with rx_poll.
+`rx_poll` tries the snapshot lock without waiting and returns zero while it is
+busy. `get_raw` remains the global last successful app-backend capture, including
+background reception. It is not a per-app history or an atomic pair with rx_poll.
 
 `session_stop` works even when the caller's should_stop flag is set. It waits up
 to 3000 ms for cleanup, without holding a mutex across that wait. A timeout
 retains the worker, lease and buffers; the firmware retries cleanup. While a
 background session is starting/running/draining, bounded app receive/TX/replay/
 sweep calls fail busy. Poll and raw-copy calls remain available. A native radio
-owner winning a gap terminates the app session with an error; terminal failures
+owner winning a spectrum/retune gap terminates the app session with an error; terminal failures
 set resource_lost, and a successful new startup clears it.
 
 Binding/rebinding/unbinding a task cancels its previous session. This covers
@@ -725,6 +794,67 @@ cover RX/spectrum start, retune, short buffers, startup RF-gate starvation/busy
 radio, foreign/stale owners, cancellation, generic/SPI errors, retained teardown
 and ID exhaustion. RMT, SPI and scheduler calls remain explicit fixtures; they
 do not establish RF timing, device stack headroom or reception quality.
+
+
+## Bounded diagnostic capture (ABI 1.27)
+
+`diag_start`, `diag_read`, `diag_status` and `diag_close` append to the existing
+Sub-GHz table. The owner explicitly selects frequency, preset 1..6, a native
+100..30000 ms deadline, 8..256 PSRAM records and mode 0 or 1. Allocation completes
+before touching the radio. Launching a diagnostic app does not start RX or TX.
+There is no TX diagnostic operation and no normal receiver policy change.
+
+Mode 0 retains normal EOF capture and production decoding, including the 30 ms
+idle threshold and 100 ms callback waits. Instrumentation has measurable cost.
+Mode 1 enables the IDF partial DMA callbacks for RAW diagnosis and skips decoding;
+it neither changes the production defaults nor represents a decoded receiver.
+The exact IDF RMT implementation suppresses non-EOF DMA callbacks when partial
+RX is disabled. A continuously changing data output can therefore produce no
+app callback before stop despite RF energy; this is a source-level mechanism,
+not proof of the cause of any particular RF miss.
+
+An ISR copies each delivered block into one of four internal 512-symbol slots
+before DMA can reuse it. The worker copies all nonzero durations, including those
+below the normal 15 us decode filter, into immutable PSRAM records (up to 1024
+signed durations each). Record, event and RMT-arm sequence numbers, native
+microsecond timestamps, original/filtered counts and decode result travel with
+the RAW copy. Sequence numbers are monotonic within a non-reused session ID.
+STATUS records sample RSSI, MARCSTATE, PKTSTATUS and FREQEST after empty waits;
+capture records sample after rearm and before decode. Initial readback contains
+registers 0x00..0x2e and all eight PATABLE bytes. RSSI is an opportunistic sample,
+not calibrated peak power or a time-aligned SDR sample.
+
+Ring, ISR staging and queue losses are counted and stop acquisition explicitly.
+Records are never overwritten. Stop disables/deletes RMT before draining staged
+callbacks, then retains the FIFO until the owner closes it. An unfinished RMT
+transaction is marked `terminal_inflight_discarded`; this is not a count of lost
+RF edges. Callback absence, hardware overflow before a callback, and undecoded
+partial tails remain distinct limitations. Buffer-full events are reported;
+callback count is not a packet-error-rate denominator.
+
+`diag_read` returns one atomic record/RAW pair, zero only for an empty FIFO, or a
+negative error. It uses a zero-wait RF lock attempt during the bounded copy, so
+`-ESP_ERR_TIMEOUT` means busy and must be retried, not interpreted as end-of-data.
+This shares the app-manager force-kill barrier and prevents deleting an owner
+mid-copy. `diag_status` is memory-only. The standalone RFDiag app exports only
+after IDLE, retries busy reads for at most 500 ms and verifies an empty queued
+count before reporting successful completion. It emits one ARMED barrier before
+the host starts TX; per-record UART output is deferred until explicit `dump`.
+Cleanup failures retain storage and hardware ownership for retry.
+
+`rf_path=0` preserves automatic matching. Values 1..4 override only the diagnostic
+RX session: enter checked IDLE, write V1/V2, settle 5 us, verify actual GPIO pads,
+then resume RX. Stop/close restores the automatic branch for the same frequency
+and verifies its pads before releasing ownership. Frequency, PA, modem/AGC
+registers and production branch selection remain unchanged. The pad observation
+requires input enabled alongside output; it does not prove RF continuity through
+the matching network. See the [driver contract](../cc1101/README.md) and
+[ABI usage](../app_sdk/README.md#sub-ghz-diagnostic-fifo-abi-127).
+
+Host tests run the real service task with peripheral fakes and exercise bounded
+ring/staging/queue failures, malformed callbacks, full RAW/result pairing,
+no-EOF deadline, forced-stop during copy, cancellation and retained cleanup.
+These tests establish software contracts, not receiver sensitivity or RF loss.
 
 ## Local RAW replay verification
 

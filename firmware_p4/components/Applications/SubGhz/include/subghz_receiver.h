@@ -37,10 +37,15 @@ extern "C" {
 typedef enum {
   SUBGHZ_MODE_SCAN = 0, /**< @brief Scan for known protocols. */
   SUBGHZ_MODE_RAW,      /**< @brief Capture raw signal data. */
+  SUBGHZ_MODE_READ,     /**< @brief Continuous decoded/RAW history for the Read screen. */
   SUBGHZ_MODE_COUNT     /**< @brief Number of receiver modes (sentinel). */
 } subghz_mode_t;
 
-#define SUBGHZ_RX_RSSI_SAMPLES 64
+#define SUBGHZ_RX_RSSI_SAMPLES     64
+#define SUBGHZ_RX_HISTORY_CAPACITY 32
+#define SUBGHZ_RAW_RSSI_OFF        (-127)
+#define SUBGHZ_RAW_RSSI_MIN        (-120)
+#define SUBGHZ_RAW_RSSI_MAX        (-20)
 
 typedef enum {
   SUBGHZ_RX_PHASE_WAITING,
@@ -57,6 +62,11 @@ typedef struct {
   uint32_t pulse_count;
   uint32_t frame_count;
   bool is_limited;
+  bool has_capture_rssi;
+  int16_t capture_rssi_dbm;
+  bool raw_recording;
+  bool raw_gate_open;
+  int16_t raw_threshold_dbm;
   uint32_t rejected_bursts;
   uint32_t rssi_sequence;
   uint32_t rssi_count;
@@ -79,9 +89,30 @@ typedef struct {
   uint32_t pulse_count;
   uint32_t frame_count;
   uint32_t matching_frames;
+  uint32_t elapsed_ms;
+  bool has_rssi;
+  int16_t rssi_dbm;
+  cc1101_radio_config_t radio;
   uint32_t freq;                     /**< @brief Frequency in Hz at the moment of capture. */
   subghz_analyzer_result_t analysis; /**< @brief Timing/modulation analysis of the capture. */
 } subghz_rx_result_t;
+
+typedef struct {
+  subghz_rx_result_t result;
+  uint32_t receptions;
+  bool is_saved;
+} subghz_rx_history_entry_t;
+
+typedef struct {
+  uint32_t count;
+  uint32_t revision;
+  bool is_full;
+} subghz_rx_history_status_t;
+
+/* READ resumes the retained history. discard() clears it on session exit.
+ * Stable sequence IDs address both history and one-shot captures. No borrowed buffers. */
+bool subghz_receiver_history_status(subghz_rx_history_status_t *out_status);
+bool subghz_receiver_history_get(uint32_t index, subghz_rx_history_entry_t *out_entry);
 
 /**
  * @brief Copy the most recent capture published by the receiver task.
@@ -95,6 +126,10 @@ bool subghz_receiver_get_result(subghz_rx_result_t *out);
  * The caller owns copy_capture output and must free it. Sequence rejects stale results. */
 esp_err_t subghz_receiver_copy_capture(uint32_t sequence, char **out_text);
 esp_err_t subghz_receiver_save(uint32_t sequence, const char *name);
+/* Copies the selected snapshot before dispatch. SD writes run outside the UI task.
+ * Completion remains queryable until the next accepted asynchronous save. */
+esp_err_t subghz_receiver_save_async(uint32_t sequence, const char *name);
+bool subghz_receiver_save_complete(uint32_t sequence, esp_err_t *out_error);
 void subghz_receiver_discard(void);
 esp_err_t subghz_receiver_acquire_raw(uint32_t sequence, subghz_raw_file_t **out_file);
 
@@ -111,6 +146,15 @@ esp_err_t subghz_receiver_start(subghz_mode_t mode, cc1101_preset_t preset, uint
 esp_err_t subghz_receiver_start_configured(subghz_mode_t mode,
                                            const cc1101_radio_config_t *config,
                                            uint32_t freq);
+
+/* RAW preview keeps RX/RSSI active without saving pulses. A fixed frequency is required.
+ * record() arms the stream; the RSSI gate keeps a one-second tail after a crossing.
+ * Changing the threshold affects subsequent blocks, never rewrites accepted data. */
+esp_err_t subghz_receiver_start_raw(const cc1101_radio_config_t *config,
+                                    uint32_t freq,
+                                    int16_t threshold_dbm);
+esp_err_t subghz_receiver_raw_record(void);
+esp_err_t subghz_receiver_raw_set_threshold(int16_t threshold_dbm);
 
 /**
  * @brief Request receiver shutdown; its worker retains the radio until RMT cleanup succeeds.

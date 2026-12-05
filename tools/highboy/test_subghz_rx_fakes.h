@@ -32,6 +32,7 @@ typedef int esp_err_t;
 #define ESP_ERR_TIMEOUT 0x107
 #define ESP_ERR_INVALID_SIZE 0x104
 #define ESP_ERR_NOT_SUPPORTED 0x106
+#define ESP_ERR_INVALID_RESPONSE 0x108
 #define ESP_LOGE(tag, ...) ((void)(tag))
 #define ESP_LOGD(tag, ...) ((void)(tag))
 #define ESP_LOGI(tag, ...) ((void)(tag))
@@ -43,6 +44,7 @@ typedef int esp_err_t;
 #define pdMS_TO_TICKS(ms) (ms)
 #define portTICK_PERIOD_MS 1
 #define SYS_PRIO_SERVICE_HI 5
+#define SYS_PRIO_SERVICE_LO 4
 #define SYS_CORE_RADIO 0
 #define MALLOC_CAP_DMA 1
 #define MALLOC_CAP_INTERNAL 2
@@ -85,6 +87,7 @@ BaseType_t xTaskCreatePinnedToCore(void (*)(void *), const char *, uint32_t, voi
 void vTaskDelete(TaskHandle_t);
 void vTaskDelay(TickType_t);
 TickType_t xTaskGetTickCount(void);
+int64_t esp_timer_get_time(void);
 esp_err_t rmt_new_rx_channel(const rmt_rx_channel_config_t *, rmt_channel_handle_t *);
 esp_err_t rmt_rx_register_event_callbacks(rmt_channel_handle_t, const rmt_rx_event_callbacks_t *, void *);
 esp_err_t rmt_enable(rmt_channel_handle_t);
@@ -98,6 +101,7 @@ esp_err_t cc1101_set_preset(cc1101_preset_t, uint32_t);
 esp_err_t cc1101_init(void);
 esp_err_t cc1101_enter_rx_mode(void);
 void *heap_caps_malloc(size_t, unsigned int);
+void *heap_caps_calloc(size_t, size_t, unsigned int);
 void subghz_tx_stop(void);
 esp_err_t resource_acquire(const res_request_t *, res_handle_t *);
 esp_err_t resource_release(res_handle_t);
