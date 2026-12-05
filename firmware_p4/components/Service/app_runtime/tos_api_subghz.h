@@ -37,6 +37,13 @@ int tos_api_subghz_session_poll(tos_subghz_signal_t *out, bool *out_has_session)
 int tos_api_subghz_spectrum_poll(uint32_t *out_start, uint32_t *out_step, float *out_dbm, int max);
 esp_err_t tos_api_subghz_set_frequency(uint32_t frequency);
 esp_err_t tos_api_subghz_session_stop(uint32_t session);
+esp_err_t tos_api_subghz_diag_start(const tos_subghz_diag_config_t *config, uint32_t *session);
+int tos_api_subghz_diag_read(uint32_t session,
+                             tos_subghz_diag_record_t *record,
+                             int32_t *raw,
+                             int max);
+esp_err_t tos_api_subghz_diag_status(uint32_t session, tos_subghz_diag_status_t *status);
+esp_err_t tos_api_subghz_diag_close(uint32_t session);
 // Nonblocking binding teardown: detaches the owner; firmware worker finishes hardware cleanup.
 void tos_api_subghz_cancel_owner(void *task);
 

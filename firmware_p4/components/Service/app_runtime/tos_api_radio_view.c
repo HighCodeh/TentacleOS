@@ -159,7 +159,11 @@ const tos_subghz_api_t tos_subghz_api_impl = {.spectrum_capture = tos_api_subghz
                                               .get_raw = tos_api_subghz_get_raw,
                                               .replay = tos_api_subghz_replay,
                                               .receive = tos_api_subghz_receive,
-                                              .tx_raw = tos_api_subghz_tx_raw};
+                                              .tx_raw = tos_api_subghz_tx_raw,
+                                              .diag_start = tos_api_subghz_diag_start,
+                                              .diag_read = tos_api_subghz_diag_read,
+                                              .diag_status = tos_api_subghz_diag_status,
+                                              .diag_close = tos_api_subghz_diag_close};
 const tos_lora_api_t tos_lora_api_impl = {.configure = tos_api_lora_configure,
                                           .send = tos_api_lora_send,
                                           .rx_start = tos_api_lora_rx_start,

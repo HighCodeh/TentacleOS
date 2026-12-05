@@ -29,7 +29,7 @@ APPS=ROOT/'firmware_p4/components/Applications/SubGhz'
 HERE=Path(__file__).resolve().parent
 
 
-def main():
+def main(native_tx_only=False):
     with tempfile.TemporaryDirectory(prefix='subghz-api-') as temp:
         temp=Path(temp)
         (temp/'esp_err.h').write_text('''#pragma once
@@ -45,9 +45,10 @@ typedef int esp_err_t;
 #define ESP_ERR_TIMEOUT 0x107
 ''')
         for name in ['esp_log.h','esp_heap_caps.h','esp_timer.h','driver/rmt_rx.h','driver/rmt_tx.h',
-                     'driver/rmt_encoder.h','freertos/FreeRTOS.h','freertos/task.h',
+                     'driver/rmt_encoder.h','driver/gpio.h','freertos/FreeRTOS.h','freertos/task.h',
                      'freertos/queue.h','freertos/semphr.h','pin_def.h','sys_prio.h','rom/ets_sys.h','led_control.h']:
             p=temp/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('#include "test_platform.h"\n')
+        (temp/'esp_timer.h').write_text('#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n')
         (temp/'led_control.h').write_text('#include <stdbool.h>\n#include <stdint.h>\n#define LED_ACTIVITY_SUBGHZ (1U << 1)\nvoid led_signal_error(void);\nvoid led_set_activity(uint32_t source, bool active);\n')
         (temp/'power_manager.h').write_text('#include "esp_err.h"\nesp_err_t power_manager_no_sleep_acquire(void);\nesp_err_t power_manager_no_sleep_release(void);\n')
         command=[*shlex.split(os.environ.get('CC','cc')),'-std=gnu11','-Wall','-Wextra','-Werror',
@@ -55,17 +56,70 @@ typedef int esp_err_t;
         for folder in [temp,HERE/'fixtures',SERVICE/'app_runtime',SERVICE/'app_runtime/include',
                        SERVICE/'host_link/include',ROOT/'firmware_p4/components/Core/resource_mgr/include',
                        DRIVER/'include',APPS,APPS/'include',APPS/'protocols/include',
-                       SERVICE/'flipper_subghz/include']:
+                       SERVICE/'flipper_subghz/include', SERVICE/'subghz_capture/include', SERVICE/'subghz_capture']:
             command+=['-I',str(folder)]
+        # Compiling the production translation unit alone catches headers hidden by
+        # the white-box backend harness, which includes stdatomic before its .c.
+        source = SERVICE/'app_runtime/tos_api_subghz.c'
+        standalone = subprocess.run([*command, '-fsyntax-only', str(source)],
+                                    capture_output=True, text=True)
+        if standalone.returncode:
+            print(standalone.stderr)
+            standalone.check_returncode()
+        missing_atomic = temp/'missing_atomic.c'
+        source_text = source.read_text()
+        assert '#include <stdatomic.h>\n' in source_text
+        missing_atomic.write_text(source_text.replace('#include <stdatomic.h>\n', '', 1))
+        negative = subprocess.run([*command, '-fsyntax-only', str(missing_atomic)],
+                                  capture_output=True, text=True)
+        assert negative.returncode != 0 and 'atomic_bool' in negative.stderr, negative.stderr
+        missing_timer = temp/'missing_timer.c'
+        assert '#include "esp_timer.h"\n' in source_text
+        missing_timer.write_text(source_text.replace('#include "esp_timer.h"\n', '', 1))
+        negative_timer = subprocess.run([*command, '-fsyntax-only', str(missing_timer)],
+                                       capture_output=True, text=True)
+        assert negative_timer.returncode != 0 and 'esp_timer_get_time' in negative_timer.stderr, negative_timer.stderr
+        print('PASS: standalone production translation unit; missing stdatomic and esp_timer includes are rejected')
+        if os.environ.get('SUBGHZ_API_INCLUDE_ONLY') == '1':
+            return
         binary=temp/'test'
-        subprocess.run([*command,str(HERE/'test_backend.c'),str(DRIVER/'cc1101_lease.c'),
+        if native_tx_only:
+            subprocess.run([*command,str(HERE/'test_native_tx.c'),'-o',str(binary)],check=True)
+            subprocess.run([str(binary)],check=True,timeout=30)
+            return
+        diag_source=temp/'diag.c'
+        diag_source.write_text((SERVICE/'app_runtime/tos_subghz_diag.c').read_text().replace(
+            'static const char *TAG', 'void *test_diag_memcpy(void *, const void *, size_t);\n#undef memcpy\n#define memcpy test_diag_memcpy\nstatic const char *TAG', 1))
+        subprocess.run([*command,str(HERE/'test_backend.c'),str(diag_source),str(SERVICE/'app_runtime/tos_subghz_stream.c'),str(SERVICE/'subghz_capture/subghz_capture.c'),str(DRIVER/'cc1101_lease.c'),
                         str(APPS/'subghz_protocol_serializer.c'),
                         '-o',str(binary)],check=True)
         subprocess.run([str(binary)],check=True,timeout=30)
         subprocess.run([*command,'-DSUBGHZ_TEST_SESSIONS','-Wno-unused-function',
-                        str(HERE/'test_backend.c'),str(DRIVER/'cc1101_lease.c'),
+                        str(HERE/'test_backend.c'),str(diag_source),str(SERVICE/'app_runtime/tos_subghz_stream.c'),str(SERVICE/'subghz_capture/subghz_capture.c'),str(DRIVER/'cc1101_lease.c'),
                         str(APPS/'subghz_protocol_serializer.c'),'-o',str(binary)],check=True)
         subprocess.run([str(binary)],check=True,timeout=30)
+        # A controlled old-wait mutant must fail at the externally observable lock gate.
+        blocked_source = temp/'tos_api_subghz.c'
+        blocked_text = source_text.replace('(void)xQueueReceive(s_queue, &event, 0);',
+                                           '(void)xQueueReceive(s_queue, &event, pdMS_TO_TICKS(request->timeout_ms));', 1)
+        assert blocked_text != source_text
+        blocked_source.write_text(blocked_text)
+        blocked_binary = temp/'blocking_wait'
+        subprocess.run([*command,'-DSUBGHZ_TEST_SESSIONS','-Wno-unused-function',
+                        str(HERE/'test_backend.c'),str(diag_source),str(SERVICE/'app_runtime/tos_subghz_stream.c'),
+                        str(SERVICE/'subghz_capture/subghz_capture.c'),str(DRIVER/'cc1101_lease.c'),
+                        str(APPS/'subghz_protocol_serializer.c'),'-o',str(blocked_binary)],check=True)
+        blocked = subprocess.run([str(blocked_binary)],capture_output=True,text=True,timeout=30)
+        assert blocked.returncode != 0 and 'host_local_rf_lock(0)' in blocked.stderr, blocked.stdout+blocked.stderr
+        blocked_source.unlink()
+        print('PASS: restored blocking-wait negative control fails the app RF-lock delivery barrier')
+        subprocess.run([*command,str(HERE/'test_stream.c'),'-o',str(binary)],check=True)
+        subprocess.run([str(binary)],check=True,timeout=30)
+        if os.environ.get('SUBGHZ_STREAM_REPLAY_DIR'):
+            for capture in sorted(Path(os.environ['SUBGHZ_STREAM_REPLAY_DIR']).glob('*.rmt')):
+                subprocess.run([str(binary),str(capture),str(capture.with_suffix('.windows'))],check=True,timeout=30)
+        if os.environ.get('HIGHBOY_SUBGHZ_BACKEND_ONLY') == '1':
+            return
         subprocess.run([*command, str(HERE/'test_replay.c'),
                         str(APPS/'subghz_protocol_serializer.c'), '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True, timeout=30)

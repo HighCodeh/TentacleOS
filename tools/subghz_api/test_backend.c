@@ -16,6 +16,7 @@
 #include "test_platform.h"
 #include <stdatomic.h>
 #include <time.h>
+#include <errno.h>
 #include "resource_mgr.h"
 #include "cc1101_lease.h"
 #include "tos_api.h"
@@ -48,17 +49,51 @@ typedef enum { NORMAL, FAIL_CHANNEL, FAIL_QUEUE, FAIL_ALLOC, FAIL_CALLBACK, FAIL
   FAIL_ENCODER, FAIL_ENCODER_DELETE, FAIL_TRANSMIT, FAIL_TX_WAIT, FAIL_IDLE,
   FAIL_TUNE, FAIL_RSSI, FAIL_SWEEP_CLEANUP } fault_t;
 static _Atomic(fault_t) s_fault;
+typedef enum { BOUNDED_NONE, BOUNDED_NOISE_THEN_SIGNAL, BOUNDED_NOISE_ONLY,
+  BOUNDED_CANCEL_CONTEXT, BOUNDED_CANCEL_OWNER, BOUNDED_FOREIGN_CANCEL,
+  BOUNDED_FATAL, BOUNDED_CANCEL_CLEANUP, BOUNDED_DELAYED_DECODE,
+  BOUNDED_DECODE_TIMEOUT, BOUNDED_PHYSICAL, BOUNDED_FINAL_FRAGMENT, BOUNDED_CANCEL_FINISH } bounded_mode_t;
+static atomic_int s_bounded_mode;
+static atomic_uint s_bounded_events;
+static atomic_bool s_bounded_input_stopped;
+static atomic_bool s_rmt_partial;
+static int64_t s_bounded_started;
+#include "subghz_bounded_capture.h"
+static atomic_bool s_diag_short, s_diag_read_error, s_diag_queue_fail;
+static unsigned s_diag_path = 2;
+static unsigned s_diag_restore_calls;
 static unsigned s_allocations,s_fail_allocation,s_callbacks;
 static atomic_uint s_calls;
 static cc1101_radio_config_t s_applied_radio;
 static atomic_bool s_allowed=true,s_stopped,s_stop_locked,s_lock_timeout,s_ready=true;
 static bool s_gate;
 static atomic_bool s_pause_session;
+static atomic_bool s_delivery_test, s_delivery_release;
+static atomic_uint s_delivery_waits, s_delivery_events;
+static void delivery_wait(void) {
+  atomic_fetch_add(&s_delivery_waits,1);
+  while(s_delivery_test&&!atomic_exchange(&s_delivery_release,false)) {
+    struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);
+  }
+}
+
 static pthread_mutex_t s_gate_mutex=PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool s_resource_busy;
 static bool s_resource_live,s_channel_live,s_channel_enabled,s_encoder_live,s_queue_live;
 static unsigned s_power;
+static atomic_uint s_rx_creates, s_rx_arms, s_recovers;
+static unsigned s_expected_tx_frames = 1;
+static unsigned s_encode_count = 3;
+static unsigned s_encode_duration;
 static _Thread_local uintptr_t s_task=1;
+static atomic_bool s_diag_copy_pause, s_diag_copy_entered;
+void *test_diag_memcpy(void *out, const void *in, size_t count) {
+  if (s_task == 1 && s_diag_copy_pause && count != 0) {
+    s_diag_copy_entered = true;
+    while (s_diag_copy_pause) sched_yield();
+  }
+  return memcpy(out, in, count);
+}
 static unsigned s_tunes,s_reads,s_settles,s_sample_delays,s_yields,s_sweep_phase;
 static uint32_t s_expected_start=433420000,s_expected_step=12500;
 static const rmt_rx_event_callbacks_t *s_callbacks_ptr;
@@ -81,7 +116,29 @@ static void release(void *p) {
 }
 void *heap_caps_aligned_alloc(size_t alignment,size_t size,unsigned caps) { return allocate(size); }
 void *heap_caps_malloc(size_t size,unsigned caps) { return allocate(size); }
+void *heap_caps_calloc(size_t count,size_t size,unsigned caps) { return allocate_zero(count,size); }
+int64_t esp_timer_get_time(void) {
+  struct timespec time;
+  assert(clock_gettime(CLOCK_MONOTONIC, &time) == 0);
+  return (int64_t)time.tv_sec * 1000000 + time.tv_nsec / 1000;
+}
+esp_err_t cc1101_diag_select_rf_path(uint8_t path) { assert_worker();assert(path <= 4);if(path==0)++s_diag_restore_calls;s_diag_path=path?path:2;return ESP_OK; }
+esp_err_t cc1101_enter_rx_mode(void) { assert_worker(); return ESP_OK; }
+int gpio_get_level(int pin) { assert(pin == 17 || pin == 18); return pin==17 ? s_diag_path>=3 : s_diag_path==2 || s_diag_path==4; }
+esp_err_t cc1101_get_register(uint8_t reg,uint8_t *out) {
+  assert_worker();
+  if (s_diag_read_error) return ESP_FAIL;
+  *out = reg;
+  return ESP_OK;
+}
+void cc1101_read_burst(uint8_t reg,uint8_t *out,uint8_t count) {
+  assert_worker();assert(reg == CC1101_PATABLE && count == 8);
+  memset(out, 0xC0, count);
+}
 static int should_stop(void) { return s_stopped; }
+static bool context_stop(void *user) {(void)user;return s_stopped;}
+static tos_app_ctx_t s_owner_context={.poll_stop=context_stop};
+tos_app_ctx_t *tos_app_ctx_current(void) {return s_task==1?&s_owner_context:NULL;}
 static const tos_api_t s_api={.should_stop=should_stop};
 const tos_api_t *tos_api_get(void) { return &s_api; }
 static atomic_uint s_lost_events,s_clear_events;
@@ -91,7 +148,9 @@ bool tos_app_cap_check(uint32_t cap) { assert(cap==TOS_CAP_RADIO_RX || cap==TOS_
 bool host_local_rf_is_ready(void) { return s_ready; }
 bool host_local_rf_lock(uint32_t timeout) {
   if(s_lock_timeout || (s_task==3 && s_pause_session))return false;
-  assert(pthread_mutex_lock(&s_gate_mutex)==0);assert(!s_gate);s_gate=true;
+  int result = timeout == 0 ? pthread_mutex_trylock(&s_gate_mutex) : pthread_mutex_lock(&s_gate_mutex);
+  if (timeout == 0 && result == EBUSY) return false;
+  assert(result==0);assert(!s_gate);s_gate=true;
   if (s_stop_locked) {
     s_stopped = true;
   }
@@ -120,9 +179,10 @@ esp_err_t power_manager_no_sleep_release(void) {
     return ESP_FAIL;
   }
   --s_power;
+  if(s_bounded_mode==BOUNDED_CANCEL_CLEANUP)s_stopped=true;
   return ESP_OK;
 }
-esp_err_t cc1101_recover(void) { assert_worker();return s_fault==FAIL_RECOVER?ESP_FAIL:ESP_OK; }
+esp_err_t cc1101_recover(void) { assert_worker();++s_recovers;return s_fault==FAIL_RECOVER?ESP_FAIL:ESP_OK; }
 esp_err_t cc1101_set_preset(cc1101_preset_t preset,uint32_t freq) {
   assert_worker();
 #ifdef SUBGHZ_TEST_SESSIONS
@@ -168,9 +228,12 @@ void ets_delay_us(uint32_t delay) {
 }
 void vTaskDelay(TickType_t ticks) {
   if(s_task!=2) {
-    assert(ticks==SUBGHZ_SESSION_RETRY_MS);
+    if(s_task==3&&s_delivery_test)delivery_wait();
+    assert(ticks==SUBGHZ_SESSION_RETRY_MS || (s_task==5 && ticks==1));
     struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);return;
   }
+  if(ticks==SUBGHZ_SESSION_RETRY_MS && tos_subghz_stream_allocated()){struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);return;}
+  if(ticks==1 && s_bounded_owner!=NULL){struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);return;}
   assert_worker();assert(s_sweep_phase==3 && ticks==1 && s_reads%3==0);++s_yields;
 }
 esp_err_t cc1101_enter_tx_mode(void) { assert_worker();
@@ -181,7 +244,7 @@ esp_err_t rmt_new_rx_channel(const rmt_rx_channel_config_t *config,rmt_channel_h
   if (s_fault == FAIL_CHANNEL) {
     return ESP_FAIL;
   }
-  s_channel_live=true;*out=(void *)3;return ESP_OK;
+  ++s_rx_creates;s_channel_live=true;*out=(void *)3;return ESP_OK;
 }
 esp_err_t rmt_new_tx_channel(const rmt_tx_channel_config_t *config,rmt_channel_handle_t *out) {
   assert_worker();assert(!s_channel_live);if(s_fault==FAIL_CHANNEL)return ESP_FAIL;
@@ -200,7 +263,7 @@ esp_err_t rmt_disable(rmt_channel_handle_t channel) {
     if(s_queue_live){rmt_rx_done_event_data_t event={0};s_callbacks_ptr->on_recv_done(s_channel,&event,s_queue);}
     return ESP_FAIL;
   }
-  s_channel_enabled=false;return ESP_OK;
+  s_channel_enabled=false;s_bounded_input_stopped=true;return ESP_OK;
 }
 esp_err_t rmt_del_channel(rmt_channel_handle_t channel) {
   assert_worker();assert(!s_channel_enabled);if(s_fault==FAIL_DELETE)return ESP_FAIL;
@@ -213,27 +276,62 @@ QueueHandle_t xQueueCreate(unsigned count,size_t size) {
   s_queue_live=true;return (void *)4;
 }
 void vQueueDelete(QueueHandle_t queue) { assert(!s_channel_live && !s_channel_enabled);s_queue_live=false; }
+static rmt_rx_done_event_data_t s_queued_event;
 BaseType_t xQueueSendFromISR(QueueHandle_t queue,const void *event,BaseType_t *wake) {
-  assert(s_queue_live);++s_callbacks;return pdTRUE;
+  assert(s_queue_live);++s_callbacks;if(s_diag_queue_fail)return pdFALSE;memcpy(&s_queued_event,event,sizeof(s_queued_event));return pdTRUE;
 }
 BaseType_t xQueueReceive(QueueHandle_t queue,void *output,TickType_t timeout) {
-  assert_worker();assert(s_channel_enabled && timeout>0 && timeout<=1000);
-#ifdef SUBGHZ_TEST_SESSIONS
-  struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);
-#endif
+  assert_worker();assert(s_channel_enabled && timeout<=1000);
+  if(timeout!=0){struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);}
   if(s_fault==RX_TIMEOUT)return pdFALSE;
+  if(s_bounded_mode==BOUNDED_PHYSICAL){
+    unsigned offset=atomic_fetch_add(&s_bounded_events,1)*512;
+    if(!s_rmt_partial || offset+512>sizeof(SUBGHZ_BOUNDED_CAPTURE)/sizeof(*SUBGHZ_BOUNDED_CAPTURE))return pdFALSE;
+    for(unsigned i=0;i<256;++i){int32_t a=SUBGHZ_BOUNDED_CAPTURE[offset+2*i],b=SUBGHZ_BOUNDED_CAPTURE[offset+2*i+1];
+      s_symbols[i]=(rmt_symbol_word_t){.duration0=a<0?-a:a,.level0=a>0,.duration1=b<0?-b:b,.level1=b>0};}
+    rmt_rx_done_event_data_t data={.received_symbols=s_symbols,.num_symbols=256,.flags.is_last=false};
+    s_callbacks_ptr->on_recv_done(s_channel,&data,s_queue);memset(s_symbols,0,512*sizeof(*s_symbols));
+    memcpy(output,&s_queued_event,sizeof(s_queued_event));return pdTRUE;
+  }
   for(unsigned i=0;i<3;++i)s_symbols[i]=(rmt_symbol_word_t){.duration0=350,.level0=true,.duration1=700,.level1=false};
-  rmt_rx_done_event_data_t event={.received_symbols=s_symbols,.num_symbols=3};
+  if(s_bounded_mode!=BOUNDED_NONE){
+    unsigned event=atomic_fetch_add(&s_bounded_events,1)+1;
+    if(s_bounded_mode==BOUNDED_FINAL_FRAGMENT&&event>1)return pdFALSE;
+    bool known=s_bounded_mode==BOUNDED_FINAL_FRAGMENT || s_bounded_mode==BOUNDED_CANCEL_FINISH || s_bounded_mode==BOUNDED_CANCEL_CLEANUP || s_bounded_mode==BOUNDED_DELAYED_DECODE || s_bounded_mode==BOUNDED_DECODE_TIMEOUT ||
+               ((s_bounded_mode==BOUNDED_NOISE_THEN_SIGNAL||s_bounded_mode==BOUNDED_FOREIGN_CANCEL)&&event>=3);
+    if(!known)for(unsigned i=0;i<3;++i)s_symbols[i].duration0=300;
+    if(s_bounded_mode==BOUNDED_CANCEL_CONTEXT)s_stopped=true;
+    if(s_bounded_mode==BOUNDED_CANCEL_OWNER)tos_api_subghz_cancel_owner((void*)1);
+    if(s_bounded_mode==BOUNDED_FOREIGN_CANCEL)tos_api_subghz_cancel_owner((void*)99);
+  }
+  if(s_delivery_test)s_symbols[0].duration0=350+atomic_fetch_add(&s_delivery_events,1);
+  if(s_diag_short)s_symbols[0].duration0=10;
+  rmt_rx_done_event_data_t event={.received_symbols=s_symbols,.num_symbols=3,.flags.is_last=!tos_subghz_diag_partial()};
+  if(s_bounded_mode==BOUNDED_FINAL_FRAGMENT)event.flags.is_last=false;
   if(s_fault==RX_EMPTY)event.num_symbols=0;
   if(s_fault==RX_TOO_LARGE)event.num_symbols=SUBGHZ_SYMBOLS_MAX+1;
   if(s_fault==RX_BAD_POINTER)event.received_symbols=NULL;
   s_callbacks_ptr->on_recv_done(s_channel,&event,s_queue);
-  memcpy(output,&event,sizeof(event));return pdTRUE;
+  if(s_bounded_mode==BOUNDED_FATAL)tos_subghz_stream_fail(ESP_FAIL);
+  if(s_delivery_test&&timeout!=0)delivery_wait();
+  memcpy(output,&s_queued_event,sizeof(s_queued_event));return pdTRUE;
 }
 esp_err_t rmt_receive(rmt_channel_handle_t channel,void *buffer,size_t size,const rmt_receive_config_t *config) {
-  assert_worker();assert(s_channel_enabled && buffer==s_symbols);return s_fault==FAIL_RECEIVE?ESP_FAIL:ESP_OK;
+  assert_worker();assert(s_channel_enabled && buffer==s_symbols);
+  assert(config->signal_range_max_ns == 30000000);
+  ++s_rx_arms;s_rmt_partial=config->flags.en_partial_rx;
+  return s_fault==FAIL_RECEIVE?ESP_FAIL:ESP_OK;
 }
 bool subghz_protocol_registry_decode_all(const int32_t *pulses,size_t count,subghz_data_t *out) {
+  if(s_delivery_test){assert(count==6&&pulses[1]==-700);*out=(subghz_data_t){.protocol_name="ORDER",.raw_value=(uint64_t)(pulses[0]-350),.bit_count=24};return true;}
+  if(s_bounded_mode==BOUNDED_PHYSICAL){
+    if(count==1024&&!memcmp(pulses,SUBGHZ_BOUNDED_EXPECTED,sizeof(SUBGHZ_BOUNDED_EXPECTED))){*out=(subghz_data_t){.protocol_name="Princeton",.raw_value=0xa1b2c3,.bit_count=24};return true;}
+    return false;
+  }
+  if(s_bounded_mode==BOUNDED_CANCEL_FINISH){while(!s_bounded_input_stopped){struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);}s_stopped=true;}
+  if(s_bounded_mode==BOUNDED_DELAYED_DECODE)while(!s_bounded_input_stopped){struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);}
+  if(s_bounded_mode==BOUNDED_DECODE_TIMEOUT)while(esp_timer_get_time()-s_bounded_started<(SUBGHZ_BOUNDED_FINISH_MS+100)*1000LL){struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);}
+  if(s_bounded_mode!=BOUNDED_NONE&&pulses[0]==300){assert(count==6);return false;}
   assert(count==6 && pulses[0]==350 && pulses[1]==-700);
   *out=(subghz_data_t){.protocol_name="CAME",.raw_value=42,.serial=7,.bit_count=24,.btn=3};
   return s_fault!=RX_UNKNOWN;
@@ -249,9 +347,16 @@ esp_err_t rmt_del_encoder(rmt_encoder_handle_t encoder) {
   s_encoder_live=false;return ESP_OK;
 }
 esp_err_t rmt_transmit(rmt_channel_handle_t channel,rmt_encoder_handle_t encoder,const void *data,size_t size,const rmt_transmit_config_t *config) {
-  assert(s_channel_enabled && s_encoder_live && data==s_symbols && size==2*sizeof(*s_symbols));
-  assert(s_symbols[0].duration0==350 && s_symbols[0].level0 && s_symbols[0].duration1==700 && !s_symbols[0].level1);
-  assert(s_symbols[1].duration0==350 && s_symbols[1].duration1==0);
+  unsigned count = 3 * s_expected_tx_frames;
+  assert(s_channel_enabled && s_encoder_live && data==s_symbols && size==((count+1)/2)*sizeof(*s_symbols));
+  for (unsigned i=0;i<count;++i) {
+    bool level = i % 3 != 1;
+    unsigned duration = level ? 350 : 700;
+    rmt_symbol_word_t symbol = s_symbols[i/2];
+    assert((i%2 ? symbol.duration1 : symbol.duration0) == duration);
+    assert((bool)(i%2 ? symbol.level1 : symbol.level0) == level);
+  }
+  if (count%2) assert(s_symbols[count/2].duration1==0);
   return s_fault==FAIL_TRANSMIT?ESP_FAIL:ESP_OK;
 }
 esp_err_t rmt_tx_wait_all_done(rmt_channel_handle_t channel,int timeout) {
@@ -283,8 +388,11 @@ static void receive_case(fault_t fault,bool retained) {
 }
 uint8_t cc1101_get_active_preset_id(void) { return 6; }
 static size_t encode_capture(const subghz_data_t *data,int32_t *out,size_t capacity) {
-  assert(data->raw_value==42 && data->bit_count==12 && capacity>=3);
-  out[0]=350;out[1]=-700;out[2]=350;return 3;
+  assert(data->raw_value==42 && data->bit_count==12 && capacity>=s_encode_count);
+  for (unsigned i=0;i<s_encode_count;++i)
+    out[i] = s_encode_duration ? (i%2 ? -(int32_t)s_encode_duration : (int32_t)s_encode_duration)
+                               : (i%3==1 ? -700 : 350);
+  return s_encode_count;
 }
 const subghz_protocol_t *subghz_protocol_registry_get_by_name(const char *name) {
   static const subghz_protocol_t protocol={.encode=encode_capture};
@@ -311,6 +419,14 @@ static FILE *open_capture(const char *path,const char *mode) {
     fwrite("xx\0xx",1,5,file);
   } else if(strcmp(path,"/sdcard/decoded.sub")==0) {
     fputs("Frequency: 433920000\nPreset: 6\nProtocol: CAME\nBit: 12\nKey: 00 00 00 00 00 00 00 2A\n",file);
+  } else if(strcmp(path,"/sdcard/repeat.sub")==0) {
+    fputs("Frequency: 433920000\nPreset: 6\nProtocol: CAME\nBit: 12\nKey: 00 00 00 00 00 00 00 2A\nRepeat: 7\n",file);
+  } else if(strcmp(path,"/sdcard/repeat-zero.sub")==0) {
+    fputs("Frequency: 433920000\nPreset: 6\nProtocol: CAME\nBit: 12\nKey: 00 00 00 00 00 00 00 2A\nRepeat: 0\n",file);
+  } else if(strcmp(path,"/sdcard/repeat-huge.sub")==0) {
+    fputs("Frequency: 433920000\nPreset: 6\nProtocol: CAME\nBit: 12\nKey: 00 00 00 00 00 00 00 2A\nRepeat: 101\n",file);
+  } else if(strcmp(path,"/sdcard/repeat-max.sub")==0) {
+    fputs("Frequency: 433920000\nPreset: 6\nProtocol: CAME\nBit: 12\nKey: 00 00 00 00 00 00 00 2A\nRepeat: 100\n",file);
   } else if(strcmp(path,"/sdcard/custom.sub")==0) {
     fputs("Frequency: 433920000\nPreset: 4\nRadio: 103 131 80 15\nRAW_Data: 350 -700 350\n",file);
   } else if(strcmp(path,"/sdcard/bad-custom.sub")==0) {
@@ -347,13 +463,24 @@ static void test_replay(void) {
   assert(tos_api_subghz_replay("/sdcard/bad-custom.sub")==ESP_ERR_INVALID_ARG);
   assert(tos_api_subghz_replay("/sdcard/pulses.sub")==ESP_ERR_INVALID_ARG);
   assert(tos_api_subghz_replay("/sdcard/too-many.sub")==ESP_ERR_INVALID_ARG);
+  assert(tos_api_subghz_replay("/sdcard/repeat-zero.sub")==ESP_ERR_INVALID_ARG);
+  assert(tos_api_subghz_replay("/sdcard/repeat-huge.sub")==ESP_ERR_INVALID_ARG);
+  s_encode_count=6;
+  assert(tos_api_subghz_replay("/sdcard/repeat-max.sub")==ESP_ERR_INVALID_SIZE);
+  s_encode_count=3;s_encode_duration=10000;
+  assert(tos_api_subghz_replay("/sdcard/repeat-max.sub")==ESP_ERR_INVALID_ARG);
+  s_encode_duration=0;
   assert(s_calls==calls);clean();
   for(unsigned i=1;i<=2;++i) {
     s_fault=FAIL_ALLOC;s_fail_allocation=i;s_allocations=0;
     assert(tos_api_subghz_replay("/sdcard/one.sub")==ESP_ERR_NO_MEM);clean();
   }
   s_fault=NORMAL;assert(tos_api_subghz_replay("/sdcard/one.sub")==ESP_OK);clean();
+  s_expected_tx_frames=5;
   assert(tos_api_subghz_replay("/sdcard/decoded.sub")==ESP_OK);clean();
+  s_expected_tx_frames=7;
+  assert(tos_api_subghz_replay("/sdcard/repeat.sub")==ESP_OK);clean();
+  s_expected_tx_frames=1;
   assert(tos_api_subghz_replay("/sdcard/custom.sub")==ESP_OK);clean();
   assert(s_applied_radio.preset == CC1101_PRESET_2FSK_47KHZ);
   assert(s_applied_radio.mdmcfg4 == 103 && s_applied_radio.mdmcfg3 == 131);
@@ -362,14 +489,8 @@ static void test_replay(void) {
   assert(s_resource_live && s_symbols!=NULL);
   s_fault=NORMAL;assert(tos_api_subghz_replay("/sdcard/one.sub")==ESP_OK);clean();
 }
-#ifndef SUBGHZ_TEST_SESSIONS
-BaseType_t xTaskCreatePinnedToCore(void (*task)(void *),const char *name,uint32_t stack,void *arg,
-                                   int priority,TaskHandle_t *out,int core) {
-  (void)task;(void)name;(void)stack;(void)arg;(void)priority;(void)out;(void)core;return 0;
-}
-uint32_t ulTaskNotifyTake(BaseType_t clear,TickType_t timeout) {(void)clear;(void)timeout;return 0;}
-void xTaskNotifyGive(TaskHandle_t task) {(void)task;}
-#endif
+#include "test_tasks.h"
+#include "test_bounded.c"
 #ifndef SUBGHZ_TEST_SESSIONS
 int main(void) {
   tos_subghz_signal_t out;int32_t timings[]={350,-700,350};
@@ -430,6 +551,7 @@ int main(void) {
   assert(tos_api_subghz_tx_raw(timings,3,433920000)==ESP_ERR_NO_MEM);clean();
   s_fail_allocation=2;s_allocations=0;
   assert(tos_api_subghz_tx_raw(timings,3,433920000)==ESP_ERR_NO_MEM);clean();
+  test_bounded_stream();
   tos_subghz_spectrum_t spectrum;
   assert(tos_api_subghz_spectrum_capture(NULL,433920000,1000000)==ESP_ERR_INVALID_ARG);
   const uint32_t invalid_ranges[][2]={{433920000,0},{433920000,79},{433920000,20000001},
@@ -492,6 +614,7 @@ int main(void) {
   puts("PASS: 80-bin spectrum, exact tuning/sample grid, range/capability/cancellation gates, no partial output, retained SPI/power cleanup");
   test_replay();
   free(s_last_raw);s_last_raw=NULL;s_last_raw_count=0;
+  if(s_decode_created){assert(pthread_cancel(s_decode_thread)==0);assert(pthread_join(s_decode_thread,NULL)==0);}
   puts("PASS: bounded Sub-GHz RX/TX, capabilities, cancellation, native contention, errors and retained RMT/SPI/power cleanup");
 }
 

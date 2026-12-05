@@ -24,10 +24,13 @@
 #include <string.h>
 #include <pthread.h>
 #include "esp_err.h"
-#define ESP_LOGD(tag, ...) ((void)(tag))
-#define ESP_LOGE(tag, ...) ((void)(tag))
-#define ESP_LOGW(tag, ...) ((void)(tag))
-#define ESP_LOGI(tag, ...) ((void)(tag))
+static inline const char *esp_err_to_name(esp_err_t error) {(void)error;return "test error";}
+static inline void test_log(const char *tag, const char *format, ...) __attribute__((format(printf, 2, 3)));
+static inline void test_log(const char *tag, const char *format, ...) {(void)tag;(void)format;}
+#define ESP_LOGD(tag, ...) test_log(tag, __VA_ARGS__)
+#define ESP_LOGE(tag, ...) test_log(tag, __VA_ARGS__)
+#define ESP_LOGW(tag, ...) test_log(tag, __VA_ARGS__)
+#define ESP_LOGI(tag, ...) test_log(tag, __VA_ARGS__)
 #define pdTRUE 1
 #define pdFALSE 0
 #define pdPASS 1
@@ -41,6 +44,12 @@
 #define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
 #define portENTER_CRITICAL(lock) assert(pthread_mutex_lock(lock)==0)
 #define portEXIT_CRITICAL(lock) assert(pthread_mutex_unlock(lock)==0)
+#define portENTER_CRITICAL_ISR(lock) portENTER_CRITICAL(lock)
+#define portEXIT_CRITICAL_ISR(lock) portEXIT_CRITICAL(lock)
+#define GPIO_RF_SW_V1_PIN 17
+#define GPIO_RF_SW_V2_PIN 18
+int gpio_get_level(int pin);
+void *heap_caps_calloc(size_t count, size_t size, unsigned caps);
 #define MALLOC_CAP_DMA 1
 #define MALLOC_CAP_INTERNAL 2
 #define MALLOC_CAP_SPIRAM 4
@@ -55,12 +64,12 @@ typedef void *QueueHandle_t;
 typedef void *rmt_channel_handle_t;
 typedef void *rmt_encoder_handle_t;
 typedef union { struct { uint32_t duration0:15, level0:1, duration1:15, level1:1; }; uint32_t val; } rmt_symbol_word_t;
-typedef struct { rmt_symbol_word_t *received_symbols; size_t num_symbols; } rmt_rx_done_event_data_t;
+typedef struct { rmt_symbol_word_t *received_symbols; size_t num_symbols; struct { bool is_last; } flags; } rmt_rx_done_event_data_t;
 typedef struct { int clk_src, resolution_hz, mem_block_symbols, gpio_num;
   struct { bool invert_in, with_dma; } flags; } rmt_rx_channel_config_t;
 typedef struct { int clk_src, resolution_hz, mem_block_symbols, gpio_num, trans_queue_depth; } rmt_tx_channel_config_t;
 typedef struct { bool (*on_recv_done)(rmt_channel_handle_t, const rmt_rx_done_event_data_t *, void *); } rmt_rx_event_callbacks_t;
-typedef struct { uint32_t signal_range_min_ns, signal_range_max_ns; } rmt_receive_config_t;
+typedef struct { uint32_t signal_range_min_ns, signal_range_max_ns; struct { bool en_partial_rx; } flags; } rmt_receive_config_t;
 typedef struct { size_t (*callback)(const void *, size_t, size_t, size_t, rmt_symbol_word_t *, bool *, void *); void *arg; size_t min_chunk_size; } rmt_simple_encoder_config_t;
 esp_err_t rmt_new_simple_encoder(const rmt_simple_encoder_config_t *, rmt_encoder_handle_t *);
 typedef struct { int unused; } rmt_copy_encoder_config_t;
@@ -95,5 +104,4 @@ uint32_t ulTaskNotifyTake(BaseType_t, TickType_t);
 void xTaskNotifyGive(TaskHandle_t);
 void vTaskDelay(TickType_t);
 void ets_delay_us(uint32_t);
-int64_t esp_timer_get_time(void);
 #endif

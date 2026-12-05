@@ -1,35 +1,18 @@
-static pthread_t s_thread;
-static pthread_mutex_t s_notify_lock=PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t s_notify_condition=PTHREAD_COND_INITIALIZER;
-static unsigned s_notifications;
-static bool s_fail_task;
-static void *run_session_thread(void *unused) {
-  (void)unused;s_task=3;session_task(NULL);return NULL;
-}
-BaseType_t xTaskCreatePinnedToCore(void (*task)(void *),const char *name,uint32_t stack,void *arg,
-                                   int priority,TaskHandle_t *out,int core) {
-  assert(task==session_task && strcmp(name,"subghz_app")==0 && stack==4096 && arg==NULL);
-  assert(priority==SYS_PRIO_SERVICE_LO && core==SYS_CORE_RADIO);
-  if(s_fail_task)return 0;
-  assert(pthread_create(&s_thread,NULL,run_session_thread,NULL)==0);
-  *out=(void *)3;return pdPASS;
-}
-static void unlock_notification(void *mutex) {assert(pthread_mutex_unlock(mutex)==0);}
-uint32_t ulTaskNotifyTake(BaseType_t clear,TickType_t timeout) {
-  assert(s_task==3 && clear==pdTRUE && timeout==portMAX_DELAY);
-  assert(pthread_mutex_lock(&s_notify_lock)==0);
-  unsigned count=0;
-  pthread_cleanup_push(unlock_notification,&s_notify_lock);
-  while(s_notifications==0)assert(pthread_cond_wait(&s_notify_condition,&s_notify_lock)==0);
-  count=s_notifications;s_notifications=0;
-  pthread_cleanup_pop(1);
-  return count;
-}
-void xTaskNotifyGive(TaskHandle_t task) {
-  assert(task==(void *)3);assert(pthread_mutex_lock(&s_notify_lock)==0);
-  ++s_notifications;assert(pthread_cond_signal(&s_notify_condition)==0);
-  assert(pthread_mutex_unlock(&s_notify_lock)==0);
-}
+// Copyright (c) 2025 HIGH CODE LLC
+//
+// TentacleOS is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// TentacleOS is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
 static void wait_phase(tos_api_subghz_phase_t phase) {
   for(unsigned i=0;i<1000;++i) {
     portENTER_CRITICAL(&s_session_lock);bool ready=s_session.phase==phase;
@@ -42,7 +25,42 @@ static void wait_phase(tos_api_subghz_phase_t phase) {
 static int poll_session(tos_subghz_signal_t *out) {
   bool owned=false;int count=tos_api_subghz_session_poll(out,&owned);assert(owned);return count;
 }
+#include "test_diag.c"
+
+static void test_stream_delivery(void) {
+  enum { RESULTS = 160 };
+  uint32_t session=0;
+  s_fault=RX_TIMEOUT;
+  assert(tos_api_subghz_rx_start(433920000,3,&session)==ESP_OK);
+  assert(host_local_rf_lock(100));
+  s_delivery_events=0;s_delivery_waits=0;s_delivery_release=false;
+  s_delivery_test=true;s_fault=NORMAL;
+  host_local_rf_unlock();
+  for(unsigned index=0;index<RESULTS;++index) {
+    for(unsigned wait=0;wait<1000&&s_delivery_waits<=index;++wait) {
+      struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);
+    }
+    assert(s_delivery_waits==index+1);
+    // Freeze the worker at its idle wait: the app must still own the RF lifetime gate.
+    assert(host_local_rf_lock(0));host_local_rf_unlock();
+    tos_subghz_signal_t signal={0};int received=0;
+    for(unsigned wait=0;wait<1000&&!received;++wait) {
+      received=poll_session(&signal);assert(received>=0);
+      if(!received){struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);}
+    }
+    assert(received==1&&signal.decoded&&signal.value==index);
+    int32_t raw[6];assert(tos_api_subghz_get_raw(raw,6)==6&&raw[0]==350+(int32_t)index);
+    assert(poll_session(&signal)==0&&tos_subghz_stream_error()==ESP_OK);
+    if(index+1<RESULTS)s_delivery_release=true;
+  }
+  assert(s_delivery_events==RESULTS);
+  s_fault=RX_TIMEOUT;s_delivery_test=false;s_delivery_release=true;
+  assert(tos_api_subghz_session_stop(session)==ESP_OK);clean();s_fault=NORMAL;
+  puts("PASS: stream idle wait releases RF lock; 160 ordered paired results drain without queue growth");
+}
+
 int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
   uint32_t id=99;tos_subghz_signal_t signal={0};bool owned=true;
   assert(tos_api_subghz_session_poll(&signal,&owned)==0 && !owned);
   assert(tos_api_subghz_rx_start(350000000,6,&id)==ESP_ERR_INVALID_ARG && id==0);
@@ -58,6 +76,14 @@ int main(void) {
   s_fault=RX_TIMEOUT;
   assert(tos_api_subghz_rx_start(433920000,6,&id)==ESP_OK && id!=0);
   assert(poll_session(&signal)==0);
+  unsigned creates=s_rx_creates, arms=s_rx_arms, recovers=s_recovers;
+  for(unsigned i=0;i<20;++i)vTaskDelay(SUBGHZ_SESSION_RETRY_MS);
+  assert(s_rx_creates==creates && s_rx_arms==arms && s_recovers==recovers);
+  assert(host_local_rf_lock(100));
+  assert(s_channel_live && s_channel_enabled && s_resource_live && s_power==1 && s_is_rx_pending);
+  s_task=2;assert(!cc1101_lease_enter());s_task=1;
+  assert(poll_session(&signal)==0);
+  host_local_rf_unlock();
   uint32_t other=0;assert(tos_api_subghz_rx_start(433920000,6,&other)==ESP_ERR_INVALID_STATE);
   assert(tos_api_subghz_receive(&signal,433920000,6,100)==ESP_ERR_INVALID_STATE);
   int32_t timings[]={350,-700,350};
@@ -69,6 +95,16 @@ int main(void) {
   }
   assert(signal.freq_hz==433920000 && signal.value==42);
   int32_t raw[6];assert(tos_api_subghz_get_raw(raw,6)==6 && raw[0]==350 && raw[1]==-700);
+  assert(tos_api_subghz_set_frequency(433920000)==ESP_OK);
+  for(unsigned i=0;i<1000;++i){if(poll_session(&signal)==1)break;vTaskDelay(SUBGHZ_SESSION_RETRY_MS);}
+  assert(signal.freq_hz==433920000&&signal.value==42&&tos_subghz_stream_error()==ESP_OK);
+  assert(s_session.phase==TOS_SUBGHZ_SESSION_RUNNING);
+  s_pause_session=true;
+  assert(tos_api_subghz_set_frequency(315000000)==ESP_OK);
+  assert(tos_api_subghz_set_frequency(433920000)==ESP_OK&&!s_is_session_rx);
+  s_pause_session=false;
+  for(unsigned i=0;i<1000;++i){if(poll_session(&signal)==1)break;vTaskDelay(SUBGHZ_SESSION_RETRY_MS);}
+  assert(signal.freq_hz==433920000&&signal.value==42&&tos_subghz_stream_error()==ESP_OK);
   s_task=4;
   assert(tos_api_subghz_session_stop(id)==ESP_ERR_INVALID_STATE);
   assert(tos_api_subghz_set_frequency(315000000)==ESP_ERR_INVALID_STATE);
@@ -80,15 +116,34 @@ int main(void) {
   }
   assert(signal.freq_hz==315000000);
   for(unsigned i=0;i<1000;++i) {
-    portENTER_CRITICAL(&s_session_lock);bool pending=s_session.has_new;
+    portENTER_CRITICAL(&s_session_lock);bool pending=s_session.has_new || tos_subghz_stream_ready();
     portEXIT_CRITICAL(&s_session_lock);
     if(pending)break;
     vTaskDelay(SUBGHZ_SESSION_RETRY_MS);
   }
+  // Finish any producer already inside the RF gate before draining its bounded FIFO.
+  s_pause_session=true;
+  assert(host_local_rf_lock(100));
   s_fault=RX_TIMEOUT;
-  for(unsigned i=0;i<10;++i)vTaskDelay(SUBGHZ_SESSION_RETRY_MS);
-  assert(poll_session(&signal)==1 && signal.value==42 && signal.freq_hz==315000000);
+  host_local_rf_unlock();
+  enum { DRAIN_MAX_RESULTS = 64, DRAIN_MAX_POLLS = 1000 };
+  unsigned snapshots=0;
+  bool drained=false;
+  for(unsigned i=0;i<DRAIN_MAX_POLLS;++i) {
+    int snapshot=poll_session(&signal);
+    assert(snapshot>=0);
+    if(snapshot==1) {
+      assert(signal.value==42 && signal.freq_hz==315000000);
+      assert(++snapshots<=DRAIN_MAX_RESULTS);
+    } else if(!tos_subghz_stream_pending()) {
+      drained=true;
+      break;
+    }
+    vTaskDelay(SUBGHZ_SESSION_RETRY_MS);
+  }
+  assert(drained && snapshots>0 && tos_subghz_stream_error()==ESP_OK);
   assert(poll_session(&signal)==0);
+  s_pause_session=false;
   s_allowed=false;
   assert(poll_session(&signal)==-ESP_ERR_NOT_SUPPORTED);
   assert(tos_api_subghz_session_stop(id)==ESP_ERR_NOT_SUPPORTED);
@@ -102,12 +157,25 @@ int main(void) {
   assert(tos_api_subghz_rx_start(433920000,6,&other)==ESP_ERR_TIMEOUT && other==0);
   wait_phase(TOS_SUBGHZ_SESSION_IDLE);clean();s_fault=NORMAL;
   assert(tos_api_subghz_rx_start(433920000,6,&id)==ESP_OK);
-  s_fault=FAIL_DISABLE;wait_phase(TOS_SUBGHZ_SESSION_STOPPING);
-  assert(poll_session(&signal)<0 && s_lost_events!=0);
+  s_fault=FAIL_DISABLE;
   assert(tos_api_subghz_session_stop(id)==ESP_ERR_TIMEOUT);
+  wait_phase(TOS_SUBGHZ_SESSION_STOPPING);
   assert(!cc1101_lease_enter());
   s_fault=NORMAL;wait_phase(TOS_SUBGHZ_SESSION_IDLE);
   assert(tos_api_subghz_session_stop(id)==ESP_OK);clean();
+  s_fault=RX_TIMEOUT;
+  assert(tos_api_subghz_rx_start(433920000,6,&id)==ESP_OK);
+  assert(host_local_rf_lock(100));
+  s_fail_allocation=1;s_allocations=0;s_fault=FAIL_ALLOC;
+  host_local_rf_unlock();
+  wait_phase(TOS_SUBGHZ_SESSION_IDLE);
+  assert(s_lost_events!=0);
+  s_fault=NORMAL;assert(tos_api_subghz_session_stop(id)==ESP_OK);clean();
+  s_fault=RX_TIMEOUT;
+  assert(tos_api_subghz_rx_start(433920000,6,&id)==ESP_OK);
+  s_fault=FAIL_RECEIVE;
+  wait_phase(TOS_SUBGHZ_SESSION_IDLE);
+  s_fault=NORMAL;assert(tos_api_subghz_session_stop(id)==ESP_OK);clean();
   assert(tos_api_subghz_rx_start(433920000,6,&id)==ESP_OK);
   tos_api_subghz_cancel_owner((void *)4);assert(poll_session(&signal)>=0);
   tos_api_subghz_cancel_owner((void *)1);wait_phase(TOS_SUBGHZ_SESSION_IDLE);clean();
@@ -124,6 +192,10 @@ int main(void) {
   assert(poll_session(&signal)==-ESP_ERR_INVALID_STATE);
   float bins[80];uint32_t start=123,step=456;
   for(unsigned i=0;i<80;++i)bins[i]=99;
+  assert(host_local_rf_lock(100));
+  assert(tos_api_subghz_spectrum_poll(&start,&step,bins,80)==0);
+  assert(start==123 && step==456 && bins[0]==99);
+  host_local_rf_unlock();
   assert(tos_api_subghz_spectrum_poll(&start,&step,bins,79)==-ESP_ERR_INVALID_SIZE);
   assert(start==123 && step==456 && bins[0]==99);
   int count=0;
@@ -139,10 +211,13 @@ int main(void) {
   assert(tos_api_subghz_spectrum_poll(&start,&step,bins,80)<0);
   assert(start==123 && step==456 && bins[0]==99);
   s_fault=NORMAL;assert(tos_api_subghz_session_stop(id)==ESP_OK);clean();
+  test_stream_delivery();
+  test_diagnostic_sessions();
   s_session_sequence=UINT32_MAX;
   assert(tos_api_subghz_rx_start(433920000,6,&other)==ESP_ERR_INVALID_STATE && other==0);
   assert(s_clear_events>=4);
   assert(pthread_cancel(s_thread)==0);assert(pthread_join(s_thread,NULL)==0);
+  if(s_decode_created){assert(pthread_cancel(s_decode_thread)==0);assert(pthread_join(s_decode_thread,NULL)==0);}
   free(s_last_raw);s_last_raw=NULL;s_last_raw_count=0;
-  puts("PASS: real asynchronous Sub-GHz worker, RX/spectrum start, retune, copied polls, task ownership, binding cancellation, startup failures and retained hardware cleanup");
+  puts("PASS: persistent Sub-GHz RX across empty waits, nonblocking snapshot polls, retune, allocation/rearm failures, cancellation, ownership and retained cleanup");
 }

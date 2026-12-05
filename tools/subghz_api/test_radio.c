@@ -18,6 +18,7 @@
 
 static uint8_t s_registers[256], s_pa[8], s_state;
 static uint32_t s_v1, s_v2;
+static int s_bad_readback_pin;
 static unsigned s_transactions, s_fail_transaction, s_calibration_polls, s_rx_count;
 static unsigned s_gpio_writes, s_fail_gpio;
 static int64_t s_time_us;
@@ -27,6 +28,8 @@ static bool s_is_attach_failed, s_is_chip_missing, s_has_calibrated;
 static esp_err_t s_error;
 static bool s_is_packet_stuck, s_is_packet_underflow, s_bus_locked;
 static unsigned s_packet_polls;
+static unsigned s_register_writes[256], s_calibrations, s_calibration_transaction;
+static uint8_t s_calibration_mdmcfg4, s_calibration_test2, s_calibration_test1;
 
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)1; }
 
@@ -50,6 +53,7 @@ bool spi_bus_lock_take(uint32_t timeout) {
 void spi_bus_lock_give(void) { assert(s_bus_locked); s_bus_locked = false; }
 esp_err_t gpio_config(const gpio_config_t *config) {
   assert(config->pin_bit_mask == ((1ULL << 17) | (1ULL << 18)));
+  assert(config->mode == GPIO_MODE_INPUT_OUTPUT);
   return s_is_gpio_config_failed ? ESP_FAIL : ESP_OK;
 }
 esp_err_t gpio_set_level(int pin, uint32_t level) {
@@ -59,6 +63,11 @@ esp_err_t gpio_set_level(int pin, uint32_t level) {
   if (pin == 17) s_v1 = level;
   else { assert(pin == 18); s_v2 = level; }
   return ESP_OK;
+}
+int gpio_get_level(int pin) {
+  assert(pin == 17 || pin == 18);
+  int level = pin == 17 ? s_v1 : s_v2;
+  return pin == s_bad_readback_pin ? !level : level;
 }
 esp_err_t spi_add_device(int host, int id, const spi_device_config_t *config) {
   assert(host == SPI3_HOST && id == SPI_DEVICE_CC1101 && config->clock_speed_hz == 1000000);
@@ -107,6 +116,11 @@ esp_err_t spi_device_transmit(spi_device_handle_t handle, spi_transaction_t *tra
         break;
       case CC1101_SCAL:
         assert(s_state == CC1101_MARCSTATE_IDLE);
+        ++s_calibrations;
+        s_calibration_transaction = s_transactions;
+        s_calibration_mdmcfg4 = s_registers[CC1101_MDMCFG4];
+        s_calibration_test2 = s_registers[CC1101_TEST2];
+        s_calibration_test1 = s_registers[CC1101_TEST1];
         if (s_registers[CC1101_TEST0] == 0x09)
           assert(s_registers[CC1101_FSCAL2] & 0x20);
         s_state = 0x08;
@@ -141,7 +155,10 @@ esp_err_t spi_device_transmit(spi_device_handle_t handle, spi_transaction_t *tra
       memcpy(s_pa, tx + 1, sizeof(s_pa));
     } else {
       assert(s_state == CC1101_MARCSTATE_IDLE);
-      for (size_t i = 1; i < length; ++i) s_registers[reg + i - 1] = tx[i];
+      for (size_t i = 1; i < length; ++i) {
+        s_registers[reg + i - 1] = tx[i];
+        s_register_writes[reg + i - 1] = s_transactions;
+      }
     }
   }
   return ESP_OK;
@@ -172,14 +189,94 @@ static void reset_test(void) {
   s_error = ESP_OK;
   s_is_packet_stuck = s_is_packet_underflow = false;
   s_packet_polls = 0;
+  memset(s_register_writes, 0, sizeof(s_register_writes));
+  s_calibrations = s_calibration_transaction = 0;
+  s_calibration_mdmcfg4 = s_calibration_test2 = s_calibration_test1 = 0;
+}
+
+static void check_filter_readback(uint8_t test2, uint8_t test1) {
+  uint8_t observed = 0;
+  assert(cc1101_get_register(CC1101_TEST2, &observed) == ESP_OK && observed == test2);
+  assert(cc1101_get_register(CC1101_TEST1, &observed) == ESP_OK && observed == test1);
+}
+
+static void test_filter_bandwidth(void) {
+  static const uint32_t WIDTHS_HZ[] = {812500, 650000, 541666, 464285, 406250, 325000,
+                                      270833, 232142, 203125, 162500, 135416, 116071,
+                                      101562, 81250, 67708, 58035};
+  static const uint8_t PRESET_TEST2[] = {0, 0x81, 0x88, 0x81, 0x81, 0x88, 0x88};
+  static const uint8_t PRESET_TEST1[] = {0, 0x35, 0x31, 0x35, 0x35, 0x31, 0x31};
+  for (int preset = 1; preset < CC1101_PRESET_COUNT; ++preset) {
+    reset_test();
+    assert(cc1101_set_preset(preset, 433920000) == ESP_OK);
+    check_filter_readback(PRESET_TEST2[preset], PRESET_TEST1[preset]);
+    assert(s_calibrations == 1 && s_calibration_test2 == PRESET_TEST2[preset]);
+    assert(s_calibration_test1 == PRESET_TEST1[preset]);
+    assert(s_calibration_mdmcfg4 == s_registers[CC1101_MDMCFG4]);
+  }
+  for (unsigned width = 0; width < sizeof(WIDTHS_HZ) / sizeof(WIDTHS_HZ[0]); ++width) {
+    uint8_t test2 = width < 5 ? 0x88 : 0x81;
+    uint8_t test1 = width < 5 ? 0x31 : 0x35;
+    reset_test();
+    cc1101_radio_config_t config, observed;
+    assert(cc1101_config_from_preset(CC1101_PRESET_OOK_270KHZ, &config) == ESP_OK);
+    config.mdmcfg4 = (uint8_t)((width << 4) | (config.mdmcfg4 & 15));
+    assert(cc1101_config_value(&config, CC1101_CONFIG_BANDWIDTH) == WIDTHS_HZ[width]);
+    assert(cc1101_set_radio_config(&config, 433920000) == ESP_OK);
+    assert(cc1101_get_radio_config(&observed) == ESP_OK && observed.mdmcfg4 == config.mdmcfg4);
+    check_filter_readback(test2, test1);
+    assert(s_calibrations == 1 && s_calibration_mdmcfg4 == config.mdmcfg4);
+    assert(s_calibration_test2 == test2 && s_calibration_test1 == test1);
+    assert(s_register_writes[CC1101_TEST2] < s_calibration_transaction);
+    assert(s_register_writes[CC1101_TEST1] < s_calibration_transaction);
+    assert(s_registers[CC1101_AGCCTRL2] == 0x03 && s_registers[CC1101_AGCCTRL1] == 0);
+    assert(s_registers[CC1101_AGCCTRL0] == 0x40 && s_registers[CC1101_FIFOTHR] == 0x47);
+    for (unsigned rate = 0; rate < 16; ++rate) {
+      reset_test();
+      memset(s_registers, 0xA5, sizeof(s_registers));
+      s_registers[CC1101_MDMCFG4] = (uint8_t)rate;
+      uint8_t before[256];
+      memcpy(before, s_registers, sizeof(before));
+      assert(cc1101_set_rx_bandwidth((float)WIDTHS_HZ[width] / 1000.0f) == ESP_OK);
+      assert(s_registers[CC1101_MDMCFG4] == ((width << 4) | rate));
+      check_filter_readback(test2, test1);
+      for (unsigned reg = 0; reg < sizeof(before); ++reg)
+        if (reg != CC1101_MDMCFG4 && reg != CC1101_TEST2 && reg != CC1101_TEST1)
+          assert(s_registers[reg] == before[reg]);
+      assert(s_calibrations == 0 && s_rx_count == 0 && s_gpio_writes == 0 && s_time_us == 0);
+    }
+  }
+  for (int preset = CC1101_PRESET_OOK_270KHZ; preset <= CC1101_PRESET_OOK_650KHZ; ++preset) {
+    reset_test();
+    assert(cc1101_set_preset(preset, 433920000) == ESP_OK);
+    unsigned failures[] = {s_register_writes[CC1101_TEST2], s_register_writes[CC1101_TEST1]};
+    for (unsigned i = 0; i < sizeof(failures) / sizeof(failures[0]); ++i) {
+      reset_test();
+      s_fail_transaction = failures[i];
+      assert(cc1101_set_preset(preset, 433920000) == ESP_FAIL);
+      assert(s_transactions == failures[i] && !s_is_tuned && s_active_preset_id == 0);
+      assert(s_calibrations == 0 && s_rx_count == 0);
+    }
+  }
+  for (unsigned failure = 1; failure <= 4; ++failure) {
+    reset_test();
+    s_fail_transaction = failure;
+    assert(cc1101_set_rx_bandwidth(650.0f) == ESP_FAIL && s_transactions == failure);
+    assert(s_calibrations == 0 && s_rx_count == 0);
+  }
+  reset_test();
+  uint8_t unchanged = 0xA5;
+  s_fail_transaction = 1;
+  assert(cc1101_get_register(CC1101_TEST2, &unchanged) == ESP_FAIL && unchanged == 0xA5);
 }
 
 static void test_paths(void) {
+  // Unit 02018913 integration policy, docs/cc1101: 900-928 MHz retains RF2, not nominal RF3.
   const struct { uint32_t frequency; unsigned path, v1, v2; uint8_t pa; } cases[] = {
       {300000000, 1, 0, 0, 0xC2}, {315000000, 1, 0, 0, 0xC2}, {348000000, 1, 0, 0, 0xC2},
       {387000000, 2, 0, 1, 0xC0}, {433920000, 2, 0, 1, 0xC0}, {464000000, 2, 0, 1, 0xC0},
       {779000000, 4, 1, 1, 0xC5}, {868350000, 4, 1, 1, 0xC5}, {899999999, 4, 1, 1, 0xC5},
-      {900000000, 3, 1, 0, 0xC3}, {915000000, 3, 1, 0, 0xC3}, {928000000, 3, 1, 0, 0xC3},
+      {900000000, 2, 0, 1, 0xC3}, {915000000, 2, 0, 1, 0xC3}, {928000000, 2, 0, 1, 0xC3},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     reset_test();
@@ -208,7 +305,13 @@ static void test_paths(void) {
     cc1101_set_frequency(invalid[i]);
     assert(s_error == ESP_ERR_INVALID_ARG && s_transactions == 0 && s_gpio_writes == 0);
   }
+  // Keep the four-branch truth table covered even though auto-tuning does not select RF3.
+  const uint32_t levels[][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
   uint32_t a, b;
+  for (unsigned path = CC1101_RF_PATH_1; path < CC1101_RF_PATH_COUNT; ++path) {
+    assert(cc1101_rf_path_levels(path, &a, &b));
+    assert(a == levels[path - 1][0] && b == levels[path - 1][1]);
+  }
   assert(!cc1101_rf_path_levels(CC1101_RF_PATH_NONE, &a, &b));
   assert(!cc1101_rf_path_levels(CC1101_RF_PATH_COUNT, &a, &b));
   assert(!cc1101_rf_path_levels(CC1101_RF_PATH_1, NULL, &b));
@@ -358,7 +461,7 @@ static void test_custom_config(void) {
   assert(cc1101_get_radio_config(&observed) == ESP_OK);
   assert(observed.mdmcfg4 == config.mdmcfg4 && observed.mdmcfg3 == config.mdmcfg3);
   assert(observed.deviatn == config.deviatn && observed.agcctrl2 == config.agcctrl2);
-  assert(s_v1 == 1 && s_v2 == 0 && s_registers[CC1101_FSCAL1] == 0x2B);
+  assert(s_v1 == 0 && s_v2 == 1 && s_registers[CC1101_FSCAL1] == 0x2B);
   assert(s_registers[CC1101_AGCCTRL0] == 0x40);
   unsigned transactions = s_transactions;
   config.deviatn |= 0x80;
@@ -514,7 +617,66 @@ static void test_scan_rssi(void) {
   assert(atomic_load(&s_scan_bus_owner) == NULL && !s_bus_locked);
 }
 
+static void test_diagnostic_rf_path(void) {
+  const uint32_t frequencies[] = {315000000, 433920000, 868350000, 915000000};
+  const uint32_t automatic_v1[] = {0, 0, 1, 0};
+  const uint32_t automatic_v2[] = {0, 1, 1, 1};
+  for (unsigned f = 0; f < 4; ++f) {
+    reset_test();
+    assert(cc1101_set_preset(CC1101_PRESET_2FSK_47KHZ, frequencies[f]) == ESP_OK);
+    uint8_t before[47], pa_before[8];
+    memcpy(before, s_registers, sizeof(before));
+    memcpy(pa_before, s_pa, sizeof(pa_before));
+    int requested_pa = s_current_pa_dbm;
+    unsigned calibrations = s_calibrations;
+    for (uint8_t path = 1; path <= 4; ++path) {
+      s_state = CC1101_MARCSTATE_RX;
+      int64_t start = s_time_us;
+      assert(cc1101_diag_select_rf_path(path) == ESP_OK);
+      assert(s_state == CC1101_MARCSTATE_IDLE && s_time_us - start >= 5);
+      assert(s_v1 == (path >= 3) && s_v2 == (path == 2 || path == 4));
+      assert(s_current_freq_hz == frequencies[f] && s_current_pa_dbm == requested_pa);
+      assert(memcmp(before, s_registers, sizeof(before)) == 0 && memcmp(pa_before, s_pa, sizeof(pa_before)) == 0);
+      assert(s_calibrations == calibrations);
+      assert(cc1101_diag_select_rf_path(0) == ESP_OK);
+      assert(s_v1 == automatic_v1[f] && s_v2 == automatic_v2[f]);
+    }
+    unsigned transactions = s_transactions, gpio_writes = s_gpio_writes;
+    assert(cc1101_diag_select_rf_path(5) == ESP_ERR_INVALID_ARG);
+    assert(s_transactions == transactions && s_gpio_writes == gpio_writes);
+  }
+  for (unsigned pin = 1; pin <= 2; ++pin) {
+    reset_test();
+    assert(cc1101_set_frequency(433920000) == ESP_OK);
+    s_fail_gpio = s_gpio_writes + pin;
+    assert(cc1101_diag_select_rf_path(3) == ESP_FAIL);
+    s_fail_gpio = 0;
+    assert(cc1101_diag_select_rf_path(0) == ESP_OK && s_v1 == 0 && s_v2 == 1);
+  }
+  for (int pin = 17; pin <= 18; ++pin) {
+    reset_test();s_bad_readback_pin = pin;
+    assert(cc1101_diag_select_rf_path(3) == ESP_FAIL);
+    s_bad_readback_pin = 0;
+    assert(cc1101_diag_select_rf_path(0) == ESP_OK);
+  }
+  reset_test();s_state = CC1101_MARCSTATE_RX;s_is_idle_stuck = true;
+  assert(cc1101_diag_select_rf_path(4) == ESP_ERR_TIMEOUT && s_gpio_writes == 0);
+  puts("PASS: diagnostic four-path override enters IDLE, settles5us, preserves PA/modem/frequency, restores prototype auto path and propagates GPIO write/readback mismatch/IDLE failures");
+}
+
 int main(void) {
+  test_diagnostic_rf_path();
+  test_filter_bandwidth();
+#ifdef CC1101_TEST_FILTER_BANDWIDTH
+  test_presets();
+  test_preset_transitions();
+  test_math();
+  test_failures();
+  test_initialization();
+  test_packets();
+  test_scan_rssi();
+  puts("PASS: CC1101 TEST2/TEST1 readback; six presets including FSK95; 16 filter widths and 16 rate exponents; 325 kHz boundary; pre-calibration ordering; SPI failures; unrelated registers unchanged");
+#else
   test_scan_rssi();
   for (unsigned raw = 0; raw <= UINT8_MAX; ++raw) {
     float expected = (raw >= 128 ? (int)raw - 256 : (int)raw) / 2.0f - 74.0f;
@@ -529,5 +691,6 @@ int main(void) {
   test_failures();
   test_initialization();
   test_packets();
-  puts("PASS: production CC1101 RF1/RF2/RF3/RF4 selection, modem math, preset ordering, timeouts, SPI/GPIO failures and recovery");
+  puts("PASS: production CC1101 prototype RF1/RF2/RF4 tuning, four-branch GPIO truth table, modem math, preset ordering, timeouts, SPI/GPIO failures and recovery");
+#endif
 }
