@@ -32,6 +32,7 @@
 #define strlcpy(out,in,size) snprintf(out,size,"%s",in)
 typedef int hb_nfc_err_t;
 typedef int esp_err_t;
+typedef uint32_t TickType_t;
 typedef struct {size_t system_count;} nfc_felica_card_t;
 typedef struct {const uint8_t *key; bool (*should_cancel)(void);} nfc_felica_read_options_t;
 typedef struct {char heading[32];} nfc_protocol_result_t;
@@ -56,6 +57,7 @@ static int rf_frontend_unreserve(int radio){assert(radio==1);released++;return E
 static int highboy_nfc_field_off(void){initialized=true;return fail_stage==2?ESP_FAIL:ESP_OK;}
 static void highboy_nfc_deinit(void){initialized=false;}
 static bool highboy_nfc_is_initialized(void){return initialized;}
+static TickType_t xTaskGetTickCount(void) {return steps;}
 static void vTaskDelay(int n){(void)n;}
 static int felica_emu_init_profile(nfc_felica_card_t *card){assert(card==&s_felica_card);return fail_stage==3?ESP_FAIL:ESP_OK;}
 static int felica_emu_configure_target(void){return fail_stage==4?ESP_FAIL:ESP_OK;}

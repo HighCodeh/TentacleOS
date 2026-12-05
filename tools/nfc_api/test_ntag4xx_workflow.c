@@ -32,6 +32,7 @@
 #define strlcpy(out,in,size) snprintf(out,size,"%s",in)
 typedef int hb_nfc_err_t;
 typedef int esp_err_t;
+typedef uint32_t TickType_t;
 typedef struct {int value;} nfc_iso14443a_data_t;
 typedef struct {int value;} t4t_cc_t;
 typedef struct {int dep;bool (*should_cancel)(void);} mf_desfire_session_t;
@@ -66,6 +67,7 @@ static int rf_frontend_unreserve(int radio){assert(radio==1);released++;return E
 static int highboy_nfc_field_off(void){initialized=true;return fail_stage==2?ESP_FAIL:ESP_OK;}
 static void highboy_nfc_deinit(void){initialized=false;}
 static bool highboy_nfc_is_initialized(void){return initialized;}
+static TickType_t xTaskGetTickCount(void) {return steps;}
 static void vTaskDelay(int n){(void)n;}
 static int t4t_emu_init_identity(int *identity){assert(*identity==42);return fail_stage==3?ESP_FAIL:ESP_OK;}
 static int t4t_emu_configure_target(void){return fail_stage==4?ESP_FAIL:ESP_OK;}

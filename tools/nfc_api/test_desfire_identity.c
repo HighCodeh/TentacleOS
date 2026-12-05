@@ -31,6 +31,7 @@
 #define taskYIELD() ((void)0)
 typedef int hb_nfc_err_t;
 typedef int esp_err_t;
+typedef uint32_t TickType_t;
 typedef struct {uint8_t uid[7],uid_len,atqa[2],sak,ats[32],ats_len;} t4t_emu_identity_t;
 static uint8_t k_uid7[7],k_atqa[2],k_sak,k_ats[32],s_uid_len,s_ats_len;
 static bool s_is_identity_only;
@@ -50,6 +51,7 @@ static void t4t_emu_stop(void) {s_stops++;}
 static void highboy_nfc_deinit(void) {s_initialized=false;}
 static bool highboy_nfc_is_initialized(void) {return s_initialized;}
 static bool cancel_requested(void) {return ++s_cancels>2;}
+static TickType_t xTaskGetTickCount(void) {return s_steps;}
 static void vTaskDelay(int ticks) {(void)ticks;}
 /* LIFECYCLE */
 int main(void) {

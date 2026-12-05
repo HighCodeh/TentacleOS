@@ -17,6 +17,7 @@
 """Test production identity configuration and RF cleanup without hardware."""
 from pathlib import Path
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -27,9 +28,11 @@ BASE = ROOT/'firmware_p4/components/Applications/nfc'
 def main():
     source = (BASE/'protocols/iso14443a/t4t_emu.c').read_text()
     service = (BASE/'nfc_protocol_service.c').read_text()
+    scheduler = re.search(r'^#define PROTOCOL_LISTENER_YIELD_MS\s+.+$', service, re.M).group(0) + '\n'
+    scheduler += extract(service, 'static void emulation_yield(')
     fixture = Path(__file__).with_suffix('.c').read_text()
     fixture = fixture.replace('/* IDENTITY */', extract(source, 'hb_nfc_err_t t4t_emu_init_identity('))
-    fixture = fixture.replace('/* LIFECYCLE */', extract(service, 'static esp_err_t emulate_desfire('))
+    fixture = fixture.replace('/* LIFECYCLE */', scheduler + '\n' + extract(service, 'static esp_err_t emulate_desfire('))
     with tempfile.TemporaryDirectory(prefix='desfire-identity-') as temp:
         p = Path(temp)
         (p/'test.c').write_text(fixture)

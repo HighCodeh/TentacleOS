@@ -16,6 +16,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #define ESP_OK 0
 #define ESP_FAIL 1
@@ -26,11 +27,14 @@
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
 typedef int esp_err_t;
+typedef void *TaskHandle_t;
 typedef struct { int length; } spi_transaction_t;
+static _Atomic(TaskHandle_t) s_transaction_owner;
 static void *s_spi = (void *)1;
 static int s_spi_host = SPI3_HOST;
 static bool locked, reject_lock, reject_owner, revoke_on_lock;
 static int transfers, transfer_error;
+static TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)1; }
 static bool rf_frontend_can_access(int owner) { (void)owner; return !reject_owner; }
 static bool spi_bus_lock_take(int timeout) {
   assert(timeout > 0 && !locked);
@@ -64,5 +68,20 @@ int main(void) {
   assert(transmit(NULL) == ESP_FAIL && !locked);
   s_spi_host = 2;
   assert(transmit(&transaction) == ESP_OK && !locked && transfers == 3);
-  puts("NFC polling SPI ownership and failure cleanup passed");
+  s_spi_host = SPI3_HOST;
+  reject_lock = true;
+  atomic_store(&s_transaction_owner, (void *)2);
+  assert(transmit(&transaction) == ESP_ERR_TIMEOUT && !locked && transfers == 3);
+  atomic_store(&s_transaction_owner, xTaskGetCurrentTaskHandle());
+  locked = true;
+  assert(transmit(&transaction) == ESP_OK && locked && transfers == 4);
+  transfer_error = ESP_ERR_TIMEOUT;
+  assert(transmit(&transaction) == ESP_ERR_TIMEOUT && locked && transfers == 5);
+  reject_owner = true;
+  assert(transmit(&transaction) == ESP_ERR_INVALID_STATE && locked && transfers == 5);
+  reject_owner = false;
+  assert(transmit(NULL) == ESP_FAIL && locked && transfers == 5);
+  atomic_store(&s_transaction_owner, NULL);
+  locked = false;
+  puts("NFC polling SPI ownership, retained transaction locks and failure cleanup passed");
 }

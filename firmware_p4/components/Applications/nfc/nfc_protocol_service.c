@@ -69,50 +69,51 @@
 #define DESFIRE_FILE_LIMIT 10000U
 #define DESFIRE_RETRY_MS   10U
 
-#define PLUS_MAX_KEYS           64U
-#define PLUS_PATH_SIZE          128U
-#define NFC_V_RX_CONF1          0x13U
-#define NFC_V_RX_CONF2          0x2DU
-#define NFC_V_CORR_CONF1        0x13U
-#define NFC_V_CORR_CONF2        0x01U
-#define NFC_V_RETRY_MS          1U
-#define NFC_V_CLEANUP_MS        10U
-#define TEXKOM_PASSIVE_MODE     0x88U
-#define TEXKOM_PASSIVE_CONTROL  0xC3U
-#define TEXKOM_EMULATION_GAP_MS 3U
-#define TEXKOM_READ_ATTEMPTS    100U
-#define TEXKOM_RETRY_DELAY_MS   10U
-#define PROTOCOL_TASK_STACK     8192
-#define UL_AES_DUMP_DIR         "/sdcard/nfc/dumps"
-#define UL_AES_PATH_SIZE        128U
-#define UL_AES_COPY_LIMIT       1000U
-#define UL_AES_PAGE_SIZE        4U
-#define UL_MAX_PAGES            492
-#define UL_LEGACY_PAGES         16
-#define UL_VERSION_SIZE         8
-#define UL_CRC_BYTES            2U
-#define UL_PASSWORD_BYTES       4U
-#define UL_PACK_BYTES           2U
-#define UL_COUNTER_BYTES        3U
-#define UL_CMD_SIGNATURE        0x3CU
-#define UL_CMD_COUNTER          0x39U
-#define UL_CMD_TEARING          0x3EU
-#define UL_IO_TIMEOUT_MS        25U
-#define UL_LISTENER_YIELD_MS    10U
-#define UL_CAPTURE_TIMEOUT_US   INT64_C(60000000)
-#define NDEF_MAX_BYTES          1024
-#define NFC_V_DUMP_HEADER_SIZE  8U
-#define NFC_V_DUMP_VERSION      1U
-#define NFC_V_BYTE_BITS         8U
-#define ST25TB_WRITE_UID_SIZE   8U
-#define ST25TB_WRITE_DATA_SIZE  4U
-#define ST25TB_WRITE_INPUT_SIZE 11U
-#define ST25TB_WRITE_SEPARATOR  2U
-#define ST25TB_CMD_WRITE        0x09U
-#define ST25TB_PROGRAM_MS       7U
-#define HEX_DIGITS_PER_BYTE     2U
-#define HEX_NIBBLE_BITS         4U
-#define HEX_ALPHA_VALUE         10U
+#define PLUS_MAX_KEYS              64U
+#define PLUS_PATH_SIZE             128U
+#define NFC_V_RX_CONF1             0x13U
+#define NFC_V_RX_CONF2             0x2DU
+#define NFC_V_CORR_CONF1           0x13U
+#define NFC_V_CORR_CONF2           0x01U
+#define NFC_V_RETRY_MS             1U
+#define NFC_V_CLEANUP_MS           10U
+#define TEXKOM_PASSIVE_MODE        0x88U
+#define TEXKOM_PASSIVE_CONTROL     0xC3U
+#define TEXKOM_EMULATION_GAP_MS    3U
+#define TEXKOM_READ_ATTEMPTS       100U
+#define TEXKOM_RETRY_DELAY_MS      10U
+#define PROTOCOL_TASK_STACK        8192
+#define PROTOCOL_LISTENER_YIELD_MS 10U
+#define UL_AES_DUMP_DIR            "/sdcard/nfc/dumps"
+#define UL_AES_PATH_SIZE           128U
+#define UL_AES_COPY_LIMIT          1000U
+#define UL_AES_PAGE_SIZE           4U
+#define UL_MAX_PAGES               492
+#define UL_LEGACY_PAGES            16
+#define UL_VERSION_SIZE            8
+#define UL_CRC_BYTES               2U
+#define UL_PASSWORD_BYTES          4U
+#define UL_PACK_BYTES              2U
+#define UL_COUNTER_BYTES           3U
+#define UL_CMD_SIGNATURE           0x3CU
+#define UL_CMD_COUNTER             0x39U
+#define UL_CMD_TEARING             0x3EU
+#define UL_IO_TIMEOUT_MS           25U
+#define UL_LISTENER_YIELD_MS       10U
+#define UL_CAPTURE_TIMEOUT_US      INT64_C(60000000)
+#define NDEF_MAX_BYTES             1024
+#define NFC_V_DUMP_HEADER_SIZE     8U
+#define NFC_V_DUMP_VERSION         1U
+#define NFC_V_BYTE_BITS            8U
+#define ST25TB_WRITE_UID_SIZE      8U
+#define ST25TB_WRITE_DATA_SIZE     4U
+#define ST25TB_WRITE_INPUT_SIZE    11U
+#define ST25TB_WRITE_SEPARATOR     2U
+#define ST25TB_CMD_WRITE           0x09U
+#define ST25TB_PROGRAM_MS          7U
+#define HEX_DIGITS_PER_BYTE        2U
+#define HEX_NIBBLE_BITS            4U
+#define HEX_ALPHA_VALUE            10U
 
 static const char *TAG = "NFC_PROTOCOL";
 
@@ -191,6 +192,17 @@ static bool cancel_requested(void) {
   cancel = s_cancel;
   portEXIT_CRITICAL(&s_mux);
   return cancel;
+}
+
+static void emulation_yield(TickType_t *last_yield) {
+  /* A ready radio worker cannot yield to the lower-priority system monitor. */
+  if ((TickType_t)(xTaskGetTickCount() - *last_yield) >=
+      pdMS_TO_TICKS(PROTOCOL_LISTENER_YIELD_MS)) {
+    vTaskDelay(1);
+    *last_yield = xTaskGetTickCount();
+  } else {
+    taskYIELD();
+  }
 }
 
 static void format_uid(const uint8_t *uid, uint8_t uid_len, bool reverse, char *out, size_t max) {
@@ -1102,11 +1114,12 @@ static esp_err_t emulate_desfire(void) {
     error = t4t_emu_configure_target();
   if (error == ESP_OK)
     error = t4t_emu_start();
+  TickType_t last_yield = xTaskGetTickCount();
   while (error == ESP_OK && !cancel_requested()) {
     t4t_emu_run_step();
     if (t4t_emu_has_error())
       error = ESP_FAIL;
-    taskYIELD();
+    emulation_yield(&last_yield);
   }
   t4t_emu_stop();
   highboy_nfc_deinit();
@@ -1214,11 +1227,12 @@ static esp_err_t emulate_t4t(nfc_protocol_result_t *result) {
     error = t4t_emu_configure_target();
   if (error == ESP_OK)
     error = t4t_emu_start();
+  TickType_t last_yield = xTaskGetTickCount();
   while (error == ESP_OK && !cancel_requested()) {
     t4t_emu_run_step();
     if (t4t_emu_has_error())
       error = ESP_FAIL;
-    taskYIELD();
+    emulation_yield(&last_yield);
   }
   t4t_emu_stop();
   highboy_nfc_deinit();
@@ -1378,11 +1392,12 @@ static esp_err_t emulate_ntag4xx(void) {
     error = t4t_emu_configure_target();
   if (error == ESP_OK)
     error = t4t_emu_start();
+  TickType_t last_yield = xTaskGetTickCount();
   while (error == ESP_OK && !cancel_requested()) {
     t4t_emu_run_step();
     if (t4t_emu_has_error())
       error = ESP_FAIL;
-    taskYIELD();
+    emulation_yield(&last_yield);
   }
   t4t_emu_stop();
   highboy_nfc_deinit();
@@ -1613,10 +1628,11 @@ static esp_err_t emulate_felica(nfc_protocol_result_t *result) {
     error = felica_emu_configure_target();
   if (error == ESP_OK)
     error = felica_emu_start();
+  TickType_t last_yield = xTaskGetTickCount();
   while (error == ESP_OK && !cancel_requested()) {
     felica_emu_run_step();
     error = felica_emu_error();
-    taskYIELD();
+    emulation_yield(&last_yield);
   }
   felica_emu_stop();
   highboy_nfc_deinit();
