@@ -19,11 +19,14 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "wardrive_gps.h"
+#include "wardrive_usb.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
 #define WARDRIVE_UI_ROWS    4
 #define WARDRIVE_PATH_BYTES 96
+
+typedef enum { WARDRIVE_GPS_UART, WARDRIVE_GPS_USB } wardrive_gps_source_t;
 
 typedef struct {
   char ssid[33];
@@ -38,11 +41,14 @@ typedef struct {
   uint32_t uart_errors, checksum_errors, gps_bytes, scan_errors, storage_errors, retry_s;
   uint32_t session_id;
   esp_err_t radio_error, storage_error, gps_error;
+  wardrive_gps_source_t gps_source;
+  wardrive_usb_status_t usb;
   wardrive_fix_t fix;
   char path[WARDRIVE_PATH_BYTES];
   wardrive_row_t rows[WARDRIVE_UI_ROWS];
 } wardrive_status_t;
 esp_err_t wardrive_start(uint8_t band);
+esp_err_t wardrive_start_with_gps(uint8_t band, wardrive_gps_source_t source);
 void wardrive_stop(void);
 void wardrive_pause(bool paused);
 void wardrive_get_status(wardrive_status_t *out_status);

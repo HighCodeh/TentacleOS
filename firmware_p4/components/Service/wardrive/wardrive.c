@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "wardrive.h"
+#include "wardrive_preview.h"
 #include <errno.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -42,6 +43,7 @@
 #include "usb_msc.h"
 #include "vfs_core.h"
 #include "vfs_sdcard.h"
+#include "led_control.h"
 
 #define WARD_UART             UART_NUM_3
 #define WARD_BAUD             9600
@@ -71,6 +73,7 @@ typedef struct {
   wardrive_fix_t fix;
   uint32_t id, cycle, scan_start_ms, scan_end_ms;
   bool located;
+  wardrive_gps_source_t source;
 } wardrive_observation_t;
 static const char *TAG = "WARDRIVE";
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -85,7 +88,8 @@ static uint8_t s_history_next;
 static uint32_t s_last_epoch, s_started_ms, s_next_storage_ms, s_part;
 static int s_fd = -1;
 static QueueHandle_t s_uart_queue;
-static bool s_uart_installed;
+static bool s_uart_installed, s_usb_started;
+static uint32_t s_usb_generation;
 
 static uint32_t millis(void) {
   return (uint32_t)(esp_timer_get_time() / WARD_MS_SECOND);
@@ -96,7 +100,10 @@ static void storage_flush(void);
 static esp_err_t scan_cycle(uint8_t band);
 
 esp_err_t wardrive_start(uint8_t band) {
-  if (band > SPI_WIFI_BAND_5G)
+  return wardrive_start_with_gps(band, WARDRIVE_GPS_UART);
+}
+esp_err_t wardrive_start_with_gps(uint8_t band, wardrive_gps_source_t source) {
+  if (band > SPI_WIFI_BAND_5G || source > WARDRIVE_GPS_USB || source < WARDRIVE_GPS_UART)
     return ESP_ERR_INVALID_ARG;
   portENTER_CRITICAL(&s_lock);
   if (s_status.running) {
@@ -114,6 +121,8 @@ esp_err_t wardrive_start(uint8_t band) {
   s_status.running = true;
   s_status.stopping = s_status.paused = false;
   s_status.band = band;
+  s_status.gps_source = source;
+  memset(&s_status.usb, 0, sizeof(s_status.usb));
   s_status.radio_error = s_status.gps_error = ESP_OK;
   atomic_store(&s_stop, false);
   atomic_store(&s_pause, false);
@@ -152,7 +161,38 @@ static esp_err_t rpc(spi_id_t id, const void *payload, size_t len, void *out, si
   esp_err_t err = spi_bridge_send_command(id, payload, len, &response, out, size, WARD_RPC_MS);
   return err == ESP_OK && response.length != size ? ESP_ERR_INVALID_SIZE : err;
 }
+static void invalidate_gps(void) {
+  wardrive_gps_disconnect(&s_gps);
+  memset(s_history, 0, sizeof(s_history));
+  s_history_next = 0;
+  s_last_epoch = UINT32_MAX;
+}
 static void gps_pump(void) {
+  if (s_usb_started) {
+    wardrive_usb_status_t usb;
+    wardrive_usb_poll(&usb);
+    if (usb.generation != s_usb_generation || usb.state != WARD_USB_NMEA) {
+      invalidate_gps();
+      s_usb_generation = usb.generation;
+    }
+    uint8_t bytes[USB_GPS_BLOCK_BYTES];
+    size_t count, budget = 0;
+    uint32_t generation;
+    while (budget < WARD_PUMP_BUDGET && (count = wardrive_usb_read(bytes, &generation)) > 0) {
+      budget += count;
+      if (generation != s_usb_generation) {
+        invalidate_gps();
+        s_usb_generation = generation;
+      }
+      uint32_t now = millis();
+      for (size_t i = 0; i < count; i++)
+        wardrive_gps_feed(&s_gps, bytes[i], now);
+    }
+    portENTER_CRITICAL(&s_lock);
+    s_status.usb = usb;
+    s_status.gps_error = usb.error;
+    portEXIT_CRITICAL(&s_lock);
+  }
   if (s_uart_installed) {
     uint8_t bytes[WARD_READ_BYTES];
     size_t budget = 0;
@@ -172,8 +212,7 @@ static void gps_pump(void) {
         portENTER_CRITICAL(&s_lock);
         s_status.uart_errors++;
         portEXIT_CRITICAL(&s_lock);
-        s_gps.rmc.valid = s_gps.gga.valid = false;
-        s_gps.used = 0;
+        invalidate_gps();
         if (event.type == UART_FIFO_OVF || event.type == UART_BUFFER_FULL)
           uart_flush_input(WARD_UART);
       }
@@ -187,11 +226,11 @@ static void gps_pump(void) {
     s_history_next = (s_history_next + 1) % WARD_FIX_HISTORY;
     s_last_epoch = fix.epoch_ms;
   }
+  bool was_fix = s_status.has_fix;
   portENTER_CRITICAL(&s_lock);
   s_status.fix = fix;
   s_status.has_fix = valid;
-  s_status.gps_online =
-      s_gps.valid_frames > 0 && now - s_gps.last_frame_ms <= WARDRIVE_GPS_STALE_MS;
+  s_status.gps_online = s_gps.online && now - s_gps.last_frame_ms <= WARDRIVE_GPS_STALE_MS;
   s_status.satellites = s_gps.gga.satellites;
   s_status.visible = s_gps.visible;
   s_status.gps_bytes = s_gps.bytes;
@@ -200,6 +239,13 @@ static void gps_pump(void) {
   s_status.paused = atomic_load(&s_pause);
   s_status.stopping = atomic_load(&s_stop);
   portEXIT_CRITICAL(&s_lock);
+  if (valid && !was_fix) {
+    ESP_LOGI(TAG, "GPS position acquired");
+    led_signal_info();
+  } else if (!valid && was_fix) {
+    ESP_LOGW(TAG, "GPS position lost");
+    led_signal_warning();
+  }
 }
 static bool closest_fix(uint32_t midpoint, wardrive_fix_t *out) {
   uint32_t best = WARD_FIX_OFFSET_MS + 1;
@@ -303,7 +349,7 @@ static void storage_flush(void) {
       snprintf(position,
                sizeof(position),
                "{\"latitude\":%.7f,\"longitude\":%.7f,\"altitude_m\":%.1f,\"hdop\":%.2f,"
-               "\"satellites\":%u,\"date_ddmmyy\":%06lu,\"utc_ms\":%lu,\"fix_uptime_ms\":%lu}",
+               "\"satellites\":%u,\"date_ddmmyy\":%lu,\"utc_ms\":%lu,\"fix_uptime_ms\":%lu}",
                o->fix.latitude,
                o->fix.longitude,
                o->fix.altitude,
@@ -319,7 +365,8 @@ static void storage_flush(void) {
                  sizeof(line),
                  "{\"type\":\"ap\",\"session\":\"%08lx\",\"id\":%lu,\"cycle\":%lu,\"bssid\":\"%02x:"
                  "%02x:%02x:%02x:%02x:%02x\",\"ssid_hex\":\"%s\",\"channel\":%u,\"rssi_dbm\":%d,"
-                 "\"auth\":%u,\"scan_start_ms\":%lu,\"scan_end_ms\":%lu,\"position\":%s}\n",
+                 "\"auth\":%u,\"scan_start_ms\":%lu,\"scan_end_ms\":%lu,\"gps_source\":\"%s\","
+                 "\"position\":%s}\n",
                  (unsigned long)s_status.session_id,
                  (unsigned long)o->id,
                  (unsigned long)o->cycle,
@@ -335,6 +382,7 @@ static void storage_flush(void) {
                  o->ap.authmode,
                  (unsigned long)o->scan_start_ms,
                  (unsigned long)o->scan_end_ms,
+                 o->source == WARDRIVE_GPS_USB ? "usb" : "uart",
                  position);
     if (length < 0 || length >= sizeof(line) || write(s_fd, line, length) != length) {
       storage_error(ESP_FAIL);
@@ -356,7 +404,7 @@ static void storage_flush(void) {
   s_status.storage_error = ESP_OK;
   portEXIT_CRITICAL(&s_lock);
 }
-static void record_ap(const spi_ward_record_t *ap, uint32_t start, uint32_t end) {
+static bool record_ap(const spi_ward_record_t *ap, uint32_t start, uint32_t end) {
   bool known = false;
   for (size_t i = 0; i < s_unique_count; i++)
     if (!memcmp(s_unique[i], ap->bssid, 6)) {
@@ -375,6 +423,7 @@ static void record_ap(const spi_ward_record_t *ap, uint32_t start, uint32_t end)
   wardrive_observation_t *o = &s_pending[(s_head + s_pending_count++) % WARD_PENDING_MAX];
   memset(o, 0, sizeof(*o));
   o->ap = *ap;
+  o->source = s_status.gps_source;
   o->scan_start_ms = start;
   o->scan_end_ms = end;
   o->located = closest_fix(start + (end - start) / 2, &o->fix);
@@ -385,20 +434,11 @@ static void record_ap(const spi_ward_record_t *ap, uint32_t start, uint32_t end)
   s_status.unique_full = s_unique_count == WARD_UNIQUE_MAX;
   s_status.located += o->located;
   s_status.buffered = s_pending_count;
-  memmove(&s_status.rows[1], &s_status.rows[0], sizeof(s_status.rows[0]) * (WARDRIVE_UI_ROWS - 1));
-  wardrive_row_t *row = &s_status.rows[0];
-  memset(row, 0, sizeof(*row));
-  for (size_t i = 0; i < 32 && ap->ssid[i]; i++)
-    row->ssid[i] = ap->ssid[i] >= 32 && ap->ssid[i] < 127 ? ap->ssid[i] : '?';
-  if (!row->ssid[0])
-    strcpy(row->ssid, "Rede oculta");
-  row->rssi = ap->rssi;
-  row->channel = ap->channel;
-  row->auth = ap->authmode;
-  row->located = o->located;
   portEXIT_CRITICAL(&s_lock);
+  return o->located;
 }
 static esp_err_t scan_cycle(uint8_t band) {
+  wardrive_preview_t preview = {0};
   spi_ward_status_t status;
   uint32_t start = millis();
   esp_err_t err = rpc(SPI_ID_WIFI_WARD_SCAN, &band, sizeof(band), &status, sizeof(status));
@@ -443,10 +483,14 @@ static esp_err_t scan_cycle(uint8_t band) {
       if (err != ESP_OK)
         break;
       gps_pump();
-      record_ap(&ap, start, end);
+      bool located = record_ap(&ap, start, end);
+      wardrive_preview_add(&preview, &ap, located);
     }
   }
   portENTER_CRITICAL(&s_lock);
+  // Publish one complete snapshot; the weakest tail must not replace nearby APs.
+  if (err == ESP_OK)
+    memcpy(s_status.rows, preview.rows, sizeof(s_status.rows));
   s_status.scanning = false;
   portEXIT_CRITICAL(&s_lock);
   return err;
@@ -465,48 +509,61 @@ static void worker(void *arg) {
   esp_err_t err = resource_acquire(&request, &wifi);
   if (err != ESP_OK)
     goto cleanup;
-  if (uart_is_driver_installed(WARD_UART) || uart_is_driver_installed(UART_NUM_2) ||
-      lf_rfid_field_is_on() || usb_msc_get_state() != USB_MSC_IDLE) {
+  if (usb_msc_get_state() != USB_MSC_IDLE) {
     err = ESP_ERR_INVALID_STATE;
     goto cleanup;
   }
-  err = rf_frontend_reserve(RF_FRONTEND_LF_125KHZ);
-  if (err != ESP_OK)
-    goto cleanup;
-  rf = true;
-  lf_rfid_field_stop();
   err = power_manager_no_sleep_acquire();
   if (err != ESP_OK)
     goto cleanup;
   has_power_hold = true;
-  // Release any previous GPIO output before connecting the UART matrix.
-  // GPIO11 also drives the LF load gate: the reserved LF field remains off.
-  const gpio_config_t pins = {.pin_bit_mask =
-                                  (1ULL << GPIO_GPS_UART_RX_PIN) | (1ULL << GPIO_GPS_UART_TX_PIN),
-                              .mode = GPIO_MODE_INPUT,
-                              .pull_up_en = GPIO_PULLUP_DISABLE,
-                              .pull_down_en = GPIO_PULLDOWN_DISABLE,
-                              .intr_type = GPIO_INTR_DISABLE};
-  uart_config_t config = {.baud_rate = WARD_BAUD,
-                          .data_bits = UART_DATA_8_BITS,
-                          .parity = UART_PARITY_DISABLE,
-                          .stop_bits = UART_STOP_BITS_1,
-                          .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-                          .source_clk = UART_SCLK_DEFAULT};
-  err = gpio_config(&pins);
-  if (err == ESP_OK)
-    err = uart_param_config(WARD_UART, &config);
-  if (err == ESP_OK)
-    err = uart_driver_install(WARD_UART, WARD_RING_BYTES, 0, WARD_QUEUE_EVENTS, &s_uart_queue, 0);
-  if (err == ESP_OK) {
-    s_uart_installed = true;
-    // No commands are sent, but GPS RX must see UART idle, not a permanent break.
-    err = uart_set_pin(WARD_UART,
-                       GPIO_GPS_UART_TX_PIN,
-                       GPIO_GPS_UART_RX_PIN,
-                       UART_PIN_NO_CHANGE,
-                       UART_PIN_NO_CHANGE);
+  if (s_status.gps_source == WARDRIVE_GPS_USB) {
+    s_usb_generation = 0;
+    err = wardrive_usb_start();
+    s_usb_started = true;
+    if (err != ESP_OK)
+      goto gps_ready;
+  } else {
+    if (uart_is_driver_installed(WARD_UART) || uart_is_driver_installed(UART_NUM_2) ||
+        lf_rfid_field_is_on()) {
+      err = ESP_ERR_INVALID_STATE;
+      goto gps_ready;
+    }
+    err = rf_frontend_reserve(RF_FRONTEND_LF_125KHZ);
+    if (err != ESP_OK)
+      goto gps_ready;
+    rf = true;
+    lf_rfid_field_stop();
+    // Release any previous GPIO output before connecting the UART matrix.
+    // GPIO11 also drives the LF load gate: the reserved LF field remains off.
+    const gpio_config_t pins = {.pin_bit_mask =
+                                    (1ULL << GPIO_GPS_UART_RX_PIN) | (1ULL << GPIO_GPS_UART_TX_PIN),
+                                .mode = GPIO_MODE_INPUT,
+                                .pull_up_en = GPIO_PULLUP_DISABLE,
+                                .pull_down_en = GPIO_PULLDOWN_DISABLE,
+                                .intr_type = GPIO_INTR_DISABLE};
+    uart_config_t config = {.baud_rate = WARD_BAUD,
+                            .data_bits = UART_DATA_8_BITS,
+                            .parity = UART_PARITY_DISABLE,
+                            .stop_bits = UART_STOP_BITS_1,
+                            .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+                            .source_clk = UART_SCLK_DEFAULT};
+    err = gpio_config(&pins);
+    if (err == ESP_OK)
+      err = uart_param_config(WARD_UART, &config);
+    if (err == ESP_OK)
+      err = uart_driver_install(WARD_UART, WARD_RING_BYTES, 0, WARD_QUEUE_EVENTS, &s_uart_queue, 0);
+    if (err == ESP_OK) {
+      s_uart_installed = true;
+      // No commands are sent, but GPS RX must see UART idle, not a permanent break.
+      err = uart_set_pin(WARD_UART,
+                         GPIO_GPS_UART_TX_PIN,
+                         GPIO_GPS_UART_RX_PIN,
+                         UART_PIN_NO_CHANGE,
+                         UART_PIN_NO_CHANGE);
+    }
   }
+gps_ready:
   portENTER_CRITICAL(&s_lock);
   s_status.gps_error = err;
   portEXIT_CRITICAL(&s_lock);
@@ -557,6 +614,11 @@ cleanup:
     if (close(fd) != 0)
       storage_error(ESP_FAIL);
   }
+  if (s_usb_started) {
+    while (wardrive_usb_stop() != ESP_OK)
+      vTaskDelay(pdMS_TO_TICKS(WARD_TICK_MS));
+    s_usb_started = false;
+  }
   if (s_uart_installed) {
     uart_driver_delete(WARD_UART);
     s_uart_installed = false;
@@ -581,7 +643,13 @@ cleanup:
   s_status.running = false;
   s_status.stopping = false;
   s_status.scanning = false;
+  s_status.gps_online = s_status.has_fix = false;
+  s_status.fix.valid = false;
   portEXIT_CRITICAL(&s_lock);
+  if (err != ESP_OK)
+    led_signal_error();
+  else
+    led_signal_info();
   ESP_LOGI(TAG, "Session ended: saved=%lu pending=%u", (unsigned long)saved, pending);
   vTaskDelete(NULL);
 }

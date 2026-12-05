@@ -129,6 +129,7 @@ static void parse(wardrive_gps_t *g, uint32_t now) {
     return;
   }
   g->valid_frames++;
+  g->online = true;
   g->last_frame_ms = now;
   const char *type = f[0] + 2;
   wardrive_fix_t fix = {.received_ms = now};
@@ -167,6 +168,13 @@ static void parse(wardrive_gps_t *g, uint32_t now) {
 }
 void wardrive_gps_init(wardrive_gps_t *gps) {
   memset(gps, 0, sizeof(*gps));
+}
+void wardrive_gps_disconnect(wardrive_gps_t *g) {
+  g->used = 0;
+  g->online = false;
+  g->visible = 0;
+  memset(&g->rmc, 0, sizeof(g->rmc));
+  memset(&g->gga, 0, sizeof(g->gga));
 }
 void wardrive_gps_feed(wardrive_gps_t *g, uint8_t byte, uint32_t now) {
   g->bytes++;

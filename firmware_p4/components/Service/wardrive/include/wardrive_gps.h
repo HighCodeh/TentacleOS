@@ -36,9 +36,11 @@ typedef struct {
   size_t used;
   uint32_t bytes, valid_frames, checksum_errors, malformed, last_frame_ms;
   uint8_t visible;
+  bool online;
   wardrive_fix_t rmc, gga;
 } wardrive_gps_t;
 void wardrive_gps_init(wardrive_gps_t *gps);
+void wardrive_gps_disconnect(wardrive_gps_t *gps);
 void wardrive_gps_feed(wardrive_gps_t *gps, uint8_t byte, uint32_t now_ms);
 bool wardrive_gps_fix(const wardrive_gps_t *gps, uint32_t now_ms, wardrive_fix_t *out_fix);
 #ifdef __cplusplus
