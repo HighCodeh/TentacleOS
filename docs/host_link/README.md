@@ -335,6 +335,32 @@ central scheduling macros, with radio/transport tasks on `SYS_CORE_RADIO`.
 Canonical Muse tests do not execute the host-link transports; physical USB/BLE
 streaming, reconnects and authorization require separate acceptance tests.
 
+Runtime app command handlers require ABI 1.30 for the quiescent-unregister
+guarantee; the API table layout is unchanged and older apps remain compatible.
+Dispatch claims a fixed registry slot before releasing the table mutex, invokes
+the callback, then releases that claim. Unregister removes eligibility immediately
+and waits for existing invocations before returning, so app code and buffers can
+be freed only after successful unregister. Concurrent unregister callers share
+the retirement, and the slot cannot be reused until all have completed. A callback
+trying to unregister itself or an active ancestor returns `ESP_ERR_INVALID_STATE`
+without removing the handler. Callbacks must be short and may not wait for the app
+task that is unregistering them; UI work belongs in that app task, not the Host
+Link callback. Overlapping command ranges and response capacities above the
+3072-byte shared response buffer are rejected. Each invocation also passes the
+actual caller capacity and rejects an oversized returned length.
+The app API refuses new Host Link registrations when its cleanup ledger is full,
+and only unregisters handlers recorded for that app. A successful explicit
+unregister also removes its ledger entry, so the app's later automatic cleanup
+cannot remove a replacement handler registered under the same command range.
+
+`python3 tools/host_link/test_dispatch_lifetime.py` runs the production registry
+with pthread-backed FreeRTOS synchronization and UBSan. It checks concurrent
+initialization, allocation failure, overlapping/full registries, response bounds,
+two in-flight callbacks with concurrent unregister, continued service of unrelated
+commands, recursive self-removal rejection, slot reuse and app-cleanup ownership.
+This is a host lifetime
+test, not a physical BLE throughput measurement.
+
 ## Native NFC and LF RFID capture
 
 Categories NFC `0x12` and RFID `0x13` are P4-local authenticated commands with

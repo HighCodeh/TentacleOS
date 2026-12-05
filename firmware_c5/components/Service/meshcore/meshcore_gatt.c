@@ -133,7 +133,11 @@ esp_err_t meshcore_gatt_init(const char *name_prefix, uint32_t pin) {
   s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 
   uint8_t mac[6] = {0};
-  esp_efuse_mac_get_default(mac);
+  ret = esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  if (ret != ESP_OK) {
+    ESP_LOGE(TAG, "Cannot read device MAC: %s", esp_err_to_name(ret));
+    return ret;
+  }
   snprintf(s_device_name, sizeof(s_device_name), "%s-%02X%02X", name_prefix, mac[4], mac[5]);
 
   ret = nimble_port_init();

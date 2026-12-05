@@ -15,6 +15,7 @@
 
 #include "host_link_subghz.h"
 #include "esp_attr.h"
+#include "esp_timer.h"
 
 #include <string.h>
 
@@ -31,6 +32,9 @@
 #include "sys_prio.h"
 
 #define SUBGHZ_TX_MAX_TIMINGS 512
+#define SUBGHZ_TX_MAX_US      2000000ULL
+#define SUBGHZ_TX_MARGIN_US   2000000LL
+#define SUBGHZ_TX_POLL_MS     10
 #define SUBGHZ_NAME_MAX       48
 #define SUBGHZ_POLL_MS        30
 
@@ -160,7 +164,7 @@ uint8_t host_subghz_handle(uint16_t cmd,
       return SPI_STATUS_OK;
 
     case SPI_ID_SUBGHZ_TX_RAW: {
-      if (plen < 2)
+      if (payload == NULL || plen < 2)
         return SPI_STATUS_INVALID_ARG;
       uint16_t count = (uint16_t)(payload[0] | (payload[1] << 8));
       if (count == 0 || count > SUBGHZ_TX_MAX_TIMINGS)
@@ -168,11 +172,44 @@ uint8_t host_subghz_handle(uint16_t cmd,
       if (plen < (uint16_t)(2 + count * sizeof(int32_t)))
         return SPI_STATUS_INVALID_ARG;
       memcpy(s_tx_timings, payload + 2, count * sizeof(int32_t));
+      uint64_t duration_us = 0;
+      for (uint16_t i = 0; i < count; ++i) {
+        int64_t pulse = s_tx_timings[i];
+        uint64_t pulse_us = pulse < 0 ? -pulse : pulse;
+        if (pulse_us == 0 || pulse_us > SUBGHZ_TX_MAX_US - duration_us)
+          return SPI_STATUS_INVALID_ARG;
+        duration_us += pulse_us;
+      }
+      subghz_tx_status_t status;
+      subghz_tx_get_status(&status);
+      if (s_rx_task != NULL || s_spec_task != NULL || status.is_busy)
+        return SPI_STATUS_BUSY;
       if (subghz_tx_init() != ESP_OK)
         return SPI_STATUS_ERROR;
-      esp_err_t r = subghz_tx_send_raw(s_tx_timings, count);
+      esp_err_t error = subghz_tx_send_raw(s_tx_timings, count);
+      if (error == ESP_OK) {
+        int64_t deadline_us = esp_timer_get_time() + duration_us + SUBGHZ_TX_MARGIN_US;
+        TickType_t poll_ticks = pdMS_TO_TICKS(SUBGHZ_TX_POLL_MS);
+        do {
+          subghz_tx_get_status(&status);
+          if (status.error != ESP_OK) {
+            error = status.error;
+            break;
+          }
+          if (!status.is_busy)
+            break;
+          if (esp_timer_get_time() >= deadline_us) {
+            error = ESP_ERR_TIMEOUT;
+            break;
+          }
+          vTaskDelay(poll_ticks != 0 ? poll_ticks : 1);
+        } while (true);
+      }
       subghz_tx_stop();
-      return (r == ESP_OK) ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+      subghz_tx_get_status(&status);
+      if (error == ESP_OK && (status.is_busy || status.error != ESP_OK))
+        error = status.error != ESP_OK ? status.error : ESP_ERR_TIMEOUT;
+      return error == ESP_OK ? SPI_STATUS_OK : SPI_STATUS_ERROR;
     }
 
     case SPI_ID_SUBGHZ_REPLAY: {

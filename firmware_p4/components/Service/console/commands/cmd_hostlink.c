@@ -61,7 +61,9 @@ static int subcmd_ble(int sub_argc, char **sub_argv) {
   const char *arg = sub_argv[1];
   esp_err_t err;
   if (strcmp(arg, "on") == 0) {
-    err = host_link_ble_start();
+    err = host_link_ble_init();
+    if (err == ESP_OK)
+      err = host_link_ble_start();
   } else if (strcmp(arg, "off") == 0) {
     err = host_link_ble_stop();
   } else {
