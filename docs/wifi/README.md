@@ -46,15 +46,154 @@ Saved scans browses networks/intervals, IPs and ports with LEFT/RIGHT paging and
 confirmed deletion, using bounded page memory. See [port scanner](../port_scanner/README.md)
 for batching, progress, live preview limits, SD error handling and cancellation.
 
+## Signal Locator
+
+Wi-Fi → **Signal Locator** follows discovery → selected AP → observed transmitter.
+It reuses the progressive AP discovery service, then stops discovery and observes the
+selected channel through `wifi_ap_inspect`. The selected AP and clients seen in
+its ToDS/FromDS data traffic can be followed by MAC address. List reordering
+cannot change the selected transmitter. This is a native P4 screen using the
+existing C5 RAW observer; it adds no C5 wire operation or `.hb` ABI entry.
+
+The large dBm reading is a median of real target RSSI, with the latest raw
+sample and its delivery age shown separately. `wifi_signal_tracker` stores a
+bounded, time-decimated history in PSRAM: at most one representative per 32 ms,
+up to 128 entries. The median covers 500 ms before the last real observation,
+extending to 1 s when fewer than five representatives are available. It holds
+that value during silence, then becomes unavailable at 3 s. Repainting never
+refreshes a sample's timestamp. The graph has sixteen 200 ms bins, preserving
+peaks and leaving missing bins empty rather than joining through missing data.
+Its fixed display scale is -100..+10 dBm; the numeric/raw readings are not
+clamped to that scale. Espressif documents that very strong C5 RSSI may be
+slightly positive; this does not certify absolute receiver calibration.
+
+The locator's AP tracker accepts only beacons and probe responses transmitted
+by the selected BSSID. The general AP dashboard still retains its all-AP-frame
+statistics. A client's RSSI is updated only from that client's own ToDS uplink;
+an AP downlink may reveal a client address but cannot measure that client's
+signal. ACKs, unrelated transmitters, other channels, malformed headers and WDS
+traffic are excluded. These timestamps measure P4 delivery, not synchronized RF
+reception on C5. The passive observer opts into progress ACKs every 100 ms to
+avoid the previous two-second flow-control stalls; this is not a guarantee of
+lossless capture. See [SPI sessions](../spi_bridge/README.md).
+
+The design was checked against the public Flipper **One** Wi-Fi Scanner at
+commit `e2ded7f662492aec9ecf16421fff7fce773d1743`: [target frame selection](https://github.com/flipperdevices/flipctl-slint/blob/e2ded7f662492aec9ecf16421fff7fce773d1743/apps/wifi-scanner/src/model.rs),
+[median and hysteresis](https://github.com/flipperdevices/flipctl-slint/blob/e2ded7f662492aec9ecf16421fff7fce773d1743/apps/wifi-scanner/src/locate.rs),
+and [audio mapping](https://github.com/flipperdevices/flipctl-slint/blob/e2ded7f662492aec9ecf16421fff7fce773d1743/apps/wifi-scanner/src/beep.rs).
+This is an independently implemented embedded adaptation, not a port of its
+Linux/PulseAudio pipeline, and the repository commit is not verified as the
+version in the [camera-search video](https://www.instagram.com/p/DgfuJoWCpwL/).
+Upstream's published path also does not calibrate an antenna or estimate meters.
+High Boy extends the upper display/cue range and adds a relative reference.
+
+LEFT sets a reference when at least three representatives span 200 ms in the
+filter window. The comparison is a dB difference, not RF calibration or distance.
+It enables a finer +/-12 dB audio window around the captured level. LEFT again
+clears the reference; changing targets, retrying, leaving or reopening clears it.
+The Stronger/Weaker label enters at +/-4 dB and returns to Stable within +/-2 dB.
+Multipath, body shielding, antenna orientation and a transmitter's power control
+can change RSSI without movement. Keep orientation fixed and compare several
+positions. Vendor lookup is only a hint, not identification of a hidden camera;
+silent, offline and wired devices cannot be found by this observer. Selected
+channel observation misses other channels. Supported discovery bands remain
+2.4/5 GHz, subject to the driver's channel policy, not 6 GHz.
+
+The LVGL timer ticks at 50 ms, rendering snapshots every 200 ms and scheduling
+nonblocking cues between renders. Radio startup and shutdown stay in the service
+worker. Close/deletion stop the owned observer, cancel queued locator tones and
+remove the timer. BACK returns one level, OK selects a target/opens AP clients,
+RIGHT toggles sound or pauses/resumes the AP picker. Sound starts muted.
+`audio_i2s_locator_cue` uses the existing FX worker independently of menu sound
+effects, respecting master volume and dropping a cue while music owns I2S.
+Tones last 40 ms; requested pitch is 900..2400 Hz and onset interval is
+1000..120 ms, quantized by the 50 ms timer and actual audio availability.
+The audio level has 3 dB steps and 3.5 dB hysteresis. Fresh sparse samples can
+produce cues; only setting a reference requires the stability criterion.
+Errors, signal age >=3 s, mute, target changes and navigation cancel pending
+cues. Queued cues expire within 500 ms or the remaining sample lifetime, whichever
+is shorter. A tone already playing can finish its bounded duration; no backlog is kept.
+Actual audible cadence and walking-location performance still require hardware
+acceptance; software timing is not a calibrated proximity measurement.
+
+Host validation separates layers: `test_wifi_signal_tracker.py` exercises real
+median/window/gap/hysteresis code; `test_wifi_ap_inspect.py` checks production
+frame attribution and filter integration; `test_audio_locator_cue.py` checks
+queue ownership/cancel/deadline; `tools/spi_transport/test_session_ack.py` checks
+transport flow control. `test_wifi_signal_locator_ui.py <host-lvgl-dir> <output-dir>`
+renders production LVGL in both orientations/themes and checks references,
+strong/weak/stale/sparse readings, audio gating and lifecycle/allocation failure.
+Synthetic tests and previews do not certify RF sensitivity, calibrated dBm,
+acoustic loudness or real walking behavior.
+
+The 2026-12-04 precision candidate, P4 image `095c0c6e1cfe747f`, was installed
+through the guarded inactive-slot updater, with the old image retained. Boot
+confirmed its health in `ota_0`; live discovery produced 66 AP records. USB was
+disconnected before the new target-reference/audio bench check could complete.
+The software tests above passed; physical audible cadence and walking behavior
+are pending user observation. These checks do not certify absolute RF calibration.
+The earlier image `663822d2501234e0` supplied real target RSSI, but that earlier
+run is not evidence for the changed estimator or audio path.
+
 ## Progressive AP scanning on Highboy
 
-AP discovery screens use `wifi_live_scan` and the shared `wifi_live_scan_ui`:
+AP discovery screens use `wifi_live_scan` and, except for the dedicated Signal
+Locator layout, the shared `wifi_live_scan_ui`:
 connection settings, Survey, ESP Scan, channel analysis and AP selection for
 signal locator, target clients, attack selection and Evil Twin. Discovery runs
 continuously by default. APs appear after each channel completes, with a 200 ms
 UI refresh; this is channel-by-channel publication, not a callback per beacon.
-UP/DOWN browses the growing list. BACK stops scanning and retains the discovered
-APs in the original results/selection screen. BACK there follows that screen's
+The live browser uses the shared header/footer and black/purple theme. Two-line
+rows show SSID, channel, band, authentication and RSSI with signal bars. Signal
+values and bars use semantic colors: green ≥ -55 dBm, cyan ≥ -67 dBm, amber
+≥ -75 dBm, red below -75 dBm. These are descriptive RSSI bands, not measured
+link quality or throughput. Text also names Strong/Good/Fair/Weak.
+
+The AP detail view separates signal from channel/frequency/authentication cards.
+The portrait view plots the last 16 observed RSSI samples in chronological order,
+with lifetime min/max/average, read count and last-seen age. It is not a spectrum
+or time-uniform plot. Each sample comes from a completed channel result, not from
+UI polling. The bounded history stays in the scan's PSRAM observation cache;
+compact landscape retains the signal and radio cards without the history graph. Sorting
+by signal, name or channel retains selection by BSSID as new observations arrive;
+duplicate SSIDs remain separate APs. Hidden networks have an explicit label.
+
+- UP/DOWN selects a network; OK opens its live details without stopping discovery.
+- Survey follows **networks → AP dashboard → selected function**.
+  OK enters each level. BACK/LEFT returns one level, keeping the BSSID selection
+  and discovery cache. The AP dashboard combines RSSI/channel/security cards with the three actions
+  and stays pinned when signal sorting changes.
+  Other AP pickers retain LEFT/RIGHT browsing and OK/BACK to return to their list.
+- Survey dashboard actions are Signal monitor, Observed clients and Save network.
+  Signal/client views first stop and drain discovery, then passively observe the
+  selected AP's fixed channel using the session-controlled RAW frame stream.
+  No PCAP is written for these views and no microSD is required to observe.
+  OK pauses/resumes; BACK stops capture before another action or scan can start.
+  Returning to discovery leaves it paused; RIGHT explicitly resumes its cache.
+- The observer filters by BSSID and channel and counts received management/data
+  frames. Signal history is based only on frames transmitted by that AP.
+  The client list holds up to 32 unicast stations seen in ToDS/FromDS traffic;
+  client RSSI is recorded only from uplink frames. Downlink-only clients show
+  `RSSI --`. This is observed traffic, **not an authoritative association list**:
+  quiet clients may be absent, and dropped SPI/radio frames make counters partial.
+  Control, WDS and malformed headers are excluded. Waiting and link-error states
+  are explicit; no missing RSSI is presented as a measurement.
+- Save network writes the selected discovery record (SSID, BSSID, channel,
+  authentication mode and RSSI statistics) under `wifi/loot/networks/` on SD.
+  Names use the BSSID plus boot-relative microseconds, not the untrusted SSID.
+  The service reports success only after write, flush and close all succeed,
+  and removes its own partial file on error. Survey CSV/JSON export also checks
+  these failures and uses the current VFS mount status.
+- LEFT on the list opens display filters (all/open/protected/2.4 GHz/5 GHz) and
+  sorting. Filtering never changes which channels the radio scans.
+- RIGHT pauses after the current channel drains; RIGHT resumes the retained
+  session at the interrupted channel, preserving observations and completed sweeps.
+- Wi-Fi Survey retains completed snapshots/timed scans in this same browser,
+  marked Complete. RIGHT resumes without clearing results; BACK explicitly exits
+  to Survey configuration and exports JSON/CSV. The former second results list
+  has been removed. A late SD save callback updates a hint only, never navigation.
+- Other AP pickers still use BACK to finish and retain the discovered APs in
+  their original selection screen. BACK there follows that screen's
 normal navigation. The attack target picker recreates its owned results screen
 after the live scanner deletes the outgoing screen; later page changes reuse
 that results screen. Allocation failure returns to the Wi-Fi menu. This fixes
@@ -67,7 +206,7 @@ its explicitly selected single-sweep and timed modes.
 
 The radio worker runs on core 0; all LVGL updates run on the UI thread. Results
 are deduplicated by BSSID, with up to 128 records and RSSI observations in PSRAM.
-Insertion order stays stable during discovery, and hidden beacons cannot erase
+Storage insertion order stays stable during discovery (the UI sorts an index), and hidden beacons cannot erase
 a previously discovered SSID. At capacity, existing records still update. A
 stopped snapshot is saved through the existing SD-only AP JSON persistence path.
 
@@ -84,8 +223,19 @@ compact completed-channel snapshot containing SSID, BSSID, RSSI, channel and
 authentication mode, avoiding a second SDK-native AP array in internal RAM;
 P4 validates response sizes and merges it before advancing. Cancellation drains
 the in-flight channel, then stops; failures preserve already collected records.
-A new session is rejected until the old worker has finished. Legacy console
+First/last-seen timestamps and a consistent record/statistics pair support the UI.
+A new session or resume is rejected until the old worker has finished.
+Global screen teardown stops the live UI before parent navigation; deletion is
+an idempotent fallback. Allocation/start failure cannot stop a different session. The selected-AP worker lives in `Service/wifi/wifi_ap_inspect.c`;
+UI code snapshots its mutex-protected state and never does radio or SD work.
+The new observer API uses the existing C5 RAW/session protocol; no C5 firmware
+change is required. `test_wifi_ap_inspect.py` covers frame direction, RSSI
+ownership, bounds, cancellation/drain and storage failures. The LVGL browser
+harness covers this navigation in portrait/landscape and light/dark themes.
+Legacy console
 one-shot scans and monitor-mode capture remain separate.
+
+USB GPS acquisition and the Wardrive dashboard are described in [GPS receivers](../gps/README.md#usb-gps-for-wi-fi-wardriving). This USB transport uses the existing paired C5 survey protocol.
 
 The separate C5 wardriving scan retains its 128-record indexed snapshot in an
 explicit PSRAM allocation. It allocates on first use and reuses the buffer for
@@ -107,6 +257,28 @@ On hardware, check each screen in both orientations: APs arrive while scanning,
 BACK retains selectable results, another BACK exits, and repeated entry/exit
 leaves no scanner running. Verify both bands and connection after stopping.
 
+
+### Live browser reference and limits
+
+The list → selected AP dashboard → function flow was reviewed against the official
+[Wi-Fi Pineapple Pager Recon theme](https://github.com/hak5/wifipineapplepager-themes/tree/f1cc5c96efa7f6801fc0fac386b22913d458bfe8/themes/wargames/components/recon).
+High Boy uses its own LVGL components, assets and layout for portrait/landscape;
+no Hak5 code or artwork is included. Discovery supplies AP records; the separate
+fixed-channel observer supplies only clients actually seen in received traffic.
+Neither view claims a complete client inventory. The compact discovery RPC does
+not report cipher suites, channel width, PHY flags or country; Survey exports
+mark unknown cipher suites explicitly and the UI displays only observed fields.
+No 6 GHz support is claimed. The selected-AP flow reuses the installed C5 RAW
+stream; it does not change C5 or the SPI wire contract.
+
+`python3 tools/highboy/tests/test_wifi_live_scan_ui.py <host-lvgl-dir>` renders the
+production browser using the LVGL host build from `test_keyboard_ui.py`. It checks
+128 APs, stable BSSID selection, duplicate/hidden/long names, filters, sorting,
+pause/drain/resume, partial-error results, retained timed completion, allocation failures,
+programmatic navigation/deletion, live rotation, both orientations and both themes.
+Set `HIGHBOY_LVGL_HOST` to that directory to include this test in `test.command`.
+For platforms with a broken ASan runtime, `HIGHBOY_SANITIZERS=undefined` selects
+UBSan for the backend tests; this does not claim ASan validation.
 
 The [ESP SCAN screen](quick_scan.md) uses progressive AP discovery and MAC
 vendor table, ranking BSSID/OUI/RSSI snapshots locally on P4. It does not invoke
