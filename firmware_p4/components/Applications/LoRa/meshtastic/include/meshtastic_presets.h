@@ -21,6 +21,7 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#include "esp_err.h"
 
 /**
  * @brief LoRa modem preset identifiers.
@@ -78,6 +79,8 @@ mt_preset_t mt_preset_current(void);
  * @brief Persist the given preset to NVS.
  */
 void mt_preset_set(mt_preset_t id);
+/** Checked save for next start; does not retune a running session. */
+esp_err_t mt_preset_save(mt_preset_t id);
 
 /**
  * @brief Map bandwidth in Hz to the SX1262 driver's BW enum value.

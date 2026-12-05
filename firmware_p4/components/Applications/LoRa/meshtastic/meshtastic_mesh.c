@@ -39,6 +39,7 @@
 #endif
 
 #include "mt_modules.h"
+#include "lora_session.h"
 #include "meshtastic_channels.h"
 #include "meshtastic_mqtt.h"
 #include "meshtastic_crypto_pki.h"
@@ -93,6 +94,8 @@ static SemaphoreHandle_t s_tx_mutex = NULL;
 
 static uint32_t s_node_num = 0;
 static atomic_bool s_is_running = false;
+static atomic_bool s_is_tx_active, s_is_tx_done, s_is_tx_timed_out;
+#define MT_TX_IRQ_MARGIN_MS 250
 static _Atomic(TaskHandle_t) s_mesh_task_handle;
 
 #define CAD_NOTIFY_BUSY        (1U << 0)
@@ -606,6 +609,21 @@ static void process_rx_packet(const sx1262_packet_t *pkt) {
       .want_response = false,
       .request_id = 0,
   };
+  uint32_t observed_port, observed_request;
+  const uint8_t *observed_payload;
+  uint16_t observed_length;
+  if (hdr.from != 0 && mt_parse_data(decrypted,
+                                     payload_len,
+                                     &observed_port,
+                                     &observed_payload,
+                                     &observed_length,
+                                     &observed_request)) {
+    uint8_t identity[4];
+    for (unsigned i = 0; i < sizeof(identity); ++i)
+      identity[i] = (uint8_t)(hdr.from >> ((3 - i) * 8));
+    lora_session_note_node_rx(
+        LORA_PROTO_MESHTASTIC, identity, sizeof(identity), pkt->rssi_pkt_dbm, pkt->snr_pkt_db);
+  }
   mt_modules_dispatch(&meta, decrypted, payload_len);
 
 #if !MESH_HEADLESS
@@ -1196,11 +1214,16 @@ static void on_rx_done(const sx1262_packet_t *pkt, void *ctx) {
 
 static void on_tx_done(void *ctx) {
   (void)ctx;
+  atomic_store(&s_is_tx_done, true);
   ESP_LOGD(TAG, "TX done");
 }
 
 static void on_timeout(void *ctx) {
   (void)ctx;
+  if (atomic_load(&s_is_tx_active)) {
+    atomic_store(&s_is_tx_timed_out, true);
+    return;
+  }
   if (s_is_running)
     sx1262_receive_continuous();
 }
@@ -1235,6 +1258,27 @@ static int csma_cad_check(void) {
   if (notify & CAD_NOTIFY_CLEAR)
     return 0;
   return -1;
+}
+
+static esp_err_t transmit_wait(const uint8_t *data, uint8_t len) {
+  uint32_t timeout_ms = sx1262_tx_timeout_ms(len);
+  if (timeout_ms == 0)
+    return ESP_ERR_INVALID_SIZE;
+  atomic_store(&s_is_tx_done, false);
+  atomic_store(&s_is_tx_timed_out, false);
+  atomic_store(&s_is_tx_active, true);
+  esp_err_t err = sx1262_transmit(data, len, timeout_ms);
+  if (err == ESP_OK) {
+    TickType_t started = xTaskGetTickCount();
+    while (atomic_load(&s_is_running) && !atomic_load(&s_is_tx_done) &&
+           !atomic_load(&s_is_tx_timed_out) &&
+           xTaskGetTickCount() - started < pdMS_TO_TICKS(timeout_ms + MT_TX_IRQ_MARGIN_MS)) {
+      vTaskDelay(1);
+    }
+    err = atomic_load(&s_is_tx_done) ? ESP_OK : ESP_ERR_TIMEOUT;
+  }
+  atomic_store(&s_is_tx_active, false);
+  return err;
 }
 
 static void mesh_task(void *arg) {
@@ -1280,7 +1324,7 @@ static void mesh_task(void *arg) {
       const char *tx_mode = channel_clear ? " LBT" : (cad_failed ? "" : " (forced)");
       (void)tx_mode;
 
-      esp_err_t rc = sx1262_transmit(tx.buf, (uint8_t)tx.len, 5000);
+      esp_err_t rc = transmit_wait(tx.buf, (uint8_t)tx.len);
       if (rc != ESP_OK) {
         ESP_LOGW(TAG, "TX failed: %s (prio=%d)", esp_err_to_name(rc), tx.priority);
       } else {
@@ -1292,13 +1336,6 @@ static void mesh_task(void *arg) {
                  channel_clear ? " LBT" : "");
         tx_ok = true;
         meshtastic_mqtt_publish_radio(tx.buf, tx.len);
-      }
-
-      for (int i = 0; i < 500; i++) {
-        sx1262_process_irq();
-        if (sx1262_get_state() == SX1262_STATE_STDBY_RC)
-          break;
-        vTaskDelay(1);
       }
 
       if (!tx_ok) {

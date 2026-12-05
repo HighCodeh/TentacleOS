@@ -95,23 +95,18 @@ esp_err_t meshcore_app_start(void) {
   }
 
   sx1262_config_t cfg = {0};
-  esp_err_t ret = sx1262_hal_create(&cfg.hal);
+  esp_err_t ret = meshcore_load_radio_config(&cfg);
+  if (ret != ESP_OK) {
+    ESP_LOGE(TAG, "Saved radio config invalid: %s", esp_err_to_name(ret));
+    return ret;
+  }
+  ret = sx1262_hal_create(&cfg.hal);
   if (ret != ESP_OK) {
     ESP_LOGE(TAG, "sx1262_hal_create failed: %s", esp_err_to_name(ret));
     return ret;
   }
 
-  cfg.frequency_hz = MESHCORE_FREQ_HZ;
-  cfg.sf = MESHCORE_SF;
-  cfg.bw = SX1262_LORA_BW_250;
-  cfg.cr = SX1262_LORA_CR_4_5;
-  cfg.tx_power_dbm = MESHCORE_TX_POWER_DBM;
-  cfg.preamble_len = MESHCORE_PREAMBLE_LEN;
-  cfg.is_crc_on = true;
-  cfg.is_inverted_iq = false;
-  cfg.is_implicit_hdr = false;
-  cfg.is_public_network = false;
-
+  lora_session_apply_start_radio(&cfg);
   cfg.preamble_len =
       cfg.sf <= MESHCORE_FAST_SF_MAX ? MESHCORE_FAST_PREAMBLE : MESHCORE_SLOW_PREAMBLE;
   ret = sx1262_init(&cfg);

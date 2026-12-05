@@ -49,6 +49,13 @@ The two communicate over the **SPI bridge**. Each mesh stack has a "phone bridge
 
 ## Session Manager (`session/`)
 
+Native mesh sessions continue across screen changes. Node lists and the network
+diagram use stable identities and distinguish recent reception from saved
+contacts. Global message alerts are opt-in and defer while a modal is active.
+Range presets require compatible settings across all nodes; boosted RX gain
+and airtime-derived TX deadlines are checked by the SX1262 driver.
+
+
 `lora_session` is a thin, protocol-agnostic facade the chat hub reads. It never calls the SX1262 directly - each stack's `app_start` brings the radio up. The session layer:
 
 - Tracks which protocol owns the radio.

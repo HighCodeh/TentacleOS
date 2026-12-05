@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "meshcore_internal.h"
+#include "lora_session.h"
 
 #include <stdint.h>
 #include <stdatomic.h>
@@ -36,7 +37,6 @@ static const char *TAG = "MC_ROUTER";
 #define MC_GROUP_PREFIX_BYTES  1
 #define MC_DIRECT_PREFIX_BYTES 2
 #define MC_RX_BATCH_MAX        8
-#define MC_TX_TIMEOUT_MS       5000
 #define MC_TX_IRQ_MARGIN_MS    250
 
 typedef struct {
@@ -251,6 +251,10 @@ esp_err_t mc_transmit_raw(const uint8_t *raw, uint16_t len) {
   if (len > MESHCORE_MAX_RAW)
     return ESP_ERR_INVALID_SIZE;
 
+  uint32_t timeout_ms = sx1262_tx_timeout_ms((uint8_t)len);
+  if (timeout_ms == 0)
+    return ESP_ERR_INVALID_SIZE;
+
   meshcore_packet_view_t self_view;
   if (meshcore_packet_parse(raw, len, &self_view)) {
     uint8_t self_hash[8];
@@ -272,14 +276,14 @@ esp_err_t mc_transmit_raw(const uint8_t *raw, uint16_t len) {
   sx1262_stop_rx();
   atomic_store(&s_is_tx_done, false);
   atomic_store(&s_is_tx_timed_out, false);
-  esp_err_t ret = sx1262_transmit(raw, (uint8_t)len, MC_TX_TIMEOUT_MS);
+  esp_err_t ret = sx1262_transmit(raw, (uint8_t)len, timeout_ms);
   if (ret != ESP_OK) {
     ESP_LOGE(TAG, "TX failed: %s", esp_err_to_name(ret));
     if (mc_is_running())
       sx1262_receive_continuous();
     return ret;
   }
-  uint32_t deadline = mc_now_ms() + MC_TX_TIMEOUT_MS + MC_TX_IRQ_MARGIN_MS;
+  uint32_t deadline = mc_now_ms() + timeout_ms + MC_TX_IRQ_MARGIN_MS;
   while (!atomic_load(&s_is_tx_done) && !atomic_load(&s_is_tx_timed_out) &&
          (int32_t)(mc_now_ms() - deadline) < 0) {
     vTaskDelay(1);
@@ -419,6 +423,7 @@ static void process_advert(const meshcore_packet_view_t *pkt) {
   c.gps_lon = lon_e6;
   c.lastmod = meshcore_get_unix_time();
   meshcore_contact_upsert(&c);
+  lora_session_note_node_rx(LORA_PROTO_MESHCORE, pubkey, 32, pkt->rssi_dbm, pkt->snr_db);
 
   const meshcore_callbacks_t *cbs = mc_get_callbacks();
   if (cbs->on_advert != NULL) {
@@ -563,6 +568,7 @@ static void process_txt_msg(const meshcore_packet_view_t *pkt) {
 
     s_is_packet_consumed = true;
 
+    lora_session_note_node_rx(LORA_PROTO_MESHCORE, contact.pub_key, 32, pkt->rssi_dbm, pkt->snr_db);
     const meshcore_callbacks_t *cbs = mc_get_callbacks();
     if (cbs->on_direct_msg != NULL) {
       cbs->on_direct_msg(contact.pub_key,
@@ -661,6 +667,7 @@ static void process_path_payload(const meshcore_packet_view_t *pkt) {
     if (mc_contact_update_path(contact.pub_key, pl_byte, contact.out_path) != ESP_OK)
       return;
     contact.lastmod = meshcore_get_unix_time();
+    lora_session_note_node_rx(LORA_PROTO_MESHCORE, contact.pub_key, 32, pkt->rssi_dbm, pkt->snr_db);
     s_is_packet_consumed = true;
 
     ESP_LOGI(TAG,

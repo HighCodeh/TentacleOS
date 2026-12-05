@@ -25,6 +25,7 @@ extern "C" {
 #include <stdbool.h>
 
 #include "esp_err.h"
+#include "sx1262_types.h"
 
 /* Radio defaults (MeshCore wire spec) */
 #define MESHCORE_FREQ_HZ      915000000UL
@@ -32,7 +33,7 @@ extern "C" {
 #define MESHCORE_SF           10
 #define MESHCORE_CR           5
 #define MESHCORE_PREAMBLE_LEN 8
-#define MESHCORE_TX_POWER_DBM 20
+#define MESHCORE_TX_POWER_DBM 22
 
 /* Internal limits */
 #define MESHCORE_MAX_PAYLOAD  184
@@ -450,6 +451,13 @@ esp_err_t meshcore_send_direct_msg(const uint8_t peer_pub_key[32],
  */
 esp_err_t meshcore_set_radio_params(
     uint32_t freq_hz, uint32_t bw_hz, uint8_t sf, uint8_t cr, int8_t tx_power_dbm);
+
+/** Validated saved preferences; missing NVS uses defaults. No RF side effects. */
+esp_err_t meshcore_load_radio_prefs(meshcore_radio_prefs_t *out);
+/** Populate startup parameters while preserving the caller's HAL. */
+esp_err_t meshcore_load_radio_config(sx1262_config_t *out);
+/** Save for next session/reboot; does not retune the active radio from the UI task. */
+esp_err_t meshcore_save_radio_prefs(const meshcore_radio_prefs_t *prefs);
 
 /**
  * @brief Retrieves a read-only pointer to the radio parameters in use.

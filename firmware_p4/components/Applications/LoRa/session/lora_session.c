@@ -23,6 +23,7 @@
 #include "freertos/semphr.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include "meshcore.h"
 #include "meshcore_app.h"
@@ -33,6 +34,7 @@
 #include "meshtastic_phone_bridge.h"
 #include "power_manager.h"
 #include "sx1262.h"
+#include "sx1262_regs.h"
 
 #define TX_QUEUE_DEPTH  4
 #define MSG_RING        24
@@ -55,6 +57,7 @@ static _Atomic(SemaphoreHandle_t) s_nodes_lock;
 static bool s_no_sleep_held = false;
 static atomic_flag s_is_starting = ATOMIC_FLAG_INIT;
 EXT_RAM_BSS_ATTR static char s_tx_text[TX_QUEUE_DEPTH][sizeof(((lora_msg_t *)0)->text)];
+static const sx1262_config_t *s_start_radio;
 EXT_RAM_BSS_ATTR static uint8_t s_tx_peer[TX_QUEUE_DEPTH][32];
 static uint8_t s_tx_kind[TX_QUEUE_DEPTH]; /* 0 broadcast, 1 direct, 2 advert */
 static uint16_t s_tx_head;
@@ -148,6 +151,67 @@ esp_err_t lora_session_tx_status(lora_tx_status_t *out) {
   return ESP_OK;
 }
 
+typedef struct {
+  lora_proto_t proto;
+  uint8_t identity[32];
+  uint8_t length;
+  int16_t rssi;
+  float snr;
+  int64_t heard_us;
+} lora_observation_t;
+
+/* Separate from persisted contacts: old boot timestamps cannot imply presence. */
+EXT_RAM_BSS_ATTR static lora_observation_t s_observations[LORA_NODE_CAPACITY];
+
+void lora_session_note_node_rx(
+    lora_proto_t proto, const uint8_t *identity, uint8_t length, int16_t rssi, float snr) {
+  if (identity == NULL || !((proto == LORA_PROTO_MESHTASTIC && length == 4) ||
+                            (proto == LORA_PROTO_MESHCORE && length == 32)))
+    return;
+  if (lora_session_nodes_acquire() != ESP_OK)
+    return;
+  unsigned slot = 0;
+  for (unsigned i = 0; i < LORA_NODE_CAPACITY; ++i) {
+    lora_observation_t *entry = &s_observations[i];
+    if (entry->length == 0 || (entry->proto == proto && entry->length == length &&
+                               memcmp(entry->identity, identity, length) == 0)) {
+      slot = i;
+      break;
+    }
+    if (entry->heard_us < s_observations[slot].heard_us)
+      slot = i;
+  }
+  lora_observation_t *entry = &s_observations[slot];
+  entry->proto = proto;
+  entry->length = length;
+  memcpy(entry->identity, identity, length);
+  entry->heard_us = esp_timer_get_time();
+  entry->rssi = rssi;
+  entry->snr = snr;
+  lora_session_nodes_release();
+}
+
+static esp_err_t node_observation(lora_proto_t proto, lora_node_t *out) {
+  esp_err_t error = lora_session_nodes_acquire();
+  if (error != ESP_OK)
+    return error;
+  for (unsigned i = 0; i < LORA_NODE_CAPACITY; ++i) {
+    const lora_observation_t *entry = &s_observations[i];
+    if (entry->proto != proto || entry->length != out->identity_len ||
+        memcmp(entry->identity, out->identity, out->identity_len) != 0)
+      continue;
+    int64_t elapsed = (esp_timer_get_time() - entry->heard_us) / 1000000;
+    out->has_seen = true;
+    out->seen_age_s = elapsed < 0 ? 0 : elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
+    out->has_rf = true;
+    out->rssi = entry->rssi;
+    out->snr = entry->snr;
+    break;
+  }
+  lora_session_nodes_release();
+  return ESP_OK;
+}
+
 static esp_err_t stop_protocol(lora_proto_t proto);
 
 static esp_err_t start_protocol(lora_proto_t proto) {
@@ -202,13 +266,15 @@ static esp_err_t start_protocol(lora_proto_t proto) {
   return err;
 }
 
-static esp_err_t start_session(lora_proto_t proto, void *owner, bool *out_owned) {
+static esp_err_t
+start_session(lora_proto_t proto, void *owner, bool *out_owned, const sx1262_config_t *radio) {
   if (out_owned != NULL)
     *out_owned = false;
   if (proto != LORA_PROTO_MESHTASTIC && proto != LORA_PROTO_MESHCORE)
     return ESP_ERR_INVALID_ARG;
   if (atomic_flag_test_and_set(&s_is_starting))
     return ESP_ERR_INVALID_STATE;
+  s_start_radio = radio;
   bool is_existing = s_proto != LORA_PROTO_NONE;
   if (!is_existing)
     s_stack_owner = owner;
@@ -219,18 +285,56 @@ static esp_err_t start_session(lora_proto_t proto, void *owner, bool *out_owned)
     s_stack_owner = NULL;
   if (!is_existing && out_owned != NULL)
     *out_owned = s_proto == proto;
+  s_start_radio = NULL;
   atomic_flag_clear(&s_is_starting);
   return error;
 }
 
 esp_err_t lora_session_start(lora_proto_t proto) {
-  return start_session(proto, NULL, NULL);
+  return start_session(proto, NULL, NULL, NULL);
 }
 
 esp_err_t lora_session_start_owned(lora_proto_t proto, void *owner, bool *out_owned) {
   if (out_owned == NULL || owner == NULL)
     return ESP_ERR_INVALID_ARG;
-  return start_session(proto, owner, out_owned);
+  return start_session(proto, owner, out_owned, NULL);
+}
+
+esp_err_t lora_session_start_radio_owned(lora_proto_t proto,
+                                         void *owner,
+                                         const sx1262_config_t *radio,
+                                         bool *out_owned) {
+  if (out_owned != NULL)
+    *out_owned = false;
+  if (owner == NULL || out_owned == NULL || radio == NULL || radio->frequency_hz < 863000000 ||
+      radio->frequency_hz > 928000000 || radio->tx_power_dbm < -9 || radio->tx_power_dbm > 14 ||
+      radio->sf < 7 || radio->sf > 12 || radio->cr < 1 || radio->cr > 4 ||
+      (radio->bw != SX1262_LORA_BW_125 && radio->bw != SX1262_LORA_BW_250 &&
+       radio->bw != SX1262_LORA_BW_500))
+    return ESP_ERR_INVALID_ARG;
+  return start_session(proto, owner, out_owned, radio);
+}
+
+bool lora_session_radio_is_overridden(void) {
+  return s_start_radio != NULL;
+}
+
+void lora_session_apply_start_radio(sx1262_config_t *radio) {
+  if (radio == NULL || s_start_radio == NULL)
+    return;
+  radio->frequency_hz = s_start_radio->frequency_hz;
+  radio->tx_power_dbm = s_start_radio->tx_power_dbm;
+  radio->sf = s_start_radio->sf;
+  radio->bw = s_start_radio->bw;
+  radio->cr = s_start_radio->cr;
+  ESP_LOGI(TAG,
+           "Volatile PHY hz=%lu dbm=%d sf=%u bw=%u cr=%u sync=%04x",
+           (unsigned long)radio->frequency_hz,
+           radio->tx_power_dbm,
+           radio->sf,
+           radio->bw,
+           radio->cr,
+           radio->sync_word);
 }
 
 esp_err_t lora_session_radio_reserve(void *owner) {
@@ -422,6 +526,16 @@ uint16_t lora_session_msg_count(void) {
   return n;
 }
 
+esp_err_t lora_session_msg_cursor(uint32_t *out_seq) {
+  if (out_seq == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (!ring_lock())
+    return ESP_ERR_TIMEOUT;
+  *out_seq = s_total;
+  ring_unlock();
+  return ESP_OK;
+}
+
 uint16_t lora_session_msg_since(uint32_t *io_seq, lora_msg_t *out, uint16_t max) {
   if (io_seq == NULL || out == NULL || max == 0)
     return 0;
@@ -460,14 +574,22 @@ esp_err_t lora_session_nodes_snapshot(uint16_t index, lora_node_t *out, uint16_t
       memcpy(out->name, name, length);
       out->rssi = entry.rssi;
       out->snr = entry.snr;
+      out->identity_len = 4;
+      for (unsigned i = 0; i < out->identity_len; ++i)
+        out->identity[i] = (uint8_t)(entry.num >> ((3 - i) * 8));
+      return node_observation(LORA_PROTO_MESHTASTIC, out);
     }
     return error;
   }
   if (s_proto == LORA_PROTO_MESHCORE) {
     meshcore_contact_t entry;
     esp_err_t error = meshcore_contacts_snapshot(index, out != NULL ? &entry : NULL, out_count);
-    if (error == ESP_OK && out != NULL)
+    if (error == ESP_OK && out != NULL) {
       memcpy(out->name, entry.name, sizeof(out->name) - 1);
+      out->identity_len = sizeof(entry.pub_key);
+      memcpy(out->identity, entry.pub_key, sizeof(entry.pub_key));
+      return node_observation(LORA_PROTO_MESHCORE, out);
+    }
     return error;
   }
   return ESP_ERR_INVALID_STATE;
