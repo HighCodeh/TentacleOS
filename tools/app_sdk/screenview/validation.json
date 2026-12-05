@@ -1,0 +1,22 @@
+{
+  "binary": "tools/app_sdk/screenview/ScreenView.hb",
+  "bytes": 30932,
+  "sha256": "170f3255f71de19208627bfc2a622e6c137c0dd07a833abc9c2ff7dfe40fc02a",
+  "abi": "1.30",
+  "capabilities": "UI | HOSTLINK (0x60)",
+  "tests": {
+    "codec": "20598 bounded requests; CRC32/ISO-HDLC vector; malformed lengths/bounds/RLE/base; atomic complete-frame commit",
+    "app": "BACK/menu/pause/zoom/pan; theme switch; stale; periodic canvas repaint; display-resource revocation exits and drains; busy; four allocation failures; register/display failures; deferred unregister cleanup; ABI gate",
+    "compiler": "Clang -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all",
+    "command": "python3 tools/app_sdk/screenview/test.py",
+    "result": "PASS"
+  },
+  "build": "ESP RISC-V GCC esp-14.2.0_20251107, strict warnings, no unresolved symbols, signed .hb",
+  "previews": "Production renderer with synthetic window; not a hardware capture",
+  "hardware_tested": false,
+  "bluetooth_throughput_measured": false,
+  "memory_bytes": 337920,
+  "lifecycle_dependency": "Requires firmware ABI1.30 dispatcher unregister/drain guarantee",
+  "stale_interval": "250 app polls each delayed20ms; rendering may lengthen wall-clock interval",
+  "review_fix": "App now polls resource_lost and performs bounded repaint every50 apppolls, recovering from native LVGL backing-screen invalidation"
+}
