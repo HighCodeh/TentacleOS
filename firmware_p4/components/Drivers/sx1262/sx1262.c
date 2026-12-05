@@ -24,6 +24,7 @@
 #include "sys_prio.h"
 
 #include "sx1262_regs.h"
+#include "sx1262_airtime.h"
 #include "sx1262_cmd.h"
 #include "sx1262_fsm.h"
 #include "sx1262_irq.h"
@@ -499,6 +500,10 @@ esp_err_t sx1262_get_rssi_inst(int16_t *out_rssi_dbm) {
 esp_err_t sx1262_get_stats(sx1262_stats_t *out_stats) {
   return sx1262_radio_get_stats(out_stats);
 }
+uint32_t sx1262_tx_timeout_ms(uint8_t len) {
+  return s_is_initialized ? sx1262_airtime_tx_timeout_ms(&s_config, len) : 0;
+}
+
 esp_err_t sx1262_transmit(const uint8_t *data, uint8_t len, uint32_t timeout_ms) {
   return sx1262_radio_transmit(data, len, timeout_ms);
 }
@@ -797,7 +802,7 @@ static esp_err_t calibrate_image(sx1262_hal_t *hal, uint32_t freq_hz) {
 }
 
 static uint8_t compute_ldro(uint8_t sf, uint8_t bw) {
-  if (sf >= SX1262_LORA_SF11 && sx1262_bw_to_hz(bw) <= 125000) {
+  if (sx1262_lora_needs_ldro(sf, bw)) {
     return 0x01;
   }
   return 0x00;

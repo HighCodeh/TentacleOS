@@ -23,7 +23,10 @@
 
 #define AIRTIME_US_PER_SECOND             1000000ULL
 #define AIRTIME_HOUR_US                   (3600ULL * AIRTIME_US_PER_SECOND)
-#define AIRTIME_LDRO_MAX_BW_HZ            125000U
+#define AIRTIME_US_PER_MS                 1000ULL
+#define AIRTIME_TX_MARGIN_MS              1000U
+#define AIRTIME_TX_MIN_TIMEOUT_MS         5000U
+#define AIRTIME_RADIO_MAX_TIMEOUT_MS      (0xFFFFFFU / 64U)
 #define AIRTIME_BYTE_BITS                 8
 #define AIRTIME_CRC_BITS                  16
 #define AIRTIME_HEADER_BITS               20
@@ -67,7 +70,7 @@ uint64_t sx1262_airtime_estimate_us(const sx1262_config_t *config, uint8_t lengt
   uint32_t denominator = AIRTIME_SF_BITS * config->sf;
   if (config->sf > SX1262_LORA_SF6) {
     bits += AIRTIME_HEADER_EXTRA_BITS;
-    if (config->sf >= SX1262_LORA_SF11 && bandwidth <= AIRTIME_LDRO_MAX_BW_HZ) {
+    if (sx1262_lora_needs_ldro(config->sf, config->bw)) {
       denominator = AIRTIME_SF_BITS * (config->sf - AIRTIME_LDRO_SF_OFFSET);
     }
   }
@@ -82,6 +85,26 @@ uint64_t sx1262_airtime_estimate_us(const sx1262_config_t *config, uint8_t lengt
   uint64_t numerator = (uint64_t)(AIRTIME_SYMBOL_QUARTERS * symbols + 1) *
                        (1U << (config->sf - AIRTIME_LDRO_SF_OFFSET));
   return (numerator * AIRTIME_US_PER_SECOND + bandwidth - 1) / bandwidth;
+}
+
+uint32_t sx1262_airtime_tx_timeout_ms(const sx1262_config_t *config, uint8_t length) {
+  uint64_t airtime = sx1262_airtime_estimate_us(config, length);
+  if (airtime == 0)
+    return 0;
+  uint64_t timeout = (airtime + AIRTIME_US_PER_MS - 1) / AIRTIME_US_PER_MS + AIRTIME_TX_MARGIN_MS;
+  if (timeout > AIRTIME_RADIO_MAX_TIMEOUT_MS)
+    return 0;
+  return timeout < AIRTIME_TX_MIN_TIMEOUT_MS ? AIRTIME_TX_MIN_TIMEOUT_MS : (uint32_t)timeout;
+}
+
+uint32_t sx1262_airtime_remaining_ms(const sx1262_config_t *config) {
+  if (config == NULL || duty_divisor(config, sx1262_bw_to_hz(config->bw)) == 0)
+    return 0;
+  int64_t now = esp_timer_get_time();
+  portENTER_CRITICAL(&s_lock);
+  int64_t remaining = s_next_tx_us - now;
+  portEXIT_CRITICAL(&s_lock);
+  return remaining > 0 ? (uint32_t)((remaining + 999) / 1000) : 0;
 }
 
 esp_err_t sx1262_airtime_reserve(const sx1262_config_t *config, uint8_t length) {

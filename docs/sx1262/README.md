@@ -68,6 +68,12 @@ it does not replace simultaneous radio/display acceptance on a physical P4.
 
 ## RX Robustness / Hardening
 
+RX gain is applied before single or continuous reception, including recovery
+from cold sleep. Low-data-rate optimization follows actual symbol duration.
+Transmit waits derive from packet airtime, with bounded cancellation and
+missing-IRQ timeout paths.
+
+
 The RX path is hardened against errored packets and a flaky/contended SPI3 bus:
 
 - **Retry bring-up until STDBY_RC.** `sx1262_init()` runs `sx1262_hw_bringup()` up to `SX1262_INIT_MAX_ATTEMPTS` (3) times. Bring-up performs reset hook -> standby -> LDO regulator -> POR calibration baseline -> workarounds -> LoRa config, then reads the chip status and **only succeeds if the chip actually landed in STDBY_RC** (`chip_mode == STDBY_RC`). Any device error reported during bring-up also fails the attempt, triggering a retry.
