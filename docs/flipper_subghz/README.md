@@ -46,14 +46,37 @@ protocol implementations are not presented as original Highboy work.
 This is an explicit local-source exception: upstream depends on Furi, FlipperFormat,
 STM32 crypto, storage and allocation semantics that are unavailable in ESP-IDF.
 The `Service/flipper_subghz` component supplies those narrow adapters. It does not
-access CC1101, RMT, LVGL or the SPI bridge. Original source bytes and GPL license
-are retained under `upstream/`; `upstream_manifest.json` pins every imported file.
+access CC1101, RMT, LVGL or the SPI bridge. The GPL license and upstream notices
+are retained under `upstream/`; `upstream_manifest.json` pins every effective file.
+Files are byte-identical to the pinned revision except for the explicit
+`local_patches` entries. Each entry records the original upstream hash and a
+reviewable patch with its own hash; reversing the patch reconstructs the original.
 Private compatibility headers are not exported to other components.
 
 To update, select a reviewed upstream commit, replace the selected codec/support
 sources and headers, update the source manifest, CMake source list and both catalog
-adapters, then run the host tests and rebuild P4. Do not update the upstream files
-through formatting hooks or edit generated dependency sources.
+adapters, review/reapply any local patches, then run the host tests and rebuild P4.
+Do not update the upstream files through formatting hooks or edit generated
+dependency sources.
+
+### Princeton pulse ambiguity
+
+The upstream Princeton decoder's short/long timing windows overlap. A recorded
+868.35 MHz OOK270 capture of the public lab key `5AA55A`, with nominal TE250,
+contained complete frames whose long marks had shortened into that overlap.
+The upstream decision order selected zero even when the mark was longer than
+the space. The feed/reset logic is identical in the imported revision, reference
+RM `392a65c3`, and the official source inspected during the comparison; this is
+an inherited limitation, not a difference introduced by Highboy's port.
+
+The local `princeton-pulse-disambiguation.patch` changes only pairs accepted by
+both existing windows. A mark/space contrast of at least 3:2 selects the longer
+half as the long pulse; smaller contrasts are rejected as ambiguous. The original
+absolute timing bounds, header/guard handling, 24-bit length and repeated nonzero
+code check remain. Unambiguous pairs retain their original decisions. TE continues
+to be estimated from the measured durations after decoding; pulses are not
+rewritten to canonical timings. This policy does not repair missing edges or
+preserve decoder state between separate capture blocks.
 
 ## Memory and lifecycle
 
@@ -183,6 +206,13 @@ serializer/replay with host hardware fakes and sanitizers. OpenSSL supplies the 
 AES primitive (`OPENSSL_ROOT` selects its installation); ESP-IDF uses PSA Crypto.
 These tests do not transmit RF or establish range, modulation tolerance, complete
 manufacturer-key coverage or hardware equivalence to Flipper.
+
+The Princeton regression reconstructs the original source by reversing the local
+patch and verifying its upstream hash before compiling a separate reference
+decoder. Both receive the same measured 909-pulse fixture. Additional controls
+cover the 3:2 boundary, equal pulses, original timing limits, one frame, incomplete
+or mismatching repeats, deterministic balanced noise, and measured TE retention.
+The full suite also exercises the other catalog entries and replay paths below.
 
 Host validation for this migration passed: exact 68-entry name/capability mapping,
 independent Princeton timing/repeat vectors, a 44-bit Hormann round-trip, 176-bit

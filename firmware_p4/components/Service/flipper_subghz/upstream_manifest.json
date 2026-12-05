@@ -166,7 +166,7 @@
     "lib/subghz/protocols/power_smart.h": "6c69df071a23db7901be5fd83df8d13abc4f3004b42ab2343bdb4d04c9a7dc96",
     "lib/subghz/protocols/prastel.c": "1c5de564e02ccdc28c24e0a8340d8695cb047d6c0045902c42e2eb6dda6f3f4b",
     "lib/subghz/protocols/prastel.h": "8b2ec25b10ad8aa1d7db975d6c801832c8df045db8763036e3a068f5b7907ef6",
-    "lib/subghz/protocols/princeton.c": "c743597238a9d3dbc644e563f8cf5227efae8d88a696da288aa5013b3504db22",
+    "lib/subghz/protocols/princeton.c": "85b5b2627e2aaf505dfaab31b18f8e68888315a31201733e778a362e26f66c1d",
     "lib/subghz/protocols/princeton.h": "d6820c3bd805ea190c1ab614a69954019f40760493903c09971328d606806461",
     "lib/subghz/protocols/proteco.c": "e548ea0bd838f0edb38c49dd05cda06458469985d4b08a0745f266e629cc0e9f",
     "lib/subghz/protocols/proteco.h": "b4068a15051945dff0e271d426b96421205402f3e53b189c3f520d1433fef179",
@@ -219,5 +219,13 @@
     "lib/toolbox/manchester_decoder.h": "1e2b90b61c3d715a7a624947f5a4368b2b4261f321c09b5dab144863b44e8f83",
     "lib/toolbox/manchester_encoder.c": "6eb9e9898aa37ac1ecc1d35f9c9481c5a4d9494204fa35521a20c6b470424f6b",
     "lib/toolbox/manchester_encoder.h": "975b455e98a04e4dc190c845ab8d06c484c8fdbfe3a4128d74019bd2fd564eb9"
+  },
+  "local_patches": {
+    "lib/subghz/protocols/princeton.c": {
+      "upstream_sha256": "c743597238a9d3dbc644e563f8cf5227efae8d88a696da288aa5013b3504db22",
+      "patch": "patches/princeton-pulse-disambiguation.patch",
+      "patch_sha256": "3b0cbb3a993da1b35c84be8e6fa2981a1119a3cdb9ef3787e4ec20c9f317ada5",
+      "reason": "Disambiguate overlapping Princeton timing windows using at least3:2 pulse contrast; preserve bounds, framing and repeated-code validation."
+    }
   }
 }
