@@ -14,6 +14,8 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "home_ui.h"
+#include "wallpaper_view.h"
+#include "tos_config.h"
 
 #include <stdio.h>
 #include "esp_log.h"
@@ -38,6 +40,10 @@
 #define HOME_PAD              10
 #define HOME_DATE_HEIGHT      20
 #define HOME_CLOCK_REFRESH_MS 30000
+#define HOME_COMPACT_TILE     26
+#define HOME_COMPACT_NAME     84
+#define HOME_COMPACT_DOCK     128
+#define HOME_COMPACT_HEIGHT   32
 
 static const char *TAG = "HOME_UI";
 static lv_obj_t *s_screen_home, *s_date, *s_name, *s_shortcuts_title;
@@ -45,6 +51,7 @@ static lv_obj_t *s_tiles[HOME_VISIBLE_MAX], *s_icons[HOME_VISIBLE_MAX],
     *s_fallbacks[HOME_VISIBLE_MAX];
 static int s_shortcut_count, s_focus, s_visible;
 static lv_timer_t *s_clock;
+static wallpaper_view_t *s_wallpaper;
 
 static const char *icon_for_screen(screen_id_t s) {
   switch (s) {
@@ -164,6 +171,8 @@ static void shortcuts_refresh(void) {
 }
 
 static void build_shortcuts(lv_obj_t *parent, int width) {
+  bool compact = g_config_screen.wallpaper.kind == TOS_WALLPAPER_FILE;
+  int tile_size = compact ? HOME_COMPACT_TILE : HOME_TILE_SIZE;
   s_shortcut_count = 1;
   for (int i = 0; i < menu_ui_catalog_count(); ++i) {
     screen_id_t target = menu_ui_catalog_target(i);
@@ -172,30 +181,33 @@ static void build_shortcuts(lv_obj_t *parent, int width) {
   }
   s_focus = 0;
   s_visible = ui_screen_w() > ui_screen_h() ? HOME_VISIBLE_WIDE : HOME_VISIBLE_MAX;
+  if (compact)
+    s_visible = 1;
   if (s_visible > s_shortcut_count)
     s_visible = s_shortcut_count;
   s_shortcuts_title = label(parent, "SHORTCUTS", current_theme.text_secondary);
   lv_obj_set_size(s_shortcuts_title, width, HOME_LABEL_HEIGHT);
   lv_obj_set_style_text_align(s_shortcuts_title, LV_TEXT_ALIGN_CENTER, 0);
+  if (compact)
+    lv_obj_add_flag(s_shortcuts_title, LV_OBJ_FLAG_HIDDEN);
   lv_obj_t *row = group(parent, LV_FLEX_FLOW_ROW);
-  lv_obj_set_size(row, width, HOME_TILE_SIZE);
+  lv_obj_set_size(row, compact ? tile_size : width, tile_size);
   for (int i = 0; i < s_visible; ++i) {
     lv_obj_t *tile = group(row, LV_FLEX_FLOW_ROW);
     s_tiles[i] = tile;
-    lv_obj_set_size(tile, HOME_TILE_SIZE, HOME_TILE_SIZE);
+    lv_obj_set_size(tile, tile_size, tile_size);
     lv_obj_set_style_radius(tile, HOME_TILE_PADDING, 0);
     lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
     s_icons[i] = lv_image_create(tile);
-    lv_obj_set_size(
-        s_icons[i], HOME_TILE_SIZE - HOME_TILE_PADDING, HOME_TILE_SIZE - HOME_TILE_PADDING);
+    lv_obj_set_size(s_icons[i], tile_size - HOME_TILE_PADDING, tile_size - HOME_TILE_PADDING);
     lv_image_set_inner_align(s_icons[i], LV_IMAGE_ALIGN_CONTAIN);
     lv_obj_set_style_image_recolor(s_icons[i], current_theme.text_main, 0);
     lv_obj_set_style_image_recolor_opa(s_icons[i], LV_OPA_COVER, 0);
     s_fallbacks[i] = label(tile, LV_SYMBOL_DIRECTORY, current_theme.text_main);
   }
   s_name = label(parent, "", current_theme.text_main);
-  lv_obj_set_size(s_name, width, HOME_LABEL_HEIGHT);
-  lv_label_set_long_mode(s_name, LV_LABEL_LONG_DOT);
+  lv_obj_set_size(s_name, compact ? HOME_COMPACT_NAME : width, HOME_LABEL_HEIGHT);
+  lv_label_set_long_mode(s_name, compact ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_align(s_name, LV_TEXT_ALIGN_CENTER, 0);
   shortcuts_refresh();
 }
@@ -256,6 +268,8 @@ static void screen_deleted(lv_event_t *event) {
 }
 
 void ui_home_close(void) {
+  wallpaper_view_destroy(s_wallpaper);
+  s_wallpaper = NULL;
   if (s_clock != NULL) {
     lv_timer_delete(s_clock);
     s_clock = NULL;
@@ -273,6 +287,9 @@ void ui_home_open(void) {
   lv_obj_set_style_bg_opa(s_screen_home, LV_OPA_COVER, 0);
   lv_obj_set_style_pad_all(s_screen_home, 0, 0);
   lv_obj_remove_flag(s_screen_home, LV_OBJ_FLAG_SCROLLABLE);
+  bool original = g_config_screen.wallpaper.kind == TOS_WALLPAPER_OCTOBIT;
+  if (!original)
+    s_wallpaper = wallpaper_view_create(s_screen_home, &g_config_screen.wallpaper);
   ui_chrome_header(s_screen_home, "", NULL);
   ui_chrome_footer(s_screen_home,
                    LV_SYMBOL_LEFT LV_SYMBOL_RIGHT " Select  OK Open  " LV_SYMBOL_DOWN " Apps");
@@ -282,20 +299,42 @@ void ui_home_open(void) {
   lv_obj_t *body = group(s_screen_home, is_wide ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
   lv_obj_set_pos(body, HOME_PAD, UI_CHROME_HEADER_H + HOME_GAP);
   lv_obj_set_size(body, width, height);
-  if (is_wide)
-    build_mascot(body, HOME_MASCOT_WIDE, height);
-  lv_obj_t *controls = is_wide ? group(body, LV_FLEX_FLOW_COLUMN) : body;
-  int controls_width = is_wide ? width - HOME_MASCOT_WIDE - HOME_GAP : width;
-  if (is_wide)
-    lv_obj_set_size(controls, controls_width, height);
-  s_date = label(controls, "", current_theme.text_secondary);
-  lv_obj_set_size(s_date, controls_width, HOME_DATE_HEIGHT);
-  lv_label_set_long_mode(s_date, LV_LABEL_LONG_DOT);
-  lv_obj_set_style_text_align(s_date, LV_TEXT_ALIGN_CENTER, 0);
-  clock_refresh(NULL);
-  if (!is_wide)
-    build_mascot(body, width, height - HOME_DATE_HEIGHT - HOME_SHORTCUT_HEIGHT - 2 * HOME_GAP);
-  build_shortcuts(controls, controls_width);
+  if (!original) {
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(
+        body, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    s_date = label(body, "", current_theme.text_main);
+    lv_obj_set_size(s_date, width, HOME_DATE_HEIGHT);
+    lv_obj_set_style_text_align(s_date, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_color(s_date, current_theme.screen_base, 0);
+    lv_obj_set_style_bg_opa(s_date, LV_OPA_70, 0);
+    lv_obj_set_style_radius(s_date, HOME_GAP, 0);
+    clock_refresh(NULL);
+    bool compact = g_config_screen.wallpaper.kind == TOS_WALLPAPER_FILE;
+    lv_obj_t *dock = group(body, compact ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_size(dock,
+                    compact ? HOME_COMPACT_DOCK : width,
+                    compact ? HOME_COMPACT_HEIGHT : HOME_SHORTCUT_HEIGHT + HOME_GAP);
+    lv_obj_set_style_bg_color(dock, current_theme.screen_base, 0);
+    lv_obj_set_style_bg_opa(dock, LV_OPA_80, 0);
+    lv_obj_set_style_radius(dock, HOME_PAD, 0);
+    build_shortcuts(dock, width);
+  } else {
+    if (is_wide)
+      build_mascot(body, HOME_MASCOT_WIDE, height);
+    lv_obj_t *controls = is_wide ? group(body, LV_FLEX_FLOW_COLUMN) : body;
+    int controls_width = is_wide ? width - HOME_MASCOT_WIDE - HOME_GAP : width;
+    if (is_wide)
+      lv_obj_set_size(controls, controls_width, height);
+    s_date = label(controls, "", current_theme.text_secondary);
+    lv_obj_set_size(s_date, controls_width, HOME_DATE_HEIGHT);
+    lv_label_set_long_mode(s_date, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(s_date, LV_TEXT_ALIGN_CENTER, 0);
+    clock_refresh(NULL);
+    if (!is_wide)
+      build_mascot(body, width, height - HOME_DATE_HEIGHT - HOME_SHORTCUT_HEIGHT - 2 * HOME_GAP);
+    build_shortcuts(controls, controls_width);
+  }
   s_clock = lv_timer_create(clock_refresh, HOME_CLOCK_REFRESH_MS, NULL);
   if (s_clock == NULL)
     ESP_LOGW(TAG, "Home date refresh unavailable");

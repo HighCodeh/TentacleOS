@@ -30,6 +30,8 @@ def write(name, code):
 
 write("esp_log.h", '#define ESP_LOGW(tag, ...) ((void)(tag))\n')
 write("assets_manager.h", "")
+write("wallpaper_view.h", "")
+write("tos_config.h", "")
 write("sys_time.h", "")
 write("ui_chrome.h", "")
 write("ui_manager.h", "")
@@ -43,13 +45,30 @@ code = r"""
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include "lvgl.h"
 #define UI_CHROME_HEADER_H 42
-#define UI_CHROME_FOOTER_H 22
+#define UI_CHROME_FOOTER_H 32
 typedef enum {SCREEN_NONE,SCREEN_MENU,SCREEN_SETTINGS,SCREEN_WIFI_MENU,SCREEN_BLE_MENU,
  SCREEN_NFC_MENU,SCREEN_RFID_MENU,SCREEN_IR_MENU,SCREEN_SUBGHZ_MENU,SCREEN_LORA_CHAT,
  SCREEN_BADUSB_MENU,SCREEN_GPIO,SCREEN_FILES,SCREEN_PLAYER,SCREEN_DEV_MENU,SCREEN_OCTOBIT_STATUS,
  SCREEN_COUNT} screen_id_t;
+#define TOS_WALLPAPER_THEME 0
+#define TOS_WALLPAPER_OCTOBIT 1
+#define TOS_WALLPAPER_FILE 2
+typedef struct {int kind;} tos_wallpaper_config_t;
+static struct {tos_wallpaper_config_t wallpaper;} g_config_screen;
+typedef struct {lv_obj_t *layer;} wallpaper_view_t;
+static int wallpaper_live;
+static wallpaper_view_t *wallpaper_view_create(lv_obj_t *parent,const tos_wallpaper_config_t *config) {
+  assert(config->kind != TOS_WALLPAPER_OCTOBIT);
+  wallpaper_view_t *view=calloc(1,sizeof(*view));assert(view);
+  view->layer=lv_obj_create(parent);wallpaper_live++;return view;
+}
+static void wallpaper_view_destroy(wallpaper_view_t *view) {
+  if(!view)return;
+  lv_obj_delete(view->layer);free(view);wallpaper_live--;
+}
 #define UI_FB_NAV 1
 static bool pins[SCREEN_COUNT];
 static const screen_id_t catalog[]={SCREEN_WIFI_MENU,SCREEN_BLE_MENU,SCREEN_NFC_MENU,
@@ -133,6 +152,7 @@ int main(void) {
       current_theme.border_inactive=lv_color_hex(0x888888);
       for(int mode=0;mode<3;mode++) {
         memset(pins,0,sizeof(pins)); has_art=mode!=0;
+        g_config_screen.wallpaper.kind=mode==2?TOS_WALLPAPER_OCTOBIT:mode==1?TOS_WALLPAPER_FILE:TOS_WALLPAPER_THEME;
         if(mode==1)pins[SCREEN_NFC_MENU]=true;
         if(mode==2)for(int i=0;i<SCREEN_COUNT;i++)pins[i]=true;
         ui_home_open();lv_obj_update_layout(s_screen_home);
@@ -162,11 +182,11 @@ int main(void) {
         assert(s_focus==0);
         press(INPUT_BTN_LEFT,INPUT_ACTION_REPEAT);assert(s_focus==s_shortcut_count-1);
         press(INPUT_BTN_DOWN,INPUT_ACTION_PRESS);assert(last_open==SCREEN_MENU);
-        ui_home_close();ui_home_close();assert(!s_clock&&!s_date&&!s_name);
+        ui_home_close();ui_home_close();assert(!s_clock&&!s_date&&!s_name&&!s_wallpaper&&!wallpaper_live);
         ui_home_open();assert(s_focus==0);
         lv_obj_t *old=s_screen_home;
         lv_screen_load(lv_obj_create(NULL));lv_obj_delete(old);
-        assert(s_screen_home==NULL && !s_clock && !s_date && !s_name);
+        assert(s_screen_home==NULL && !s_clock && !s_date && !s_name && !wallpaper_live);
         lv_tick_inc(30001);lv_timer_handler();
       }
     }
