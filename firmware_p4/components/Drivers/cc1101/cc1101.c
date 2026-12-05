@@ -69,6 +69,11 @@
 #define CC1101_BANDWIDTH_DIVISOR        8U
 #define CC1101_BANDWIDTH_EXPONENT_SHIFT 6U
 #define CC1101_BANDWIDTH_MANTISSA_SHIFT 4U
+#define CC1101_WIDE_FILTER_HZ           325000U
+#define CC1101_FILTER_TEST2_NARROW      0x81U
+#define CC1101_FILTER_TEST1_NARROW      0x35U
+#define CC1101_FILTER_TEST2_WIDE        0x88U
+#define CC1101_FILTER_TEST1_WIDE        0x31U
 #define CC1101_DEVIATION_EXPONENT_SHIFT 4U
 #define CC1101_RATE_EXPONENT_MASK       0x0FU
 #define CC1101_BANDWIDTH_MASK           0xF0U
@@ -141,6 +146,7 @@ static void read_burst_impl(uint8_t reg, uint8_t *buf, uint8_t len);
 static esp_err_t strobe_impl(uint8_t cmd);
 static esp_err_t calibrate_impl(void);
 static esp_err_t set_frequency_impl(uint32_t freq_hz);
+static esp_err_t diag_select_rf_path_impl(uint8_t path);
 static esp_err_t set_rx_bandwidth_impl(float khz);
 static esp_err_t set_data_rate_impl(float baud);
 static esp_err_t set_deviation_impl(float dev);
@@ -235,6 +241,15 @@ esp_err_t cc1101_set_frequency(uint32_t freq_hz) {
   if (!cc1101_lease_enter())
     return ESP_ERR_INVALID_STATE;
   esp_err_t error = set_frequency_impl(freq_hz);
+  cc1101_lease_record_error(error);
+  cc1101_lease_leave();
+  return error;
+}
+
+esp_err_t cc1101_diag_select_rf_path(uint8_t path) {
+  if (!cc1101_lease_enter())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = diag_select_rf_path_impl(path);
   cc1101_lease_record_error(error);
   cc1101_lease_leave();
   return error;
@@ -490,6 +505,19 @@ static esp_err_t enter_idle(void) {
   return wait_for_state(CC1101_MARCSTATE_IDLE);
 }
 
+static esp_err_t set_filter_test_registers(uint8_t mdmcfg4) {
+  uint8_t exponent = mdmcfg4 >> CC1101_BANDWIDTH_EXPONENT_SHIFT;
+  uint8_t mantissa = (mdmcfg4 >> CC1101_BANDWIDTH_MANTISSA_SHIFT) & CC1101_BANDWIDTH_MANTISSA_MAX;
+  uint32_t divisor =
+      CC1101_BANDWIDTH_DIVISOR * (CC1101_BANDWIDTH_MANTISSA_BASE + mantissa) * (1U << exponent);
+  // TI DN022 (SWRA215E), p. 5: wide-filter test settings apply strictly above 325 kHz.
+  bool is_wide = CC1101_XTAL_FREQ_HZ > CC1101_WIDE_FILTER_HZ * divisor;
+  CC1101_RETURN_ON_ERROR(write_reg_impl(
+      CC1101_TEST2, is_wide ? CC1101_FILTER_TEST2_WIDE : CC1101_FILTER_TEST2_NARROW));
+  return write_reg_impl(CC1101_TEST1,
+                        is_wide ? CC1101_FILTER_TEST1_WIDE : CC1101_FILTER_TEST1_NARROW);
+}
+
 static esp_err_t configure_sniffer(uint32_t freq_hz, const cc1101_async_profile_t *profile) {
   if (cc1101_rf_path_for_frequency(freq_hz) == CC1101_RF_PATH_NONE)
     return ESP_ERR_INVALID_ARG;
@@ -512,11 +540,10 @@ static esp_err_t configure_sniffer(uint32_t freq_hz, const cc1101_async_profile_
       {CC1101_FSCAL1, 0x00},
       {CC1101_FSCAL0, 0x1F},
       {CC1101_FSTEST, 0x59},
-      {CC1101_TEST2, 0x81},
-      {CC1101_TEST1, 0x35},
   };
   for (size_t i = 0; i < sizeof(ASYNC_REGISTERS) / sizeof(ASYNC_REGISTERS[0]); ++i)
     CC1101_RETURN_ON_ERROR(write_reg_impl(ASYNC_REGISTERS[i][0], ASYNC_REGISTERS[i][1]));
+  CC1101_RETURN_ON_ERROR(set_filter_test_registers(profile->values[CC1101_PROFILE_MDMCFG4]));
   for (size_t i = 0; i < CC1101_PROFILE_REGISTER_COUNT; ++i)
     CC1101_RETURN_ON_ERROR(write_reg_impl(CC1101_PROFILE_REGISTERS[i], profile->values[i]));
   CC1101_RETURN_ON_ERROR(set_modulation_impl(profile->modulation));
@@ -707,6 +734,21 @@ static esp_err_t calibrate_impl(void) {
   return ESP_OK;
 }
 
+static esp_err_t diag_select_rf_path_impl(uint8_t path) {
+  cc1101_rf_path_t selected =
+      path == 0 ? cc1101_rf_path_for_frequency(s_current_freq_hz) : (cc1101_rf_path_t)path;
+  uint32_t v1, v2;
+  if (!cc1101_rf_path_levels(selected, &v1, &v2))
+    return ESP_ERR_INVALID_ARG;
+  CC1101_RETURN_ON_ERROR(enter_idle());
+  CC1101_RETURN_ON_ERROR(gpio_set_level(GPIO_RF_SW_V1_PIN, v1));
+  CC1101_RETURN_ON_ERROR(gpio_set_level(GPIO_RF_SW_V2_PIN, v2));
+  ets_delay_us(CC1101_RF_SWITCH_SETTLE_US);
+  if (gpio_get_level(GPIO_RF_SW_V1_PIN) != (int)v1 || gpio_get_level(GPIO_RF_SW_V2_PIN) != (int)v2)
+    return ESP_FAIL;
+  return ESP_OK;
+}
+
 static esp_err_t set_frequency_impl(uint32_t freq_hz) {
   cc1101_rf_path_t path = cc1101_rf_path_for_frequency(freq_hz);
   if (path == CC1101_RF_PATH_NONE)
@@ -750,7 +792,9 @@ static esp_err_t set_rx_bandwidth_impl(float khz) {
   }
   uint8_t value;
   CC1101_RETURN_ON_ERROR(read_register(CC1101_MDMCFG4, &value));
-  return write_reg_impl(CC1101_MDMCFG4, fields | (value & CC1101_RATE_EXPONENT_MASK));
+  value = fields | (value & CC1101_RATE_EXPONENT_MASK);
+  CC1101_RETURN_ON_ERROR(write_reg_impl(CC1101_MDMCFG4, value));
+  return set_filter_test_registers(value);
 }
 
 static void select_modem_fields(float target,
@@ -1048,7 +1092,7 @@ static esp_err_t init_impl(void) {
   if (s_cc1101_spi == NULL) {
     const gpio_config_t rf_switch_cfg = {
         .pin_bit_mask = (1ULL << GPIO_RF_SW_V1_PIN) | (1ULL << GPIO_RF_SW_V2_PIN),
-        .mode = GPIO_MODE_OUTPUT,
+        .mode = GPIO_MODE_INPUT_OUTPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_ENABLE,
         .intr_type = GPIO_INTR_DISABLE,

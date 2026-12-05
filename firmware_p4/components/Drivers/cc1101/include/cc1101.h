@@ -185,6 +185,8 @@ esp_err_t cc1101_recover(void);
  * @return ESP_OK on success; errors are also recorded for the task-owned lease.
  */
 esp_err_t cc1101_set_frequency(uint32_t freq_hz);
+// Explicit RX diagnostic only: 0 restores automatic path; leaves the radio IDLE.
+esp_err_t cc1101_diag_select_rf_path(uint8_t path);
 
 /**
  * @brief Configure a preset in IDLE and enter RX after successful calibration.
