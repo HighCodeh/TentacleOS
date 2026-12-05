@@ -42,7 +42,15 @@ static void (*late_callback)(void *);
 static void *late_arg;
 static unsigned depth, uninstalls, cleanups, connects, suspends, delays;
 typedef struct { unsigned vbvalidoven, vbvalidovval, bvalidoven, bvalidovval; } usb_dwc_gotgctl_reg_t;
-static struct { usb_dwc_gotgctl_reg_t gotgctl_reg; } USB_DWC_HS;
+typedef struct { usb_dwc_gotgctl_reg_t gotgctl_reg; } mock_usb_regs_t;
+static mock_usb_regs_t controller;
+static bool controller_clock;
+static mock_usb_regs_t *controller_regs(void) {
+  // P4 faults on an MMIO read after usb_del_phy gates the controller clock.
+  assert(controller_clock);
+  return &controller;
+}
+#define USB_DWC_HS (*controller_regs())
 static bool xPortInIsrContext(void) { return false; }
 static void *xSemaphoreCreateRecursiveMutexStatic(void *storage) { return storage; }
 static int xSemaphoreTakeRecursive(void *mutex, unsigned ticks) {
@@ -60,13 +68,20 @@ static void usbd_defer_func(void (*cb)(void *), void *arg, bool isr) {
   else if (!stall) cb(arg);
   else { late_callback=cb; late_arg=arg; }
 }
-static int tinyusb_driver_uninstall(void) { ++uninstalls; return uninstall_fail ? ESP_FAIL : ESP_OK; }
+static int tinyusb_driver_uninstall(void) {
+  ++uninstalls;
+  if(uninstall_fail)return ESP_FAIL;
+  controller_clock=false;
+  return ESP_OK;
+}
 bool busb_host_owned(void);
 esp_err_t busb_device_quiesce(void);
 /* ROLE_IMPLEMENTATION */
 static esp_err_t cleanup(void) { ++cleanups; assert(!s_installed && depth); return cleanup_fail?ESP_FAIL:ESP_OK; }
 static void install_device(void) {
   assert(!busb_host_owned() && !s_teardown_failed);
+  controller_clock=true;
+  controller.gotgctl_reg=(usb_dwc_gotgctl_reg_t){1,1,1,1};
   s_installed=true; atomic_store(&s_phy_owner,USB_OWNER_DEVICE);
   assert(busb_device_acquire()); busb_set_device_cleanup_cb(cleanup); busb_device_release();
 }
@@ -75,6 +90,9 @@ int main(void) {
   for(unsigned i=0;i<100;i++) {
     install_device();
     assert(busb_host_claim() && busb_host_owned() && !s_installed && depth==0);
+    assert(!controller_clock && !controller.gotgctl_reg.vbvalidoven &&
+           !controller.gotgctl_reg.vbvalidovval && !controller.gotgctl_reg.bvalidoven &&
+           !controller.gotgctl_reg.bvalidovval);
     assert(!busb_host_claim() && !busb_device_acquire());
     busb_host_release(); assert(!busb_host_owned());
   }

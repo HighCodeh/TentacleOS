@@ -20,6 +20,7 @@
 
 #include "driver/i2c_master.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -50,6 +51,7 @@
 #define HUSB320_STATUS_ATTACH        0x01
 #define HUSB320_STATUS_VBUS          0x08
 #define HUSB320_STATUS_SAFE0V        0x40
+#define HUSB320_STATUS_VOLTAGE_MASK  (HUSB320_STATUS_VBUS | HUSB320_STATUS_SAFE0V)
 #define HUSB320_ORIENT_MASK          0x30
 #define HUSB320_ORIENT_CC1           0x10
 #define HUSB320_ORIENT_CC2           0x20
@@ -67,9 +69,13 @@ static bool s_is_ready;
 static atomic_bool s_host_mode;
 static esp_err_t s_init_error = ESP_ERR_INVALID_STATE;
 static uint8_t s_last_reg;
+static portMUX_TYPE s_diagnostic_lock = portMUX_INITIALIZER_UNLOCKED;
+static husb320_host_diagnostic_t s_host_diagnostic;
+static uint32_t s_host_sequence;
 
 static esp_err_t read_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t *out);
 static esp_err_t write_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t value);
+static esp_err_t sample_host_locked(husb320_host_sample_t *sample);
 
 esp_err_t husb320_init(void) {
   // Init is serialized by boot, then the USB power worker for retries.
@@ -249,35 +255,124 @@ esp_err_t husb320_host_attached(bool *out_attached) {
   if (out_attached == NULL)
     return ESP_ERR_INVALID_ARG;
   *out_attached = false;
-  if (!atomic_load(&s_host_mode) || s_lock == NULL)
-    return ESP_ERR_INVALID_STATE;
+  husb320_host_diagnostic_t diagnostic = {.sampled_at_us = esp_timer_get_time()};
+  portENTER_CRITICAL(&s_diagnostic_lock);
+  diagnostic.sequence = ++s_host_sequence;
+  portEXIT_CRITICAL(&s_diagnostic_lock);
   esp_err_t ret = ESP_ERR_TIMEOUT;
   for (uint32_t attempt = 0; attempt < HUSB320_HOST_READ_ATTEMPTS; ++attempt) {
-    ret = ESP_ERR_TIMEOUT;
-    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(HUSB320_TIMEOUT_MS)) == pdTRUE) {
-      uint8_t status = 0, type = 0, role = 0, check = 0;
-      ret = atomic_load(&s_host_mode) ? read_reg(s_device, HUSB320_PORTROLE_REG, &role)
-                                      : ESP_ERR_INVALID_STATE;
-      if (ret == ESP_OK)
-        ret = read_reg(s_device, HUSB320_STATUS_REG, &status);
-      if (ret == ESP_OK)
-        ret = read_reg(s_device, HUSB320_TYPE_REG, &type);
-      if (ret == ESP_OK)
-        ret = read_reg(s_device, HUSB320_STATUS_REG, &check);
-      if (ret == ESP_OK && (status != check || (role & HUSB320_ROLE_MASK) != HUSB320_ROLE_SOURCE))
-        ret = ESP_ERR_INVALID_RESPONSE;
-      if (ret == ESP_OK)
-        *out_attached = (status & HUSB320_STATUS_ATTACH) &&
-                        (type & ~HUSB320_TYPE_ACTIVE_CABLE) == HUSB320_TYPE_SOURCE;
+    husb320_host_sample_t sample = {.error = ESP_ERR_TIMEOUT, .reason = HUSB320_HOST_LOCK};
+    if (!atomic_load(&s_host_mode) || s_lock == NULL) {
+      sample.error = ESP_ERR_INVALID_STATE;
+      sample.reason = HUSB320_HOST_OWNERSHIP;
+    } else if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(HUSB320_TIMEOUT_MS)) == pdTRUE) {
+      sample.error = sample_host_locked(&sample);
       xSemaphoreGive(s_lock);
     }
-    if (ret != ESP_ERR_TIMEOUT)
-      return ret;
-    // A busy shared I2C bus is not a detach; revalidate the entire sample once.
+    ret = sample.error;
+    diagnostic.attempts = attempt + 1;
+    if (attempt == 0)
+      diagnostic.first = sample;
+    diagnostic.last = sample;
+    if (ret == ESP_OK) {
+      *out_attached = sample.attached;
+      break;
+    }
+    if (ret != ESP_ERR_TIMEOUT && sample.reason != HUSB320_HOST_VOLTAGE_CHANGE)
+      break;
+    // STATUS voltage bits can change as our boost rises (HUSB320 STATUS table).
+    // Never accept a mixed sample: release, yield, and re-read all four registers.
     if (attempt + 1 < HUSB320_HOST_READ_ATTEMPTS)
       vTaskDelay(pdMS_TO_TICKS(HUSB320_HOST_RETRY_MS));
   }
+  if (ret != ESP_OK || diagnostic.attempts > 1) {
+    portENTER_CRITICAL(&s_diagnostic_lock);
+    if (diagnostic.sequence > s_host_diagnostic.sequence)
+      s_host_diagnostic = diagnostic;
+    portEXIT_CRITICAL(&s_diagnostic_lock);
+  }
   return ret;
+}
+
+esp_err_t husb320_host_diagnostic_get(husb320_host_diagnostic_t *out_diagnostic) {
+  if (out_diagnostic == NULL)
+    return ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_diagnostic_lock);
+  *out_diagnostic = s_host_diagnostic;
+  portEXIT_CRITICAL(&s_diagnostic_lock);
+  return ESP_OK;
+}
+
+const char *husb320_host_reason_name(husb320_host_reason_t reason) {
+  switch (reason) {
+    case HUSB320_HOST_NONE:
+      return "none";
+    case HUSB320_HOST_READY:
+      return "ready";
+    case HUSB320_HOST_LOCK:
+      return "lock";
+    case HUSB320_HOST_OWNERSHIP:
+      return "ownership";
+    case HUSB320_HOST_IO:
+      return "i2c";
+    case HUSB320_HOST_ROLE:
+      return "role";
+    case HUSB320_HOST_STATUS:
+      return "status-change";
+    case HUSB320_HOST_VOLTAGE_CHANGE:
+      return "vbus-change";
+    case HUSB320_HOST_DETACHED:
+      return "detached";
+    default:
+      return "unknown";
+  }
+}
+
+static esp_err_t sample_host_locked(husb320_host_sample_t *sample) {
+  if (!atomic_load(&s_host_mode)) {
+    sample->reason = HUSB320_HOST_OWNERSHIP;
+    return ESP_ERR_INVALID_STATE;
+  }
+  sample->reason = HUSB320_HOST_IO;
+  sample->last_reg = HUSB320_PORTROLE_REG;
+  esp_err_t ret = read_reg(s_device, sample->last_reg, &sample->role);
+  if (ret == ESP_OK) {
+    sample->valid |= HUSB320_HOST_VALID_ROLE;
+    sample->last_reg = HUSB320_STATUS_REG;
+    ret = read_reg(s_device, sample->last_reg, &sample->status);
+  }
+  if (ret == ESP_OK) {
+    sample->valid |= HUSB320_HOST_VALID_STATUS;
+    sample->last_reg = HUSB320_TYPE_REG;
+    ret = read_reg(s_device, sample->last_reg, &sample->type);
+  }
+  if (ret == ESP_OK) {
+    sample->valid |= HUSB320_HOST_VALID_TYPE;
+    sample->last_reg = HUSB320_STATUS_REG;
+    ret = read_reg(s_device, sample->last_reg, &sample->check);
+  }
+  if (ret != ESP_OK)
+    return ret;
+  sample->valid |= HUSB320_HOST_VALID_CHECK;
+  sample->last_reg = 0;
+  if ((sample->role & HUSB320_ROLE_MASK) != HUSB320_ROLE_SOURCE) {
+    sample->reason = HUSB320_HOST_ROLE;
+    return ESP_ERR_INVALID_RESPONSE;
+  }
+  if (sample->status != sample->check) {
+    uint8_t changed = sample->status ^ sample->check;
+    bool stable_attachment = (sample->status & HUSB320_STATUS_ATTACH) &&
+                             (sample->check & HUSB320_STATUS_ATTACH) &&
+                             (sample->type & ~HUSB320_TYPE_ACTIVE_CABLE) == HUSB320_TYPE_SOURCE;
+    sample->reason = stable_attachment && !(changed & ~HUSB320_STATUS_VOLTAGE_MASK)
+                         ? HUSB320_HOST_VOLTAGE_CHANGE
+                         : HUSB320_HOST_STATUS;
+    return ESP_ERR_INVALID_RESPONSE;
+  }
+  sample->attached = (sample->status & HUSB320_STATUS_ATTACH) &&
+                     (sample->type & ~HUSB320_TYPE_ACTIVE_CABLE) == HUSB320_TYPE_SOURCE;
+  sample->reason = sample->attached ? HUSB320_HOST_READY : HUSB320_HOST_DETACHED;
+  return ESP_OK;
 }
 
 static esp_err_t read_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t *out) {

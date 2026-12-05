@@ -158,6 +158,21 @@ checks recovery every 100 ms when not busy. Failed physical GPIO writes cannot
 be guaranteed recovered by software; they remain errors and are retried.
 Recovery boot keeps the boot-selected CP2105 route and does not start native USB.
 
+## Device-to-host transition
+
+`busb_host_claim()` drains native USB device callbacks, clears the device VBUS
+validity overrides **while its controller clock is still enabled**, then
+uninstalls TinyUSB and assigns Host ownership. In the pinned SDK,
+`tinyusb_driver_uninstall()` calls `usb_del_phy()`, which gates that clock.
+Reading `USB_DWC_HS.gotgctl_reg` afterwards caused a reproduced P4 load-access
+fault at `0x50000000` when starting Wardrive after USB Storage. Fresh-boot tests
+without a previous native-device session did not exercise this path.
+
+`HB_SANITIZERS=undefined python3 tools/highboy/tests/test_usb_roles.py` checks
+100 device/host cycles, rejects controller access with its clock off, and covers
+active-session exclusions, callback-drain timeout and failed teardown. Default
+sanitizers are ASan plus UBSan where the host runtime supports both.
+
 ## Type-C role and power
 
 U2 HUSB320-BA000 has ADDR strapped low through R26 (910 kΩ), selecting the
@@ -181,9 +196,14 @@ live until reboot; retries reuse them. Boot and the USB power worker serialize
 initialization. Invalid or incomplete samples never report a high-current source.
 Host attachment polling re-reads the complete role/status/type/status sample once
 after `ESP_ERR_TIMEOUT`, releasing its mutex and yielding one tick between
-attempts. It rechecks host ownership after acquiring the mutex. Two timeouts,
-role loss, NACK and inconsistent samples remain failures; a newly observed detach
-returns detached. No register writes or previously successful sample are replayed
+attempts. The same two-attempt budget also covers a STATUS change confined to
+VBUSOK/VSAFE0V while both samples remain attached, PORTROLE is source, and TYPE
+reports the local source state. These independent voltage flags can transition
+while the host's boost rises; the final sample must still match in every bit.
+No mixed sample is accepted by masking away those flags. It rechecks host
+ownership after acquiring the mutex. Role loss, NACK, attachment/orientation
+changes, other inconsistent samples, or a second failed sample remain failures;
+a consistently observed detach returns detached. No register writes or previously successful sample are replayed
 to manufacture a valid result. Ethernet sharing samples attachment every 50 ms
 instead of once per packet-loop iteration; a due check must succeed before more
 packets are forwarded. Per-lock/per-transfer timeouts remain 15 ms.
@@ -191,6 +211,16 @@ A failed initialization preserves its actual error for later reads; failed sampl
 include the last accessed register, rather than replacing every error with
 `ESP_ERR_INVALID_STATE`. The register identifies the last transaction, not an
 electrical diagnosis or proof of a damaged chip.
+
+`husb320_host_diagnostic_get()` retains the most recent failed or retried host
+poll, with sequence, time since boot, attempt count, and first/final results.
+Each sample includes the exact role/status/type/status bytes, validity mask and
+failing register. I2C failures (including `ESP_ERR_INVALID_RESPONSE` from a NACK)
+are distinguished from a role or STATUS mismatch. Normal successful polling and
+role cleanup preserve this record; its explicit timestamp can belong to an
+earlier session. `uhf status` exposes it as `USB_CC` lines, and the UHF error detail
+uses the final reason and raw validity data. This instrumentation does not prove
+which branch caused the earlier uninstrumented UHF attachment failure.
 See [automatic USB input policy](../power_manager/README.md#usb-input-budget-on-v203)
 for polling, fallback, charging limits and test scope.
 

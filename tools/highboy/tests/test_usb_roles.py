@@ -28,5 +28,5 @@ with tempfile.TemporaryDirectory(prefix="highboy-usb-role-") as directory:
     path = Path(directory)
     (path / "test.c").write_text(fixture.replace("/* ROLE_IMPLEMENTATION */", role))
     subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", str(path / "test.c"), "-o", str(path / "test")], check=True)
+                    "-fsanitize=" + os.environ.get("HB_SANITIZERS", "address,undefined"), str(path / "test.c"), "-o", str(path / "test")], check=True)
     subprocess.run([str(path / "test")], check=True, timeout=30)
