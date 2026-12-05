@@ -42,6 +42,7 @@
 #include "tos_api_ui.h"
 #include "tos_app_ctx.h"
 #include "ui_manager.h"
+#include "ui_theme.h"
 
 #define NEED(cap)                   \
   do {                              \
@@ -369,7 +370,9 @@ void tos_ui_app_teardown(void *task) {
     // the next canvas app, so it lives for the process lifetime.
   }
   lv_obj_t *scr = s->screen;
-  if (scr != NULL)
+  bool is_foreground =
+      scr != NULL && ui_current_screen() == SCREEN_APP_RUNNING && scr == lv_screen_active();
+  if (is_foreground)
     ui_input_set_screen_handler(NULL, NULL); // stop the trampoline before we tear down
   invalidate_all(s);
   s->screen = NULL;
@@ -380,7 +383,7 @@ void tos_ui_app_teardown(void *task) {
   s->task = NULL;
   s->used = false;
   if (scr != NULL) {
-    if (ui_current_screen() == SCREEN_APP_RUNNING) {
+    if (is_foreground) {
       ui_switch_screen(s->return_screen);
     } else if (lv_obj_is_valid(scr) && scr == lv_screen_active()) {
       // Non-foreground: if scr is still the active screen, nobody replaced it, so
@@ -430,16 +433,15 @@ static esp_err_t u_canvas_blit(const void *src, int32_t x, int32_t y, int32_t w,
   if (src == NULL || w <= 0 || h <= 0 || w > UI_SCREEN_W || h > UI_SCREEN_H || x < 0 || y < 0 ||
       x > UI_SCREEN_W - w || y > UI_SCREEN_H - h)
     return ESP_ERR_INVALID_ARG;
-  ui_session_t *s = session_self();
-  if (s == NULL || !s->canvas)
-    return ESP_ERR_INVALID_STATE;
-  // Refuse to touch the panel once the display lease is gone (preempted by a native
-  // UI screen). The check is synchronous — preemption reused the grant slot with a
-  // new token — so it closes the window before the app's next resource_lost() poll.
-  if (!resource_handle_valid(s->display))
-    return ESP_ERR_INVALID_STATE;
   if (!ui_acquire())
     return ESP_ERR_TIMEOUT;
+  // Navigation can preempt this app while it waits for the UI lock.
+  ui_session_t *s = session_self();
+  if (s == NULL || !s->canvas || s->screen == NULL || ui_current_screen() != SCREEN_APP_RUNNING ||
+      s->screen != lv_screen_active() || !resource_handle_valid(s->display)) {
+    ui_release();
+    return ESP_ERR_INVALID_STATE;
+  }
   if (s_canvas_strip == NULL) {
     // Internal DMA RAM is scarce and fragmented on this board (LVGL's draw buffers
     // already hold a large internal chunk), so a big contiguous strip may not fit —
@@ -788,6 +790,22 @@ static int u_poll_event(tos_ui_event_t *out) {
   return xQueueReceive(s->evq, out, 0) == pdTRUE ? 1 : 0;
 }
 
+static esp_err_t u_get_theme(tos_ui_theme_t *out) {
+  NEED(TOS_CAP_UI);
+  if (out == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (!ui_acquire())
+    return ESP_ERR_TIMEOUT;
+  out->background = lv_color_to_u32(current_theme.screen_base) & 0xFFFFFFU;
+  out->text = lv_color_to_u32(current_theme.text_main) & 0xFFFFFFU;
+  out->muted = lv_color_to_u32(current_theme.text_secondary) & 0xFFFFFFU;
+  out->accent = lv_color_to_u32(current_theme.border_accent) & 0xFFFFFFU;
+  out->border = lv_color_to_u32(current_theme.border_interface) & 0xFFFFFFU;
+  out->selection = lv_color_to_u32(current_theme.bg_secondary) & 0xFFFFFFU;
+  ui_release();
+  return ESP_OK;
+}
+
 const tos_ui_api_t tos_ui_api_impl = {
     .screen_open = u_screen_open,
     .screen_close = u_screen_close,
@@ -809,4 +827,5 @@ const tos_ui_api_t tos_ui_api_impl = {
     .canvas_blit = u_canvas_blit,
     .canvas_end = u_canvas_end,
     .image = u_image,
+    .get_theme = u_get_theme,
 };
