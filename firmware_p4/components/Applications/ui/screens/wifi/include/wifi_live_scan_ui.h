@@ -26,7 +26,13 @@ extern "C" {
 typedef void (*wifi_live_scan_ui_done_cb_t)(void *ctx);
 esp_err_t wifi_live_scan_ui_open(uint8_t band, wifi_live_scan_ui_done_cb_t done_cb, void *ctx);
 
+/** Cancel the transient scan before parent navigation; idempotent, LVGL thread. */
+void wifi_live_scan_ui_close(void);
+
 bool wifi_live_scan_ui_change_page(uint16_t *page, uint16_t page_size, bool forward);
+/** Keep completed/timed results in this browser until explicit BACK. */
+void wifi_live_scan_ui_keep_results(bool enabled);
+void wifi_live_scan_ui_set_filter(uint8_t filter);
 void wifi_live_scan_ui_set_limit(uint32_t duration_ms, bool single_sweep);
 
 #ifdef __cplusplus

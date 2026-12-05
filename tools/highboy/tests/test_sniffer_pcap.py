@@ -17,6 +17,7 @@
 """Inject PCAP open, write, flush and close failures into production functions."""
 from pathlib import Path
 import re
+import os
 import subprocess
 import tempfile
 ROOT=Path(__file__).resolve().parents[3]
@@ -46,6 +47,7 @@ typedef int esp_err_t;
 #define portMAX_DELAY 0
 #define WIFI_SNIFFER_PATH_MAX 256
 #define WIFI_SNIFFER_PCAP_SNAPLEN 65535
+#define WIFI_SNIFFER_OBSERVER_ACK_MS 100
 #define PCAP_MAGIC_NUMBER 0xa1b2c3d4
 #define PCAP_VERSION_MAJOR 2
 #define PCAP_VERSION_MINOR 4
@@ -75,13 +77,44 @@ typedef void (*wifi_sniffer_cb_t)(const uint8_t *,uint16_t,int8_t,uint8_t);
 static _Atomic(wifi_sniffer_cb_t) s_stream_cb;
 static int fail_write, writes, flush_error,close_error,closes;
 static bool fail_open;
+static int opens,session_starts,session_stops,ack_settings;
+static bool ack_fails;
+#define SPI_SESSION_INVALID_ID 0
+#define SPI_ID_WIFI_APP_SNIFFER 1
+#define SPI_WIFI_SNIFFER_FRAME_MAX 2048
+#define WIFI_ANALYSIS_BAND_5G 2
+#define WIFI_SNIFFER_TYPE_RAW 0
+#define WIFI_SNIFFER_TYPE_EAPOL 1
+#define WIFI_SNIFFER_TYPE_PMKID 2
+#define WIFI_SNIFFER_TYPE_COUNT 3
+#define TOS_PATH_WIFI_LOOT_HS "hs"
+typedef int wifi_sniffer_type_t;
+typedef int wifi_analysis_band_t;
+static int s_cached_stats;
+static void session_stream_cb(void){}
+static void session_lost_cb(void){}
+static void spi_session_stop(uint32_t id){assert(id==99);session_stops++;}
+static esp_err_t spi_session_set_ack_interval(uint32_t id,uint32_t interval){
+ assert(id==99&&interval==100);ack_settings++;return ack_fails?ESP_FAIL:ESP_OK;
+}
+static uint32_t spi_session_start(int id,const uint8_t *payload,size_t n,void(*cb)(void),void(*lost)(void)){
+ assert(id==SPI_ID_WIFI_APP_SNIFFER&&n==4&&cb&&lost);assert(payload[0]==WIFI_SNIFFER_TYPE_RAW&&payload[1]==6&&payload[2]==0);session_starts++;return 99;
+}
+static void wifi_sniffer_set_snaplen(int len){assert(len==2048);}
+static void auto_capture_path(int type,bool monitor,char *out,size_t n){(void)type;(void)monitor;snprintf(out,n,"auto.pcap");}
+static int wifi_ap_capture_start(void){return 0;}
+static void write_ap_frame(void){}
+static int wifi_capture_queue_start(void(*cb)(void)){assert(cb);return 0;}
+static void led_signal_error(void){}
+static void led_signal_info(void){}
+static void observe_cb(const uint8_t*d,uint16_t n,int8_t rssi,uint8_t ch){(void)d;(void)n;(void)rssi;(void)ch;}
 static void *xSemaphoreCreateMutexStatic(void *p) { return p; }
 static void xSemaphoreTake(void *p,int t) {(void)t;assert(p);}
 static void xSemaphoreGive(void *p) {assert(p);}
 static void ensure_parent_dir(const char *p) {(void)p;}
 static uint16_t channel_to_freq(uint8_t ch) {return 2407+ch*5;}
 static storage_stream_t storage_stream_open(const char *p,const char *mode) {
- (void)p;(void)mode; stream.bytes=0;return fail_open?NULL:&stream;
+ (void)p;(void)mode; opens++;stream.bytes=0;return fail_open?NULL:&stream;
 }
 static int storage_stream_write(storage_stream_t p,const void *data,size_t len) {
  assert(p);assert(data);writes++; if(writes==fail_write)return ESP_FAIL;p->bytes+=len;return ESP_OK;
@@ -108,12 +141,28 @@ int main(void) {
  assert(!wifi_sniffer_stop_capture());assert(!s_capture_stream);
  assert(wifi_sniffer_start_capture("test.pcap"));close_error=ESP_FAIL;
  assert(!wifi_sniffer_stop_capture());assert(!s_capture_stream);
- puts("PASS: open/header/record/flush/close errors, latched failure and no overwrite");
+ // Observer needs no capture file and rejects conflict before touching callback state.
+ s_session_id=SPI_SESSION_INVALID_ID;close_error=flush_error=0;s_capture_error=0;
+ int old_opens=opens;
+ assert(!wifi_sniffer_start_observer(0,observe_cb));assert(!wifi_sniffer_start_observer(6,NULL));
+ assert(wifi_sniffer_start_capture("existing.pcap"));s_stream_cb=NULL;
+ assert(!wifi_sniffer_start_observer(6,observe_cb));assert(s_stream_cb==NULL&&s_capture_stream);assert(wifi_sniffer_stop_capture());
+ old_opens=opens;assert(wifi_sniffer_start_observer(6,observe_cb));assert(opens==old_opens&&s_stream_cb==observe_cb&&s_capture_mutex&&session_starts==1);
+ assert(ack_settings==1);
+ assert(!wifi_sniffer_start_observer(6,observe_cb));wifi_sniffer_stop();assert(s_stream_cb==NULL&&s_session_id==SPI_SESSION_INVALID_ID);
+ ack_fails=true;int old_stops=session_stops;
+ assert(!wifi_sniffer_start_observer(6,observe_cb));assert(session_stops==old_stops+1&&ack_settings==2);
+ assert(s_session_id==SPI_SESSION_INVALID_ID&&s_stream_cb==NULL&&s_capture_stream==NULL);
+ ack_fails=false;
+ assert(start_internal(&(wifi_sniffer_start_config_t){.type=WIFI_SNIFFER_TYPE_RAW,.channel=6}));
+ assert(ack_settings==2&&s_capture_stream);wifi_sniffer_stop();
+ puts("PASS: PCAP failures, observer without storage, ACK opt-in and failure cleanup, capture isolation, session conflict and callback preservation");
 }
 """
 with tempfile.TemporaryDirectory(prefix="sniffer-pcap-") as tmp:
     path=Path(tmp);c=path/"test.c"
-    c.write_text(fakes+s[a:b]+"\n"+"\n".join(function(n) for n in ["emit_frame","wifi_sniffer_start_capture","wifi_sniffer_flush_capture","wifi_sniffer_stop_capture","wifi_sniffer_get_capture_size"])+tests)
+    config=s[s.index("typedef struct {\n  wifi_sniffer_type_t type;"):s.index("} wifi_sniffer_start_config_t;")+len("} wifi_sniffer_start_config_t;")]
+    c.write_text(fakes+s[a:b]+"\n"+config+"\n"+"\n".join(function(n) for n in ["emit_frame","wifi_sniffer_start_capture","wifi_sniffer_flush_capture","wifi_sniffer_stop_capture","wifi_sniffer_get_capture_size","start_internal","wifi_sniffer_start_observer","wifi_sniffer_stop"])+tests)
     binary=path/"test"
-    subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-fsanitize=address,undefined","-fno-sanitize-recover=all",str(c),"-o",str(binary)],check=True)
+    subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-fsanitize="+os.environ.get("HIGHBOY_SANITIZERS", "address,undefined"),"-fno-sanitize-recover=all",str(c),"-o",str(binary)],check=True)
     subprocess.run([str(binary)],check=True,timeout=30)

@@ -30,6 +30,7 @@ for name in ('st7789.h','keyboard_ui.h','menu_component_ui.h','msgbox_ui.h','ui_
              'ui_manager.h','ui_metrics.h','ui_theme.h','waves_ui.h','wifi_service.h','wifi_live_scan_ui.h',
              'sys_prio.h','led_control.h','freertos/FreeRTOS.h','freertos/task.h','esp_log.h'):
  p=WORK/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(NOTICE+'#pragma once\n')
+(WORK/'esp_attr.h').write_text(NOTICE+'#define EXT_RAM_BSS_ATTR\n')
 CODE=r'''
 #include <assert.h>
 #include <stdint.h>

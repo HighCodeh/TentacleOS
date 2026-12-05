@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "wifi_ui.h"
+#include "app_registry.h"
 #include "esp_attr.h"
 
 #include "esp_log.h"
@@ -74,8 +75,12 @@ static void wifi_menu_input(const input_event_t *ev, void *ctx) {
     case INPUT_BTN_RIGHT:
       if (press) {
         int sel = menu_component_get_selected(&s_menu);
-        if (sel >= 0 && sel < (int)MENU_ITEMS_COUNT)
-          ui_switch_screen(MENU_ITEMS[sel].target);
+        if (sel >= 0 && sel < (int)MENU_ITEMS_COUNT) {
+          if (MENU_ITEMS[sel].target == SCREEN_WARDRIVE)
+            app_registry_launch("Wardrive");
+          else
+            ui_switch_screen(MENU_ITEMS[sel].target);
+        }
       }
       break;
     default:

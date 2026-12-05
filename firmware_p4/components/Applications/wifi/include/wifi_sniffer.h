@@ -125,6 +125,9 @@ bool wifi_sniffer_start_monitor_band(uint8_t channel, wifi_analysis_band_t band)
  */
 void wifi_sniffer_stop(void);
 
+/** Passive fixed-channel frame stream, without creating or requiring a capture file. */
+bool wifi_sniffer_start_observer(uint8_t channel, wifi_sniffer_cb_t cb);
+
 /**
  * @brief Start writing captured frames to a file.
  *
