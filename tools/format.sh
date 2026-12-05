@@ -82,7 +82,7 @@ if [ -n "$BASE_REF" ]; then
 
   while IFS= read -r -d '' path; do
     case "$path" in
-      */Applications/doom/*|*/Service/muse_port/sdk/*|*/Service/noise_core/*|*/Service/minimp3/*|*/Service/fatfs/*|*/legacy_des/des.[ch]|*/Service/script_engine/lua/*|*/Service/script_engine/mquickjs/*|*/Service/flipper_subghz/upstream/*) ;; # third-party or generated source
+      */Applications/doom/*|*/Service/muse_port/sdk/*|*/Service/noise_core/*|*/Service/minimp3/*|*/Service/fatfs/*|*/legacy_des/des.[ch]|*/Service/script_engine/lua/*|*/Service/script_engine/mquickjs/*|*/Service/flipper_subghz/upstream/*|*/Drivers/rtl_sdr/upstream/*) ;; # third-party or generated source
       *.c|*.h) FILES+=("$REPO_ROOT/$path") ;;
     esac
   done < <(git -C "$REPO_ROOT" diff --name-only -z --diff-filter=ACMR \
@@ -109,7 +109,7 @@ else
     -not -path "*/legacy_des/des.c" -not -path "*/legacy_des/des.h" \
     -not -path "*/Service/fatfs/*" -not -path "*/Service/script_engine/lua/*" \
     -not -path "*/Service/script_engine/mquickjs/*" \
-    -not -path "*/Service/flipper_subghz/upstream/*" -print0)
+    -not -path "*/Service/flipper_subghz/upstream/*" -not -path "*/Drivers/rtl_sdr/upstream/*" -print0)
 fi
 
 COUNT="${#FILES[@]}"
