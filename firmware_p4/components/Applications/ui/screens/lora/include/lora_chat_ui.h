@@ -16,6 +16,8 @@
 #ifndef LORA_CHAT_UI_H
 #define LORA_CHAT_UI_H
 
+#include "lora_session.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -34,6 +36,11 @@ void ui_lora_chat_close(void);
  *        skipping the protocol picker. Used as the boot landing screen.
  */
 void ui_lora_chat_open_chat(void);
+
+/** LVGL thread only: visible conversation at its newest messages, or NONE. */
+lora_proto_t ui_lora_chat_reading_protocol(void);
+/** Update the home unread label without navigating or rebuilding the view. */
+void ui_lora_chat_refresh_unread(void);
 
 #ifdef __cplusplus
 }

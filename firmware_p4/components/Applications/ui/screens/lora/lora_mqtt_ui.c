@@ -13,8 +13,8 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
-#include "ui_chrome.h"
 #include "esp_attr.h"
+#include "ui_chrome.h"
 #include "lora_mqtt_ui.h"
 
 #include <string.h>
