@@ -59,12 +59,12 @@ set(SCRIPT_ENGINE_SRCS
     ${SCRIPT_LUA_SRCS} ${SCRIPT_JS_SRCS})
 
 idf_component_register(SRCS
+    "ethernet_share/ethernet_share.c"
+  "frequency_analyzer/frequency_waterfall.c"
+  "frequency_analyzer/frequency_waterfall_plan.c"
+  "frequency_analyzer/frequency_waterfall_color.c"
   "frequency_analyzer/frequency_analyzer.c"
   "frequency_analyzer/frequency_analyzer_plan.c"
-  "rf_chamber/rf_chamber.c"
-  "rf_chamber/rf_passive.c"
-  "rf_chamber/rf_tag_test.c"
-  "rf_chamber/rf_chamber_config.c"
   "wardrive/wardrive.c"
   "wardrive/wardrive_gps.c"
   "imu/imu_motion.c"
@@ -74,6 +74,9 @@ idf_component_register(SRCS
   ${SCRIPT_ENGINE_SRCS}
   "font/font.c"
   "icons/icons.c"
+  "connection_settings/connection_settings.c"
+  "port_scanner/port_scanner.c"
+  "port_scanner/port_scanner_store.c"
   "wifi/wifi_service.c"
   "wifi/wifi_capture_queue.c"
   "wifi/mac_vendor.c"
@@ -83,6 +86,7 @@ idf_component_register(SRCS
   "sys_time/sys_time.c"
   "power_manager/power_manager.c"
   "power_manager/power_manager_usb.c"
+  "power_manager/usb_power.c"
 
   ${STORAGE_API_SRCS}
   ${STORAGE_VFS_SRCS}
@@ -126,18 +130,20 @@ idf_component_register(SRCS
 
   INCLUDE_DIRS
   "frequency_analyzer/include"
-  "rf_chamber/include"
   "wardrive/include"
   "imu/include"
   "board_service/include"
   "script_engine/include"
   "font/include"
   "icons/include"
+  "connection_settings/include"
+  "port_scanner/include"
   "wifi/include"
   "boot_report/include"
   "boot_sound/include"
   "muse"
   "sys_time/include"
+  "ethernet_share/include"
   "power_manager/include"
   "ir/include"
   "haptic/include"
@@ -205,6 +211,10 @@ set_source_files_properties("muse/hb_muse_p4_service.c" PROPERTIES COMPILE_OPTIO
 
 # Size optimization and LTO keep both script engines in the existing OTA slots.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Os -flto=2 -ffat-lto-objects)
+
+# The bounded port-scan coordinator favors size within the existing OTA slot.
+set_source_files_properties("port_scanner/port_scanner.c" PROPERTIES COMPILE_OPTIONS "-Oz")
+set_source_files_properties("port_scanner/port_scanner_store.c" PROPERTIES COMPILE_OPTIONS "-Oz")
 
 set_source_files_properties("wifi/mac_vendor.c" PROPERTIES
     COMPILE_OPTIONS "-Oz" COMPILE_DEFINITIONS "MAC_VENDOR_ESPRESSIF_ONLY=1")

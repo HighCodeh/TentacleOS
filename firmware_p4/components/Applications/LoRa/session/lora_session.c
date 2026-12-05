@@ -33,7 +33,6 @@
 #include "meshtastic_phone_bridge.h"
 #include "power_manager.h"
 #include "sx1262.h"
-#include "sx1262_regs.h"
 
 #define TX_QUEUE_DEPTH  4
 #define MSG_RING        24
@@ -56,7 +55,6 @@ static _Atomic(SemaphoreHandle_t) s_nodes_lock;
 static bool s_no_sleep_held = false;
 static atomic_flag s_is_starting = ATOMIC_FLAG_INIT;
 EXT_RAM_BSS_ATTR static char s_tx_text[TX_QUEUE_DEPTH][sizeof(((lora_msg_t *)0)->text)];
-static const sx1262_config_t *s_start_radio;
 EXT_RAM_BSS_ATTR static uint8_t s_tx_peer[TX_QUEUE_DEPTH][32];
 static uint8_t s_tx_kind[TX_QUEUE_DEPTH]; /* 0 broadcast, 1 direct, 2 advert */
 static uint16_t s_tx_head;
@@ -204,15 +202,13 @@ static esp_err_t start_protocol(lora_proto_t proto) {
   return err;
 }
 
-static esp_err_t
-start_session(lora_proto_t proto, void *owner, bool *out_owned, const sx1262_config_t *radio) {
+static esp_err_t start_session(lora_proto_t proto, void *owner, bool *out_owned) {
   if (out_owned != NULL)
     *out_owned = false;
   if (proto != LORA_PROTO_MESHTASTIC && proto != LORA_PROTO_MESHCORE)
     return ESP_ERR_INVALID_ARG;
   if (atomic_flag_test_and_set(&s_is_starting))
     return ESP_ERR_INVALID_STATE;
-  s_start_radio = radio;
   bool is_existing = s_proto != LORA_PROTO_NONE;
   if (!is_existing)
     s_stack_owner = owner;
@@ -223,56 +219,18 @@ start_session(lora_proto_t proto, void *owner, bool *out_owned, const sx1262_con
     s_stack_owner = NULL;
   if (!is_existing && out_owned != NULL)
     *out_owned = s_proto == proto;
-  s_start_radio = NULL;
   atomic_flag_clear(&s_is_starting);
   return error;
 }
 
 esp_err_t lora_session_start(lora_proto_t proto) {
-  return start_session(proto, NULL, NULL, NULL);
+  return start_session(proto, NULL, NULL);
 }
 
 esp_err_t lora_session_start_owned(lora_proto_t proto, void *owner, bool *out_owned) {
   if (out_owned == NULL || owner == NULL)
     return ESP_ERR_INVALID_ARG;
-  return start_session(proto, owner, out_owned, NULL);
-}
-
-esp_err_t lora_session_start_radio_owned(lora_proto_t proto,
-                                         void *owner,
-                                         const sx1262_config_t *radio,
-                                         bool *out_owned) {
-  if (out_owned != NULL)
-    *out_owned = false;
-  if (owner == NULL || out_owned == NULL || radio == NULL || radio->frequency_hz < 863000000 ||
-      radio->frequency_hz > 928000000 || radio->tx_power_dbm < -9 || radio->tx_power_dbm > 14 ||
-      radio->sf < 7 || radio->sf > 12 || radio->cr < 1 || radio->cr > 4 ||
-      (radio->bw != SX1262_LORA_BW_125 && radio->bw != SX1262_LORA_BW_250 &&
-       radio->bw != SX1262_LORA_BW_500))
-    return ESP_ERR_INVALID_ARG;
-  return start_session(proto, owner, out_owned, radio);
-}
-
-bool lora_session_radio_is_overridden(void) {
-  return s_start_radio != NULL;
-}
-
-void lora_session_apply_start_radio(sx1262_config_t *radio) {
-  if (radio == NULL || s_start_radio == NULL)
-    return;
-  radio->frequency_hz = s_start_radio->frequency_hz;
-  radio->tx_power_dbm = s_start_radio->tx_power_dbm;
-  radio->sf = s_start_radio->sf;
-  radio->bw = s_start_radio->bw;
-  radio->cr = s_start_radio->cr;
-  ESP_LOGI(TAG,
-           "Volatile PHY hz=%lu dbm=%d sf=%u bw=%u cr=%u sync=%04x",
-           (unsigned long)radio->frequency_hz,
-           radio->tx_power_dbm,
-           radio->sf,
-           radio->bw,
-           radio->cr,
-           radio->sync_word);
+  return start_session(proto, owner, out_owned);
 }
 
 esp_err_t lora_session_radio_reserve(void *owner) {

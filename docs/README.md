@@ -35,6 +35,7 @@ below; in-tree READMEs point to it.
 
 | Component | Documentation |
 | --- | --- |
+| `header_spi` | [README.md](header_spi/README.md) - app-owned external SPI/GPIO |
 | `audio_i2s` | [README.md](audio_i2s/README.md) - I2S audio output driver |
 | `aw8623` | [README.md](aw8623/README.md) - haptic playback and diagnostics |
 | `bad_usb` | [README.md](bad_usb/README.md)  |
@@ -45,23 +46,28 @@ below; in-tree READMEs point to it.
 | `bridge_manager` | [README.md](bridge_manager/README.md) - P4<->C5 bridge lifecycle and coordination service |
 | `buttons_gpio` | [README.md](buttons_gpio/README.md)  |
 | `c5_flasher` | [README.md](c5_flasher/README.md)  |
+| `frequency_analyzer` | [README.md](frequency_analyzer/README.md) - carrier discovery and RAW handoff |
 | `cc1101` | [README.md](cc1101/README.md)  |
+| `connection_settings` | [README.md](connection_settings/README.md) - persistent Wi-Fi and Bluetooth controls |
 | `console` | [README.md](console/README.md)  |
 | `dns_server` | [README.md](dns_server/README.md)  |
 | `doom` | [README.md](doom/README.md) - DOOM input and internal-DMA strip rendering |
 | `drv2605l` | [README.md](drv2605l/README.md) - TI DRV2605L haptic motor driver |
+| `ethernet_share` | [README.md](ethernet_share/README.md) - P4 USB Ethernet hotspot lifecycle |
+| `ethernet_router` | [README.md](ethernet_router/README.md) - C5 Ethernet uplink and IPv4 NAPT |
+| `usb_ethernet` | [README.md](usb_ethernet/README.md) - CDC-NCM USB host driver |
 | `esp_now` | [README.md](esp_now/README.md)  |
 | `espnow_chat` | [README.md](espnow_chat/README.md)  |
+| `sdmmc` | [README.md](sdmmc/README.md) - checked multi-sector writes |
 | `fatfs` | [README.md](fatfs/README.md) - exFAT integration and filesystem validation |
 | `firmware_crypto` | [README.md](crypto/README.md) - shared public PSA cryptography |
-| `frequency_analyzer` | [README.md](frequency_analyzer/README.md) - receive-only carrier discovery and RAW handoff |
 | `gameboy` | [README.md](gameboy/README.md) - Game Boy emulator application |
 | `gatt` | [README.md](gatt/README.md) - remote BLE service discovery and characteristic reads |
 | `gps` | [README.md](gps/README.md) - external UART GPS wiring and console diagnostics |
 | `hle` | [README.md](hle/README.md) - host simulator compatibility and SPI CRC regression tests |
 | `host_link` | [app-guide.md](host_link/app-guide.md) [protocol.md](host_link/protocol.md) [README.md](host_link/README.md)  |
 | `http_server` | [README.md](http_server/README.md)  |
-| `husb320` | [Type-C policy](tusb_desc/README.md#type-c-role-and-power) - V2.03 sink-only initialization |
+| `husb320` | [Type-C policy](tusb_desc/README.md#type-c-role-and-power) - V2.03 sink initialization, guarded host role and live CC current advertisement |
 | `i2c_init` | [README.md](i2c_init/README.md) - shared I2C bus initialization driver |
 | `imu` | [README.md](imu/README.md) - motion acquisition, calibration and snapshots |
 | `input_manager` | [README.md](input_manager/README.md)  |
@@ -75,11 +81,10 @@ below; in-tree READMEs point to it.
 | `ota` | [README.md](ota/README.md)  |
 | `pc_monitor` | [README.md](pc_monitor/README.md) - computer telemetry |
 | `pins` | [README.md](pins/README.md) - board pin assignment definitions |
-| `power_manager` | [README.md](power_manager/README.md) - battery and power-state management service |
+| `port_scanner` | [README.md](port_scanner/README.md) - configurable IPv4/TCP scanning |
+| `power_manager` | [README.md](power_manager/README.md) - battery, USB input budget and power-state management service |
 | `qmi8658a` | [README.md](qmi8658a/README.md) - synchronized six-axis SPI driver |
 | `recovery` | [README.md](recovery/README.md)  |
-| `hardware_lab` | [README.md](hardware_lab/README.md) - terminal controls, LF reference tests and USB reset diagnostics |
-| `rf_chamber` | [README.md](rf_chamber/README.md) - bounded laboratory RF tests and evidence recording |
 | `rf_frontend` | [README.md](rf_frontend/README.md) - shared NFC/LF antenna and native RFID ownership |
 | `sd_card` | [README.md](sd_card/README.md)  |
 | `security` | [README.md](security/README.md) - isolated paired security configuration and provisioning boundary |
@@ -90,6 +95,7 @@ below; in-tree READMEs point to it.
 | `storage_assets` | [README.md](storage_assets/README.md)  |
 | `storage_vfs` | [README.md](storage_vfs/README.md)  |
 | `SubGhz` | [README.md](SubGhz/README.md)  |
+| `flipper_subghz` | [README.md](flipper_subghz/README.md) |
 | `sx1262` | [README.md](sx1262/README.md) - Semtech SX1262 LoRa radio transceiver driver |
 | `sys_monitor` | [README.md](sys_monitor/README.md)  |
 | `sys_prio` | [README.md](sys_prio/README.md)  |

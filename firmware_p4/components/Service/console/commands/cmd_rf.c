@@ -25,7 +25,6 @@
 #include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_console.h"
-#include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -33,7 +32,6 @@
 
 #include "highboy_nfc.h"
 #include "lf_rfid.h"
-#include "led_control.h"
 #include "lora_lab.h"
 #include "lora_session.h"
 #include "mf_classic_emu.h"
@@ -54,38 +52,34 @@
 #include "sx1262_hal.h"
 #include "sx1262_regs.h"
 
-#define LF_DEFAULT_MEASURE_MS     50U
-#define LF_DEFAULT_READ_MS        150U
-#define LF_DEFAULT_WATCH_S        10U
-#define LF_MAX_WATCH_S            60U
-#define LF_MOD_TEST_RATE_HZ       1953U
-#define LF_MOD_TEST_MS            500U
-#define LF_EM_TEST_MS             3000U
-#define NFC_MEASURE_DELAY_MS      10U
-#define CC1101_DEFAULT_TEST_HZ    433920000U
-#define CC1101_MAX_TEST_MS        60000U
-#define CC1101_RSSI_DELAY_MS      2U
-#define CC1101_TX_DRY_CODE        0x000A6764U
-#define CC1101_TX_DRY_BITS        24U
-#define CC1101_TX_DRY_REPEATS     10U
-#define CC1101_TX_DRY_TE_US       350U
-#define CC1101_TX_DRY_SYNC_LOW    (31U * CC1101_TX_DRY_TE_US)
-#define CC1101_TX_DRY_MAX_PULSES  ((CC1101_TX_DRY_BITS * 2U) + 4U)
-#define CC1101_TX_TEST_CODE       0x005AA55AU
-#define CC1101_TX_LINK_REPEATS    5U
-#define CC1101_TX_LINK_PA_DBM     10
-#define CC1101_TX_LINK_868_HZ     868350000U
-#define CC1101_TX_CODE_HEX_DIGITS 6U
-#define CC1101_TX_TEST_REPEATS    3U
-#define CC1101_TX_TEST_PA_DBM     (-30)
-#define CC1101_TX_TEST_PA_VALUE   0x12U
-#define CC1101_TX_TEST_BAUD       (1000000.0f / (float)CC1101_TX_DRY_TE_US)
-#define CC1101_TX_TEST_MDMCFG4    0x06U
-#define CC1101_TX_TEST_MDMCFG3    0xCDU
-#define CC1101_TX_TEST_WAIT_MS    750U
-#define CC1101_TX_TEST_ARM_TOKEN  "ARMED"
-#define CC1101_TX_SQUARE_CYCLES   3U
-#define CC1101_TX_SQUARE_HALF_US  10000U
+#define LF_DEFAULT_MEASURE_MS    50U
+#define LF_DEFAULT_READ_MS       150U
+#define LF_DEFAULT_WATCH_S       10U
+#define LF_MAX_WATCH_S           60U
+#define LF_MOD_TEST_RATE_HZ      1953U
+#define LF_MOD_TEST_MS           500U
+#define NFC_MEASURE_DELAY_MS     10U
+#define CC1101_DEFAULT_TEST_HZ   433920000U
+#define CC1101_MAX_TEST_MS       60000U
+#define CC1101_RSSI_DELAY_MS     2U
+#define CC1101_TX_DRY_CODE       0x000A6764U
+#define CC1101_TX_DRY_BITS       24U
+#define CC1101_TX_DRY_REPEATS    10U
+#define CC1101_TX_DRY_TE_US      350U
+#define CC1101_TX_DRY_GUARD      31U
+#define CC1101_TX_DRY_SYNC_LOW   (CC1101_TX_DRY_GUARD * CC1101_TX_DRY_TE_US)
+#define CC1101_TX_DRY_MAX_PULSES ((CC1101_TX_DRY_BITS * 2U) + 2U)
+#define CC1101_TX_TEST_CODE      0x005AA55AU
+#define CC1101_TX_TEST_REPEATS   3U
+#define CC1101_TX_TEST_PA_DBM    (-30)
+#define CC1101_TX_TEST_PA_VALUE  0x12U
+#define CC1101_TX_TEST_BAUD      (1000000.0f / (float)CC1101_TX_DRY_TE_US)
+#define CC1101_TX_TEST_MDMCFG4   0x06U
+#define CC1101_TX_TEST_MDMCFG3   0xCDU
+#define CC1101_TX_TEST_WAIT_MS   750U
+#define CC1101_TX_TEST_ARM_TOKEN "ARMED"
+#define CC1101_TX_SQUARE_CYCLES  3U
+#define CC1101_TX_SQUARE_HALF_US 10000U
 
 #define LORA_DIAG_DEFAULT_HZ      906875000U
 #define LORA_DIAG_DEFAULT_RSSI_MS 3000U
@@ -94,9 +88,6 @@
 #define LORA_DIAG_SAMPLE_MS       20U
 #define LORA_DIAG_TX_POWER_DBM    (-9)
 #define LORA_DIAG_TX_ARM_TOKEN    "ARMED"
-
-static const char *TAG = "CMD_RF";
-static const uint8_t LF_EM_TEST_ID[LF_RFID_EM4100_BYTES] = {0x01, 0x02, 0x03, 0x04, 0x05};
 
 static sx1262_config_t s_lora_diag_cfg;
 static bool s_lora_diag_pm_held = false;
@@ -631,7 +622,7 @@ static int cmd_lora(int argc, char **argv) {
   return 1;
 }
 
-static bool cc1101_validate_p1_frame(
+static bool cc1101_validate_princeton_frame(
     const int32_t *pulses, size_t count, uint32_t code, uint32_t *total_us, uint32_t *high_us) {
   if (pulses == NULL || count != CC1101_TX_DRY_MAX_PULSES)
     return false;
@@ -640,8 +631,8 @@ static bool cc1101_validate_p1_frame(
   uint32_t high = 0;
   uint32_t recovered = 0;
   for (uint32_t bit_idx = 0; bit_idx < CC1101_TX_DRY_BITS; bit_idx++) {
-    int32_t mark = pulses[(bit_idx + 1U) * 2U];
-    int32_t space = pulses[((bit_idx + 1U) * 2U) + 1U];
+    int32_t mark = pulses[bit_idx * 2U];
+    int32_t space = pulses[(bit_idx * 2U) + 1U];
     bool zero =
         mark == (int32_t)CC1101_TX_DRY_TE_US && space == -(int32_t)(3U * CC1101_TX_DRY_TE_US);
     bool one =
@@ -653,14 +644,14 @@ static bool cc1101_validate_p1_frame(
     total += (uint32_t)mark + (uint32_t)(-space);
   }
 
-  int32_t sync_mark = pulses[0];
-  int32_t sync_space = pulses[1];
+  int32_t sync_mark = pulses[CC1101_TX_DRY_BITS * 2U];
+  int32_t sync_space = pulses[(CC1101_TX_DRY_BITS * 2U) + 1U];
   if (sync_mark != (int32_t)CC1101_TX_DRY_TE_US || sync_space != -(int32_t)CC1101_TX_DRY_SYNC_LOW ||
-      pulses[count - 2U] != sync_mark || pulses[count - 1U] != sync_space || recovered != code) {
+      recovered != code) {
     return false;
   }
-  high += 2U * (uint32_t)sync_mark;
-  total += 2U * ((uint32_t)sync_mark + (uint32_t)(-sync_space));
+  high += (uint32_t)sync_mark;
+  total += (uint32_t)sync_mark + (uint32_t)(-sync_space);
   if (total_us != NULL)
     *total_us = total;
   if (high_us != NULL)
@@ -703,7 +694,7 @@ static int cmd_cc1101(int argc, char **argv) {
            "RF stays OFF\n");
     printf("  txdry                         validate captured P1 waveform; RF "
            "stays OFF\n");
-    printf("  txtest ARMED [HEX24] [0|5|10 dBm] [433920000|868350000 Hz] 5-frame code; "
+    printf("  txtest ARMED                  -30 dBm, 3-frame lab code; "
            "controlled test only\n");
     printf("  txgpio ARMED                 same lab code using direct GPIO "
            "timing\n");
@@ -774,10 +765,9 @@ static int cmd_cc1101(int argc, char **argv) {
 
   if (strcmp(argv[1], "stop") == 0) {
     subghz_receiver_stop();
-    subghz_tx_stop();
     vTaskDelay(pdMS_TO_TICKS(25));
     cc1101_strobe(CC1101_SIDLE);
-    printf("CC1101 RX/TX stop requested; check cc1101 status for radio IDLE\n");
+    printf("CC1101 receiver stopped; radio IDLE\n");
     return 0;
   }
 
@@ -851,14 +841,16 @@ static int cmd_cc1101(int argc, char **argv) {
   }
 
   if (strcmp(argv[1], "txdry") == 0) {
-    const subghz_protocol_t *protocol = subghz_protocol_registry_get_by_name("RCSwitch");
+    const subghz_protocol_t *protocol = subghz_protocol_registry_get_by_name("Princeton");
     if (protocol == NULL || protocol->encode == NULL) {
-      printf("CC1101 TX dry-run: FAIL (RCSwitch encoder unavailable); RF=OFF\n");
+      printf("CC1101 TX dry-run: FAIL (Princeton encoder unavailable); RF=OFF\n");
       return 1;
     }
 
     subghz_data_t data = {
-        .protocol_name = "RCSwitch(P1)",
+        .protocol_name = "Princeton",
+        .te_us = CC1101_TX_DRY_TE_US,
+        .guard_time = CC1101_TX_DRY_GUARD,
         .serial = CC1101_TX_DRY_CODE,
         .btn = 0,
         .bit_count = CC1101_TX_DRY_BITS,
@@ -868,15 +860,16 @@ static int cmd_cc1101(int argc, char **argv) {
     size_t count = protocol->encode(&data, pulses, CC1101_TX_DRY_MAX_PULSES);
     uint32_t frame_us = 0;
     uint32_t high_us = 0;
-    bool valid = cc1101_validate_p1_frame(pulses, count, CC1101_TX_DRY_CODE, &frame_us, &high_us);
+    bool valid =
+        cc1101_validate_princeton_frame(pulses, count, CC1101_TX_DRY_CODE, &frame_us, &high_us);
 
     printf("CC1101 TX dry-run: %s; RF=OFF (STX was not called)\n", valid ? "PASS" : "FAIL");
-    printf("  freq=%lu Hz protocol=RCSwitch(P1) code=0x%06lX bits=%u TE=%u us\n",
+    printf("  freq=%lu Hz protocol=Princeton code=0x%06lX bits=%u TE=%u us\n",
            (unsigned long)CC1101_DEFAULT_TEST_HZ,
            (unsigned long)CC1101_TX_DRY_CODE,
            CC1101_TX_DRY_BITS,
            CC1101_TX_DRY_TE_US);
-    printf("  frame=sync+data+sync pulses=%u duration=%lu us high=%lu us duty=%.1f%%\n",
+    printf("  frame=data+sync pulses=%u duration=%lu us high=%lu us duty=%.1f%%\n",
            (unsigned)count,
            (unsigned long)frame_us,
            (unsigned long)high_us,
@@ -894,14 +887,16 @@ static int cmd_cc1101(int argc, char **argv) {
       return 1;
     }
 
-    const subghz_protocol_t *protocol = subghz_protocol_registry_get_by_name("RCSwitch");
+    const subghz_protocol_t *protocol = subghz_protocol_registry_get_by_name("Princeton");
     if (protocol == NULL || protocol->encode == NULL) {
-      printf("CC1101 TX GPIO test: FAIL (RCSwitch encoder unavailable); RF=OFF\n");
+      printf("CC1101 TX GPIO test: FAIL (Princeton encoder unavailable); RF=OFF\n");
       return 1;
     }
 
     subghz_data_t data = {
-        .protocol_name = "RCSwitch(P1)",
+        .protocol_name = "Princeton",
+        .te_us = CC1101_TX_DRY_TE_US,
+        .guard_time = CC1101_TX_DRY_GUARD,
         .serial = CC1101_TX_TEST_CODE,
         .btn = 0,
         .bit_count = CC1101_TX_DRY_BITS,
@@ -911,7 +906,8 @@ static int cmd_cc1101(int argc, char **argv) {
     size_t frame_count = protocol->encode(&data, frame, CC1101_TX_DRY_MAX_PULSES);
     uint32_t frame_us = 0;
     uint32_t high_us = 0;
-    if (!cc1101_validate_p1_frame(frame, frame_count, CC1101_TX_TEST_CODE, &frame_us, &high_us)) {
+    if (!cc1101_validate_princeton_frame(
+            frame, frame_count, CC1101_TX_TEST_CODE, &frame_us, &high_us)) {
       printf("CC1101 TX GPIO test: FAIL (waveform validation); RF=OFF\n");
       return 1;
     }
@@ -1019,72 +1015,39 @@ static int cmd_cc1101(int argc, char **argv) {
   }
 
   if (strcmp(argv[1], "txtest") == 0) {
-    if ((argc < 3 || argc > 6) || strcmp(argv[2], CC1101_TX_TEST_ARM_TOKEN) != 0) {
+    if (argc != 3 || strcmp(argv[2], CC1101_TX_TEST_ARM_TOKEN) != 0) {
       printf("CC1101 TX test NOT ARMED; RF=OFF\n");
       printf("  controlled two-board test only: cc1101 txtest %s\n", CC1101_TX_TEST_ARM_TOKEN);
       return 1;
     }
 
-    uint32_t code = CC1101_TX_TEST_CODE;
-    if (argc >= 4) {
-      size_t digits = strlen(argv[3]);
-      if (digits == 0 || digits > CC1101_TX_CODE_HEX_DIGITS ||
-          strspn(argv[3], "0123456789abcdefABCDEF") != digits) {
-        printf("CC1101 TX test: expected 1..6 hexadecimal digits; RF=OFF\n");
-        return 1;
-      }
-      code = (uint32_t)strtoul(argv[3], NULL, 16);
-    }
-
-    int32_t power_dbm = CC1101_TX_LINK_PA_DBM;
-    uint32_t frequency_hz = CC1101_DEFAULT_TEST_HZ;
-    if (argc >= 5) {
-      if (strcmp(argv[4], "0") == 0)
-        power_dbm = 0;
-      else if (strcmp(argv[4], "5") == 0)
-        power_dbm = 5;
-      else if (strcmp(argv[4], "10") != 0) {
-        printf("CC1101 TX test: power must be 0, 5 or 10 dBm; RF=OFF\n");
-        return 1;
-      }
-    }
-    if (argc == 6) {
-      if (strcmp(argv[5], "868350000") == 0)
-        frequency_hz = CC1101_TX_LINK_868_HZ;
-      else if (strcmp(argv[5], "433920000") != 0) {
-        printf("CC1101 TX test: frequency must be 433920000 or 868350000 Hz; RF=OFF\n");
-        return 1;
-      }
-    }
-    const uint8_t pa_433[] = {0x60U, 0x84U, 0xC0U};
-    const uint8_t pa_868[] = {0x50U, 0x86U, 0xC5U};
-    size_t power_index = power_dbm == 0 ? 0 : power_dbm == 5 ? 1 : 2;
-    uint8_t expected_pa = (frequency_hz == CC1101_TX_LINK_868_HZ ? pa_868 : pa_433)[power_index];
-
-    const subghz_protocol_t *protocol = subghz_protocol_registry_get_by_name("RCSwitch");
+    const subghz_protocol_t *protocol = subghz_protocol_registry_get_by_name("Princeton");
     if (protocol == NULL || protocol->encode == NULL) {
-      printf("CC1101 TX test: FAIL (RCSwitch encoder unavailable); RF=OFF\n");
+      printf("CC1101 TX test: FAIL (Princeton encoder unavailable); RF=OFF\n");
       return 1;
     }
 
     subghz_data_t data = {
-        .protocol_name = "RCSwitch(P1)",
-        .serial = code,
+        .protocol_name = "Princeton",
+        .te_us = CC1101_TX_DRY_TE_US,
+        .guard_time = CC1101_TX_DRY_GUARD,
+        .serial = CC1101_TX_TEST_CODE,
         .btn = 0,
         .bit_count = CC1101_TX_DRY_BITS,
-        .raw_value = code,
+        .raw_value = CC1101_TX_TEST_CODE,
     };
     int32_t frame[CC1101_TX_DRY_MAX_PULSES] = {0};
     size_t frame_count = protocol->encode(&data, frame, CC1101_TX_DRY_MAX_PULSES);
     uint32_t frame_us = 0;
     uint32_t high_us = 0;
-    if (!cc1101_validate_p1_frame(frame, frame_count, code, &frame_us, &high_us)) {
+    if (!cc1101_validate_princeton_frame(
+            frame, frame_count, CC1101_TX_TEST_CODE, &frame_us, &high_us)) {
       printf("CC1101 TX test: FAIL (waveform validation); RF=OFF\n");
       return 1;
     }
 
-    int32_t burst[CC1101_TX_DRY_MAX_PULSES * CC1101_TX_LINK_REPEATS];
-    for (uint32_t repeat = 0; repeat < CC1101_TX_LINK_REPEATS; repeat++) {
+    int32_t burst[CC1101_TX_DRY_MAX_PULSES * CC1101_TX_TEST_REPEATS];
+    for (uint32_t repeat = 0; repeat < CC1101_TX_TEST_REPEATS; repeat++) {
       memcpy(&burst[repeat * frame_count], frame, frame_count * sizeof(frame[0]));
     }
 
@@ -1095,11 +1058,11 @@ static int cmd_cc1101(int argc, char **argv) {
       printf("CC1101 TX test: init FAIL: %s; RF=OFF\n", esp_err_to_name(err));
       return 1;
     }
-    cc1101_set_frequency(frequency_hz);
+    cc1101_set_frequency(CC1101_DEFAULT_TEST_HZ);
     /* Protocol 1 uses TE as its fundamental symbol period.  Match the
      * asynchronous modulator rate so TE=350 us is exactly one data bit. */
     cc1101_set_data_rate(CC1101_TX_TEST_BAUD);
-    cc1101_set_pa(power_dbm);
+    cc1101_set_pa(CC1101_TX_TEST_PA_DBM);
 
     uint8_t pa_table[8] = {0};
     cc1101_read_burst(CC1101_PATABLE, pa_table, sizeof(pa_table));
@@ -1109,7 +1072,7 @@ static int cmd_cc1101(int argc, char **argv) {
     uint8_t tx_mdmcfg4 = cc1101_read_reg(CC1101_MDMCFG4);
     uint8_t tx_mdmcfg3 = cc1101_read_reg(CC1101_MDMCFG3);
     bool tx_config_ok = tx_part == 0x00U && tx_version == 0x14U && tx_frend0 == 0x11U &&
-                        pa_table[0] == 0x00U && pa_table[1] == expected_pa &&
+                        pa_table[0] == 0x00U && pa_table[1] == CC1101_TX_TEST_PA_VALUE &&
                         tx_mdmcfg4 == CC1101_TX_TEST_MDMCFG4 &&
                         tx_mdmcfg3 == CC1101_TX_TEST_MDMCFG3;
     if (!tx_config_ok) {
@@ -1129,15 +1092,15 @@ static int cmd_cc1101(int argc, char **argv) {
 
     printf("CC1101 TX test: START freq=%lu code=0x%06lX PA=%d dBm baud=%.1f "
            "rate=%02X/%02X frames=%u burst=%lu us\n",
-           (unsigned long)frequency_hz,
-           (unsigned long)code,
-           (int)power_dbm,
+           (unsigned long)CC1101_DEFAULT_TEST_HZ,
+           (unsigned long)CC1101_TX_TEST_CODE,
+           CC1101_TX_TEST_PA_DBM,
            (double)CC1101_TX_TEST_BAUD,
            tx_mdmcfg4,
            tx_mdmcfg3,
-           CC1101_TX_LINK_REPEATS,
-           (unsigned long)(frame_us * CC1101_TX_LINK_REPEATS));
-    err = subghz_tx_send_raw(burst, CC1101_TX_DRY_MAX_PULSES * CC1101_TX_LINK_REPEATS);
+           CC1101_TX_TEST_REPEATS,
+           (unsigned long)(frame_us * CC1101_TX_TEST_REPEATS));
+    err = subghz_tx_send_raw(burst, CC1101_TX_DRY_MAX_PULSES * CC1101_TX_TEST_REPEATS);
     if (err == ESP_OK)
       vTaskDelay(pdMS_TO_TICKS(CC1101_TX_TEST_WAIT_MS));
     subghz_tx_stop();
@@ -1233,7 +1196,9 @@ static int cmd_cc1101(int argc, char **argv) {
     vTaskDelay(pdMS_TO_TICKS(25));
     cc1101_set_preset(CC1101_PRESET_OOK_270KHZ, freq);
     if (full_gain) {
-      /* Force all DVGA stages while preserving MAGN_TARGET=7. */
+      /* Preserve MAGN_TARGET=7 while enabling all DVGA stages.  The normal
+       * profile's 0xC7 blocks the three highest stages and puts a weak lab
+       * signal near the OOK decision threshold. */
       cc1101_strobe(CC1101_SIDLE);
       cc1101_write_reg(CC1101_AGCCTRL2, 0x07U);
       cc1101_strobe(CC1101_SRX);
@@ -1542,10 +1507,8 @@ static esp_err_t lf_start_default(uint32_t hz) {
 static int cmd_rfid(int argc, char **argv) {
   if (argc < 2) {
     printf("usage: rfid "
-           "<status|bench|selftest|field|sweep|raw|read|watch|listen|modtest|emutest|"
-           "voltage|drive|on|off>\n");
-    printf("  voltage <passive|reader> [100..1000 ms] GPIO16 ADC sample range\n");
-    ESP_LOGI(TAG, "  drive <20000..200000 Hz> <10..5000 ms> GPIO2 bench carrier, 50%%");
+           "<status|bench|selftest|field|sweep|raw|read|watch|listen|modtest|"
+           "on|off>\n");
     printf("  bench                         safe hardware bring-up; Proxmark "
            "field must be OFF\n");
     printf("  field [window_ms]             short 125 kHz feedback/quality "
@@ -1561,47 +1524,7 @@ static int cmd_rfid(int argc, char **argv) {
            "kHz field\n");
     printf("  modtest [rate_hz duration_ms] test T2 load path in external "
            "field only\n");
-    ESP_LOGI(TAG, "  emutest [100..5000 ms] [0|1 invert] EM4100 0102030405, external field only");
     return 1;
-  }
-
-  if (strcmp(argv[1], "voltage") == 0) {
-    char *end = NULL;
-    unsigned long duration = argc == 4 ? strtoul(argv[3], &end, 10) : 500U;
-    if (argc < 3 || argc > 4 ||
-        (strcmp(argv[2], "reader") != 0 && strcmp(argv[2], "passive") != 0) ||
-        (end != NULL && (end == argv[3] || *end != '\0')) || duration < 100 || duration > 1000) {
-      printf("usage: rfid voltage <passive|reader> [100..1000 ms]\n");
-      return 1;
-    }
-    esp_err_t err = power_manager_no_sleep_acquire();
-    if (err != ESP_OK)
-      return 1;
-    lf_rfid_voltage_report_t report = {0};
-    err = lf_rfid_measure_voltage(strcmp(argv[2], "reader") == 0, duration, &report);
-    if (!report.requires_reset) {
-      esp_err_t released = power_manager_no_sleep_release();
-      if (err == ESP_OK)
-        err = released;
-    }
-    if (err != ESP_OK) {
-      printf("RFID voltage failed: %s reset_required=%d\n",
-             esp_err_to_name(err),
-             report.requires_reset);
-      return 1;
-    }
-    printf("GPIO16 ADC: samples=%lu raw_min=%d raw_max=%d raw_mean=%d\n",
-           (unsigned long)report.samples,
-           report.raw_min,
-           report.raw_max,
-           report.raw_mean);
-    if (report.calibrated)
-      printf("  calibrated sampled range: %d..%d mV\n", report.min_mv, report.max_mv);
-    else
-      printf("  calibration unavailable; raw codes only, no voltage claim\n");
-    printf("  ADC loading and sampling affect the result; verify waveform with scope.\n"
-           "  Digital input restored; High Boy field OFF.\n");
-    return 0;
   }
 
   if (strcmp(argv[1], "status") == 0) {
@@ -1614,13 +1537,6 @@ static int cmd_rfid(int argc, char **argv) {
            gpio_get_level(GPIO_RFID_LF_MOD_PIN),
            gpio_get_level(GPIO_RFID_LF_CARRIER_PIN),
            gpio_get_level(GPIO_RFID_LF_DATA_PIN));
-    lf_rfid_read_stats_t stats;
-    lf_rfid_read_stats(&stats);
-    printf("Last capture: running=%d edges=%lu dropped=%lu invalid_pulses=%lu\n",
-           stats.running,
-           (unsigned long)stats.edges,
-           (unsigned long)stats.dropped,
-           (unsigned long)stats.invalid_pulses);
     return 0;
   }
 
@@ -1641,45 +1557,6 @@ static int cmd_rfid(int argc, char **argv) {
     }
     printf("LF field ON at %lu Hz / 50%%. Use 'rfid off' when finished.\n",
            (unsigned long)lf_rfid_field_frequency());
-    return 0;
-  }
-
-  if (strcmp(argv[1], "drive") == 0) {
-    char *hz_end = NULL;
-    char *ms_end = NULL;
-    unsigned long hz = argc == 4 ? strtoul(argv[2], &hz_end, 10) : 0;
-    unsigned long ms = argc == 4 ? strtoul(argv[3], &ms_end, 10) : 0;
-    if (argc != 4 || hz_end == argv[2] || *hz_end != '\0' || ms_end == argv[3] || *ms_end != '\0' ||
-        hz < LF_RFID_SCOPE_MIN_HZ || hz > LF_RFID_SCOPE_MAX_HZ || ms < LF_RFID_SCOPE_MIN_MS ||
-        ms > LF_RFID_SCOPE_MAX_MS) {
-      ESP_LOGW(TAG, "usage: rfid drive <20000..200000 Hz> <10..5000 ms>");
-      led_signal_warning();
-      return 1;
-    }
-    esp_err_t err = power_manager_no_sleep_acquire();
-    if (err != ESP_OK) {
-      ESP_LOGE(TAG, "GPIO2 power hold failed: %s", esp_err_to_name(err));
-      led_signal_error();
-      return 1;
-    }
-    ESP_LOGI(TAG, "GPIO2 DRIVE requested=%lu Hz hold=%lu ms duty=50%%; GPIO11 low", hz, ms);
-    led_signal_info();
-    uint32_t generated = 0;
-    err = lf_rfid_scope_drive((uint32_t)hz, (uint32_t)ms, &generated);
-    const esp_err_t release_err = power_manager_no_sleep_release();
-    if (err == ESP_OK) {
-      err = release_err;
-    }
-    if (err != ESP_OK) {
-      ESP_LOGE(TAG, "GPIO2 drive failed: %s", esp_err_to_name(err));
-      led_signal_error();
-      return 1;
-    }
-    ESP_LOGI(TAG,
-             "GPIO2 DRIVE DONE requested=%lu configured=%lu Hz hold=%lu ms; outputs OFF",
-             hz,
-             (unsigned long)generated,
-             ms);
     return 0;
   }
 
@@ -1928,53 +1805,6 @@ static int cmd_rfid(int argc, char **argv) {
     print_lf_report(&external);
     printf("High Boy outputs stayed OFF during the passive measurement.\n");
     return external.carrier_present ? 0 : 1;
-  }
-
-  if (strcmp(argv[1], "emutest") == 0) {
-    char *end = NULL;
-    unsigned long duration = argc >= 3 ? strtoul(argv[2], &end, 10) : LF_EM_TEST_MS;
-    if (argc > 4 || (end != NULL && (end == argv[2] || *end != '\0')) ||
-        duration < LF_RFID_EMULATE_MIN_MS || duration > LF_RFID_EMULATE_MAX_MS ||
-        (argc == 4 && strcmp(argv[3], "0") != 0 && strcmp(argv[3], "1") != 0)) {
-      ESP_LOGW(TAG, "usage: rfid emutest [100..5000 ms] [0|1 invert]");
-      led_signal_warning();
-      return 1;
-    }
-    esp_err_t err = power_manager_no_sleep_acquire();
-    if (err != ESP_OK) {
-      ESP_LOGE(TAG, "EM4100 power hold failed: %s", esp_err_to_name(err));
-      led_signal_error();
-      return 1;
-    }
-    ESP_LOGI(TAG, "EM4100 test ID=0102030405, limit=%lu ms; reader acceptance pending", duration);
-    led_signal_info();
-    lf_rfid_emulation_report_t report = {0};
-    err = lf_rfid_emulate_em4100(
-        LF_EM_TEST_ID, (uint32_t)duration, argc == 4 && strcmp(argv[3], "1") == 0, &report);
-    if (!report.requires_reset) {
-      esp_err_t release_err = power_manager_no_sleep_release();
-      if (err == ESP_OK) {
-        err = release_err;
-      }
-    }
-    if (err != ESP_OK) {
-      ESP_LOGE(TAG,
-               "EM4100 test failed: %s, external=%lu Hz, reset_required=%d",
-               esp_err_to_name(err),
-               (unsigned long)report.external_field.measured_hz,
-               report.requires_reset);
-      led_signal_error();
-      return 1;
-    }
-    ESP_LOGI(TAG,
-             "EM4100 waveform complete: external=%lu Hz half=%lu us frames=%lu duration=%lu us; "
-             "outputs OFF",
-             (unsigned long)report.external_field.measured_hz,
-             (unsigned long)report.half_bit_us,
-             (unsigned long)report.frame_count,
-             (unsigned long)report.duration_us);
-    led_signal_info();
-    return 0;
   }
 
   if (strcmp(argv[1], "modtest") == 0) {

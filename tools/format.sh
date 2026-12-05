@@ -82,7 +82,7 @@ if [ -n "$BASE_REF" ]; then
 
   while IFS= read -r -d '' path; do
     case "$path" in
-      */Applications/doom/*|*/Service/muse_port/sdk/*|*/Service/noise_core/*|*/Service/minimp3/*|*/Service/fatfs/*|*/legacy_des/des.[ch]|*/Service/script_engine/lua/*|*/Service/script_engine/mquickjs/*) ;; # third-party or generated source
+      */Applications/doom/*|*/Service/muse_port/sdk/*|*/Service/noise_core/*|*/Service/minimp3/*|*/Service/fatfs/*|*/legacy_des/des.[ch]|*/Service/script_engine/lua/*|*/Service/script_engine/mquickjs/*|*/Service/flipper_subghz/upstream/*) ;; # third-party or generated source
       *.c|*.h) FILES+=("$REPO_ROOT/$path") ;;
     esac
   done < <(git -C "$REPO_ROOT" diff --name-only -z --diff-filter=ACMR \
@@ -108,7 +108,8 @@ else
     -not -path "*/Service/noise_core/*" -not -path "*/Service/minimp3/*" \
     -not -path "*/legacy_des/des.c" -not -path "*/legacy_des/des.h" \
     -not -path "*/Service/fatfs/*" -not -path "*/Service/script_engine/lua/*" \
-    -not -path "*/Service/script_engine/mquickjs/*" -print0)
+    -not -path "*/Service/script_engine/mquickjs/*" \
+    -not -path "*/Service/flipper_subghz/upstream/*" -print0)
 fi
 
 COUNT="${#FILES[@]}"
@@ -117,9 +118,11 @@ if [ "$COUNT" -eq 0 ]; then
   exit 0
 fi
 
+FORMATTER="$(python3 "$REPO_ROOT/tools/highboy/formatter.py")" || exit 1
+
 if [ "$MODE" = "check" ]; then
   echo "Checking $COUNT files..."
-  if ! printf '%s\0' "${FILES[@]}" | xargs -0 clang-format --dry-run --Werror; then
+  if ! printf '%s\0' "${FILES[@]}" | xargs -0 "$FORMATTER" --dry-run --Werror; then
     if [ -n "$BASE_REF" ]; then
       echo "Formatting errors found. Run ./tools/format.sh --changed \"$BASE_REF\" to fix."
     else
@@ -130,6 +133,6 @@ if [ "$MODE" = "check" ]; then
   echo "All files formatted correctly."
 else
   echo "Formatting $COUNT files..."
-  printf '%s\0' "${FILES[@]}" | xargs -0 clang-format -i
+  printf '%s\0' "${FILES[@]}" | xargs -0 "$FORMATTER" -i
   echo "Done."
 fi

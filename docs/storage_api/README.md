@@ -70,6 +70,48 @@ if (storage_is_mounted()) {
 storage_deinit();
 ```
 
+### Battery profile in system config
+
+On P4, `tos_config_system_t.battery_profile` persists an immutable catalog ID in
+`config/system.conf`. `battery_capacity_mah` is derived from that profile and is
+also saved for legacy readers. Only the terminal exposes profile selection:
+`battery profiles`, `battery profile`, and `battery profile <id>`.
+
+`tos_config_set_battery_profile()` rejects unknown IDs, saves through the existing
+atomic writer and applies the selection only after success. Every system JSON
+field allocation is checked; incomplete serialization cannot be reported as a
+successful profile save. A failed save restores the previous in-memory config.
+A nonblocking atomic gate covers system load/save and the profile transaction;
+overlapping operations return `ESP_ERR_INVALID_STATE` before file access, so a
+UI save cannot publish a profile that is still being saved by the console.
+The caller can retry after the active transaction completes.
+A known profile ID takes precedence over the legacy capacity field. Missing or
+invalid IDs load `generic_2000` for exactly 2000 mAh, or `generic_2450` otherwise;
+no model is inferred from capacity. The default is `generic_2450`.
+
+The Battery screen displays the profile but cannot edit it. Profile selection
+changes no gauge model or charger current/voltage limits. The worker applies
+the selected voltage boundary on its next poll: the confirmed 604858 permits
+normal charging above 3000 mV, while generic profiles retain 3200 mV.
+Overdischarge recovery remains unsupported. See the canonical
+[catalog and charge policy](../bq25896/README.md).
+
+### Bluetooth boot preference
+
+P4 `config/ble.conf` persists `name`, `max_conn` (1–3), `advertising`, `enabled`
+and `enabled_by_user: true`. Missing advertising defaults to true; missing or
+invalid max_conn defaults to the configured three-client limit. The legacy
+factory `ssid` field supplies the name when canonical `name` is absent.
+Missing or false `enabled_by_user` loads Bluetooth as disabled, even when a
+legacy file contains `enabled: true`: earlier menu navigation could save that
+value automatically. An explicit settings save establishes the new preference.
+Opening a BLE menu or using an application does not save it. The UI saves after
+the radio transition succeeds and reports a failed write separately. See
+[Bluetooth](../bluetooth/README.md#boot-and-user-preference) for lifecycle and
+migration behavior. The [connection settings service](../connection_settings/README.md)
+saves Wi-Fi/BLE only after radio application; Wi-Fi accepts both nested AP fields
+and the flat factory config.
+
 ### Default Directory Structure
 
 On first boot, `tos_first_boot_setup()` creates the full directory tree on the SD card:

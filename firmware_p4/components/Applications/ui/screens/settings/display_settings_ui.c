@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "display_settings_ui.h"
+#include "esp_attr.h"
 
 #include "lvgl_glue.h"
 #include "menu_component_ui.h"
@@ -22,7 +23,6 @@
 #include "tos_config.h"
 #include "tos_storage_paths.h"
 #include "ui_manager.h"
-#include "app_switcher_ui.h"
 #include "ui_theme.h"
 #include "ui_metrics.h"
 
@@ -59,7 +59,7 @@ static int timeout_idx_for_seconds(int seconds) {
 }
 
 static lv_obj_t *s_screen = NULL;
-static menu_component_t s_menu;
+EXT_RAM_BSS_ATTR static menu_component_t s_menu;
 
 static bool s_changed = false;
 
@@ -181,8 +181,7 @@ void ui_display_settings_open(void) {
 
   s_rotation_idx = lvgl_glue_is_landscape() ? 1 : 0;
   s_timeout_idx = timeout_idx_for_seconds(g_config_screen.auto_lock_seconds);
-  if (!ui_tasks_is_resuming())
-    s_changed = false;
+  s_changed = false;
 
   int bright_level = lcd_get_brightness() / BRIGHTNESS_STEP_PCT;
   if (bright_level < BRIGHTNESS_MIN_LEVEL) {

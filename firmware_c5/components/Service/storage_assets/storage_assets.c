@@ -22,7 +22,10 @@
 #include <sys/stat.h>
 
 #include "esp_littlefs.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+
+#define ASSETS_WRITE_PATH_SIZE 160
 
 static const char *TAG = "STORAGE_ASSETS";
 
@@ -222,6 +225,8 @@ storage_assets_read_file(const char *filename, uint8_t *buffer, size_t size, siz
 }
 
 uint8_t *storage_assets_load_file(const char *filename, size_t *out_size) {
+  if (out_size != NULL)
+    *out_size = 0;
   if (!s_is_initialized) {
     ESP_LOGE(TAG, "Assets not initialized");
     return NULL;
@@ -232,27 +237,37 @@ uint8_t *storage_assets_load_file(const char *filename, size_t *out_size) {
   if (ret != ESP_OK) {
     return NULL;
   }
+  if (file_size == SIZE_MAX) {
+    ESP_LOGE(TAG, "File too large to load: %s", filename);
+    return NULL;
+  }
 
-  uint8_t *buffer = (uint8_t *)malloc(file_size);
+  uint8_t *buffer = heap_caps_malloc(file_size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (buffer == NULL) {
-    ESP_LOGE(TAG, "Failed to allocate %d bytes for %s", file_size, filename);
-    return NULL;
+    ESP_LOGE(TAG, "Failed to allocate %zu bytes in PSRAM for %s", file_size + 1, filename);
+    goto cleanup;
   }
 
-  size_t bytes_read;
-  ret = storage_assets_read_file(filename, buffer, file_size, &bytes_read);
-  if (ret != ESP_OK || bytes_read != file_size) {
-    ESP_LOGE(TAG, "Failed to read complete file");
-    free(buffer);
-    return NULL;
+  if (file_size > 0) {
+    size_t bytes_read = 0;
+    ret = storage_assets_read_file(filename, buffer, file_size, &bytes_read);
+    if (ret != ESP_OK || bytes_read != file_size) {
+      ESP_LOGE(TAG, "Failed to read complete file");
+      goto cleanup;
+    }
   }
+  buffer[file_size] = '\0';
 
   if (out_size != NULL) {
     *out_size = file_size;
   }
 
-  ESP_LOGI(TAG, "Loaded %s (%d bytes)", filename, file_size);
+  ESP_LOGI(TAG, "Loaded %s (%zu bytes)", filename, file_size);
   return buffer;
+
+cleanup:
+  free(buffer);
+  return NULL;
 }
 
 const char *storage_assets_get_mount_point(void) {
@@ -283,29 +298,30 @@ void storage_assets_print_info(void) {
 }
 
 esp_err_t storage_assets_write_file(const char *filename, const char *data) {
-  if (!s_is_initialized) {
-    ESP_LOGE(TAG, "Assets not initialized");
+  if (!s_is_initialized)
     return ESP_ERR_INVALID_STATE;
-  }
-
-  char filepath[128];
-  snprintf(filepath, sizeof(filepath), "%s/%s", ASSETS_MOUNT_POINT, filename);
-
-  FILE *f = fopen(filepath, "w");
-  if (f == NULL) {
-    ESP_LOGE(TAG, "Failed to open file for writing: %s", filepath);
+  if (filename == NULL || data == NULL)
+    return ESP_ERR_INVALID_ARG;
+  char filepath[ASSETS_WRITE_PATH_SIZE];
+  char temporary[ASSETS_WRITE_PATH_SIZE];
+  int length = snprintf(filepath, sizeof(filepath), "%s/%s", ASSETS_MOUNT_POINT, filename);
+  if (length < 0 || (size_t)length >= sizeof(filepath))
+    return ESP_ERR_INVALID_SIZE;
+  length = snprintf(temporary, sizeof(temporary), "%s.tmp", filepath);
+  if (length < 0 || (size_t)length >= sizeof(temporary))
+    return ESP_ERR_INVALID_SIZE;
+  FILE *file = fopen(temporary, "w");
+  if (file == NULL)
+    return ESP_FAIL;
+  size_t size = strlen(data);
+  bool is_written = fwrite(data, 1, size, file) == size;
+  bool is_flushed = fflush(file) == 0;
+  bool is_closed = fclose(file) == 0;
+  if (!is_written || !is_flushed || !is_closed || rename(temporary, filepath) != 0) {
+    (void)remove(temporary);
+    ESP_LOGE(TAG, "Configuration write failed: %s", filename);
     return ESP_FAIL;
   }
-
-  size_t len = strlen(data);
-  size_t written = fwrite(data, 1, len, f);
-  fclose(f);
-
-  if (written != len) {
-    ESP_LOGE(TAG, "Failed to write complete file");
-    return ESP_FAIL;
-  }
-
   ESP_LOGI(TAG, "File %s updated in assets partition", filename);
   return ESP_OK;
 }

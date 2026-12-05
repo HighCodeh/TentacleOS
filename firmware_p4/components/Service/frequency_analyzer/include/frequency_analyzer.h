@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "frequency_catalog.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -35,7 +36,8 @@ typedef enum {
   FREQUENCY_ANALYZER_868,
   FREQUENCY_ANALYZER_915,
   FREQUENCY_ANALYZER_ALL,
-  FREQUENCY_ANALYZER_MODE_COUNT
+  FREQUENCY_ANALYZER_CARRIER_FIRST,
+  FREQUENCY_ANALYZER_MODE_COUNT = FREQUENCY_ANALYZER_CARRIER_FIRST + FREQUENCY_CATALOG_CARRIER_COUNT
 } frequency_analyzer_mode_t;
 typedef enum {
   FREQUENCY_ANALYZER_SEARCHING = 0,

@@ -17,6 +17,21 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # TentacleOS - P4 ↔ C5 SPI Bridge
 
+## Retained SPI failure diagnostics
+
+`c5 diagnostics clear` reads and clears P4-local diagnostic records before a test.
+`c5 diagnostics` reads them afterward, over UART or a reconnected Companion,
+without sending any SPI command. Each group retains the first failure since clear
+and counts subsequent failures: board controls (0), Ethernet (1), other commands
+(2). Records contain command ID, local/lock/send/receive/validate/peer phase,
+ESP error, P4 uptime in microseconds and elapsed command time. Confirmed peer BUSY
+responses and Ethernet STOP cleanup are excluded. Small synchronized control
+records remain in internal RAM until clear or reboot; packet data and credentials
+are never retained. These diagnostics do not change timeouts, retries or fail-closed
+USB routing. A lock timeout is distinguishable from a sent command whose response
+was lost. Host tests exercise record retention; hardware reproduction is still
+needed to identify the Ethernet failure.
+
 ## V2.03 pin ownership
 
 Bridge pins are unchanged. There is no IRQ connection: C5 defaults to POLL,
@@ -75,7 +90,8 @@ queries do not, and would report zero for that combination. Host admission tests
 model this distinction for both boot/control packets and stream packets.
 A local `ESP_ERR_NO_MEM` can
 therefore be distinguished from a peer timeout; it is not evidence of bad SPI
-wiring. Transfer size, clock and the paired protocol remain unchanged.
+wiring. The paired protocol remains v2; see the Ethernet extension below for
+whole-packet transfers and the current 10 MHz default.
 Session START diagnostics distinguish a validated C5 rejection from a local or
 transport failure. For sniffer START, the bridge additionally reports admission
 state (`suspended`, `alive`, recovery permission) or a failed transport send.
@@ -93,8 +109,8 @@ traffic before attributing an application-start failure to it.
   transaction. Polling therefore recovers a damaged/lost response without
   repeating the command or consuming another stream batch. After an invalid
   long stream read, P4 sends a command-sized FETCH (296 bytes) before the next
-  2080-byte read: C5 has rearmed a 296-byte command RX and rejects oversized
-  transfers before cache lookup. If a delayed response is still armed, this
+  2080-byte read: C5 accepts only short FETCH requests, including when its
+  receive DMA buffer has capacity for a long Ethernet request. If a delayed response is still armed, this
   short transfer can truncate it; C5 retains the cache and subsequent FETCH/read
   cycles recover it without redispatch. The original absolute deadline applies.
 - `RECOVER` asks the P4 to stop clocking for 50 ms and invalidate its session.
@@ -104,6 +120,24 @@ traffic before attributing an application-start failure to it.
   even if a stale response has a valid inner CRC and the same command ID.
   STREAM inner headers also echo `SPI_ID_SYSTEM_STREAM` (`0x0006`), including
   empty batches; a zero command ID is invalid and cannot satisfy that request.
+
+Ethernet commands (`0x15xx`), Companion HOST_TX/HOST_STATUS and board
+NEGOTIATE/STATE/SET have bounded
+transport recovery: while holding
+that same bridge transaction lock and before its original deadline, the master
+can retransmit the byte-identical REQUEST at 20 ms intervals, at most three times.
+The retained 296-byte request lives in PSRAM. Sessions and transaction number never
+change during this recovery. A request lost before admission can execute once;
+a duplicate admitted request returns the existing C5 cache without executing a
+second operation. The C5 classifier already supports this exact-request cache hit.
+A restarted peer rejects the old session; recovery never negotiates a new session
+or resubmits the command after timeout. Other commands retain FETCH-only polling.
+`tools/spi_transport/test_transport.py` tests lost delivery, delayed responses,
+no duplicate execution and peer restart with the production master/classifier.
+The host suite also runs 5000 mixed Ethernet/control transactions with injected
+request loss, response corruption and response delays, checking at-most-once
+execution and the absolute deadline. Hardware reliability under Ethernet traffic
+still requires validation.
 
 The master uses one absolute deadline for command lock acquisition, session
 negotiation and response polling. A synchronous hardware transaction already
@@ -450,19 +484,40 @@ cleared. The status ids are `SPI_ID_WIFI_SCAN_STATUS` (`0x0150`) and
 
 ---
 
-## Power management
+Session-manager initialization returns `esp_err_t`: mutex/watchdog creation
+failures unwind partial state and prevent bridge startup. Kernel initialization
+checks that result before enabling normal operation.
 
-The P4 tells the C5 its power state so the co-processor can drop its radio when
-the P4 is idle or asleep instead of running full RX all the time. It sends
-`SPI_ID_SYSTEM_POWER_STATE` (op `0x4A`) with a one-byte `spi_power_state_t`:
+## C5 bridge memory
 
-| State | Value | Meaning |
-|-------|-------|---------|
-| `SPI_POWER_ACTIVE` | 0 | Normal operation: full radio. |
-| `SPI_POWER_IDLE` | 1 | Screen dimmed: deeper modem sleep (MAX_MODEM). |
-| `SPI_POWER_SLEEP` | 2 | Device asleep: drop the radio (unless a capture is running). |
+The task-context stream queue and compact AP scan snapshots live in PSRAM with
+checked allocation before their workers start. They remain allocated until
+reboot while the persistent bridge/result pipe can reference them. ISR stream
+pushes are rejected. DMA buffers/descriptors and synchronization stay internal;
+there is no bulk-allocation fallback to internal RAM. This preserves the C5 CI
+RAM reserve after enabling the companion PM code.
 
----
+## Companion power state
+
+`SPI_ID_SYSTEM_POWER_STATE` (`0x004A`) accepts exactly two bytes:
+`{state, SPI_POWER_REVISION}`. The P4 sends idle requests only after board
+capability negotiation advertises `SPI_BOARD_CAP_SLEEP` (bit 4). The protocol
+version remains v2; the existing transport and board revisions remain unchanged.
+
+| State | Value | Behavior |
+| --- | --- | --- |
+| `SPI_POWER_ACTIVE` | 0 | Acknowledge; never start a radio. |
+| `SPI_POWER_IDLE` | 1 | Park for up to 100 ms if all activity guards permit. |
+| `SPI_POWER_SLEEP` | 2 | Display off: park for up to 1000 ms with the same guards. |
+
+Busy operations return BUSY. Invalid sizes/revisions/states return INVALID_ARG;
+unavailable sleep support returns UNSUPPORTED. Successful replies acknowledge a
+permitted attempt, not a measured duration in sleep. Before suspending SPI, the
+C5 completes its reply without publishing the next RX and rechecks its owners.
+After a potentially successful request, the P4 uses retryable HELLO clocks on CS
+to wake and confirm the peer before dispatching another application command.
+Cached FETCH responses never repeat the sleep side effect. See
+[power management](../power_manager/README.md) for wake sources and validation.
 
 ## 8. Firmware versioning & flashing
 
@@ -684,6 +739,12 @@ in [`../host_link/protocol.md`](../host_link/protocol.md).
 | `SPI_ID_WIFI_CLIENT_SAVE_SD` | `0x46` | `0x0146` |
 | `SPI_ID_WIFI_AP_SAVE_FLASH` | `0x47` | `0x0147` |
 | `SPI_ID_WIFI_AP_SAVE_SD` | `0x48` | `0x0148` |
+| `SPI_ID_WIFI_HOST_PROBE_START` | `0x5C` | `0x015C` |
+| `SPI_ID_WIFI_HOST_PROBE_STATUS` | `0x5D` | `0x015D` |
+| `SPI_ID_WIFI_HOST_PROBE_BATCH_START` | `0x5E` | `0x015E` |
+| `SPI_ID_WIFI_HOST_PROBE_BATCH_STATUS` | `0x5F` | `0x015F` |
+| `SPI_ID_WIFI_UDP_SCAN_START` | `0x60` | `0x0160` |
+| `SPI_ID_WIFI_UDP_SCAN_STATUS` | `0x61` | `0x0161` |
 | `SPI_ID_WIFI_PORT_SCAN_TARGET_RANGE` | `0x49` | `0x0149` |
 | `SPI_ID_WIFI_PORT_SCAN_TARGET_LIST` | `0x4A` | `0x014A` |
 | `SPI_ID_WIFI_PORT_SCAN_NETWORK` | `0x4B` | `0x014B` |
@@ -694,7 +755,44 @@ in [`../host_link/protocol.md`](../host_link/protocol.md).
 | `SPI_ID_WIFI_EVIL_TWIN_TMPL_BEGIN` | `0xA0` | `0x01A0` |
 | `SPI_ID_WIFI_EVIL_TWIN_TMPL_CHUNK` | `0xA1` | `0x01A1` |
 
+Port-scanner ICMP discovery uses HOST_PROBE_BATCH_START/STATUS on the C5 shared
+radio worker. START takes `spi_wifi_host_probe_batch_req_t` (8 bytes: first IPv4
+in network byte order, count 1–8, three zero reserved bytes). IPv4 overflow is
+rejected. STATUS returns `spi_wifi_host_probe_batch_status_t` (12 bytes: 32-bit
+error, first IPv4, 16-bit reachable mask, count and running bytes). Bit i maps to
+first IPv4 + i. P4 checks the echoed range, idle state and mask bounds before
+scanning ports. Each batch uses one socket and preserves per-address reply windows.
+The original HOST_PROBE_START/STATUS operations retain their 16-byte IPv4 string
+request and 8-byte error/running/reachable response for single-host callers.
+While busy, overlapping scan starts are rejected before shared request mutation.
+`SPI_ID_WIFI_SCAN_STATUS` observes runner completion;
+`SPI_ID_WIFI_PORT_SCAN_STOP` cancels ICMP, TCP and UDP work. Both v2 header copies
+reserve these IDs; update both applications to use batch discovery. See
+[port scanner](../port_scanner/README.md) for timeout and cancellation semantics.
+
+
+UDP_SCAN_START uses a 16-byte NUL-terminated IPv4, little-endian capacity/count,
+and 1–32 little-endian nonzero ports. Exact length and capacity/count bounds are
+validated before shared request mutation. UDP uses the same exclusive async runner;
+wait for SCAN_STATUS idle, then UDP_SCAN_STATUS (8-byte packed uint32 error,
+uint8 running, three reserved zero bytes) and SYSTEM_DATA for collected results.
+The existing record layout carries protocol TCP=0/UDP=1 and status OPEN=0,
+OPEN_FILTERED=1, FILTERED=2. Socket/allocation failures are explicit; partial results
+remain readable. After socket cleanup, the C5 logs each collected UDP record at
+INFO level with its IP, port, state and banner/reason; logging does not consume
+probe reply windows. Both chips must be updated for these additive v2 operations.
+
 ### Bluetooth (`0x02`)
+
+P4 uses a 10-second response budget for generic BLE init/start/stop/deinit,
+scan start, application startup and HID lifecycle commands. Companion/mesh BLE
+lifecycle commands share that budget; status polling retains the 1-second
+default. These are response deadlines, not scan durations. Generic C5 teardown
+bounds its wait for the SDK stop worker at 3 seconds plus 500 ms for host exit;
+if incomplete, it returns an error and retains resources for a later retry.
+INIT/START and application acquisition reject a competing active session or
+async scan before attempting fault recovery. No wire layout or opcode changes
+are involved. See [Bluetooth lifecycle](../bluetooth/README.md).
 
 | Command | Op | `spi_id_t` |
 |---------|----|------------|
@@ -1250,6 +1348,14 @@ stream batches are discarded. It does not change mode, clock, polling, CRC,
 FETCH size or DMA ownership. OTA/programming/shutdown guards and the P4-lifetime
 reset budget are described in the supervisor documentation.
 
+## Radio configuration synchronization
+
+P4 boot applies the loaded Wi-Fi and BLE announcement preferences directly.
+Background sync skips these two entries; explicit pushes serialize the current
+P4 settings instead of factory assets. The wire structs/opcodes are unchanged.
+Wi-Fi config payload strings are terminated locally on C5 before validation.
+See [connection settings](../connection_settings/README.md#persistence-and-boot).
+
 ## C5 configuration staging memory
 
 The serialized config-cache receiver allocates its 4097-byte staging buffer in
@@ -1289,3 +1395,53 @@ including raw SSID bytes, BSSID, RSSI, primary channel and authentication mode.
 Both chips must be updated together for this layout. The C5 keeps a bounded
 compact snapshot instead of duplicating 64 SDK-native AP structures in internal
 RAM; the P4 reconstructs its local AP view and sanitizes names for display.
+
+## Ethernet frame transport
+
+Category `0x15` adds bounded Ethernet frames without changing protocol v2. Both
+chips must be updated together for [Ethernet hotspot sharing](../ethernet_router/README.md#spi-contract).
+CAPABILITIES (`0x1506`) gates the additive whole-packet EXCHANGE (`0x1507`).
+See the [router wire contract](../ethernet_router/README.md#spi-contract).
+Session tokens, packet bounds and a five-second master lease prevent stale
+sessions from retaining the hotspot after P4 loss. Legacy fragment ops remain
+available; an old P4 can still use them with the new C5. A new P4 rejects an old
+C5 before USB startup instead of sending it oversized requests.
+
+EXCHANGE sends/receives 2048-byte inner frames in 2080-byte wire envelopes.
+The C5 RX DMA buffer grows from 296 to 2080 bytes (+1784 internal bytes); actual
+RX length must be exactly 296 or 2080 bytes. A long request must be EXCHANGE with
+a bounded length and valid inner/outer CRCs. The DMA driver remains strict about
+ownership; only the bridge receive boundary accepts a valid short command in
+its larger receive descriptor. TX completion checks remain unchanged.
+C5 keeps the small command duplicate cache and lazily allocates a 2080-byte
+PSRAM packet cache when CAPABILITIES is queried. Allocation failure rejects the
+capability query without taking internal RAM. The cache lives for the bridge's
+lifetime to support late duplicates. P4's enlarged request cache and two 2048-byte
+packet scratch buffers live in PSRAM, serialized by the existing bridge mutex.
+No large packet buffer is added to either caller's internal task stack.
+The high-priority stream poller waits on the bridge mutex even when a command is
+in flight. Skipping the lock and sleeping for 10 ms could repeatedly miss the
+1 ms inter-packet gap and starve Companion RX during sustained Ethernet traffic.
+Mutex priority inheritance hands the next completed transaction to a waiting
+poller; the bounded mutex wait and normal empty-stream delay remain unchanged.
+This removes one potential starvation path; hardware testing still observed
+Companion stalls while forwarding. See the current
+[hardware observations](../ethernet_share/README.md#deployment-and-validation).
+`tools/spi_transport/test_stream_fairness.py` tests this admission path with an
+active command, lock refusal and no registered callbacks.
+
+The default normal clock is **10 MHz**, up from 4 MHz, with the same 100 μs CS-idle
+gap. Legacy recovery remains fixed at 4 MHz. `c5 spiclock 2|4|10` remains a
+volatile diagnostic control. The [Espressif C5 timing guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32c5/api-reference/peripherals/spi_slave.html)
+explains why slave CPU response latency and wire clock are separate limits;
+clocks above 10 MHz are not enabled by this change. Validate CRC/timeouts and
+application throughput on the actual board before treating the higher clock as
+qualified.
+
+Host validation: `tools/spi_transport/test_transport.py` exercises 5000 mixed
+control/legacy transactions and 1000 whole-packet exchanges interleaved with
+short commands, injecting lost requests, corrupted/delayed replies and peer
+restart. It checks duplicate suppression, lengths and absolute deadlines under
+ASan/UBSan. `tools/usb_ethernet/test_packet_exchange.py` additionally exercises
+queue congestion, payload integrity, peer token validation and lock cleanup.
+Host tests do not simulate electrical timing or certify network throughput.

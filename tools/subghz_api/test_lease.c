@@ -15,6 +15,7 @@
 
 #include <stdatomic.h>
 #include "test_platform.h"
+static _Atomic(TaskHandle_t) s_scan_bus_owner;
 #include "cc1101.h"
 #include "cc1101_lease.h"
 #include "resource_mgr.h"
@@ -36,13 +37,12 @@ static const char *TAG="TEST_CC1101";
 #define SPI_TRANS_USE_TXDATA 1
 typedef struct { unsigned length,flags;uint8_t tx_data[8]; } spi_transaction_t;
 static void *s_cc1101_spi=(void *)1;
-static _Atomic(TaskHandle_t) s_scan_bus_owner;
 static bool s_spi_lock_ok=true;
 static esp_err_t s_spi_error;
 static bool spi_bus_lock_take(uint32_t timeout) { return s_spi_lock_ok; }
 static void spi_bus_lock_give(void) {}
 static esp_err_t spi_device_transmit(void *spi,spi_transaction_t *transaction) { return s_spi_error; }
-static esp_err_t spi_device_polling_transmit(void *spi,spi_transaction_t *transaction) { return s_spi_error; }
+static esp_err_t spi_device_polling_transmit(void *spi, spi_transaction_t *transaction) { return s_spi_error; }
 void ets_delay_us(uint32_t delay) {}
 /* TRANSACTIONS */
 /* WRAPPERS */

@@ -19,9 +19,8 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 Only V2.03 is supported. Each target owns its `Drivers/pins/include/pin_def.h`.
 GPIO numbers belong in these headers. There is no legacy board selection.
-See the [P4 pin definitions](../../firmware_p4/components/Drivers/pins/include/pin_def.h)
-and [C5 pin definitions](../../firmware_c5/components/Drivers/pins/include/pin_def.h)
-for the assignments used by this branch.
+See the [migration map](../highboy/V2_03_MIGRATION_PLAN.md#2-mapa-confirmado-e-mudanças)
+for schematic page references and the complete migration sequence.
 
 ## P4
 
@@ -52,11 +51,7 @@ profile; do not bypass the image revision check with `--force`. Existing
 | Charger OTG | 33 |
 | USB mux select | 19 |
 | J15 debug USB D− / D+ | 24 / 25 |
-| Console UART RX / TX (CP2105 ECI) | 38 / 37 |
-
-For LF RFID, GPIO15/CL and GPIO16/DA are inputs. Reader carrier PWM is generated
-on GPIO2 (T4/T3/T5 drive), with GPIO11/T2 held low. External-reader emulation
-keeps GPIO2 low and sends load modulation on GPIO11. GPIO2 is not a static enable.
+| Console UART RX / TX (CP2105 ECI) | 37 / 38 |
 
 B2 is confirmed as OK (GPIO32). TPS3421 monitors B2/GPIO32 and B4/GPIO7
 for physical reset; its timing must be validated on the populated board.
@@ -84,8 +79,8 @@ page 2; current firmware assignments are in
 | J15 | 2 | GPIO19 | Shared with USB data-mux selection |
 | J15 | 3 | GPIO31 | Shared I2C SDA |
 | J15 | 4 | GPIO30 | Shared I2C SCL |
-| J15 | 5 | GPIO38 | UART RX into Highboy; shared with the console/CP2105 |
-| J15 | 6 | GPIO37 | UART TX from Highboy; shared with the console/CP2105 |
+| J15 | 5 | GPIO38 | UART TX from Highboy; shared with the console/CP2105 |
+| J15 | 6 | GPIO37 | UART RX into Highboy; shared with the console/CP2105 |
 | J15 | 7 | GPIO24 | Debug USB D- |
 | J15 | 8 | GND | Ground |
 | J15 | 9 | GPIO25 | Debug USB D+ |
@@ -161,6 +156,19 @@ using the project’s fixed 3.0 V drive reference; electrical acceptance remains
 
 IR TX/RX now execute on C5 GPIO6/10 through the [remote IR backend](../ir/README.md).
 P4 GPIO0/1 remain exclusively reset/boot controls.
+
+### P4 software download
+
+`board_pins_prepare_download_p4()` checks `DIS_DOWNLOAD_MODE` and
+`DIS_FORCE_DOWNLOAD` eFuses without writing them, then sets and reads back
+`LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT` in `LP_SYSTEM_REG_SYS_CTRL_REG` using the
+pinned SDK's P4 register definitions. Other control bits are preserved.
+The caller must immediately use `esp_restart()` after success; this helper only
+arms the mode and does not reset either processor or drive the LEFT bootstrap.
+The [console command](../console/README.md#p4-download-mode-p4-boot) owns output
+draining, user feedback and the normal shutdown/restart path. Host mocks verify
+both eFuse rejections, readback failure and preservation of unrelated bits;
+physical ROM entry/exit remains to be checked on V2.03.
 
 ### C5 normal-boot reset
 

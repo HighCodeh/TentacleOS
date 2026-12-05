@@ -25,6 +25,7 @@
 #include "power_policy.h"
 #include "subghz_menu_ui.h"
 #include "subghz_settings.h"
+#include "subghz_waterfall_ui.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
@@ -40,7 +41,8 @@
 #define UPDATE_MS                 40
 #define SIGNAL_VISIBLE_MS         500
 #define START_WAIT_MS             3000
-#define ACTION_COUNT              2
+#define ACTION_COUNT              3
+#define ACTION_WATERFALL          2
 #define ACTION_RESUME             0
 #define ACTION_RAW                1
 #define DBM_MIN                   (-120)
@@ -148,7 +150,13 @@ static lv_obj_t *panel(lv_obj_t *parent, int32_t x, int32_t y, int32_t width, in
 }
 
 static void refresh_controls(void) {
-  set_label_fmt(s_band, "L/R  %s", frequency_analyzer_mode_name(s_mode));
+  if (s_mode >= FREQUENCY_ANALYZER_CARRIER_FIRST) {
+    uint32_t hz = frequency_analyzer_plan_frequency(s_mode, 0);
+    set_label_fmt(
+        s_band, "%lu.%03lu MHz", (unsigned long)(hz / MHZ), (unsigned long)(hz % MHZ / KHZ));
+  } else {
+    set_label_fmt(s_band, "L/R %s", frequency_analyzer_mode_name(s_mode));
+  }
   set_label_fmt(s_threshold_label, "U/D  %d dBm", s_threshold);
   set_label(lv_obj_get_child(s_actions[ACTION_RESUME], 0), s_paused ? "Resume" : "Pause");
   for (unsigned i = 0; i < ACTION_COUNT; i++) {
@@ -187,7 +195,20 @@ static void open_raw(void) {
   set_label(s_status, "OPENING RAW READER");
 }
 
+static void open_waterfall(void) {
+  uint32_t center = s_data.frequency_hz;
+  if (center == 0)
+    center = subghz_settings_get().freq;
+  if (center != 0)
+    ui_subghz_waterfall_set_center(center);
+  ui_switch_screen(SCREEN_SUBGHZ_WATERFALL);
+}
+
 static void clicked(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_actions[ACTION_WATERFALL]) {
+    open_waterfall();
+    return;
+  }
   if (lv_event_get_target(event) == s_actions[ACTION_RAW])
     open_raw();
   else
@@ -238,8 +259,15 @@ static void update(lv_timer_t *timer) {
     snprintf(strength, sizeof(strength), "%.1f dBm | 20 kHz scan step", (double)s_data.rssi_dbm);
     set_label(s_rssi, strength);
   } else {
-    set_label(s_frequency, "---.--- MHz");
-    set_label(s_rssi, "Hold the remote button nearby");
+    if (s_mode >= FREQUENCY_ANALYZER_CARRIER_FIRST) {
+      uint32_t hz = frequency_analyzer_plan_frequency(s_mode, 0);
+      set_label_fmt(
+          s_frequency, "%lu.%03lu MHz", (unsigned long)(hz / MHZ), (unsigned long)(hz % MHZ / KHZ));
+      set_label(s_rssi, "Selected / awaiting signal");
+    } else {
+      set_label(s_frequency, "---.--- MHz");
+      set_label(s_rssi, "Hold the remote button nearby");
+    }
   }
   const char *status = s_data.frequency_hz ? "LAST FOUND / SCANNING" : "SEARCHING";
   if (s_data.phase == FREQUENCY_ANALYZER_REFINING)
@@ -320,7 +348,9 @@ static void input(const input_event_t *event, void *context) {
   if (s_error || s_open_raw || s_pending)
     return;
   if (is_press && event->button == INPUT_BTN_OK) {
-    if (s_paused && s_selected == ACTION_RAW)
+    if (s_paused && s_selected == ACTION_WATERFALL)
+      open_waterfall();
+    else if (s_paused && s_selected == ACTION_RAW)
       open_raw();
     else
       pause_toggle();
@@ -329,7 +359,17 @@ static void input(const input_event_t *event, void *context) {
       s_selected = (s_selected + 1) % ACTION_COUNT;
     else {
       int direction = event->button == INPUT_BTN_RIGHT ? 1 : -1;
-      s_mode = (s_mode + FREQUENCY_ANALYZER_MODE_COUNT + direction) % FREQUENCY_ANALYZER_MODE_COUNT;
+      unsigned position = s_mode >= FREQUENCY_ANALYZER_CARRIER_FIRST
+                              ? 1U + s_mode - FREQUENCY_ANALYZER_CARRIER_FIRST
+                          : s_mode == FREQUENCY_ANALYZER_COMMON
+                              ? 0U
+                              : FREQUENCY_CATALOG_CARRIER_COUNT + s_mode;
+      position =
+          (position + FREQUENCY_ANALYZER_MODE_COUNT + direction) % FREQUENCY_ANALYZER_MODE_COUNT;
+      s_mode = position == 0 ? FREQUENCY_ANALYZER_COMMON
+               : position <= FREQUENCY_CATALOG_CARRIER_COUNT
+                   ? FREQUENCY_ANALYZER_CARRIER_FIRST + position - 1
+                   : position - FREQUENCY_CATALOG_CARRIER_COUNT;
       frequency_analyzer_configure(s_mode, s_threshold);
       s_data.frequency_hz = 0;
     }
@@ -436,14 +476,15 @@ void ui_subghz_frequency_open(void) {
     lv_obj_set_height(s_history, FREQUENCY_ANALYZER_HISTORY * HISTORY_ROW_H);
     lv_obj_set_style_text_line_space(s_history, 0, 0);
   }
+  int32_t action_width = (width - (ACTION_COUNT - 1) * GAP) / ACTION_COUNT;
   for (unsigned i = 0; i < ACTION_COUNT; i++) {
     s_actions[i] =
-        panel(s_screen, MARGIN + i * (chip_width + GAP), actions_y, chip_width, ACTION_H);
-    lv_obj_t *text =
-        label(s_actions[i], 0, 0, chip_width - 2, &lv_font_montserrat_12, current_theme.text_main);
+        panel(s_screen, MARGIN + i * (action_width + GAP), actions_y, action_width, ACTION_H);
+    lv_obj_t *text = label(
+        s_actions[i], 0, 0, action_width - 2, &lv_font_montserrat_12, current_theme.text_main);
     lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(text);
-    set_label(text, i == ACTION_RAW ? "Read RAW" : "Pause");
+    set_label(text, i == ACTION_RAW ? "Read RAW" : i == ACTION_WATERFALL ? "Waterfall" : "Pause");
     lv_obj_add_event_cb(s_actions[i], clicked, LV_EVENT_CLICKED, NULL);
   }
   s_footer = ui_chrome_footer(s_screen, "OK pause   BACK exit");

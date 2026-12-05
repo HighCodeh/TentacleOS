@@ -25,12 +25,25 @@ extern "C" {
 
 #include "bq25896.h"
 
+#define BATTERY_SERVICE_PROFILE_ID_SIZE 32
+#define BATTERY_SERVICE_DEFAULT_PROFILE "generic_2450"
+
+typedef struct {
+  const char *id;
+  const char *name;
+  uint16_t capacity_mah;
+  uint16_t nominal_mv;
+  uint16_t specified_recovery_ma; ///< Zero means no manufacturer value is available.
+  power_profile_charge_t charge_profile;
+} battery_service_profile_t;
+
 /**
  * @brief Cached, smoothed battery/charger state — a single source of truth the
  *        UI reads instead of each screen polling the BQ25896 itself.
  */
 typedef struct {
-  int soc;                     ///< Qualified state of charge (0-100), or -1 if unknown.
+  int soc;                     ///< Gauge or filtered voltage estimate (0-100), -1 if unknown.
+  bool is_soc_estimated;       ///< True when soc comes from the voltage estimate.
   uint16_t vbat_mv;            ///< Battery voltage in mV.
   bool present;                ///< Valid battery voltage, independent of gauge qualification.
   bool charging;               ///< True while pre/fast charging.
@@ -48,11 +61,19 @@ typedef struct {
  */
 void battery_service_init(void);
 
+/** Immutable catalog; only the confirmed 604858 permits normal charge below 3.2 V. */
+const battery_service_profile_t *battery_service_profile_at(uint32_t index);
+const battery_service_profile_t *battery_service_profile_find(const char *id);
+const battery_service_profile_t *battery_service_profile_get(void);
+/** Apply a validated selection; persistence belongs to the config service. */
+esp_err_t battery_service_set_profile(const char *id);
+uint16_t battery_service_capacity_mah(void);
+
 /** Charger telemetry is independent of an available/qualified gauge estimate. */
 typedef struct {
   bool valid;
   bool requested;
-  bool gauge_valid;
+  bool gauge_valid; ///< True only for qualified gauge SoC; otherwise soc is a voltage estimate.
   bool current_valid;
   int soc;
   int16_t battery_current_ma;
@@ -62,8 +83,8 @@ typedef struct {
 bool battery_service_get_charge(battery_charge_snapshot_t *out);
 /** Queue a request; all I2C and safety checks run outside the UI task. */
 esp_err_t battery_service_request_charge(bool enable);
-/** Serialize a bounded bench operation against automatic charging; leave it paused. */
-esp_err_t battery_service_run_test(esp_err_t (*operation)(void));
+/** Manual confirmed-profile repair, serialized with polling; leaves charge request off. */
+esp_err_t battery_service_restore_profile(void);
 
 /**
  * @brief Copy the latest snapshot into @p out.

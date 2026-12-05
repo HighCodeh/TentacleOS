@@ -14,17 +14,22 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "tos_config.h"
+#include "power_manager.h"
 #include "haptic.h"
+#include "battery_service.h"
+#include "power_profile.h"
 #include "storage_atomic.h"
 #include "tos_storage_paths.h"
 #include "esp_log.h"
 #include "cJSON.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
 static const char *TAG = "TOS_CONFIG";
+static atomic_flag s_system_write_busy = ATOMIC_FLAG_INIT;
 
 // Global config instances with defaults
 
@@ -56,6 +61,8 @@ tos_config_wifi_t g_config_wifi = {
 
 tos_config_ble_t g_config_ble = {
     .name = "TentacleOS",
+    .max_conn = TOS_CONFIG_BLE_MAX_CLIENTS,
+    .advertising = true,
     .enabled = false,
 };
 
@@ -73,6 +80,9 @@ tos_config_system_t g_config_system = {
     .locale = "pt-BR",
     .timezone_offset = -3,
     .volume = 50,
+    .power_saving = true,
+    .battery_capacity_mah = POWER_PROFILE_CAPACITY_MAH,
+    .battery_profile = BATTERY_SERVICE_DEFAULT_PROFILE,
     .vibration = true,
     .vibration_intensity = HAPTIC_FEEDBACK_INTENSITY,
     .ui_sound_fx = true,
@@ -188,6 +198,8 @@ static void parse_wifi(cJSON *root) {
   g_config_wifi.enabled = json_get_bool(root, "enabled", g_config_wifi.enabled);
 
   cJSON *ap = cJSON_GetObjectItem(root, "ap");
+  if (ap == NULL)
+    ap = root;
   if (ap) {
     json_get_str(ap, "ssid", g_config_wifi.ap.ssid, sizeof(g_config_wifi.ap.ssid));
     json_get_str(ap, "password", g_config_wifi.ap.password, sizeof(g_config_wifi.ap.password));
@@ -206,8 +218,15 @@ static void parse_wifi(cJSON *root) {
 }
 
 static void parse_ble(cJSON *root) {
+  json_get_str(root, "ssid", g_config_ble.name, sizeof(g_config_ble.name));
   json_get_str(root, "name", g_config_ble.name, sizeof(g_config_ble.name));
-  g_config_ble.enabled = json_get_bool(root, "enabled", g_config_ble.enabled);
+  int max_conn = json_get_int(root, "max_conn", TOS_CONFIG_BLE_MAX_CLIENTS);
+  g_config_ble.max_conn = max_conn >= 1 && max_conn <= TOS_CONFIG_BLE_MAX_CLIENTS
+                              ? (uint8_t)max_conn
+                              : TOS_CONFIG_BLE_MAX_CLIENTS;
+  g_config_ble.advertising = json_get_bool(root, "advertising", true);
+  g_config_ble.enabled =
+      json_get_bool(root, "enabled_by_user", false) && json_get_bool(root, "enabled", false);
 }
 
 static void parse_lora(cJSON *root) {
@@ -221,6 +240,25 @@ static void parse_lora(cJSON *root) {
 }
 
 static void parse_system(cJSON *root) {
+  g_config_system.power_saving = json_get_bool(root, "power_saving", true);
+  power_manager_set_saver(g_config_system.power_saving);
+  cJSON *id = cJSON_GetObjectItemCaseSensitive(root, "battery_profile");
+  const battery_service_profile_t *profile =
+      cJSON_IsString(id) ? battery_service_profile_find(id->valuestring) : NULL;
+  if (profile == NULL) {
+    cJSON *capacity = cJSON_GetObjectItemCaseSensitive(root, "battery_capacity_mah");
+    const char *legacy_id =
+        cJSON_IsNumber(capacity) && capacity->valuedouble == POWER_PROFILE_CAPACITY_SMALL_MAH
+            ? "generic_2000"
+            : BATTERY_SERVICE_DEFAULT_PROFILE;
+    profile = battery_service_profile_find(legacy_id);
+    if (id != NULL)
+      ESP_LOGW(TAG, "Unknown battery profile; retaining generic charge guards");
+  }
+  snprintf(
+      g_config_system.battery_profile, sizeof(g_config_system.battery_profile), "%s", profile->id);
+  g_config_system.battery_capacity_mah = profile->capacity_mah;
+  battery_service_set_profile(profile->id);
   json_get_str(root, "name", g_config_system.name, sizeof(g_config_system.name));
   json_get_str(root, "locale", g_config_system.locale, sizeof(g_config_system.locale));
   json_get_str(root, "log_level", g_config_system.log_level, sizeof(g_config_system.log_level));
@@ -276,28 +314,39 @@ static cJSON *serialize_screen(void) {
 
 static cJSON *serialize_wifi(void) {
   cJSON *root = cJSON_CreateObject();
-
-  cJSON_AddBoolToObject(root, "enabled", g_config_wifi.enabled);
-
+  if (root == NULL || cJSON_AddBoolToObject(root, "enabled", g_config_wifi.enabled) == NULL)
+    goto cleanup;
   cJSON *ap = cJSON_AddObjectToObject(root, "ap");
-  cJSON_AddStringToObject(ap, "ssid", g_config_wifi.ap.ssid);
-  cJSON_AddStringToObject(ap, "password", g_config_wifi.ap.password);
-  cJSON_AddStringToObject(ap, "ip_addr", g_config_wifi.ap.ip_addr);
-  cJSON_AddNumberToObject(ap, "max_conn", g_config_wifi.ap.max_conn);
-  cJSON_AddBoolToObject(ap, "enabled", g_config_wifi.ap.enabled);
-
+  if (ap == NULL || cJSON_AddStringToObject(ap, "ssid", g_config_wifi.ap.ssid) == NULL ||
+      cJSON_AddStringToObject(ap, "password", g_config_wifi.ap.password) == NULL ||
+      cJSON_AddStringToObject(ap, "ip_addr", g_config_wifi.ap.ip_addr) == NULL ||
+      cJSON_AddNumberToObject(ap, "max_conn", g_config_wifi.ap.max_conn) == NULL ||
+      cJSON_AddBoolToObject(ap, "enabled", g_config_wifi.ap.enabled) == NULL)
+    goto cleanup;
   cJSON *client = cJSON_AddObjectToObject(root, "client");
-  cJSON_AddBoolToObject(client, "enabled", g_config_wifi.client.enabled);
-  cJSON_AddStringToObject(client, "ssid", g_config_wifi.client.ssid);
-  cJSON_AddStringToObject(client, "password", g_config_wifi.client.password);
-
+  if (client == NULL ||
+      cJSON_AddBoolToObject(client, "enabled", g_config_wifi.client.enabled) == NULL ||
+      cJSON_AddStringToObject(client, "ssid", g_config_wifi.client.ssid) == NULL ||
+      cJSON_AddStringToObject(client, "password", g_config_wifi.client.password) == NULL)
+    goto cleanup;
   return root;
+cleanup:
+  ESP_LOGE(TAG, "Cannot serialize Wi-Fi config");
+  cJSON_Delete(root);
+  return NULL;
 }
 
 static cJSON *serialize_ble(void) {
   cJSON *root = cJSON_CreateObject();
-  cJSON_AddStringToObject(root, "name", g_config_ble.name);
-  cJSON_AddBoolToObject(root, "enabled", g_config_ble.enabled);
+  if (root == NULL || cJSON_AddStringToObject(root, "name", g_config_ble.name) == NULL ||
+      cJSON_AddNumberToObject(root, "max_conn", g_config_ble.max_conn) == NULL ||
+      cJSON_AddBoolToObject(root, "advertising", g_config_ble.advertising) == NULL ||
+      cJSON_AddBoolToObject(root, "enabled", g_config_ble.enabled) == NULL ||
+      cJSON_AddBoolToObject(root, "enabled_by_user", true) == NULL) {
+    ESP_LOGE(TAG, "Cannot serialize Bluetooth config");
+    cJSON_Delete(root);
+    return NULL;
+  }
   return root;
 }
 
@@ -314,21 +363,31 @@ static cJSON *serialize_lora(void) {
 
 static cJSON *serialize_system(void) {
   cJSON *root = cJSON_CreateObject();
-  cJSON_AddStringToObject(root, "name", g_config_system.name);
-  cJSON_AddStringToObject(root, "locale", g_config_system.locale);
-  cJSON_AddNumberToObject(root, "timezone_offset", g_config_system.timezone_offset);
-  cJSON_AddNumberToObject(root, "volume", g_config_system.volume);
-  cJSON_AddBoolToObject(root, "vibration", g_config_system.vibration);
-  cJSON_AddNumberToObject(root, "vibration_intensity", g_config_system.vibration_intensity);
-  cJSON_AddBoolToObject(root, "ui_sound_fx", g_config_system.ui_sound_fx);
-  cJSON_AddStringToObject(root, "log_level", g_config_system.log_level);
-  cJSON_AddBoolToObject(root, "first_boot_done", g_config_system.first_boot_done);
+  if (root == NULL || cJSON_AddStringToObject(root, "name", g_config_system.name) == NULL ||
+      cJSON_AddStringToObject(root, "locale", g_config_system.locale) == NULL ||
+      cJSON_AddNumberToObject(root, "timezone_offset", g_config_system.timezone_offset) == NULL ||
+      cJSON_AddNumberToObject(root, "volume", g_config_system.volume) == NULL ||
+      cJSON_AddStringToObject(root, "battery_profile", g_config_system.battery_profile) == NULL ||
+      cJSON_AddNumberToObject(root, "battery_capacity_mah", g_config_system.battery_capacity_mah) ==
+          NULL ||
+      cJSON_AddBoolToObject(root, "power_saving", g_config_system.power_saving) == NULL ||
+      cJSON_AddBoolToObject(root, "vibration", g_config_system.vibration) == NULL ||
+      cJSON_AddNumberToObject(root, "vibration_intensity", g_config_system.vibration_intensity) ==
+          NULL ||
+      cJSON_AddBoolToObject(root, "ui_sound_fx", g_config_system.ui_sound_fx) == NULL ||
+      cJSON_AddStringToObject(root, "log_level", g_config_system.log_level) == NULL ||
+      cJSON_AddBoolToObject(root, "first_boot_done", g_config_system.first_boot_done) == NULL)
+    goto cleanup;
   return root;
+cleanup:
+  ESP_LOGE(TAG, "Cannot serialize system config");
+  cJSON_Delete(root);
+  return NULL;
 }
 
 // Public API
 
-esp_err_t tos_config_load(const char *sd_path, const char *flash_path, const char *module) {
+static esp_err_t load_config(const char *sd_path, const char *flash_path, const char *module) {
   char *json_str = read_file_to_string(sd_path);
   const char *source = "SD";
 
@@ -374,6 +433,16 @@ esp_err_t tos_config_load(const char *sd_path, const char *flash_path, const cha
   return ESP_OK;
 }
 
+esp_err_t tos_config_load(const char *sd_path, const char *flash_path, const char *module) {
+  bool is_system = strcmp(module, "system") == 0;
+  if (is_system && atomic_flag_test_and_set_explicit(&s_system_write_busy, memory_order_acquire))
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t result = load_config(sd_path, flash_path, module);
+  if (is_system)
+    atomic_flag_clear_explicit(&s_system_write_busy, memory_order_release);
+  return result;
+}
+
 void tos_config_load_all(void) {
   tos_config_load(TOS_PATH_CONFIG_SCREEN, ASSETS_CONFIG_SCREEN, "screen");
   tos_config_load(TOS_PATH_CONFIG_WIFI, ASSETS_CONFIG_WIFI, "wifi");
@@ -383,7 +452,7 @@ void tos_config_load_all(void) {
   tos_config_load(TOS_PATH_CONFIG_LED, ASSETS_CONFIG_LED, "led");
 }
 
-esp_err_t tos_config_save(const char *sd_path, const char *module) {
+static esp_err_t save_config(const char *sd_path, const char *module) {
   cJSON *root = NULL;
 
   if (strcmp(module, "screen") == 0)
@@ -418,4 +487,51 @@ esp_err_t tos_config_save(const char *sd_path, const char *module) {
   }
 
   return ret;
+}
+
+esp_err_t tos_config_save(const char *sd_path, const char *module) {
+  bool is_system = strcmp(module, "system") == 0;
+  if (is_system && atomic_flag_test_and_set_explicit(&s_system_write_busy, memory_order_acquire))
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t result = save_config(sd_path, module);
+  if (is_system)
+    atomic_flag_clear_explicit(&s_system_write_busy, memory_order_release);
+  return result;
+}
+
+esp_err_t tos_config_set_power_saving(bool enabled) {
+  if (atomic_flag_test_and_set_explicit(&s_system_write_busy, memory_order_acquire))
+    return ESP_ERR_INVALID_STATE;
+  bool previous = g_config_system.power_saving;
+  g_config_system.power_saving = enabled;
+  esp_err_t result = save_config(TOS_PATH_CONFIG_SYSTEM, "system");
+  if (result == ESP_OK)
+    power_manager_set_saver(enabled);
+  else
+    g_config_system.power_saving = previous;
+  atomic_flag_clear_explicit(&s_system_write_busy, memory_order_release);
+  return result;
+}
+
+esp_err_t tos_config_set_battery_profile(const char *id) {
+  const battery_service_profile_t *profile = battery_service_profile_find(id);
+  if (profile == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (atomic_flag_test_and_set_explicit(&s_system_write_busy, memory_order_acquire))
+    return ESP_ERR_INVALID_STATE;
+  char previous_id[sizeof(g_config_system.battery_profile)];
+  memcpy(previous_id, g_config_system.battery_profile, sizeof(previous_id));
+  uint16_t previous_mah = g_config_system.battery_capacity_mah;
+  snprintf(
+      g_config_system.battery_profile, sizeof(g_config_system.battery_profile), "%s", profile->id);
+  g_config_system.battery_capacity_mah = profile->capacity_mah;
+  esp_err_t result = save_config(TOS_PATH_CONFIG_SYSTEM, "system");
+  if (result != ESP_OK) {
+    memcpy(g_config_system.battery_profile, previous_id, sizeof(previous_id));
+    g_config_system.battery_capacity_mah = previous_mah;
+  } else {
+    result = battery_service_set_profile(profile->id);
+  }
+  atomic_flag_clear_explicit(&s_system_write_busy, memory_order_release);
+  return result;
 }

@@ -19,9 +19,12 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_bt.h"
 #include "esp_mac.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "sys_prio.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
@@ -52,6 +55,11 @@ static const ble_uuid128_t NUS_TX_UUID = BLE_UUID128_INIT(
     0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0, 0x93, 0xF3, 0xA3, 0xB5, 0x03, 0x00, 0x40, 0x6E);
 
 static bool s_is_running = false;
+static bool s_has_stop_ack;
+static bool s_has_host;
+static SemaphoreHandle_t s_host_exited;
+static TaskHandle_t s_host_task;
+#define GATT_HOST_EXIT_TIMEOUT_MS 500
 static bool s_is_connected = false;
 static bool s_is_subscribed = false;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -134,6 +142,16 @@ esp_err_t meshcore_gatt_init(const char *name_prefix, uint32_t pin) {
     return ret;
   }
 
+  s_is_running = true;
+  s_has_host = true;
+  s_has_stop_ack = true;
+  s_host_exited = xSemaphoreCreateBinary();
+  if (s_host_exited == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate host exit semaphore");
+    ret = ESP_ERR_NO_MEM;
+    goto cleanup;
+  }
+
   ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_DISP_ONLY;
   ble_hs_cfg.sm_bonding = 1;
   ble_hs_cfg.sm_mitm = 1;
@@ -151,34 +169,85 @@ esp_err_t meshcore_gatt_init(const char *name_prefix, uint32_t pin) {
   int rc = ble_gatts_count_cfg(GATT_SERVICES);
   if (rc != 0) {
     ESP_LOGE(TAG, "ble_gatts_count_cfg failed rc=%d", rc);
-    return ESP_FAIL;
+    ret = ESP_FAIL;
+    goto cleanup;
   }
   rc = ble_gatts_add_svcs(GATT_SERVICES);
   if (rc != 0) {
     ESP_LOGE(TAG, "ble_gatts_add_svcs failed rc=%d", rc);
-    return ESP_FAIL;
+    ret = ESP_FAIL;
+    goto cleanup;
   }
 
   ble_att_set_preferred_mtu(MCORE_PREFERRED_MTU);
   ble_store_config_init();
-  nimble_port_freertos_init(host_task);
+  if (xTaskCreatePinnedToCore(host_task,
+                              "gatt_host",
+                              NIMBLE_HS_STACK_SIZE,
+                              NULL,
+                              SYS_PRIO_BLE_HOST,
+                              &s_host_task,
+                              SYS_CORE_MAIN) != pdPASS) {
+    ESP_LOGE(TAG, "Cannot create GATT host task");
+    ret = ESP_ERR_NO_MEM;
+    goto cleanup;
+  }
+  s_has_stop_ack = false;
 
   s_is_running = true;
   ESP_LOGI(TAG, "Initialized — name='%s' PIN=%lu", s_device_name, (unsigned long)pin);
   return ESP_OK;
+cleanup:
+  meshcore_gatt_stop();
+  return ret;
 }
 
 void meshcore_gatt_stop(void) {
   if (!s_is_running) {
     return;
   }
-  ble_gap_adv_stop();
-  if (s_is_connected && s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-    ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+  if (!s_has_stop_ack) {
+    ble_gap_adv_stop();
+    if (s_is_connected && s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+      ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    }
+    int stop_error = nimble_port_stop();
+    if (stop_error != 0) {
+      ESP_LOGE(TAG, "NimBLE stop failed: %d; retaining ownership", stop_error);
+      return;
+    }
+    s_has_stop_ack = true;
   }
-  if (nimble_port_stop() == 0) {
-    nimble_port_deinit();
+  if (s_host_task != NULL) {
+    if (xSemaphoreTake(s_host_exited, pdMS_TO_TICKS(GATT_HOST_EXIT_TIMEOUT_MS)) != pdTRUE) {
+      ESP_LOGE(TAG, "Host exit timed out; retaining ownership");
+      return;
+    }
+    vTaskDelete(s_host_task);
+    s_host_task = NULL;
   }
+  if (s_has_host) {
+    esp_err_t error = esp_nimble_deinit();
+    if (error != ESP_OK) {
+      ESP_LOGE(TAG, "NimBLE deinit failed: %s; retaining ownership", esp_err_to_name(error));
+      return;
+    }
+    s_has_host = false;
+  }
+  esp_err_t error = ESP_OK;
+  if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED)
+    error = esp_bt_controller_disable();
+  if (error == ESP_OK && esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED)
+    error = esp_bt_controller_deinit();
+  if (error != ESP_OK) {
+    ESP_LOGE(TAG, "Controller deinit failed: %s; retaining ownership", esp_err_to_name(error));
+    return;
+  }
+  if (s_host_exited != NULL) {
+    vSemaphoreDelete(s_host_exited);
+    s_host_exited = NULL;
+  }
+  s_has_stop_ack = false;
   s_is_running = false;
   s_is_connected = false;
   s_is_subscribed = false;
@@ -349,5 +418,6 @@ static void host_task(void *param) {
   (void)param;
   ESP_LOGI(TAG, "NimBLE host task running");
   nimble_port_run();
-  nimble_port_freertos_deinit();
+  xSemaphoreGive(s_host_exited);
+  vTaskSuspend(NULL);
 }

@@ -14,7 +14,6 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ui_manager.h"
-#include "rf_passive.h"
 
 #include "core/lv_group.h"
 #include "freertos/FreeRTOS.h"
@@ -38,7 +37,6 @@
 #include "tutorial_ui.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
-#include "haptic.h"
 #include "tos_config.h"
 #include "ui_theme.h"
 #include "ui_metrics.h"
@@ -50,7 +48,6 @@
 #include "boot_map_ui.h"
 #include "crash_report_ui.h"
 #include "home_ui.h"
-#include "app_switcher_ui.h"
 #include "menu_ui.h"
 #include "wifi_ui.h"
 #include "wardrive_ui.h"
@@ -77,6 +74,7 @@
 #include "power_ui.h"
 #include "settings_ui.h"
 #include "connection_settings_ui.h"
+#include "connection_radio_ui.h"
 #include "ir_menu_ui.h"
 #include "ir_send_ui.h"
 #include "ir_receive_ui.h"
@@ -108,6 +106,7 @@
 #include "scripts_ui.h"
 #include "subghz_menu_ui.h"
 #include "subghz_frequency_ui.h"
+#include "subghz_waterfall_ui.h"
 #include "subghz_brute_ui.h"
 #include "rfid_menu_ui.h"
 #include "ble_beacon_ui.h"
@@ -156,6 +155,7 @@
 #include "lora_securedm_ui.h"
 #include "wifi_handshake_ui.h"
 #include "wifi_hotspot_ui.h"
+#include "wifi_ethernet_ui.h"
 #include "imu_monitor_ui.h"
 #include "sd_health_ui.h"
 #include "usb_mouse_ui.h"
@@ -294,42 +294,12 @@ static void ui_input_pump(lv_timer_t *t) {
   (void)t;
   input_event_t ev;
   while (input_get_event(&ev, 0)) {
-    // One bounded pulse per accepted physical press/repeat, including custom menus.
-    // The haptic service drops overlapping requests; no delayed motor queue.
-    if ((ev.action == INPUT_ACTION_PRESS || ev.action == INPUT_ACTION_REPEAT) &&
-        (!ui_input_is_locked() ||
-         (ui_tasks_is_open() && !power_policy_is_asleep() &&
-          (int32_t)(lv_tick_get() - input_lock_until) >= 0 && s_consumed_buttons == 0)) &&
-        g_config_system.vibration &&
-        !(current_screen_id == SCREEN_HAPTIC && ev.button == INPUT_BTN_OK))
-      (void)haptic_feedback(ev.button == INPUT_BTN_OK ? HAPTIC_FEEDBACK_MS : 70);
     if (ev.action == INPUT_ACTION_RELEASE && screen_tips_active())
       screen_tips_handle_input(&ev);
     const uint32_t mask = UINT32_C(1) << ev.button;
     if ((s_consumed_buttons & mask) != 0) {
       if (ev.action == INPUT_ACTION_RELEASE)
         s_consumed_buttons &= ~mask;
-      continue;
-    }
-    if (ui_tasks_is_open() && !power_policy_is_asleep() &&
-        (int32_t)(lv_tick_get() - input_lock_until) >= 0 && !msgbox_is_open() &&
-        !dropdown_ui_is_open()) {
-      if (ev.button == INPUT_BTN_BACK) {
-        if (ev.action == INPUT_ACTION_PRESS) {
-          s_back_pending = true;
-          s_back_pressed_at = ev.timestamp_ms;
-        }
-        if (ev.action != INPUT_ACTION_RELEASE)
-          continue;
-        bool short_press = s_back_pending && (uint32_t)(ev.timestamp_ms - s_back_pressed_at) <
-                                                 POWER_POLICY_BACK_HOLD_MS;
-        s_back_pending = false;
-        if (!short_press)
-          continue;
-        ev.action = INPUT_ACTION_PRESS;
-      }
-      ev.button = input_remap_for_rotation(ev.button);
-      ui_tasks_input(&ev);
       continue;
     }
     if (ui_input_is_locked() || msgbox_is_open() || dropdown_ui_is_open()) {
@@ -346,17 +316,12 @@ static void ui_input_pump(lv_timer_t *t) {
       }
       if (ev.action != INPUT_ACTION_RELEASE)
         continue;
-      const uint32_t held_ms = ev.timestamp_ms - s_back_pressed_at;
       const bool is_short = s_back_pending && (uint32_t)(ev.timestamp_ms - s_back_pressed_at) <
                                                   POWER_POLICY_BACK_HOLD_MS;
       s_back_pending = false;
       if (!is_short)
         continue;
       ev.action = INPUT_ACTION_PRESS;
-      if (held_ms >= 900 && !screen_tips_active() && !tutorial_is_active()) {
-        ui_tasks_toggle();
-        break;
-      }
       if (keyboard_is_open()) {
         keyboard_close();
         break;
@@ -432,11 +397,6 @@ void ui_init_safe_mode(void) {
 
 static void ui_boot_task(void *pvParameter) {
   (void)pvParameter;
-  if (rf_passive_is_boot()) {
-    ui_switch_screen(SCREEN_LORA_RNODE);
-    vTaskDelete(NULL);
-    return;
-  }
 
   if (ui_acquire()) {
     ui_boot_show();
@@ -472,7 +432,7 @@ static void clear_current_screen(void) {
 
 bool ui_input_is_locked(void) {
   return (int32_t)(lv_tick_get() - input_lock_until) < 0 || power_policy_is_asleep() ||
-         msgbox_is_open() || s_consumed_buttons != 0 || ui_tasks_is_open();
+         msgbox_is_open() || s_consumed_buttons != 0;
 }
 
 void ui_input_lock(uint32_t ms) {
@@ -487,6 +447,13 @@ typedef void (*ui_close_fn_t)(void);
 
 static ui_close_fn_t screen_close_fn(screen_id_t s) {
   switch (s) {
+    case SCREEN_CONNECT_WIFI:
+      return ui_connect_wifi_close;
+    case SCREEN_WIFI_PORT_SCAN:
+      return ui_wifi_port_scan_close;
+    case SCREEN_WIFI_SETTINGS:
+    case SCREEN_BLUETOOTH_SETTINGS:
+      return ui_connection_radio_close;
     case SCREEN_BATTERY_SETTINGS:
       return ui_battery_settings_close;
     case SCREEN_DEV_DIAG:
@@ -499,18 +466,14 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
       return ui_menu_close;
     case SCREEN_GAMES_MENU:
       return ui_games_menu_close;
-#ifndef HIGHBOY_RF_FOCUSED
     case SCREEN_GAME_SNAKE:
       return ui_snake_stop;
     case SCREEN_GAME_BREAKOUT:
       return ui_breakout_stop;
-#endif
     case SCREEN_WARDRIVE:
       return wardrive_ui_stop;
     case SCREEN_LORA_CHAT:
       return ui_lora_chat_close;
-    case SCREEN_LORA_RNODE:
-      return ui_lora_rnode_close;
     case SCREEN_BLE_BEACON_SPAM:
       return ui_beacon_spam_stop;
     case SCREEN_BLE_MOUSE_PAIRING:
@@ -532,16 +495,22 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
       return ui_ble_spam_stop;
     case SCREEN_BLE_FLOOD:
       return ui_ble_flood_stop;
+    case SCREEN_COMPANION_PAIRING:
+      return ui_companion_pairing_stop;
     case SCREEN_PC_MONITOR:
       return pc_monitor_ui_stop;
     case SCREEN_WIFI_ESP_SCAN:
       return ui_wifi_esp_scan_stop;
     case SCREEN_WIFI_HANDSHAKE:
       return ui_wifi_handshake_stop;
+    case SCREEN_WIFI_ETHERNET:
+      return ui_wifi_ethernet_stop;
     case SCREEN_WIFI_HOTSPOT:
       return ui_wifi_hotspot_stop;
     case SCREEN_SCRIPTS:
       return ui_scripts_stop;
+    case SCREEN_SUBGHZ_WATERFALL:
+      return ui_subghz_waterfall_stop;
     case SCREEN_SUBGHZ_SPECTRUM:
       return ui_subghz_frequency_stop;
     case SCREEN_SUBGHZ_READ:
@@ -550,8 +519,12 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
       return ui_subghz_send_stop;
     case SCREEN_SUBGHZ_MENU:
       return ui_subghz_menu_stop;
+    case SCREEN_SUBGHZ_BRUTE:
+      return ui_subghz_brute_stop;
     case SCREEN_NFC_READ:
       return ui_nfc_read_stop;
+    case SCREEN_NFC_SAVED:
+      return ui_nfc_saved_stop;
     case SCREEN_NFC_WRITE:
       return ui_nfc_write_stop;
     case SCREEN_NFC_EMULATE:
@@ -660,6 +633,10 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_settings_open_dev;
     case SCREEN_CONNECTION_SETTINGS:
       return ui_connection_settings_open;
+    case SCREEN_WIFI_SETTINGS:
+      return ui_connection_radio_wifi_open;
+    case SCREEN_BLUETOOTH_SETTINGS:
+      return ui_connection_radio_ble_open;
     case SCREEN_IR_MENU:
       return ui_ir_menu_open;
     case SCREEN_IR_RECEIVE:
@@ -702,7 +679,6 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_apps_open;
     case SCREEN_SCRIPTS:
       return ui_scripts_open;
-#ifndef HIGHBOY_RF_FOCUSED
     case SCREEN_GAME_SNAKE:
       return ui_snake_open;
     case SCREEN_GAME_BREAKOUT:
@@ -711,7 +687,6 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_gb_open;
     case SCREEN_GAME_DOOM:
       return ui_doom_real_open;
-#endif
     case SCREEN_MUSE:
       return ui_muse_open;
     case SCREEN_GROK_IDLE:
@@ -722,6 +697,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_dev_menu_open;
     case SCREEN_SUBGHZ_MENU:
       return ui_subghz_menu_open;
+    case SCREEN_SUBGHZ_WATERFALL:
+      return ui_subghz_waterfall_open;
     case SCREEN_SUBGHZ_SPECTRUM:
       return ui_subghz_frequency_open;
     case SCREEN_SUBGHZ_READ:
@@ -872,6 +849,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_lora_securedm_open;
     case SCREEN_WIFI_HANDSHAKE:
       return ui_wifi_handshake_open;
+    case SCREEN_WIFI_ETHERNET:
+      return ui_wifi_ethernet_open;
     case SCREEN_WIFI_HOTSPOT:
       return ui_wifi_hotspot_open;
     case SCREEN_IMU_MONITOR:
@@ -904,6 +883,7 @@ bool ui_screen_shows_chrome(screen_id_t s) {
     case SCREEN_WIFI_SIGNAL_LOCATOR:
     case SCREEN_WIFI_HANDSHAKE:
     case SCREEN_WIFI_HOTSPOT:
+    case SCREEN_WIFI_ETHERNET:
     case SCREEN_BLE_SCAN:
     case SCREEN_BLE_SPAM:
     case SCREEN_BLE_BEACON_SPAM:
@@ -927,6 +907,7 @@ bool ui_screen_shows_chrome(screen_id_t s) {
     case SCREEN_IR_BURST:
     case SCREEN_IR_CONTROLLER:
     case SCREEN_IR_RAW:
+    case SCREEN_SUBGHZ_WATERFALL:
     case SCREEN_SUBGHZ_SPECTRUM:
     case SCREEN_SUBGHZ_READ:
     case SCREEN_SUBGHZ_SEND:
@@ -965,6 +946,7 @@ esp_err_t sx1262_receive_continuous(void);
 static bool is_lora_screen(screen_id_t s) {
   switch (s) {
     case SCREEN_LORA_CHAT:
+    case SCREEN_LORA_RNODE:
     case SCREEN_LORA_TRACEROUTE:
     case SCREEN_LORA_CHANNELS:
     case SCREEN_LORA_POSITION:
@@ -1013,7 +995,6 @@ static void ui_display_release_ui(void) {
 }
 
 void ui_prepare_shutdown(void) {
-  ui_tasks_reset();
   screen_id_t closing = current_screen_id;
   ui_close_fn_t close_fn = screen_close_fn(closing);
   if (close_fn != NULL)
@@ -1027,24 +1008,7 @@ void ui_prepare_shutdown(void) {
   current_screen_id = SCREEN_NONE;
 }
 
-static screen_id_t s_home_entry = SCREEN_NONE;
-
-/* A Home shortcut owns only its root return, not its nested feature workflow. */
-static screen_id_t navigation_target(screen_id_t from, screen_id_t requested) {
-  if (from == requested)
-    return requested;
-  if (from == s_home_entry && requested == SCREEN_MENU)
-    requested = SCREEN_HOME;
-  if (requested == SCREEN_HOME || requested == SCREEN_MENU)
-    s_home_entry = SCREEN_NONE;
-  else if (from == SCREEN_HOME)
-    s_home_entry = requested;
-  return requested;
-}
-
 void ui_switch_screen(screen_id_t new_screen) {
-  if (rf_passive_is_boot() && new_screen != SCREEN_LORA_RNODE)
-    return;
   ui_open_fn_t open_fn = screen_open_fn(new_screen);
   if (open_fn == NULL) {
     ESP_LOGW(TAG, "Screen %d not available — staying put", (int)new_screen);
@@ -1054,8 +1018,6 @@ void ui_switch_screen(screen_id_t new_screen) {
   input_lock_until = lv_tick_get() + INPUT_LOCK_MS;
 
   if (ui_acquire()) {
-    new_screen = navigation_target(current_screen_id, new_screen);
-    open_fn = screen_open_fn(new_screen);
     // A native screen is coming to the foreground: (re)claim the panel for the UI.
     // If an app held it, this preempts the app and fires its resource_lost().
     ui_display_claim_ui();
@@ -1072,7 +1034,6 @@ void ui_switch_screen(screen_id_t new_screen) {
       ui_release();
       return;
     }
-    ui_tasks_before_switch(from, new_screen);
     ui_close_fn_t close_fn = screen_close_fn(current_screen_id);
     const bool mouse_transition =
         (from == SCREEN_BLE_MOUSE || from == SCREEN_BLE_MOUSE_PAIRING) &&
@@ -1086,7 +1047,6 @@ void ui_switch_screen(screen_id_t new_screen) {
     ui_chrome_set_status_enabled(ui_screen_shows_chrome(new_screen));
     open_fn();
     current_screen_id = new_screen;
-    ui_tasks_after_switch(new_screen);
     if (is_lora_screen(from) && !is_lora_screen(new_screen))
       sx1262_stop_rx();
     else if (!is_lora_screen(from) && is_lora_screen(new_screen))

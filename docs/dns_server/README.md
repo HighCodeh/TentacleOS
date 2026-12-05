@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 # DNS Server Service Component
 
 This component implements a lightweight DNS server optimized for "Evil Twin" and Captive Portal applications. It intercepts DNS queries and, like a real captive portal, hijacks them to the device's own IP address so all traffic funnels to the local web server. The single exception is the OS HTTPS connectivity-probe host `www.google.com`, which is answered with `NXDOMAIN` on purpose (see [Captive-portal detection strategy](#captive-portal-detection-strategy)).
@@ -28,15 +45,16 @@ void start_dns_server(void);
 Starts the DNS server task.
 - Creates a UDP socket bound to port 53.
 - Listens for incoming queries.
-- Spawns the `dns_server` task with 4KB stack.
+- Checks task creation; uses a 4 KB PSRAM stack with an internal TCB and a boot-retained static completion semaphore. No internal stack fallback.
 
 ### `stop_dns_server`
 ```c
 void stop_dns_server(void);
 ```
 Stops the DNS server and frees resources.
-- Deletes the FreeRTOS task.
-- Closes the UDP socket (handled within the task loop upon deletion).
+- Requests cooperative stop; the worker closes its own socket before acknowledging completion.
+- Waits up to three seconds, then deletes the completed task and releases its PSRAM stack/internal TCB.
+- A timeout retains ownership and blocks another start until cleanup completes. Socket creation, timeout setup and bind failures use the same cleanup path.
 
 ## Internal Implementation Details
 

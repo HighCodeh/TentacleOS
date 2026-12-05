@@ -31,6 +31,9 @@ with tempfile.TemporaryDirectory(prefix="frequency-ui-") as directory:
         (directory / name).write_text("#pragma once\n")
     (directory / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_ERR_NO_MEM 0x101\n#define ESP_ERR_INVALID_STATE 0x103\n")
     (directory / "esp_log.h").write_text("#pragma once\n#define ESP_LOGI(tag,...) ((void)(tag))\n#define ESP_LOGE(tag,...) ((void)(tag))\n")
+    notice = "\n".join("//" + line[1:] for line in Path(__file__).read_text().splitlines()[:14]) + "\n\n"
+    for header in directory.rglob("*.h"):
+        header.write_text(notice + header.read_text())
     includes = [directory, args.host_build, SERVICE / "include", UI / "include", UI / "screens/subghz",
                 UI / "screens/subghz/include", ROOT / "firmware_p4/components/Applications/SubGhz/include",
                 ROOT / "firmware_p4/components/Drivers/cc1101/include", ROOT / "firmware_p4/managed_components/lvgl__lvgl"]
@@ -40,9 +43,15 @@ with tempfile.TemporaryDirectory(prefix="frequency-ui-") as directory:
                     str(Path(__file__).with_suffix(".c")), str(SERVICE / "frequency_analyzer_plan.c"),
                     str(args.host_build / "build/lvgl-build/lib/liblvgl.a"), "-lm", "-o", str(binary)], check=True)
     subprocess.run([str(binary), str(args.output.resolve())], check=True, timeout=45)
-from PIL import Image
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 notice = (UI / "screens/subghz/subghz_frequency_ui.c").read_text().split("#include", 1)[0]
 for file in args.output.glob("*.ppm"):
-    Image.open(file).save(file.with_suffix(".png"))
-    for artifact in [file, file.with_suffix(".png")]:
+    artifacts = [file]
+    if Image is not None:
+        Image.open(file).save(file.with_suffix(".png"))
+        artifacts.append(file.with_suffix(".png"))
+    for artifact in artifacts:
         artifact.with_name(artifact.name + ".license").write_text(notice)

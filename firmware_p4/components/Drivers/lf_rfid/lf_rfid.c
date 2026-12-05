@@ -21,7 +21,6 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "driver/pulse_cnt.h"
-#include "driver/rmt_tx.h"
 #include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -29,7 +28,6 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "soc/soc_caps.h"
 
 #include "pin_def.h"
 #include "rf_frontend.h"
@@ -38,13 +36,16 @@ static const char *TAG = "LF_RFID";
 
 #define LF_LEDC_MODE           LEDC_LOW_SPEED_MODE
 #define LF_LEDC_TIMER          LEDC_TIMER_3
-#define LF_LEDC_DRIVE_CHANNEL  LEDC_CHANNEL_7
-#define LF_LEDC_LOAD_CHANNEL   LEDC_CHANNEL_6
+#define LF_LEDC_CHANNEL        LEDC_CHANNEL_7
 #define LF_LEDC_RESOLUTION     LEDC_TIMER_8_BIT
 #define LF_LEDC_MAX_DUTY       255U
 #define LF_MEASURE_MIN_MS      10U
 #define LF_MEASURE_MAX_MS      1000U
+#define LF_SAMPLE_US           64U
+#define LF_SAMPLES_PER_BIT     8U
 #define LF_FRAME_BITS          64U
+#define LF_FRAME_SAMPLES       (LF_FRAME_BITS * LF_SAMPLES_PER_BIT)
+#define LF_SAMPLE_MAX          4096U
 #define LF_SETTLE_MS           5U
 #define LF_PCNT_CHUNK_MS       100U
 #define LF_PCNT_GLITCH_NS      250U
@@ -53,14 +54,6 @@ static const char *TAG = "LF_RFID";
 #define LF_MOD_RATE_MAX_HZ     10000U
 #define LF_MOD_DURATION_MIN_MS 20U
 #define LF_MOD_DURATION_MAX_MS 2000U
-#define LF_EM_HEADER_BITS      9U
-#define LF_EM_NIBBLE_BITS      4U
-#define LF_EM_ROWS             (LF_RFID_EM4100_BYTES * 2U)
-#define LF_EM_HALF_CYCLES      32U
-#define LF_EM_RMT_HZ           1000000U
-#define LF_EM_US_PER_MS        1000U
-#define LF_EM_WAIT_MARGIN_MS   300U
-#define LF_EM_MEMORY_BLOCKS    2U
 
 typedef struct {
   volatile uint32_t data_edges;
@@ -72,14 +65,11 @@ typedef struct {
 
 static bool s_initialized;
 static bool s_field_on;
-static int64_t s_field_started_us;
 static uint32_t s_requested_hz = LF_RFID_NOMINAL_HZ;
 static uint32_t s_generated_hz;
 static lf_capture_state_t s_capture;
 static pcnt_unit_handle_t s_carrier_counter;
 static pcnt_channel_handle_t s_carrier_channel;
-/* RMT's ISR may access the payload. Exclusive antenna ownership protects it. */
-static DRAM_ATTR rmt_symbol_word_t s_emulation_symbols[LF_FRAME_BITS];
 
 static void reset_measurement_state(void) {
   memset(&s_capture, 0, sizeof(s_capture));
@@ -197,20 +187,16 @@ esp_err_t lf_rfid_init(void) {
   ESP_RETURN_ON_ERROR(ledc_timer_config(&timer), TAG, "LF LEDC timer config failed");
 
   ledc_channel_config_t channel = {
-      .gpio_num = GPIO_RFID_LF_COIL_PIN,
+      .gpio_num = GPIO_RFID_LF_MOD_PIN,
       .speed_mode = LF_LEDC_MODE,
-      .channel = LF_LEDC_DRIVE_CHANNEL,
+      .channel = LF_LEDC_CHANNEL,
       .intr_type = LEDC_INTR_DISABLE,
       .timer_sel = LF_LEDC_TIMER,
       .duty = 0,
       .hpoint = 0,
       .flags.output_invert = 0,
   };
-  ESP_RETURN_ON_ERROR(ledc_channel_config(&channel), TAG, "LF drive channel config failed");
-  /* Separate outputs keep T2 unloaded while GPIO2 drives T4/T3/T5. */
-  channel.gpio_num = GPIO_RFID_LF_MOD_PIN;
-  channel.channel = LF_LEDC_LOAD_CHANNEL;
-  ESP_RETURN_ON_ERROR(ledc_channel_config(&channel), TAG, "LF load channel config failed");
+  ESP_RETURN_ON_ERROR(ledc_channel_config(&channel), TAG, "LF LEDC channel config failed");
 
   esp_err_t err = gpio_isr_handler_add(GPIO_RFID_LF_DATA_PIN, data_isr, NULL);
   if (err != ESP_OK) {
@@ -221,7 +207,7 @@ esp_err_t lf_rfid_init(void) {
   s_generated_hz = ledc_get_freq(LF_LEDC_MODE, LF_LEDC_TIMER);
   s_initialized = true;
   ESP_LOGI(TAG,
-           "Ready: carrier drive=GPIO%d load modulation=GPIO%d CL=GPIO%d DA=GPIO%d (field OFF)",
+           "Ready: EN=GPIO%d MOD=GPIO%d CL=GPIO%d DA=GPIO%d (field OFF)",
            GPIO_RFID_LF_COIL_PIN,
            GPIO_RFID_LF_MOD_PIN,
            GPIO_RFID_LF_CARRIER_PIN,
@@ -236,8 +222,7 @@ void lf_rfid_deinit(void) {
   if (!s_initialized) {
     return;
   }
-  if (lf_rfid_field_stop_checked() != ESP_OK)
-    return;
+  lf_rfid_field_stop();
   set_measurement_interrupts(false, false);
   gpio_isr_handler_remove(GPIO_RFID_LF_DATA_PIN);
   if (s_carrier_counter != NULL) {
@@ -255,16 +240,14 @@ void lf_rfid_deinit(void) {
   s_initialized = false;
 }
 
-static esp_err_t start_field(uint32_t frequency_hz, uint16_t duty_permille, bool is_scope) {
+esp_err_t lf_rfid_field_start(uint32_t frequency_hz, uint16_t duty_permille) {
   if (!rf_frontend_can_access(RF_FRONTEND_LF_125KHZ)) {
     return ESP_ERR_INVALID_STATE;
   }
   if (!s_initialized) {
     return ESP_ERR_INVALID_STATE;
   }
-  const uint32_t min_hz = is_scope ? LF_RFID_SCOPE_MIN_HZ : LF_RFID_MIN_HZ;
-  const uint32_t max_hz = is_scope ? LF_RFID_SCOPE_MAX_HZ : LF_RFID_MAX_HZ;
-  if (frequency_hz < min_hz || frequency_hz > max_hz || duty_permille < 100 ||
+  if (frequency_hz < LF_RFID_MIN_HZ || frequency_hz > LF_RFID_MAX_HZ || duty_permille < 100 ||
       duty_permille > 900) {
     return ESP_ERR_INVALID_ARG;
   }
@@ -285,18 +268,13 @@ static esp_err_t start_field(uint32_t frequency_hz, uint16_t duty_permille, bool
   }
 
   const uint32_t duty = (LF_LEDC_MAX_DUTY * duty_permille + 500U) / 1000U;
-  esp_err_t err = ledc_set_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL, 0);
+  gpio_set_level(GPIO_RFID_LF_COIL_PIN, 1);
+  esp_rom_delay_us(100);
+  esp_err_t err = ledc_set_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL, duty);
   if (err == ESP_OK) {
-    err = ledc_update_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL);
-  }
-  if (err == ESP_OK) {
-    err = ledc_set_duty(LF_LEDC_MODE, LF_LEDC_DRIVE_CHANNEL, duty);
-  }
-  if (err == ESP_OK) {
-    err = ledc_update_duty(LF_LEDC_MODE, LF_LEDC_DRIVE_CHANNEL);
+    err = ledc_update_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL);
   }
   if (err != ESP_OK) {
-    ledc_stop(LF_LEDC_MODE, LF_LEDC_DRIVE_CHANNEL, 0);
     gpio_set_level(GPIO_RFID_LF_COIL_PIN, 0);
     rf_frontend_release(RF_FRONTEND_LF_125KHZ);
     return err;
@@ -304,47 +282,29 @@ static esp_err_t start_field(uint32_t frequency_hz, uint16_t duty_permille, bool
 
   s_requested_hz = frequency_hz;
   s_generated_hz = actual;
-  s_field_started_us = esp_timer_get_time();
   s_field_on = true;
   return ESP_OK;
 }
 
-esp_err_t lf_rfid_field_start(uint32_t frequency_hz, uint16_t duty_permille) {
-  return start_field(frequency_hz, duty_permille, false);
-}
-
-esp_err_t lf_rfid_field_stop_checked(void) {
-  if (!rf_frontend_can_access(RF_FRONTEND_LF_125KHZ))
-    return ESP_ERR_INVALID_STATE;
-  if (!s_initialized)
-    return ESP_OK;
-  esp_err_t error = ledc_stop(LF_LEDC_MODE, LF_LEDC_DRIVE_CHANNEL, 0);
-  esp_err_t load_error = ledc_stop(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL, 0);
-  if (error == ESP_OK)
-    error = load_error;
-  esp_err_t capture_error = lf_rfid_reader_quiesce();
-  if (error == ESP_OK)
-    error = capture_error;
+void lf_rfid_field_stop(void) {
+  if (!rf_frontend_can_access(RF_FRONTEND_LF_125KHZ)) {
+    return;
+  }
+  if (!s_initialized) {
+    return;
+  }
+  const bool was_on = s_field_on;
   set_measurement_interrupts(false, false);
-  if (error != ESP_OK)
-    return error;
-  bool was_on = s_field_on;
+  ledc_set_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL, 0);
+  ledc_update_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL);
+  gpio_set_level(GPIO_RFID_LF_COIL_PIN, 0);
   s_field_on = false;
   if (was_on)
     rf_frontend_release(RF_FRONTEND_LF_125KHZ);
-  return ESP_OK;
-}
-
-void lf_rfid_field_stop(void) {
-  (void)lf_rfid_field_stop_checked();
 }
 
 bool lf_rfid_field_is_on(void) {
   return s_field_on;
-}
-
-uint32_t lf_rfid_field_age_ms(void) {
-  return s_field_on ? (uint32_t)((esp_timer_get_time() - s_field_started_us) / 1000) : 0;
 }
 
 uint32_t lf_rfid_field_frequency(void) {
@@ -462,10 +422,8 @@ esp_err_t lf_rfid_listen_external(uint32_t window_ms, lf_rfid_field_report_t *ou
   }
 
   /* A passive listen must never energize T3/T4/T5 or the T2 modulation path. */
-  (void)ledc_set_duty(LF_LEDC_MODE, LF_LEDC_DRIVE_CHANNEL, 0);
-  (void)ledc_update_duty(LF_LEDC_MODE, LF_LEDC_DRIVE_CHANNEL);
-  (void)ledc_set_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL, 0);
-  (void)ledc_update_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL);
+  (void)ledc_set_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL, 0);
+  (void)ledc_update_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL);
   gpio_set_level(GPIO_RFID_LF_MOD_PIN, 0);
   gpio_set_level(GPIO_RFID_LF_COIL_PIN, 0);
 
@@ -492,10 +450,8 @@ esp_err_t lf_rfid_modulation_test(uint32_t rate_hz,
   }
 
   gpio_set_level(GPIO_RFID_LF_COIL_PIN, 0);
-  (void)ledc_set_duty(LF_LEDC_MODE, LF_LEDC_DRIVE_CHANNEL, 0);
-  (void)ledc_update_duty(LF_LEDC_MODE, LF_LEDC_DRIVE_CHANNEL);
-  (void)ledc_set_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL, 0);
-  (void)ledc_update_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL);
+  (void)ledc_set_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL, 0);
+  (void)ledc_update_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL);
 
   esp_err_t err = rf_frontend_claim(RF_FRONTEND_LF_125KHZ);
   if (err != ESP_OK) {
@@ -512,17 +468,17 @@ esp_err_t lf_rfid_modulation_test(uint32_t rate_hz,
   if (err != ESP_OK) {
     goto cleanup;
   }
-  err = ledc_set_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL, LF_LEDC_MAX_DUTY / 2U);
+  err = ledc_set_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL, LF_LEDC_MAX_DUTY / 2U);
   if (err == ESP_OK) {
-    err = ledc_update_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL);
+    err = ledc_update_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL);
   }
   if (err == ESP_OK) {
     vTaskDelay(pdMS_TO_TICKS(duration_ms));
   }
 
 cleanup:
-  (void)ledc_set_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL, 0);
-  (void)ledc_update_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL);
+  (void)ledc_set_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL, 0);
+  (void)ledc_update_duty(LF_LEDC_MODE, LF_LEDC_CHANNEL);
   gpio_set_level(GPIO_RFID_LF_MOD_PIN, 0);
   gpio_set_level(GPIO_RFID_LF_COIL_PIN, 0);
   (void)ledc_set_freq(LF_LEDC_MODE, LF_LEDC_TIMER, LF_RFID_NOMINAL_HZ);
@@ -530,38 +486,6 @@ cleanup:
   s_generated_hz = ledc_get_freq(LF_LEDC_MODE, LF_LEDC_TIMER);
   rf_frontend_release(RF_FRONTEND_LF_125KHZ);
   return err;
-}
-
-esp_err_t
-lf_rfid_scope_drive(uint32_t frequency_hz, uint32_t duration_ms, uint32_t *out_generated_hz) {
-  if (out_generated_hz == NULL || frequency_hz < LF_RFID_SCOPE_MIN_HZ ||
-      frequency_hz > LF_RFID_SCOPE_MAX_HZ || duration_ms < LF_RFID_SCOPE_MIN_MS ||
-      duration_ms > LF_RFID_SCOPE_MAX_MS) {
-    return ESP_ERR_INVALID_ARG;
-  }
-  *out_generated_hz = 0;
-  esp_err_t err = rf_frontend_reserve(RF_FRONTEND_LF_125KHZ);
-  if (err != ESP_OK) {
-    return err;
-  }
-  err = lf_rfid_init();
-  lf_rfid_field_report_t external = {0};
-  if (err == ESP_OK) {
-    err = lf_rfid_listen_external(LF_EXTERNAL_CHECK_MS, &external);
-  }
-  if (err == ESP_OK && external.carrier_present) {
-    err = ESP_ERR_INVALID_STATE;
-  }
-  if (err == ESP_OK) {
-    err = start_field(frequency_hz, LF_RFID_DEFAULT_DUTY_PERMILLE, true);
-  }
-  if (err == ESP_OK) {
-    *out_generated_hz = s_generated_hz;
-    vTaskDelay(pdMS_TO_TICKS(duration_ms));
-  }
-  lf_rfid_field_stop();
-  const esp_err_t release_err = rf_frontend_unreserve(RF_FRONTEND_LF_125KHZ);
-  return err == ESP_OK ? release_err : err;
 }
 
 esp_err_t lf_rfid_capture_edges(uint32_t duration_ms,
@@ -591,132 +515,124 @@ esp_err_t lf_rfid_capture_edges(uint32_t duration_ms,
   return (*out_count != 0) ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
-static void
-encode_em4100(const uint8_t id[LF_RFID_EM4100_BYTES], uint32_t half_bit_us, bool is_inverted) {
-  uint64_t frame = (1ULL << LF_EM_HEADER_BITS) - 1U;
-  uint8_t columns = 0;
-  for (size_t row = 0; row < LF_EM_ROWS; row++) {
-    const uint8_t nibble = (id[row / 2U] >> ((row & 1U) ? 0 : LF_EM_NIBBLE_BITS)) & 0x0FU;
-    uint8_t parity = 0;
-    columns ^= nibble;
-    for (uint32_t bit = 0; bit < LF_EM_NIBBLE_BITS; bit++) {
-      const uint8_t value = (nibble >> (LF_EM_NIBBLE_BITS - 1U - bit)) & 1U;
-      frame = (frame << 1U) | value;
-      parity ^= value;
+static bool em4100_validate(const uint8_t bits[LF_FRAME_BITS], lf_rfid_em4100_t *out) {
+  for (size_t i = 0; i < 9; i++) {
+    if (bits[i] != 1) {
+      return false;
     }
-    frame = (frame << 1U) | parity;
   }
-  frame = ((frame << LF_EM_NIBBLE_BITS) | columns) << 1U;
-  for (size_t bit = 0; bit < LF_FRAME_BITS; bit++) {
-    const uint8_t level = ((frame >> (LF_FRAME_BITS - 1U - bit)) & 1U) ^ is_inverted;
-    s_emulation_symbols[bit] = (rmt_symbol_word_t){
-        .level0 = level,
-        .duration0 = half_bit_us,
-        .level1 = !level,
-        .duration1 = half_bit_us,
-    };
+  if (bits[63] != 0) {
+    return false;
   }
+
+  for (size_t row = 0; row < 10; row++) {
+    uint8_t parity = 0;
+    for (size_t col = 0; col < 4; col++) {
+      parity ^= bits[9 + row * 5 + col];
+    }
+    if (parity != bits[9 + row * 5 + 4]) {
+      return false;
+    }
+  }
+  for (size_t col = 0; col < 4; col++) {
+    uint8_t parity = 0;
+    for (size_t row = 0; row < 10; row++) {
+      parity ^= bits[9 + row * 5 + col];
+    }
+    if (parity != bits[59 + col]) {
+      return false;
+    }
+  }
+
+  memset(out->bytes, 0, sizeof(out->bytes));
+  for (size_t row = 0; row < 10; row++) {
+    uint8_t nibble = 0;
+    for (size_t col = 0; col < 4; col++) {
+      nibble = (uint8_t)((nibble << 1) | bits[9 + row * 5 + col]);
+    }
+    if ((row & 1U) == 0) {
+      out->bytes[row / 2] = (uint8_t)(nibble << 4);
+    } else {
+      out->bytes[row / 2] |= nibble;
+    }
+  }
+  out->id = 0;
+  for (size_t i = 0; i < sizeof(out->bytes); i++) {
+    out->id = (out->id << 8) | out->bytes[i];
+  }
+  return true;
 }
 
-esp_err_t lf_rfid_emulate_em4100(const uint8_t id[LF_RFID_EM4100_BYTES],
-                                 uint32_t duration_ms,
-                                 bool is_inverted,
-                                 lf_rfid_emulation_report_t *out_report) {
-  if (id == NULL || out_report == NULL || duration_ms < LF_RFID_EMULATE_MIN_MS ||
-      duration_ms > LF_RFID_EMULATE_MAX_MS) {
-    return ESP_ERR_INVALID_ARG;
-  }
-  memset(out_report, 0, sizeof(*out_report));
-  esp_err_t err = rf_frontend_reserve(RF_FRONTEND_LF_125KHZ);
-  if (err != ESP_OK) {
-    return err;
-  }
-  rmt_channel_handle_t channel = NULL;
-  rmt_encoder_handle_t encoder = NULL;
-  bool is_enabled = false;
-  bool has_pin = false;
-  err = lf_rfid_init();
-  if (err != ESP_OK) {
-    goto cleanup;
-  }
-  err = lf_rfid_listen_external(LF_EXTERNAL_CHECK_MS, &out_report->external_field);
-  if (err != ESP_OK || !out_report->external_field.carrier_present) {
-    err = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
-    goto cleanup;
-  }
-  err = rf_frontend_claim(RF_FRONTEND_LF_125KHZ);
-  if (err != ESP_OK) {
-    goto cleanup;
-  }
-  const uint32_t carrier_hz = out_report->external_field.measured_hz;
-  out_report->half_bit_us = (LF_EM_HALF_CYCLES * LF_EM_RMT_HZ + carrier_hz / 2U) / carrier_hz;
-  const uint32_t frame_us = LF_FRAME_BITS * 2U * out_report->half_bit_us;
-  out_report->frame_count = (duration_ms * LF_EM_US_PER_MS) / frame_us;
-  out_report->duration_us = out_report->frame_count * frame_us;
-  encode_em4100(id, out_report->half_bit_us, is_inverted);
-
-  const rmt_tx_channel_config_t channel_config = {
-      .gpio_num = GPIO_RFID_LF_MOD_PIN,
-      .clk_src = RMT_CLK_SRC_DEFAULT,
-      .resolution_hz = LF_EM_RMT_HZ,
-      .mem_block_symbols = LF_EM_MEMORY_BLOCKS * SOC_RMT_MEM_WORDS_PER_CHANNEL,
-      .trans_queue_depth = 1,
-  };
-  /* Channel allocation can change the GPIO even when allocation later fails. */
-  has_pin = true;
-  err = rmt_new_tx_channel(&channel_config, &channel);
-  if (err != ESP_OK) {
-    goto cleanup;
-  }
-  const rmt_copy_encoder_config_t encoder_config = {};
-  err = rmt_new_copy_encoder(&encoder_config, &encoder);
-  if (err != ESP_OK) {
-    goto cleanup;
-  }
-  err = rmt_enable(channel);
-  if (err != ESP_OK) {
-    goto cleanup;
-  }
-  is_enabled = true;
-  const rmt_transmit_config_t transmit_config = {
-      .loop_count = (int)out_report->frame_count,
-      .flags.eot_level = 0,
-  };
-  err = rmt_transmit(
-      channel, encoder, s_emulation_symbols, sizeof(s_emulation_symbols), &transmit_config);
-  if (err == ESP_OK) {
-    err = rmt_tx_wait_all_done(channel, (int)(duration_ms + LF_EM_WAIT_MARGIN_MS));
+static bool em4100_decode_samples(const uint8_t *samples, size_t count, lf_rfid_em4100_t *out) {
+  uint8_t bits[LF_FRAME_BITS];
+  if (count < LF_FRAME_SAMPLES) {
+    return false;
   }
 
-cleanup:
-  if (is_enabled && rmt_disable(channel) != ESP_OK) {
-    goto cleanup_failed;
-  }
-  if (channel != NULL && rmt_del_channel(channel) != ESP_OK) {
-    goto cleanup_failed;
-  }
-  if (encoder != NULL && rmt_del_encoder(encoder) != ESP_OK) {
-    goto cleanup_failed;
-  }
-  if (has_pin) {
-    if (gpio_set_level(GPIO_RFID_LF_MOD_PIN, 0) != ESP_OK ||
-        gpio_set_direction(GPIO_RFID_LF_MOD_PIN, GPIO_MODE_OUTPUT) != ESP_OK ||
-        ledc_set_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL, 0) != ESP_OK ||
-        ledc_update_duty(LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL) != ESP_OK ||
-        ledc_set_pin(GPIO_RFID_LF_MOD_PIN, LF_LEDC_MODE, LF_LEDC_LOAD_CHANNEL) != ESP_OK) {
-      goto cleanup_failed;
+  for (size_t start = 0; start + LF_FRAME_SAMPLES <= count; start++) {
+    for (unsigned polarity = 0; polarity < 2; polarity++) {
+      bool valid_manchester = true;
+      for (size_t bit = 0; bit < LF_FRAME_BITS; bit++) {
+        unsigned first_high = 0;
+        unsigned second_high = 0;
+        size_t base = start + bit * LF_SAMPLES_PER_BIT;
+        for (size_t i = 0; i < LF_SAMPLES_PER_BIT / 2; i++) {
+          first_high += samples[base + i] != 0;
+          second_high += samples[base + LF_SAMPLES_PER_BIT / 2 + i] != 0;
+        }
+        uint8_t first = first_high >= (LF_SAMPLES_PER_BIT / 4);
+        uint8_t second = second_high >= (LF_SAMPLES_PER_BIT / 4);
+        if (first == second) {
+          valid_manchester = false;
+          break;
+        }
+        bits[bit] = (uint8_t)(second ^ polarity);
+      }
+      if (valid_manchester && em4100_validate(bits, out)) {
+        out->inverted = polarity != 0;
+        out->samples_used = LF_FRAME_SAMPLES;
+        return true;
+      }
     }
   }
-  rf_frontend_release(RF_FRONTEND_LF_125KHZ);
-  if (rf_frontend_unreserve(RF_FRONTEND_LF_125KHZ) != ESP_OK) {
-    goto cleanup_failed;
-  }
-  return err;
+  return false;
+}
 
-cleanup_failed:
-  /* Do not free an in-flight payload or allow a new RF operation after failed OFF. */
-  out_report->requires_reset = true;
-  return ESP_ERR_INVALID_STATE;
+esp_err_t lf_rfid_read_em4100(uint32_t timeout_ms, lf_rfid_em4100_t *out) {
+  if (out == NULL || timeout_ms < 40 || timeout_ms > 1000) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  if (!s_initialized || !s_field_on) {
+    return ESP_ERR_INVALID_STATE;
+  }
+
+  size_t sample_count = ((size_t)timeout_ms * 1000U) / LF_SAMPLE_US;
+  if (sample_count > LF_SAMPLE_MAX) {
+    sample_count = LF_SAMPLE_MAX;
+  }
+  if (sample_count < LF_FRAME_SAMPLES) {
+    sample_count = LF_FRAME_SAMPLES;
+  }
+  uint8_t *samples = malloc(sample_count);
+  if (samples == NULL) {
+    return ESP_ERR_NO_MEM;
+  }
+
+  vTaskDelay(pdMS_TO_TICKS(LF_SETTLE_MS));
+  int64_t next_sample = esp_timer_get_time();
+  for (size_t i = 0; i < sample_count; i++) {
+    next_sample += LF_SAMPLE_US;
+    int64_t remaining = next_sample - esp_timer_get_time();
+    if (remaining > 0) {
+      esp_rom_delay_us((uint32_t)remaining);
+    }
+    samples[i] = (uint8_t)gpio_get_level(GPIO_RFID_LF_DATA_PIN);
+  }
+
+  memset(out, 0, sizeof(*out));
+  bool found = em4100_decode_samples(samples, sample_count, out);
+  free(samples);
+  return found ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
 esp_err_t lf_rfid_self_test(lf_rfid_self_test_t *out) {
@@ -756,8 +672,7 @@ esp_err_t lf_rfid_self_test(lf_rfid_self_test_t *out) {
   if (error < 0) {
     error = -error;
   }
-  out->frequency_ok =
-      out->carrier_present && error <= 50000; /* +/-5%, generous for first hardware bring-up. */
+  out->frequency_ok = error <= 50000; /* +/-5%, generous for first hardware bring-up. */
   return (out->gpio_static_ok && out->carrier_present && out->frequency_ok)
              ? ESP_OK
              : ESP_ERR_INVALID_RESPONSE;

@@ -258,6 +258,7 @@ static lv_obj_t *s_run_rate_label = NULL;
 static intensity_bar_t s_run_intensity;
 static int64_t s_run_start_us = 0;
 static bool s_is_run_active = false;
+static bool s_owns_bt = false;
 
 static void ble_spam_run_input(const input_event_t *ev, void *ctx);
 static void run_spam_tick_cb(lv_timer_t *timer);
@@ -271,8 +272,11 @@ void ui_ble_spam_stop(void) {
     spam_stop();
     s_is_run_active = false;
   }
-  if (bluetooth_service_deinit() != ESP_OK)
-    ESP_LOGW(TAG, "BLE shutdown failed");
+  if (s_owns_bt) {
+    if (bluetooth_service_deinit() != ESP_OK)
+      ESP_LOGW(TAG, "BLE shutdown failed");
+    s_owns_bt = false;
+  }
 }
 
 void ui_ble_spam_open(void) {
@@ -282,7 +286,15 @@ void ui_ble_spam_open(void) {
   }
   s_run_spam_timer = NULL;
   s_is_run_active = false;
+  s_owns_bt = !bluetooth_service_is_initialized();
   s_run_start_us = esp_timer_get_time();
+
+  if (bluetooth_service_init() != ESP_OK || bluetooth_service_start() != ESP_OK) {
+    ESP_LOGE(TAG, "BLE not available");
+    if (s_owns_bt)
+      bluetooth_service_deinit();
+    s_owns_bt = false;
+  }
 
   s_run_screen = lv_obj_create(NULL);
   lv_obj_set_style_bg_color(s_run_screen, current_theme.screen_base, 0);

@@ -14,7 +14,10 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "battery_service.h"
-#include "bq27220_bench.h"
+
+#include <stdatomic.h>
+#include <string.h>
+#include "bq27220.h"
 #include "power_profile.h"
 #include "pin_def.h"
 #include "led_control.h"
@@ -42,6 +45,20 @@ static const char *TAG = "BATTERY_SVC";
 #define LOW_EXIT_PCT     20 // release "low" at/above this SoC (hysteresis)
 #define LOW_ENTER_MV     3300
 #define LOW_EXIT_MV      3500
+#define PACK_NOMINAL_MV  3700
+#define PACK_604858_RECOVERY_MA 20
+
+typedef struct {
+  int soc;
+  int ema_scaled;
+  int anchor_soc;
+  int anchor_raw;
+  unsigned stable_polls;
+  unsigned settle_polls;
+  bool has_sample;
+  bool on_usb;
+  bool charging;
+} battery_service_filter_t;
 
 static battery_snapshot_t s_snap; // guarded by s_mtx once the task is running
 static SemaphoreHandle_t s_mtx = NULL;
@@ -49,18 +66,60 @@ static bool s_started = false;
 static battery_charge_snapshot_t s_charge;
 static bool s_charge_requested = true;
 static SemaphoreHandle_t s_charge_control;
+static const battery_service_profile_t BATTERY_PROFILES[] = {
+    {BATTERY_SERVICE_DEFAULT_PROFILE,
+     "Generic",
+     POWER_PROFILE_CAPACITY_MAH,
+     PACK_NOMINAL_MV,
+     0,
+     POWER_PROFILE_CHARGE_GUARDED},
+    {"generic_2000",
+     "Generic",
+     POWER_PROFILE_CAPACITY_SMALL_MAH,
+     PACK_NOMINAL_MV,
+     0,
+     POWER_PROFILE_CHARGE_GUARDED},
+    {"knlypow_604858",
+     "KNLYPOW 604858",
+     POWER_PROFILE_CAPACITY_SMALL_MAH,
+     PACK_NOMINAL_MV,
+     PACK_604858_RECOVERY_MA,
+     POWER_PROFILE_CHARGE_604858},
+};
+#define BATTERY_PROFILES_COUNT (sizeof(BATTERY_PROFILES) / sizeof(BATTERY_PROFILES[0]))
+static atomic_uint_least32_t s_profile_index;
 
-esp_err_t battery_service_run_test(esp_err_t (*operation)(void)) {
-  if (operation == NULL)
+static int filter_soc(battery_service_filter_t *filter, const bq25896_telem_t *sample);
+
+const battery_service_profile_t *battery_service_profile_at(uint32_t index) {
+  return index < BATTERY_PROFILES_COUNT ? &BATTERY_PROFILES[index] : NULL;
+}
+
+const battery_service_profile_t *battery_service_profile_find(const char *id) {
+  if (id == NULL)
+    return NULL;
+  for (uint32_t index = 0; index < BATTERY_PROFILES_COUNT; ++index) {
+    if (strcmp(id, BATTERY_PROFILES[index].id) == 0)
+      return &BATTERY_PROFILES[index];
+  }
+  return NULL;
+}
+
+const battery_service_profile_t *battery_service_profile_get(void) {
+  return &BATTERY_PROFILES[atomic_load_explicit(&s_profile_index, memory_order_relaxed)];
+}
+
+esp_err_t battery_service_set_profile(const char *id) {
+  const battery_service_profile_t *profile = battery_service_profile_find(id);
+  if (profile == NULL)
     return ESP_ERR_INVALID_ARG;
-  if (s_charge_control == NULL)
-    return operation();
-  if (xSemaphoreTake(s_charge_control, pdMS_TO_TICKS(5000)) != pdTRUE)
-    return ESP_ERR_TIMEOUT;
-  (void)battery_service_request_charge(false);
-  esp_err_t result = operation();
-  xSemaphoreGive(s_charge_control);
-  return result;
+  atomic_store_explicit(
+      &s_profile_index, (uint32_t)(profile - BATTERY_PROFILES), memory_order_relaxed);
+  return ESP_OK;
+}
+
+uint16_t battery_service_capacity_mah(void) {
+  return battery_service_profile_get()->capacity_mah;
 }
 
 bool battery_service_get_charge(battery_charge_snapshot_t *out) {
@@ -82,15 +141,40 @@ esp_err_t battery_service_request_charge(bool enable) {
   return ESP_OK;
 }
 
+#define BATTERY_RESTORE_LOCK_MS 3000U
+
+esp_err_t battery_service_restore_profile(void) {
+  if (!s_started || s_charge_control == NULL || s_mtx == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (battery_service_profile_get()->charge_profile != POWER_PROFILE_CHARGE_604858)
+    return ESP_ERR_NOT_SUPPORTED;
+  if (xSemaphoreTake(s_charge_control, pdMS_TO_TICKS(BATTERY_RESTORE_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  xSemaphoreTake(s_mtx, portMAX_DELAY);
+  s_charge_requested = false;
+  s_charge.requested = false;
+  xSemaphoreGive(s_mtx);
+  esp_err_t result = bq25896_stop_charge();
+  if (result == ESP_OK)
+    result = bq25896_restore_confirmed_604858();
+  xSemaphoreGive(s_charge_control);
+  return result;
+}
+
 #ifdef CONFIG_HIGHBOY_BOARD_V203
-static const char *charge_block_reason(const bq25896_telem_t *t) {
+static const char *charge_block_reason(const bq25896_telem_t *t, power_profile_charge_t profile) {
   if (!t->adc_valid)
     return "Battery reading unavailable";
   if (!t->power_good)
     return "Connect USB to charge";
   if (t->vbat_mv <= 2304)
     return "Battery not detected";
-  if (t->vbat_mv < 3200)
+  if (t->is_recovery_required || t->vbat_mv <= POWER_PROFILE_CUTOFF_MV)
+    return "Low cell: recovery unsupported";
+  uint16_t minimum_mv = power_profile_charge_min_mv(profile);
+  if (minimum_mv == 0)
+    return "Battery profile invalid";
+  if (t->vbat_mv < minimum_mv)
     return "Battery voltage too low";
   if (t->vbat_mv > 4200)
     return "Battery voltage too high";
@@ -108,6 +192,7 @@ static const char *charge_block_reason(const bq25896_telem_t *t) {
 static void battery_pack_task(void *arg) {
   (void)arg;
   bool low = false;
+  battery_service_filter_t voltage_filter = {0};
   const char *last_status = NULL;
   for (;;) {
     xSemaphoreTake(s_charge_control, portMAX_DELAY);
@@ -120,15 +205,24 @@ static void battery_pack_task(void *arg) {
     esp_err_t error = bq25896_read_telemetry(&next.charger);
     if (error == ESP_OK) {
       next.valid = true;
-      const char *blocked = charge_block_reason(&next.charger);
+      power_profile_charge_t profile = battery_service_profile_get()->charge_profile;
+      const char *blocked = charge_block_reason(&next.charger, profile);
       bool desired = requested && blocked == NULL;
       if (next.charger.charge_enabled != desired) {
-        error = bq25896_set_charge_enable(desired);
+        error = bq25896_set_charge_enable_for_profile(desired, profile);
         if (error == ESP_OK)
           error = bq25896_read_telemetry(&next.charger);
+        if (error == ESP_OK) {
+          blocked = charge_block_reason(&next.charger, profile);
+          if (blocked != NULL && next.charger.charge_enabled) {
+            error = bq25896_stop_charge();
+            if (error == ESP_OK)
+              error = bq25896_read_telemetry(&next.charger);
+          }
+        }
       }
       if (error != ESP_OK) {
-        (void)bq25896_bench_stop_charge();
+        (void)bq25896_stop_charge();
         next.valid = false;
         next.status = "Charge control failed";
       } else if (blocked != NULL)
@@ -147,16 +241,23 @@ static void battery_pack_task(void *arg) {
         next.current_valid = true;
         next.battery_current_ma = gauge.current_ma;
         if (POWER_PROFILE_GAUGE_QUALIFIED && gauge.soc_pct <= 100 && gauge.voltage_mv >= 3000 &&
-            gauge.design_mah == POWER_PROFILE_CAPACITY_MAH && gauge.full_mah > 0 &&
+            gauge.design_mah == battery_service_capacity_mah() && gauge.full_mah > 0 &&
             gauge.remaining_mah <= gauge.full_mah) {
           next.gauge_valid = true;
           next.soc = gauge.soc_pct;
         }
       }
     } else {
-      (void)bq25896_bench_stop_charge();
+      (void)bq25896_stop_charge();
     }
     bool voltage_valid = next.valid && next.charger.adc_valid && next.charger.vbat_mv > 2304;
+    if (!voltage_valid) {
+      next.soc = -1;
+      if (next.valid && next.charger.adc_valid)
+        voltage_filter = (battery_service_filter_t){0};
+    } else if (!next.gauge_valid) {
+      next.soc = filter_soc(&voltage_filter, &next.charger);
+    }
     if (!voltage_valid || next.charger.power_good)
       low = false;
     else if (next.gauge_valid ? next.soc <= LOW_ENTER_PCT : next.charger.vbat_mv <= LOW_ENTER_MV)
@@ -166,6 +267,7 @@ static void battery_pack_task(void *arg) {
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     s_charge = next;
     s_snap = (battery_snapshot_t){.soc = next.soc,
+                                  .is_soc_estimated = voltage_valid && !next.gauge_valid,
                                   .vbat_mv = next.charger.vbat_mv,
                                   .present = voltage_valid,
                                   .charging = next.valid && next.charger.charging,
@@ -217,18 +319,6 @@ static int step_toward(int prev, int target) {
     d = -SOC_STEP_MAX;
   return prev + d;
 }
-
-typedef struct {
-  int soc;
-  int ema_scaled;
-  int anchor_soc;
-  int anchor_raw;
-  unsigned stable_polls;
-  unsigned settle_polls;
-  bool has_sample;
-  bool on_usb;
-  bool charging;
-} battery_service_filter_t;
 
 static int filter_soc(battery_service_filter_t *filter, const bq25896_telem_t *sample) {
   int raw = clamp_pct(sample->soc);
@@ -356,6 +446,7 @@ static void battery_task(void *arg) {
 
     if (xSemaphoreTake(s_mtx, portMAX_DELAY) == pdTRUE) {
       s_snap.soc = soc;
+      s_snap.is_soc_estimated = true;
       s_snap.vbat_mv = t.vbat_mv;
       s_snap.present = bq25896_is_present();
       s_snap.charging = charging_disp;
@@ -409,6 +500,7 @@ void battery_service_init(void) {
   if (bq25896_read_telemetry(&t) == ESP_OK && t.adc_valid) {
     battery_service_filter_t filter = {0};
     s_snap.soc = filter_soc(&filter, &t);
+    s_snap.is_soc_estimated = true;
     s_snap.vbat_mv = t.vbat_mv;
     s_snap.present = bq25896_is_present();
     s_snap.charging = t.charging;

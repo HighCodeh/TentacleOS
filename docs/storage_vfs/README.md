@@ -592,12 +592,24 @@ deferred writes before their SD result is known. Read/write callbacks now
 complete SDMMC I/O before returning success and propagate failures as SCSI
 medium errors. The first read/write failure latches the LUN unavailable until
 exit; subsequent host requests do not flood the failed card with more I/O.
-Writes use one SD sector per command because IDF 6.1 multi-block error recovery
-can overwrite the original error with the result of CMD22. This favors correct
-error reporting over multi-block write throughput; the bus remains at 40 MHz.
+Writes submit multiple sectors per command through the reviewed
+[SDMMC override](../sdmmc/README.md), which preserves the original write error
+even when the diagnostic written-block-count query succeeds. Initial status-query
+failures also propagate. Partial writes are never acknowledged as success or
+blindly retried; the bus remains at 40 MHz.
 Address arithmetic is 64-bit, checks capacity and sector
-alignment, and includes the callback offset. The 1024-byte TinyUSB endpoint
-buffer supports whole 512-byte SD sectors; partial-sector requests are rejected.
+alignment, and includes the callback offset. The TinyUSB endpoint buffer is
+32 KiB, the current esp_tinyusb Kconfig maximum for P4: up to 64 whole 512-byte
+sectors per USB callback. Reads and writes submit the whole block to SDMMC.
+Partial-sector requests are rejected.
+
+The endpoint buffer is static internal DRAM with the alignment/cache maintenance
+required by TinyUSB's P4 DWC2 DMA implementation, not PSRAM. Increasing it from
+1 KiB reserves an additional 31 KiB of internal RAM even outside Storage mode.
+No esp_tinyusb storage-wrapper buffer is allocated by our direct-callback path.
+The larger buffer reduces USB callback overhead and enables larger SD reads
+and writes; it does not establish measured throughput.
+Actual performance depends on the card, USB host and negotiated link speed.
 SYNCHRONIZE CACHE checks card status after preceding synchronous writes. Eject
 marks the LUN unavailable without mounting it inside the USB callback.
 
@@ -605,6 +617,43 @@ The `msc_storage_mount_to_app/usb` integration hooks intentionally do nothing:
 esp_tinyusb's bus notifications cannot transfer filesystem ownership. Their
 signatures must be reviewed when upgrading esp_tinyusb. No managed source is
 modified. The existing TinyUSB stack handles USB BOT and endpoint transfers.
+
+### macOS throughput check
+
+With USB Storage active and its volume visible in Finder, run from the repository:
+
+```sh
+./tools/highboy/benchmark_storage.sh
+./tools/highboy/benchmark_storage.sh "/Volumes/Highboy" --size-mib 128
+./tools/highboy/benchmark_storage.sh --size-mib 128 --sync-at-end
+```
+
+Requires macOS and Python 3, without sudo. The default test writes and reads
+32 MiB in a uniquely named temporary file on `/Volumes/Highboy`. It refuses raw
+devices and ordinary directories, checks free space and never overwrites existing
+files. Other mounted volumes must be supplied explicitly. Keep Storage active
+and the cable connected until completion.
+
+Both file descriptors request `F_NOCACHE`; this does not prove the filesystem
+has no deferred writes. Every 8 MiB (and the final partial batch) is synchronized
+with `fsync` and `F_FULLFSYNC` before reporting that batch as synchronized.
+With `--sync-at-end`, intermediate progress is labeled Submitted and only the
+final batch is synchronized. This allows continuous writes while still including
+the final `fsync`/`F_FULLFSYNC` in write timing. It does not disable `F_NOCACHE`
+or exactly reproduce Finder behavior. Without the flag, 8 MiB checkpoints remain
+the default. Write timing includes all synchronization waits. A five-second heartbeat identifies the
+pending operation and its elapsed time, including blocked writes or flushes;
+it is not proof that the device is progressing. There is no unsafe forced timeout.
+Read progress is reported too, and read timing includes SHA-256 verification. If these operations
+fail, no successful throughput result is reported. Output includes decimal MB/s,
+MiB/s and elapsed seconds. This is end-to-end filesystem performance, not raw
+USB or SD bus bandwidth; card/controller caches and host behavior still matter.
+The temporary file is removed on success, I/O failure, Ctrl+C and SIGTERM.
+An abrupt disconnect, SIGKILL or power loss may prevent cleanup; failures identify
+the temporary path. No raw-device writes, unmounts, formatting or global cache
+purges are performed. Use the same script version, size and connection for
+comparisons: the earlier script flushed only once at the end, so its flush cadence
+differs from this version. A blocked filesystem call can delay cancellation.
 
 ### Native diagnostics
 
@@ -1245,3 +1294,10 @@ cancel requests atomically and never accesses LVGL from this callback.
 After explicit SCSI EJECT, the UI waits 400 ms for the USB response to settle
 before its existing exit worker restores the SD mount and console USB path.
 Plain unmount or cable loss does not trigger this automatic ownership handoff.
+
+## C5 descriptor memory
+
+C5 open-file descriptors retain the backend, native descriptor, flags and use
+state. They do not duplicate the pathname: operations on an open file never read
+that copy. This removes 32 unused 256-byte path buffers from internal RAM without
+changing the descriptor count or filesystem API. Directory paths are unchanged.

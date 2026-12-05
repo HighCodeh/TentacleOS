@@ -195,10 +195,9 @@ static const tip_entry_t TIPS[] = {
      "MESH TRACEROUTE",
      "Want your message's path? Traceroute maps every hop and shows the SNR of each leg."},
     {SCREEN_LORA_RNODE,
-     "RF LAB",
-     "Select Sub-GHz or LoRa, frequency, power and RX/TX/CW mode. OK on Start runs a timed test. "
-     "OK or BACK stops it. Power is requested, not measured. Stop an active mesh before LoRa "
-     "tests."},
+     "LORA RADIO LAB",
+     "Receive-only SX1262 diagnostics: select a frequency and inspect RSSI, packet counters and "
+     "capture data. Legacy RNode UART is unavailable on this P4 board."},
     {SCREEN_LORA_MQTT,
      "MQTT BRIDGE",
      "The MQTT bridge links your mesh to the internet: set broker, user and password, then "
@@ -248,9 +247,9 @@ static const tip_entry_t TIPS[] = {
      "The GPIO bus shows IO1-IO8, 5V and UART as green LEDs. Select a pin and press OK to toggle "
      "it."},
     {SCREEN_HAPTIC,
-     "HAPTIC BENCH",
-     "The vibration bench drives the real DRV2605L motor: pick effects, fire patterns and "
-     "calibrate the ERM."},
+     "MENU VIBRATION",
+     "Enable vibration and adjust its intensity for the main coverflow menu. "
+     "Other screens do not trigger the motor."},
     {SCREEN_SPEAKER,
      "SPEAKER",
      "On the speaker I synth chiptunes note by note over I2S: Mario, Tetris and a live 10-band "

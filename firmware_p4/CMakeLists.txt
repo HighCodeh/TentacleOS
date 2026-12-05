@@ -23,10 +23,8 @@ cmake_minimum_required(VERSION 3.16)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(IDF_TARGET "esp32p4")
 
-# Laboratory distribution: retain every radio, omit built-in games.
-option(HIGHBOY_RF_FOCUSED "Omit built-in games from the RF lab firmware" ON)
-
 set(EXTRA_COMPONENT_DIRS
+    "${CMAKE_CURRENT_LIST_DIR}/components/Service/flipper_subghz"
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/firmware_crypto"
     "${CMAKE_CURRENT_LIST_DIR}/components/Applications/gameboy"
     "${CMAKE_CURRENT_LIST_DIR}/components/Applications/doom"
@@ -35,6 +33,7 @@ set(EXTRA_COMPONENT_DIRS
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 include("${CMAKE_CURRENT_LIST_DIR}/../tools/cmake/highboy_fatfs.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../tools/cmake/highboy_sdmmc.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/../tools/cmake/highboy_spi.cmake")
 
 # Runtime opt-in USB headset; can be compiled out if a release cannot afford it.
@@ -60,6 +59,7 @@ idf_build_set_property(COMPILE_OPTIONS "-Wno-error=array-bounds" APPEND)
 idf_build_set_property(COMPILE_OPTIONS "-Wno-error=maybe-uninitialized" APPEND)
 
 project(TentacleOS_P4)
+include("${CMAKE_CURRENT_LIST_DIR}/components/Drivers/usb_ethernet/cdc_compat.cmake")
 
 # IDF 6 no longer supplies heap declarations through the SPI driver headers.
 idf_component_get_property(LED_STRIP_LIB espressif__led_strip COMPONENT_LIB)

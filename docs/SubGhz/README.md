@@ -24,6 +24,40 @@ through the [CC1101 driver](../cc1101/README.md#high-boy-v203-matching-network).
 The driver configures presets in IDLE and enters RX only after tuning and
 calibration succeed; the application does not override the switch GPIOs.
 
+**Radio Config** selects AM270, AM650, FM238 or FM476, plus the existing High Boy
+AM812/FM952 profiles. Selecting a preset refreshes the displayed modulation,
+bandwidth, data rate, deviation and LNA/DVGA gain limits. LEFT/RIGHT or OK edits
+bandwidth, rate, FSK deviation or either gain limit independently; the preset
+name gains `*` when values differ from its defaults. Modulation follows the
+preset, and deviation is unavailable for OOK. `Reset preset` restores the base
+values without changing frequency. Selecting another preset discards overrides.
+No Apply action is required for modem fields.
+
+Radio Config starts with an inline frequency dial: a large carrier value above a
+ruler of ticks and a center marker. Its gradient spans the full card height in
+both orientations, rather than repeating the shorter menu-row tile. The remaining preset/modem/gain rows retain
+their previous layout underneath. UP/DOWN selects the dial or a settings row;
+LEFT/RIGHT (including held repeat) immediately steps through 52 ascending fixed
+carriers followed by Hop bands, wrapping at either end. OK does not change the
+dial. No separate list or confirmation screen opens. The number omits trailing
+zeroes but retains exact Hz precision (433.657070 MHz displays as 433.65707).
+Changing frequency preserves preset and custom modem/gain settings. The settings
+catalog stays inside the driver's 300–348, 387–464 and 779–928 MHz bands. This
+list does not expand the existing hopping sequence or change the four-branch RF policy.
+The ruler indicates discrete selection steps, not a measured spectrum or a
+linear frequency scale. Settings remain in RAM across navigation. The shared setter rejects carriers outside
+the supported bands without changing the previous selection; zero remains hopping.
+
+Read copies the configuration into the native receiver, which applies the full
+profile and overrides through `cc1101_set_radio_config()` before starting RMT.
+The receiver's RAW mode accepts the same configuration. The configuration screen
+does not acquire or power the radio. Settings survive navigation in RAM, not a
+reboot; the default remains AM270 at 433.92 MHz. Frequency/hopping is selected
+separately and preserves overrides. Saved files retain the capture's preset,
+frequency and customized radio values; replay uses those instead of current
+menu settings. See the [driver contract](../cc1101/README.md#preset-management)
+for gain semantics and configuration validation.
+
 ## Overview
 
 - **Location:** `components/Applications/SubGhz/`
@@ -64,42 +98,118 @@ calibration succeed; the application does not override the switch GPIOs.
 
 ### Receiver (`subghz_receiver`)
 
-Captures RF signals via the CC1101 GDO0 pin routed to the ESP32 RMT RX peripheral. Runs as a FreeRTOS task pinned to `SYS_CORE_RADIO` (Core 0).
+Captures RF signals via the CC1101 GDO0 pin routed to the ESP32 RMT RX peripheral. Runs as a FreeRTOS task pinned to `SYS_CORE_RADIO` (core 0).
 
 **Operating Modes:**
 
 | Mode | Behavior |
 |------|----------|
-| `SUBGHZ_MODE_SCAN` | Decodes signals via protocol registry. Unknown signals are analyzed and saved as RAW. |
-| `SUBGHZ_MODE_RAW` | Captures and saves all raw pulse data without decoding. |
+| `SUBGHZ_MODE_SCAN` | Collects a bounded burst before decoding. Plausible unknown or conflicting captures remain RAW in memory until explicitly saved; unrecognized noise resumes listening. |
+| `SUBGHZ_MODE_RAW` | Streams RAW blocks to a hidden temporary SD file until OK/finish; Save names the file, Back discards it. |
 
-**Frequency Hopping:** When `freq == 0` is passed to `subghz_receiver_start`, the receiver cycles through 12 predefined frequencies (433.92, 868.35, 315, 300, 390, 418, 915 MHz, etc.) every 5 seconds.
+**Frequency Hopping:** When `freq == 0` is passed to `subghz_receiver_start`, the receiver cycles through six predefined frequencies in order (315, 390, 430.50, 433.92, 434.42 and 868.35 MHz), matching the local Flipper reference list, with a nominal 100 ms dwell per quiet frequency (about 0.6 seconds per six-frequency
+cycle, plus tuning and task overhead). RSSI above -90 dBm holds the channel for
+up to one second to receive a frame. Once a qualifying pulse block arrives, the
+existing bounded burst collector keeps that frequency until completion. Strong
+unmodulated interference without a frame cannot hold the search indefinitely.
+Pending RMT events are consumed before a hop; switching drains old-channel events
+and rearms DMA. These timings do not guarantee reception of short bursts between
+visits. This follows the RSSI-pause approach in
+[Flipper's hopper](https://github.com/flipperdevices/flipperzero-firmware/blob/dev/applications/main/subghz/helpers/subghz_txrx.c)
+without copying its implementation.
 
 **Signal Processing Pipeline:**
 1. RMT hardware captures pulse timings (min 1 us, idle timeout 30 ms)
 2. Software filter removes pulses < 15 us
 3. Pulses converted to signed int32 buffer (positive = HIGH, negative = LOW)
-4. **SCAN mode:** Protocol registry tries all decoders -> Analyzer for unknowns
-5. **RAW mode:** Direct save to storage
+4. **SCAN / Read:** After at least eight filtered pulses, freeze channel hopping and
+   append RMT blocks in PSRAM. No decoder or file write runs while collecting.
+   Poll RSSI every 50 ms and publish a synchronized 64-sample chronological history
+   plus pulse/block counts, frequency and elapsed time for the UI.
+5. Finalize after 350 ms without qualifying activity. New pulse blocks reset that
+   interval; RSSI more than 8 dB above the pre-capture noise estimate also postpones
+   it. This is a silence heuristic, not proof that every transmitter has stopped.
+   The waiting noise estimate uses a 1/8 exponential update and resets on hopping.
+6. Disable RMT before analysis. Decode each collected block, group matches by
+   protocol/key/bit count/serial/button, and choose the uniquely most frequent
+   candidate. Ties remain unknown; if no block decodes, try the aggregate buffer
+   to recover a frame crossing a block boundary. Single matches are reported as
+   such, not as verified repeat consensus. Known decoded signals bypass the noise
+   gate, including fast protocols. An unrecognized burst must contain a run of
+   16 alternating pulses, each 80..4000 us, with adjacent duration ratios at most
+   8:1 before automatic RAW fallback. This is a conservative timing plausibility
+   heuristic, not protocol identification or proof of a real transmitter. No pulse
+   is edited and no missing bit is reconstructed. Explicit finish bypasses this
+   gate; Read RAW keeps its existing capture path for unusual/fast signals.
+   Rejected bursts reset only burst counters/timestamps, rearm the same RMT buffer,
+   release hopping hold and return to listening. BACK still cancels; rearm failures
+   follow normal error cleanup. The UI reports "Noise filtered / listening";
+   rejections are DEBUG-only to avoid repeated warning/LED activity. RSSI values
+   remain unsmoothed and are not used as a hard minimum signal-strength gate.
+   The timing analyzer sees all pulses of accepted captures.
 
-**Read / Read RAW view:** The two menu entries select SCAN and RAW respectively.
-The RX worker publishes checked RSSI samples at approximately 100 ms intervals;
-the UI never reads SPI. The live graph shows the last 48 samples, with current RSSI
-and sampled peak in dBm. This peak can miss bursts shorter than the sampling interval.
-After a capture the UI stops RX and plots the first 64 signed pulse durations,
-with total pulse count and duration. This is a bounded capture preview, not an
-uninterrupted RAW recording or a calibrated RF power/sensitivity measurement.
-RAW storage uses a checked 32 KiB PSRAM text buffer to fit a full 2048-pulse RMT
-capture; serialization failure is reported instead of saving a truncated prefix.
-Save opens the filename editor, Send explicitly replays the stored capture,
-and Again restarts reception. Configured replay PA is +10 dBm nominal, the
-highest entry in the current band-specific table; radiated power requires measurement.
-Saved-file enumeration scans the complete directory and retains the newest
-entries first (filename breaks timestamp ties). Saved shows up to 128 entries
-and Send keeps its 64-entry limit, both selecting from the complete directory,
-so a newly copied signal remains visible in a directory with over 64 captures.
-Automatic filenames skip existing files after reboot; storage creates files
-exclusively and reports failure rather than overwriting an existing capture.
+   Validation: `tools/highboy/test_subghz_noise.py` checks timing/polarity bounds
+   and accepts optional private `--accept`/`--reject` RAW captures. The supplied
+   nearby 1201-pulse capture passes; the distant 55-pulse fallback fails the gate.
+   Neither private capture is embedded in the repository. The RX lifecycle test
+   covers noise followed by a valid signal, cancellation, failed rearm and unchanged
+   long RAW streaming. This does not establish improved RF sensitivity or range.
+7. Serialize the decoded result or RAW waveform in PSRAM while the capture's radio
+   configuration is still active, publish one result, then release the radio.
+   There is no SD access during capture or analysis. The bounded 64 KiB pending
+   snapshot retains frequency/preset/custom modem fields even after radio cleanup.
+8. **RAW mode:** Use partial RMT DMA reception and copy each callback's completed
+   symbols into a bounded 16-block PSRAM ring before the DMA buffer can be reused.
+   The worker drains that ring into a hidden `.raw-XXXXXXXX.tmp` file on microSD,
+   in `RAW_Data` lines of at most 512 signed pulses. The first accepted pulses freeze
+   hopping. Quiet periods do not complete capture. There is no total 8192-pulse,
+   128-block or 10-second limit in Read RAW. The microSD must be available.
+   OK requests finish, allows up to 100 ms for a quiet-boundary DMA tail, disables
+   RMT, drains completed queued blocks and checks file close. BACK cancels/discards.
+   If the ring overflows, SD writing fails or close fails, no successful result is
+   published and the temporary capture is removed; the UI reports an RX error.
+
+The result's Save action asks for a name. Read writes its PSRAM snapshot; Read RAW
+renames its completed temporary file to the requested `.sub` name. Existing names
+are never overwritten. A failed Save retains the pending result for retry.
+Back, Discard, Capture again and the screen close hook release pending captures.
+Send retains a reference to an unsaved RAW file before navigation; the last owner
+removes it unless Save has made it permanent. Saved files are not deleted by replay.
+An unexpected power loss may leave a hidden temporary file; new sessions never
+reuse or overwrite it. Temporary files are excluded from the Saved list.
+
+**Read bounds and RAW streaming memory.**
+
+Decoded Read remains bounded to 8192 pulses, 128 RMT blocks or 10 seconds after
+its first qualifying block, with explicit `is_limited` feedback. A full 1024-symbol
+DMA block alone does not finish Read: the worker rearms RX and keeps subsequent
+blocks on the same frequency until silence, explicit finish or the overall bound.
+This permits later complete repetitions to be decoded after entering a transmission
+mid-frame during hopping; it cannot recover pulses received before tuning or during
+rearming. Its collector,
+candidate table and 64 KiB serialized snapshot use checked PSRAM allocations.
+Read RAW instead uses a 16 KiB, 64-byte-aligned DMA buffer and a 256 KiB PSRAM ring.
+Its write batch and bounded pulse conversion workspace also use PSRAM. Progress
+counters saturate at UINT32_MAX without ending capture; elapsed time is tick-based.
+`mem_block_symbols` matches the RX buffer capacity (1024 symbols for Read, 4096
+for RAW). Internal memory holds the SDK channel, descriptors and synchronization;
+there is no bulk allocation fallback to internal RAM. These buffers are freed
+only after the RMT channel has stopped and been deleted.
+
+IDF 6.1's P4 RX driver supports external GDMA buffers and cache invalidation before
+callbacks. In RAW partial mode, a full DMA block does not require restarting RX.
+The 30 ms hardware idle boundary still requires rearming, done in the callback
+before SD work. This does not promise zero lost edges across rearming intervals,
+nor exact wall-clock preservation of long idle gaps between separate acquisitions.
+Manual finish may omit an incomplete hardware tail during an uninterrupted signal;
+completed blocks are drained. This is streaming capture, not SDR/IQ acquisition.
+
+`subghz_receiver_get_progress()` returns a snapshot; the UI never reads CC1101
+registers. Back cancels collection and does not analyze a partial cancelled burst.
+Worker errors, teardown retries and resource ownership follow the same lifecycle
+as before. The host lifecycle tests exercise quiet completion, deferred decoding,
+majority evidence, frame/time bounds, live RSSI and cancellation; RF timing and
+reception quality still require board tests.
 
 **LED feedback:** The RX pipeline drives the status LED as it processes signals: `led_signal_info()` fires when a known protocol is decoded, and `led_signal_warning()` fires when RF is captured but no registered protocol matches.
 
@@ -107,11 +217,20 @@ exclusively and reports failure rather than overwriting an existing capture.
 
 ```c
 esp_err_t subghz_receiver_start(subghz_mode_t mode, cc1101_preset_t preset, uint32_t freq);
+esp_err_t subghz_receiver_start_configured(subghz_mode_t mode,
+                                         const cc1101_radio_config_t *config, uint32_t freq);
+bool subghz_receiver_get_progress(subghz_rx_progress_t *out_progress);
+esp_err_t subghz_receiver_save(uint32_t sequence, const char *name);
+esp_err_t subghz_receiver_copy_capture(uint32_t sequence, char **out_text);
+void subghz_receiver_discard(void);
 void subghz_receiver_stop(void);
+void subghz_receiver_finish(void);
 bool subghz_receiver_is_running(void);
 esp_err_t subghz_receiver_get_error(void);
 ```
 - `freq = 0` enables frequency hopping mode.
+- Configured starts validate and copy the radio settings before worker creation;
+  the caller can release or change its copy. The legacy entry point loads defaults.
 - Returns `ESP_OK` on success, `ESP_ERR_INVALID_STATE` if already running, `ESP_ERR_NO_MEM` on task creation failure.
 - Task stack: 8192 bytes, `SYS_PRIO_SERVICE_HI`, `SYS_CORE_RADIO`.
 
@@ -137,23 +256,24 @@ DMA behavior on the board.
 ### Transmitter (`subghz_transmitter`)
 
 Asynchronous queue-based transmitter using CC1101 GDO0 in async mode.
-Each queued frame owns a copy of timings **and frequency/preset**. Radio configuration
+Each queued frame owns a copy of timings **and frequency/preset/custom radio settings**. Radio configuration
 occurs in the worker with RMT disabled; both GDO outputs are high impedance before
-RMT resumes. Replay accepts up to 64 KiB text / 8192 pulses and preserves long gaps
-by splitting equal-level RMT halves, rather than truncating at 32767 us.
+RMT resumes. Decoded/text preparation retains its 64 KiB / 8192-pulse bounds.
+Saved and pending RAW files use a bounded 64 KiB PSRAM symbol ring, so file replay
+has no total pulse/file-duration limit. The TX worker validates the complete file
+before RF starts, with cancellation checks and periodic yields; the UI reads only
+the bounded header. The RMT simple encoder consumes prefilled symbols without SD
+I/O in the ISR. The worker refills while RMT runs, splitting long pulses into
+equal-level halves rather than truncating at 32767 us. Held sends rewind at EOF,
+including across odd pulse counts, without inserting a block boundary or retuning.
+If SD cannot keep up, an underrun stops transmission with an error instead of
+silently padding or dropping pulses. An unfinished TX retains its file, encoder
+and ring until channel cleanup succeeds. Release/Back cancels as before.
 Replay text, timings and symbols explicitly use PSRAM. The P4 profile keeps the
 RMT ISR cache-safe mode disabled; enabling that SDK option requires revisiting
 symbol storage/encoder memory. Allocation failure does not fall back to internal RAM.
-Stop is checked between bounded 50 ms RMT waits; buffers remain owned until channel
-cleanup succeeds. Native replay requests +10 dBm nominal; this is not measured EIRP.
-Native decoded-file replay queues identical frames contiguously, without retuning
-between repetitions. Princeton defaults to ten frames, matching its Flipper encoder;
-other native protocols retain five. A decoded file can specify `Repeat: 1` through
-`Repeat: 100`, subject to the 8192-pulse and 120-second TX limits. Invalid repeats
-fail before the receiver is stopped. The encoder runs once, including for rolling-code
-formats; repetition does not repeatedly advance a rolling-code counter. RAW-file replay preserves the captured pulse
-sequence without adding repetitions. The console `cc1101 stop` requests both RX and
-native TX shutdown; `cc1101 status` verifies the resulting radio state.
+Stop is checked between bounded waits (50 ms for memory waveforms, 1 ms for RAW
+stream refill) and during file validation; buffers remain owned until cleanup succeeds. Native replay requests +10 dBm nominal; this is not measured EIRP.
 
 **Flow:** `subghz_tx_send_raw()` -> FreeRTOS Queue -> TX Task -> RMT TX -> CC1101
 
@@ -173,20 +293,62 @@ esp_err_t subghz_tx_send_configured(const int32_t *timings, size_t count,
 - Timing data is copied internally; caller retains ownership of the original buffer.
 - RMT half-symbol limit: 32767 us; longer pulses are split without changing level.
 - Legacy raw jobs preserve radio settings applied after init (including diagnostic PA/rate); configured calls retain file metadata.
-- Read/Read RAW default to fixed 315 MHz / OOK270 (RF1). Config can change the frequency/preset or enable hopping.
+- Read/Read RAW now default to fixed 433.92 MHz / OOK270. Config can enable hopping.
 - Task stack: 4096 bytes, `SYS_PRIO_SERVICE_HI`, `SYS_CORE_RADIO`.
 
-### Frequency discovery
+The native Send, Saved and Read-result actions open the same transmit detail screen.
+Opening it prepares the capture once without transmitting. The filename, frequency,
+protocol and decoded key (or RAW pulse count) remain visible. Pressing OK starts
+PTT immediately. Its queued configuration sets `repeat_until_stopped`, so the
+TX worker reuses the same PSRAM waveform and configured radio for each replay
+while held. It does not wait for the 50 ms UI timer, allocate a new waveform,
+reset the CC1101 or recalibrate between repeats. RMT submission still has a
+scheduler-dependent gap; this is not hardware gapless looping. Legacy/API
+one-shot requests leave this flag false. No LONG_PRESS event is needed. Decoded files default
+to 10 contiguous Princeton frames or 5 frames for other encodable protocols; a
+checked `Repeat: 1..100` overrides that count. RAW waveforms play once per burst.
+Releasing OK cancels the active burst and all repeats, including short taps. BACK and
+screen close stop owned TX and free the prepared PSRAM pulses. There is at most one
+UI burst outstanding. Repeats reuse the encoded waveform, including its original
+key/counter; they do not advance rolling-code state. Unsupported encoders remain
+visible as errors with BACK available. Held transmission remains busy until release; it does not report each worker
+repeat as a separately completed UI job. Intentional cancellation does not emit an error alert.
+Native TX owns `LED_ACTIVITY_SUBGHZ` from TX entry through confirmed radio IDLE;
+its nonblocking info-color pulses use the user's brightness and notification priority.
 
-The Frequency Analyzer menu opens the dedicated receive-only
-[frequency analyzer service](../frequency_analyzer/README.md), with common-channel
-and full-band search, fine RSSI refinement, pause and Read RAW handoff.
-It replaces the former fixed-center menu view. The bounded spectrum APIs below
-remain available to other consumers.
+`subghz_replay_load()` prepares a zero-initialized `subghz_replay_t` (free a previous
+capture before loading); `subghz_replay_send()` queues a copy; `subghz_replay_free()`
+releases the prepared buffer. `subghz_replay_file()` remains a one-shot wrapper.
+
+### Brute Force (`subghz_brute`)
+
+The existing menu runs a bounded CAME 12-bit sweep at 433.92 MHz. The worker copies
+Radio Config's modem settings at start and submits configured, one-shot jobs;
+it does not retune the driver from the UI task. Each code must finish successfully
+before it is counted or the next code is queued. The existing 100 ms pacing is
+retained after completion. Failed encoding, allocation or transmission stops the
+sweep and publishes its error and actual completed count, rather than reporting
+success. The 2048-pulse working buffer is explicitly allocated in PSRAM.
+
+Cancellation is checked while waiting and pacing. The worker stops TX and releases
+its buffer on every exit; a new sweep cannot start while the previous worker is
+still exiting. Receiver shutdown is polled with a bounded deadline before TX starts.
+The screen close hook and delete fallback cancel the worker and timers, including
+programmatic navigation; timer creation failure prevents transmission. The screen
+preserves partial/error counts and adapts its scope/readout to portrait/landscape.
+This is an exhaustive code sweep, not a detector of successful remote operation.
 
 ### Spectrum Analyzer (`subghz_spectrum`)
 
 Sweeps across a frequency span by stepping the CC1101 through discrete frequencies and reading RSSI values. Produces 80-sample spectral lines.
+
+The menu's Frequency Analyzer now uses the dedicated
+[frequency_analyzer service](../frequency_analyzer/README.md): Auto/common channels,
+band selection, wide/fine RSSI refinement, threshold, history and Read RAW handoff.
+Its discovery bandwidth/AGC is independent of Radio Config; the RAW handoff retains
+that configured demodulation profile and changes only frequency. The spectrum API
+below remains available to console/apps. Its configured variant accepts a copied
+radio profile; the legacy two-argument API retains its OOK800 profile.
 
 **Sweep Process:**
 1. Divides the span into 80 frequency steps
@@ -210,6 +372,8 @@ typedef struct {
 
 ```c
 esp_err_t subghz_spectrum_start(uint32_t center_freq, uint32_t span_hz);
+esp_err_t subghz_spectrum_start_configured(uint32_t center_freq, uint32_t span_hz,
+                                        const cc1101_radio_config_t *radio);
 void subghz_spectrum_stop(void);
 esp_err_t subghz_spectrum_get_error(void);
 bool subghz_spectrum_get_line(subghz_spectrum_line_t *out_line);
@@ -275,6 +439,16 @@ Protocol: RAW
 RAW_Data: 350 -700 350 -350 700 -350 ...
 ```
 
+Customized captures add an optional line before `Protocol`:
+`Radio: <MDMCFG4> <MDMCFG3> <DEVIATN> <AGCCTRL2>` (four decimal bytes).
+These preserve bandwidth/rate, deviation and gain limits exactly. Remaining modem
+registers come from the numeric base preset. Default captures omit this extension;
+older files without it load preset defaults. Both native and bounded app replay
+validate and apply it. Duplicate, incomplete, out-of-range or unsupported values
+fail before TX. Serialization reads the active radio configuration and fails if
+it cannot obtain a complete snapshot; it does not silently substitute menu values.
+This is a High Boy file extension, not Flipper's custom-preset file format.
+
 #### API
 
 ```c
@@ -282,11 +456,47 @@ uint8_t subghz_protocol_get_preset_id(void);
 size_t subghz_protocol_serialize_decoded(const subghz_data_t *data, uint32_t frequency, uint32_t te, char *out_buf, size_t out_size);
 size_t subghz_protocol_serialize_raw(const int32_t *pulses, size_t count, uint32_t frequency, char *out_buf, size_t out_size);
 size_t subghz_protocol_parse_raw(const char *content, int32_t *out_pulses, size_t max_count, uint32_t *out_frequency, uint8_t *out_preset);
+esp_err_t subghz_protocol_parse_radio(const char *content, cc1101_preset_t preset,
+                                    cc1101_radio_config_t *out_config);
 ```
+
+
+#### Selected lab/rf integration
+
+Reviewed `origin/lab/rf` at `edc3182a`, with protocol/replay corrections from
+`37709da5`, driver corrections from `9c84ed6e` and RX improvements from `5be71db9`.
+Princeton requires a complete 24-bit frame and stop, retaining measured TE and
+guard time. Codec behavior now comes from the RogueMaster integration below. Flipper standard preset names and multiple
+`RAW_Data:` lines are accepted; malformed metadata and oversized expanded bursts
+are rejected before TX. The local `Radio:` overrides remain supported.
+
+The local deferred burst analysis, RSSI history and PTT UI remain. The lab
+receiver's fixed 315 MHz default and immediate per-block decoding are not imported.
+The dedicated frequency-discovery service/UI from `ed490290` replaces the old
+menu spectrum view, with checked per-point SPI batching and a 2 ms RSSI settle.
+Lab-only bench/chamber code and build/config reductions remain excluded.
+This integration does not claim faster physical scans or measured range.
+
+Host tests cover independent pulse vectors, truncated-frame rejection, measured
+replay timing, contiguous repeats, named presets, multiline RAW and existing
+custom-radio/PTT/lifecycle behavior. Physical RX/TX acceptance remains pending.
+
+Replay waits for RX cleanup in 10 ms steps, up to one second, and refuses TX if
+RX still owns the radio. It no longer relies on an unconditional 150 ms sleep.
 
 ### Storage (`subghz_storage`)
 
-Saves captured signals to persistent storage using the serializer. Currently operates in placeholder mode (outputs to log).
+Writes `.sub` captures to SD using checked write/close operations. Exclusive file
+creation prevents overwriting a previous capture; explicit saves do not replace existing
+files across reboots. Listing scans the directory and retains the newest entries
+within the caller's capacity, ordered by modification time and filename on ties.
+Both decoded and RAW serialization buffers use explicit PSRAM allocation; the RAW
+text buffer is 64 KiB to accommodate the bounded Read collector. Save, read and
+delete reject path separators, hidden/relative stems and oversized names. Directory,
+read and close errors propagate. Bounded reads remain suitable for header previews;
+Decoded replay rejects a full/truncated text buffer; RAW replay uses the streaming
+reader instead of this preview API. Saved ignores OK on an empty
+list; deferred deletion callbacks cannot reopen a screen after its owner has closed.
 
 #### API
 
@@ -297,184 +507,48 @@ esp_err_t subghz_storage_save_raw(const char *name, const int32_t *pulses, size_
 ```
 - Returns `ESP_OK` on success, `ESP_ERR_INVALID_ARG` on null arguments, `ESP_ERR_NO_MEM` on allocation failure.
 
-## Protocol Plugins (`protocols/`)
+## Software review coverage
 
-The protocol system follows a **plugin architecture**. Each protocol is a self-contained module (e.g., `protocol_princeton.c`) that implements a common interface and is registered in a central registry. This design allows adding support for new protocols without modifying existing code - just create a new `protocol_*.c` file, implement the `subghz_protocol_t` interface, and register it in `subghz_protocol_registry.c`.
+All native menu entries are included in the host validation scope:
 
-### Plugin Interface
+| Entry | Coverage |
+| --- | --- |
+| Read | Burst collection, decoding, hopping ownership, cancellation and explicit Save |
+| Read RAW | Continuous SD streaming, manual finish, overflow/write errors, explicit Save and temporary-file ownership |
+| Frequency Analyzer / Waterfall | Scan plans, boundaries, injected radio failures, pause/stop, PSRAM cleanup and themed layouts |
+| Brute Force | Encoding/TX/allocation failures, actual completion counts, cancellation, reentry and UI layout |
+| Saved | Exclusive writes, newest-first list, name validation, empty-list guard and deferred owner checks |
+| Send | Exact imported RAW pulses, stored presets, held repeats, release/Back and error cleanup |
+| Radio Config | Preset/override reload, all carrier selections, invalid-band rejection and both orientations |
 
-Every protocol plugin must export a `subghz_protocol_t` struct with two function pointers:
+`tools/subghz_api/test_subghz_api.py` includes the production sweep worker with
+host fakes. `tools/highboy/tests/test_subghz_brute_ui.py <host-ui-dir>` validates
+the production LVGL sweep screen, alongside the existing Read, Send and preset
+screen tests. Analyzer/waterfall worker and UI tests remain in
+`tools/frequency_analyzer/`. These checks do not establish physical range, output
+power, sensitivity, gap-free RAW acquisition or superiority to Flipper hardware.
 
-```c
-typedef struct {
-  const char *name;
-  bool (*decode)(const int32_t *pulses, size_t count, subghz_data_t *out_data);
-  size_t (*encode)(const subghz_data_t *data, int32_t *pulses, size_t max_count);
-} subghz_protocol_t;
-```
+## Protocol codecs
 
-- **`decode`**: Receives raw pulse timings and attempts to recognize the protocol. Returns `true` if the signal matches, filling `out_data` with serial, button, bit count, and raw value.
-- **`encode`**: Converts structured data back into pulse timings for retransmission.
+The native registry delegates to the [RogueMaster codec component](../flipper_subghz/README.md).
+It includes all 68 non-RAW catalog entries, plus the existing native continuous
+RAW recorder/replayer. The old RCSwitch implementation and legacy fixed-code
+plugins have been removed. Exact upstream names are used for decoding, display,
+serialization and replay. RX-only codecs expose no native encoder.
 
-### How It Works
+Protocol-specific serialized fields are retained alongside the full textual Key;
+`raw_value` is only the low 32-bit summary for the existing app ABI. Native files
+and replay retain the complete key. Read still performs deferred burst analysis
+and uses RAW fallback if no decoder matches. Princeton now follows upstream's
+repeated-frame recognition rather than the former single-frame heuristic.
 
-1. Each plugin file declares a global `subghz_protocol_t` (e.g., `protocol_princeton`)
-2. The registry (`subghz_protocol_registry.c`) holds an array of pointers to all registered plugins
-3. On signal reception, `subghz_protocol_registry_decode_all()` iterates through all plugins in order, calling each `decode()` until one claims the signal
-4. If no plugin matches, the signal falls through to the `subghz_analyzer` for heuristic analysis
+The old `subghz_keeloq` cipher diagnostics remain available to console tests;
+native KeeLoq RX/TX uses the imported RogueMaster codec and keystore adapter.
+See the codec document for asset requirements, catalog, memory bounds and current
+rolling-counter persistence limitations.
 
-### Adding a New Protocol Plugin
-
-1. Create `protocols/protocol_mydevice.c`
-2. Implement `decode()` and optionally `encode()`
-3. Export: `subghz_protocol_t protocol_mydevice = { .name = "MyDevice", .decode = ..., .encode = ... };`
-4. Register in `subghz_protocol_registry.c`:
-   - Add `extern subghz_protocol_t protocol_mydevice;`
-   - Add `&protocol_mydevice` to the `s_protocols[]` array
-
-### Registered Plugins
-
-| Plugin       | Modulation | Typical Use                  |
-|--------------|------------|------------------------------|
-| RCSwitch     | OOK/PWM    | Generic remote switches      |
-| Princeton    | OOK/PWM    | Fixed-code remotes           |
-| CAME         | OOK/PWM    | Gate/garage remotes          |
-| Nice FLO     | OOK/PWM    | Gate/garage remotes          |
-| Ansonic      | OOK/PWM    | Gate remotes                 |
-| Chamberlain  | OOK/PWM    | Garage door openers          |
-| Holtek       | OOK/PWM    | Remote controls              |
-| LiftMaster   | OOK/PWM    | Garage door openers          |
-| Linear       | OOK/PWM    | Gate/access control          |
-| KeeLoq       | OOK/PWM    | HCS301 rolling-code remotes   |
-| GateTX       | OOK/PWM    | Gate remotes (24-bit)        |
-| Holtek_HT12X | OOK/PWM    | HT12E DIP remotes (12-bit)   |
-
-RCSwitch, CAME and the fixed-code plugins (Ansonic, Chamberlain, Holtek,
-LiftMaster, Linear, Nice FLO, Princeton) also transmit: each has a real `.encode`
-(shared `subghz_pwm_encode` helper), verified by `subghz selftest`. KeeLoq is the
-rolling-code plugin (see the KeeLoq section below); it replaced the old Rossi stub.
-
-The HighBoy merge retains `protocol_rossi.c` as unregistered legacy source only.
-It is not a usable decoder: its broad pulse heuristic fabricated the serial
-`0xDEADBEEF` and returned no captured value. It must not shadow the KeeLoq decoder.
-The existing custom UI and PSRAM layout are unchanged by this codec merge.
-
-Registry lookup accepts an exact name first, then a leading registered name
-followed by a space or `(`. This preserves saved names such as `CAME 12bit`,
-`Nice Flo 12bit`, `RCSwitch(P1)` and `KeeLoq <manufacturer>` without accepting
-arbitrary substring matches. Replay uses that same registry encoder.
-RCSwitch requires a closing synchronization pair before accepting a decoded code.
-Its encoder includes that pair so a finite transmission closes its last frame.
-This rejects prefixes interrupted by noise or the capture boundary while retaining
-variable 12–32-bit reception. RCSwitch rejects zero or wider-than-32-bit input and out-of-range protocol
-indices before any shift or index adjustment.
-
-### Utility Functions (`subghz_protocol_utils.h`)
-
-```c
-uint32_t subghz_abs_diff(uint32_t a, uint32_t b);
-bool subghz_check_pulse(int32_t raw_len, uint32_t target_len, uint8_t tolerance_pct);
-```
-Helper functions available to all plugins for pulse timing validation with percentage-based tolerance.
-
-### Registry API
-
-```c
-void subghz_protocol_registry_init(void);
-bool subghz_protocol_registry_decode_all(const int32_t *pulses, size_t count, subghz_data_t *out_data);
-const subghz_protocol_t *subghz_protocol_registry_get_by_name(const char *name);
-```
-
-## KeeLoq Rolling Code (`subghz_keeloq`)
-
-HCS301 rolling-code support, surfaced as the `KeeLoq` protocol plugin (which
-replaced the old Rossi stub). Manufacturer keys load at runtime from the SD asset
-`config/subghz/keeloq_mfcodes.txt` (Flipper mfcodes format, 116 keys).
-
-- **Decode (capture):** `subghz_keeloq_identify(fix, hop, ...)` brute-forces every
-  loaded manufacturer key: derives the per-device key, decrypts the 32-bit hop, and
-  on a discrimination + button match recovers serial / button / counter / maker.
-  The plugin reports it as `KeeLoq <manufacturer>` with the serial and counter in
-  `subghz_data_t`.
-- **Encode (replay):** `subghz_keeloq_encode(...)` transmits the NEXT code
-  (counter + 1) — the rolling-code prediction attack — reached from the normal
-  replay path (`subghz_replay_file` → registry encode).
-- **Key derivation:** ported verbatim from Momentum firmware (GPLv3,
-  `lib/subghz/protocols/keeloq_common.c`). Deterministic schemes — SIMPLE, NORMAL,
-  MAGIC_XOR, MAGIC_SERIAL 1/2/3, PUJOL, SIMPLE_JCM — support decode **and** rolling
-  TX; AERF is decode-only (derived-key decrypt, no encrypt inverse). Adding
-  UNKNOWN (multi-scheme brute: simple / normal / byte-reversed key) and SECURE
-  (serial-derived or zero seed fallback) brings decode coverage to ~110 of the 116
-  keys. The remaining ~6 are separate protocols upstream — FAAC SLH, KINGGATES,
-  JAROLIFT — plus ERREKA (needs the seed) and the reserved Beninca_ARC; those need
-  their own frame decoders ported and a real capture to validate.
-- **Framing:** the 64-bit key is transmitted LSB-first, so decode bit-reverses it
-  to cipher order (`subghz_keeloq_decode_key`); the discrimination is the low
-  **8 bits** of the fixed part (HCS200/HCS300 common), not 10.
-- **Self-test:** `subghz selftest` runs the cipher inverse (checked against a
-  published KeeLoq test vector), a full encode→PWM→decode round-trip, and three
-  **real golden captures** from `FlipperZero-Subghz-DB` (DoorHan, Elmes_Poland,
-  JCM_Tech) that must decode to the right maker + counter. The cipher, disc,
-  reversal and learnings are validated against real remotes this way; only the
-  on-air RF (does the transmitted signal open a real gate) still needs an SDR.
-
-The decoded save format carries extra `Serial:` and `Btn:` lines so a saved KeeLoq
-capture replays with the correct rolling counter.
-
-Legacy fixed-code files without these fields remain readable: serial falls back
-to the stored key value and button defaults to zero. Replay accepts the full
-40-byte protocol-label buffer used by the KeeLoq adapter; longer labels are
-rejected rather than truncated. Decoded serialization returns zero and clears
-the output on insufficient buffer space, never a length beyond the buffer.
-
-### Offline merge regression tests
-
-Run `python3 -B tools/highboy/test_subghz.py` from the repository root. It compiles
-the actual protocol, registry, serializer, replay and KeeLoq sources with strict
-C11 warnings and UndefinedBehaviorSanitizer. Radio, FreeRTOS and storage calls
-are RAM-only test doubles; it opens no device, SD assets, or private key files.
-
-Coverage includes all 12 fixed-code self-test vectors, an independent expected
-PWM pulse vector, exact/decorated name lookup, invalid/small buffers, decoded and
-raw file replay, legacy files, cipher inverse/frame round-trips, and a synthetic
-long manufacturer name through serialization and replay. The synthetic key is
-a public test constant, not a key read from a device. Golden manufacturer-capture
-identification is skipped without the real public asset and is not claimed by
-this host test. Neither host tests nor `subghz selftest` transmit RF or establish
-electrical, modulation-tolerance, or real-device interoperability.
-
-## TODO / Not Yet Supported
-
-Tracked against `FlipperZero-Subghz-DB` (validation vectors) and Momentum firmware
-(reference decoders). Ordered by how blocked each item is.
-
-**Portable + validatable (do next).** Fixed-code protocols present in the DB with
-plenty of captures, but with a non-PWM encoding so they need a custom decoder (not
-the shared `subghz_pwm_encode` helper):
-- **MegaCode** — pulse-position (te_short == te_long, fixed slots), 24-bit. ~10 DB captures.
-- **SMC5326** — tri-state (0/1/float), te 300/900, 25-bit. ~5 DB captures.
-- **Firefly (Allstar)** — long inter-bit gap (te 600/4000), 18-bit. ~3 DB captures.
-
-**Separate rolling-code protocols (own frame + crypto).** Need their own decoder
-ported from Momentum:
-- **Security+ 2.0** (Chamberlain rolling) — ~4 DB captures.
-- **Somfy Telis (RTS)** — 1 DB capture.
-
-**KeeLoq makers needing a separate protocol decoder.** These are NOT KeeLoq
-learning types — Momentum implements them as standalone protocols (different frame).
-There are **zero captures in this DB**, so a port could not be validated yet:
-- **FAAC SLH**, **KINGGATES (Stylo 4k)**, **JAROLIFT**.
-
-**KeeLoq makers needing data we do not have:**
-- **AN-Motors** — uses standard KeeLoq, but its manufacturer key is not in our
-  `keeloq_mfcodes.txt`; the `.sub` is encrypted with that key, so it cannot be
-  recovered from the capture. Need the key.
-- **Beninca_ARC** — reserved even upstream (Momentum leaves type 9 unimplemented).
-- **ERREKA** — needs the seed carried in an extended frame we do not parse.
-
-**Cross-cutting:** over-the-air RF validation (does a transmitted frame open a real
-gate; does the pwm bit order match a real remote) still needs an SDR / real target.
-New fixed protocols are validated only by encode↔decode round-trip today.
+Run `python3 tools/highboy/test_subghz.py` for hardware-free serializer, codec and
+replay regressions. Physical reception and transmission remain to be validated.
 
 ## Common Types (`subghz_types.h`)
 
@@ -483,8 +557,11 @@ typedef struct {
   const char *protocol_name;
   uint32_t serial;
   uint8_t btn;
-  uint8_t bit_count;
+  uint16_t bit_count;
   uint32_t raw_value;
+  uint32_t te_us, guard_time;
+  char key_text[96];
+  char protocol_fields[1024];
 } subghz_data_t;
 ```
 
@@ -586,37 +663,8 @@ registry. Complete metadata is validated before stopping the native receiver or
 starting TX; malformed fields and over-capacity pulses fail. Legacy fixed-code
 files may omit Serial/Btn/Preset (key-derived serial, button zero, OOK 800 kHz).
 Decoded keys with nonzero upper four bytes are rejected instead of truncated.
-
-The parser accepts numeric High Boy preset IDs and these Flipper names:
-`FuriHalSubGhzPresetOok270Async`, `FuriHalSubGhzPresetOok650Async`,
-`FuriHalSubGhzPreset2FSKDev238Async` and `FuriHalSubGhzPreset2FSKDev476Async`.
-Unknown/custom presets and the not-yet-implemented 12 kHz FSK preset are rejected;
-there is no fallback to a different modulation. Multiple `RAW_Data:` lines are
-concatenated in order, including CRLF files. Every signed duration is retained,
-including long gaps and adjacent equal levels. Empty/malformed continuation lines
-fail instead of transmitting a valid prefix. RAW always plays once, even if the
-file contains `Repeat`.
-
-Princeton captures carry measured `te_us` and `guard_time` through decoding,
-saving and replay. Its frame uses TE/3TE pulses followed by a TE stop mark and
-15–72 TE guard (default 30). Replay honors the file's `TE` and `Guard_time`.
-RCSwitch likewise preserves its measured TE rather than always using the protocol
-nominal. Zero-initialized native callers retain default timings; old files without
-TE retain their legacy default. Other protocols still use their native timing rules.
-This is scoped compatibility, not a port of all Flipper protocols or custom presets.
-See [Flipper file format](https://github.com/flipperdevices/flipperzero-firmware/blob/a8a24de3ff394f77d599ea8ba9c073398670c880/documentation/file_formats/SubGhzFileFormats.md)
-and [Princeton reference](https://github.com/flipperdevices/flipperzero-firmware/blob/a8a24de3ff394f77d599ea8ba9c073398670c880/lib/subghz/protocols/princeton.c).
-
-The native UI/storage replay applies file repetitions; the bounded app ABI still
-parses one frame/RAW sequence and enforces its own operation duration. Receiver
-capture remains P4 RMT with rearming between buffers, unlike Flipper's STM32 timer
-edge stream. Equivalent uninterrupted capture, weak-signal sensitivity and range
-must not be inferred from host tests. Host checks include independent Princeton
-pulse vectors, multiline RAW, measured RCSwitch TE, repetition bounds and all
-existing lifecycle/ownership regressions. New profiles/timing require hardware
-acceptance; previous RF results apply only to the image actually tested.
-Native storage replay has a 64 KiB text buffer and rejects a full 65535-byte read
-because that API cannot prove the file was complete; embedded NUL is rejected too. App replay independently
+Native storage replay rejects a full 65535-byte read because that API cannot prove
+the file was complete; embedded NUL is rejected too. App replay independently
 checks the complete file up to 8192 bytes and bounds the resulting transmission.
 See the [ABI contract](../app_sdk/README.md#sub-ghz-file-replay-abi-119) for path,
 frequency, duration, capability and hardware ownership requirements.
@@ -626,8 +674,7 @@ frequency, duration, capability and hardware ownership requirements.
 
 All published `api->subghz` entries are implemented. `rx_start` and
 `spectrum_start` create one task-owned background session. This uses the bounded
-app backend rather than the native UI receiver, which automatically saves
-captures: an RX-only app must not inherit those SD writes. There is one global
+app backend rather than the native UI receiver, which exposes pending captures for an explicit UI Save action. There is one global
 app session, a persistent 4096-byte service worker on `SYS_CORE_RADIO` at
 `SYS_PRIO_SERVICE_LO`, and one latest complete copied result.
 
@@ -679,25 +726,41 @@ radio, foreign/stale owners, cancellation, generic/SPI errors, retained teardown
 and ID exhaustion. RMT, SPI and scheduler calls remain explicit fixtures; they
 do not establish RF timing, device stack headroom or reception quality.
 
-## Known-code bench verification
+## Local RAW replay verification
 
-The receiver preserves gaps up to 30 ms and rearms RMT after copying pulse data,
-before decoding and optional storage. Missing SD storage leaves the decoded result
-available but does not claim that a capture file was saved.
+`python3 tools/highboy/test_subghz.py --capture /path/to/capture.sub` also loads
+an external Flipper RAW file through the production replay parser. An independent
+host reader checks every signed duration, ordering, frequency and named preset
+against the queued transmission. No radio is accessed or RF emitted. The file is
+read from its supplied path and is not included in the repository.
 
-Princeton reception requires all 24 bits and a stop boundary; transmission includes
-the high stop pulse and low guard interval used by Flipper. Nice Flo no longer accepts
-a twelve-bit prefix inside a longer PWM frame. Regression vectors use independent
-400/1200 us Princeton timings and test partial/corrupted frames.
+On 28 November 2026, `Tesla_433_AM270.sub` (SHA-256
+`c73e8b405b8136c5987abc0c304611fbc5839a941f2b2ffbf1a75ab6e76ec98d`)
+passed: 10,991 bytes, five RAW_Data lines, 2,395 pulses totaling 1,421,522 us,
+433,920,000 Hz, AM270. The parser preserves the entire waveform; this does not
+validate antenna power, on-air timing or range. The longest pulse is 32,700 us,
+below the TX half-symbol limit. Native configured replay still requests the
+existing nominal +10 dBm; it has not been increased.
 
-`cc1101 txtest ARMED [HEX24] [0|5|10] [433920000|868350000]` sends five
-synthetic RCSwitch P1 frames. Defaults are 433.92 MHz, nominal 10 dBm and code
-`5AA55A`. Frequency and power are explicit bounded bench choices. The dry-run validator follows the encoder's
-sync-first layout. Receiver-side confirmation of the complete code is required;
-a queued TX job or strong RSSI alone is not packet acceptance.
+The local Momentum/Flipper reference starts decoded TX on OK press and stops on
+release (`applications/main/subghz/views/transmitter.c`). Its RAW view ends the
+repeat request on release while letting the current file finish; Highboy retains
+its requested immediate PTT cancellation for both RAW and decoded files. RAW
+recording in the reference streams batches of 512 pulses to a temporary file.
+Highboy now follows that storage model, with explicit Save and bounded PSRAM
+rings for RX and TX. The hardware acquisition and stop timing remain different;
+this is not a claim of byte-for-byte identical peripheral behavior.
 
-The console receiver accepts `subghz rx HZ SECONDS [raw] [ook270|ook650|ook812]`
-for bandwidth comparisons; the default is OOK270, matching the native Read screen.
-On the earlier 02018913 bench comparison with the previous modem profiles, OOK270 received the three reference codes cleanly;
-OOK650 also produced short false decodes and failed that acceptance run. Unknown options are
-rejected before starting the radio.
+Host validation covers 131072 file pulses with exact signed duration/order and
+rewind, more than 1.3 million simulated RX pulses beyond the old time/block bounds,
+DMA buffer reuse, overflow, SD write/close errors, discard and retained ownership.
+The production TX ring encoder is checked beyond 131072 pulses, including wrap,
+odd tails, held repeats and underrun. Read/Send UI tests cover both orientations
+and light/dark themes. Sustained RF capture and SD latency on hardware are not
+established by these host tests.
+
+### Dictionary memory placement
+
+The bounded KeeLoq manufacturer dictionary is CPU-only external BSS in PSRAM.
+Loading and decoding do not reserve its 7.5 KiB table in internal SRAM. Radio
+ISR/DMA buffers retain their separately documented capability requirements.

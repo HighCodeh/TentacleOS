@@ -23,26 +23,20 @@
 #include "lvgl.h"
 #include "draw/lv_image_decoder_private.h"
 
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-
 #include "assets_manager.h"
 #include "bluetooth_service.h"
 #include "favorites.h"
 #include "header_ui.h"
 #include "home_ui.h"
 #include "lv_port_indev.h"
-#include "notify_ui.h"
 #include "page_dots_ui.h"
 #include "st7789.h"
-#include "sys_prio.h"
 #include "tos_config.h"
-#include "tos_storage_paths.h"
+#include "haptic.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
 #include "ui_metrics.h"
-#include "wifi_service.h"
 
 static const char *TAG = "UI_MENU";
 
@@ -53,8 +47,9 @@ static const char *TAG = "UI_MENU";
 #define PRELOAD_FRAME_COUNT   (MENU_ITEM_COUNT * MENU_ITEM_FRAME_COUNT)
 #define PRELOAD_HANDLE_COUNT  (PRELOAD_FRAME_COUNT * PRELOAD_SOURCE_COUNT)
 
-#define ANIM_MS              UI_CAROUSEL_TRANSITION_MS
+#define ANIM_MS              160
 #define LABEL_FADE_MS        100
+#define MENU_HAPTIC_MS       70
 #define FONT_PATH            "A:assets/fonts/Inter.bin"
 #define ICON_CENTER_OFFSET_Y (-10)
 #define LABEL_OFFSET_Y       (-40)
@@ -287,7 +282,9 @@ bool menu_ui_preview_select(menu_ui_preview_t *preview, unsigned index) {
   lv_label_set_text_static(preview->label, preview->label_text);
   bool fav = favorites_is(s_menu_data[index].target);
   lv_label_set_text_static(preview->badge,
-                           fav ? "OK open | hold unpin" : "OK open | hold favorite");
+                           s_menu_data[index].target == SCREEN_SETTINGS
+                               ? "OK open | Home shortcut"
+                               : (fav ? "OK open | hold unpin" : "OK open | hold favorite"));
   lv_obj_set_style_text_color(
       preview->badge, fav ? lv_color_hex(FAV_ACCENT) : current_theme.text_secondary, 0);
   preview_static_dots(&preview->dots, index);
@@ -540,7 +537,10 @@ static void update_view(bool anim) {
 
   if (s_fav_badge != NULL) {
     bool fav = favorites_is(s_menu_data[s_selected].target);
-    lv_label_set_text(s_fav_badge, fav ? "OK open | hold unpin" : "OK open | hold favorite");
+    lv_label_set_text(s_fav_badge,
+                      s_menu_data[s_selected].target == SCREEN_SETTINGS
+                          ? "OK open | Home shortcut"
+                          : (fav ? "OK open | hold unpin" : "OK open | hold favorite"));
     lv_obj_set_style_text_color(
         s_fav_badge, fav ? lv_color_hex(FAV_ACCENT) : current_theme.text_secondary, 0);
   }
@@ -583,6 +583,7 @@ static void release_preload(void) {
 }
 
 void ui_menu_close(void) {
+  haptic_stop();
   release_preload();
 }
 
@@ -644,38 +645,8 @@ cleanup:
   release_preload();
 }
 
-static void wifi_enable_task(void *arg) {
-  (void)arg;
-  wifi_service_start();
-  vTaskDelete(NULL);
-}
-
-static void ble_enable_task(void *arg) {
-  (void)arg;
-  bluetooth_service_init();
-  bluetooth_service_start();
-  vTaskDelete(NULL);
-}
-
-static void ensure_radio_on(screen_id_t target) {
-  if (target == SCREEN_WIFI_MENU && !wifi_service_is_active()) {
-    g_config_wifi.enabled = true;
-    tos_config_save(TOS_PATH_CONFIG_WIFI, "wifi");
-    xTaskCreatePinnedToCore(
-        wifi_enable_task, "wifi_on", 4096, NULL, SYS_PRIO_SERVICE_LO, NULL, SYS_CORE_RADIO);
-    notify(NOTIFY_INFO, "Wi-Fi on");
-  } else if (target == SCREEN_BLE_MENU && !bluetooth_service_is_running_cached()) {
-    g_config_ble.enabled = true;
-    tos_config_save(TOS_PATH_CONFIG_BLE, "ble");
-    xTaskCreatePinnedToCore(
-        ble_enable_task, "ble_on", 4096, NULL, SYS_PRIO_SERVICE_LO, NULL, SYS_CORE_RADIO);
-    notify(NOTIFY_INFO, "BLE on");
-  }
-}
-
 static void menu_open_selected(void) {
   screen_id_t target = s_menu_data[s_selected].target;
-  ensure_radio_on(target);
   ui_switch_screen(target);
 }
 
@@ -686,11 +657,16 @@ static void menu_event_cb(lv_event_t *e) {
     ui_switch_screen(SCREEN_HOME);
     return;
   }
+  if (is_animating())
+    return;
+
   if (code == LV_EVENT_SHORT_CLICKED) {
     menu_open_selected();
     return;
   }
   if (code == LV_EVENT_LONG_PRESSED) {
+    if (s_menu_data[s_selected].target == SCREEN_SETTINGS)
+      return;
     favorites_toggle(s_menu_data[s_selected].target);
     ui_feedback(UI_FB_SELECT);
     update_view(false);
@@ -709,6 +685,8 @@ static void menu_event_cb(lv_event_t *e) {
       s_selected = (s_selected == 0) ? (uint8_t)(n - 1) : s_selected - 1;
 
     ui_feedback(UI_FB_NAV);
+    if (g_config_system.vibration)
+      (void)haptic_feedback(MENU_HAPTIC_MS);
     update_view(true);
     return;
   }
@@ -724,20 +702,16 @@ static void menu_event_cb(lv_event_t *e) {
   }
 }
 
-int menu_catalog_count(void) {
+int menu_ui_catalog_count(void) {
   return (int)MENU_ITEM_COUNT;
 }
 
-const char *menu_catalog_name(int index) {
-  if (index < 0 || index >= (int)MENU_ITEM_COUNT)
-    return NULL;
-  return s_menu_data[index].name;
+screen_id_t menu_ui_catalog_target(int index) {
+  return index >= 0 && index < (int)MENU_ITEM_COUNT ? s_menu_data[index].target : SCREEN_NONE;
 }
 
-screen_id_t menu_catalog_target(int index) {
-  if (index < 0 || index >= (int)MENU_ITEM_COUNT)
-    return SCREEN_HOME;
-  return s_menu_data[index].target;
+const char *menu_ui_catalog_name(int index) {
+  return index >= 0 && index < (int)MENU_ITEM_COUNT ? s_menu_data[index].name : "";
 }
 
 void ui_menu_open(void) {

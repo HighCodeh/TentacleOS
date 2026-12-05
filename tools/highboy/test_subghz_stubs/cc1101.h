@@ -15,16 +15,5 @@
 
 #ifndef TEST_SUBGHZ_CC1101_H
 #define TEST_SUBGHZ_CC1101_H
-#include <stdint.h>
-#include "esp_err.h"
-typedef int cc1101_preset_t;
-#define CC1101_PRESET_IDLE 0
-#define CC1101_PRESET_OOK_270KHZ 1
-#define CC1101_PRESET_OOK_650KHZ 2
-#define CC1101_PRESET_2FSK_2KHZ 3
-#define CC1101_PRESET_2FSK_47KHZ 4
-#define CC1101_PRESET_OOK_800KHZ 6
-#define CC1101_PRESET_COUNT 7
-uint8_t cc1101_get_active_preset_id(void);
-esp_err_t cc1101_set_frequency(uint32_t frequency);
+#include "../../../firmware_p4/components/Drivers/cc1101/include/cc1101.h"
 #endif

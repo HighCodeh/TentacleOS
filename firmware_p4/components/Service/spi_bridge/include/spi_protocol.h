@@ -41,10 +41,10 @@ extern "C" {
 #define SPI_MAX_PAYLOAD      255
 #define SPI_RESP_STATUS_SIZE 1
 
-// Wire-protocol version. Bump on ANY change to the contract below (an id, a
-// struct, or the header layout). The P4 reads the C5's value at bridge init via
-// SPI_ID_SYSTEM_PROTO_VERSION and flags a mismatch loudly, so two copies of this
-// header that drifted are caught at boot instead of silently misparsing frames.
+// Wire-protocol version. Bump for incompatible framing/structure changes.
+// Additive Ethernet whole-packet operations are explicitly capability-gated. The P4 reads the C5's
+// value at bridge init via SPI_ID_SYSTEM_PROTO_VERSION and flags a mismatch loudly, so two copies
+// of this header that drifted are caught at boot instead of silently misparsing frames.
 #define SPI_PROTOCOL_VERSION 2
 
 #define SPI_BT_SPAM_ITEM_LEN          32
@@ -149,11 +149,12 @@ typedef enum {
   SPI_CAT_LORACFG = 0x0D,  // P4-native LoRa radio config; companion host-link only
   SPI_CAT_LORACHAT = 0x0E, // P4-native LoRa chat; companion host-link only
   // Category 0x0F is reserved and must not be reused.
-  SPI_CAT_GROK = 0x10, // Explicitly started, paired TLS LAN voice transport
-  SPI_CAT_MUSE = 0x11, // Existing integrated Muse RPC category
-  SPI_CAT_NFC = 0x12,  // P4-local companion NFC capture
-  SPI_CAT_RFID = 0x13, // P4-local companion LF RFID capture
-  SPI_CAT_MQTT = 0x14, // C5-owned on-demand MQTT network bridge
+  SPI_CAT_GROK = 0x10,     // Explicitly started, paired TLS LAN voice transport
+  SPI_CAT_MUSE = 0x11,     // Existing integrated Muse RPC category
+  SPI_CAT_NFC = 0x12,      // P4-local companion NFC capture
+  SPI_CAT_RFID = 0x13,     // P4-local companion LF RFID capture
+  SPI_CAT_MQTT = 0x14,     // C5-owned on-demand MQTT network bridge
+  SPI_CAT_ETHERNET = 0x15, // USB Ethernet uplink carried by the P4
   SPI_CAT_SESSION = 0xFF
 } spi_cat_t;
 
@@ -170,6 +171,13 @@ typedef enum {
  * Each value packs its category (high byte) and op (low byte) via SPI_CMD().
  */
 typedef enum {
+  SPI_ID_ETHERNET_START = SPI_CMD(SPI_CAT_ETHERNET, 0x01),
+  SPI_ID_ETHERNET_STOP = SPI_CMD(SPI_CAT_ETHERNET, 0x02),
+  SPI_ID_ETHERNET_STATUS = SPI_CMD(SPI_CAT_ETHERNET, 0x03),
+  SPI_ID_ETHERNET_RX = SPI_CMD(SPI_CAT_ETHERNET, 0x04),
+  SPI_ID_ETHERNET_TX = SPI_CMD(SPI_CAT_ETHERNET, 0x05),
+  SPI_ID_ETHERNET_CAPABILITIES = SPI_CMD(SPI_CAT_ETHERNET, 0x06),
+  SPI_ID_ETHERNET_EXCHANGE = SPI_CMD(SPI_CAT_ETHERNET, 0x07),
   SPI_ID_MQTT_CONFIG = SPI_CMD(SPI_CAT_MQTT, 0x01),
   SPI_ID_MQTT_START = SPI_CMD(SPI_CAT_MQTT, 0x02),
   SPI_ID_MQTT_STOP = SPI_CMD(SPI_CAT_MQTT, 0x03),
@@ -221,8 +229,7 @@ typedef enum {
   SPI_ID_SYSTEM_CONSOLE_EXEC = SPI_CMD(SPI_CAT_SYSTEM, 0x47),
   SPI_ID_SYSTEM_GET_SETTINGS = SPI_CMD(SPI_CAT_SYSTEM, 0x48),
   SPI_ID_SYSTEM_SET_SETTINGS = SPI_CMD(SPI_CAT_SYSTEM, 0x49),
-  // P4→C5: device power state (payload = spi_power_state_t). Lets the C5 drop its
-  // radio when the P4 is idle/asleep instead of running full RX all the time.
+  // P4→C5: {state, revision}; idle sleep never changes radio preferences.
   SPI_ID_SYSTEM_POWER_STATE = SPI_CMD(SPI_CAT_SYSTEM, 0x4A),
   // Config cache: the P4 (master) pushes config files to the C5, hash-gated so an
   // unchanged file is never re-sent. Config ids are spi_cfg_id_t.
@@ -325,6 +332,12 @@ typedef enum {
   SPI_ID_WIFI_WARD_SCAN = SPI_CMD(SPI_CAT_WIFI, 0x59),
   SPI_ID_WIFI_WARD_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x5A),
   SPI_ID_WIFI_WARD_RECORD = SPI_CMD(SPI_CAT_WIFI, 0x5B),
+  SPI_ID_WIFI_HOST_PROBE_START = SPI_CMD(SPI_CAT_WIFI, 0x5C), // IPv4 string[16], async
+  SPI_ID_WIFI_HOST_PROBE_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x5D),
+  SPI_ID_WIFI_HOST_PROBE_BATCH_START = SPI_CMD(SPI_CAT_WIFI, 0x5E),
+  SPI_ID_WIFI_HOST_PROBE_BATCH_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x5F),
+  SPI_ID_WIFI_UDP_SCAN_START = SPI_CMD(SPI_CAT_WIFI, 0x60), // TCP list layout; max 32 ports.
+  SPI_ID_WIFI_UDP_SCAN_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x61),
   SPI_ID_WIFI_SCAN_STEP = SPI_CMD(SPI_CAT_WIFI, 0x56), // [bitmap slot u8], async
   SPI_ID_WIFI_SCAN_STEP_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x57),
   SPI_ID_WIFI_SCAN_STEP_RECORD =
@@ -517,10 +530,15 @@ typedef struct __attribute__((packed)) {
  * @brief Device power state, sent P4→C5 as the SPI_ID_SYSTEM_POWER_STATE payload.
  */
 typedef enum {
-  SPI_POWER_ACTIVE = 0, ///< Normal operation: full radio.
-  SPI_POWER_IDLE = 1,   ///< Screen dimmed: deeper modem sleep (MAX_MODEM).
-  SPI_POWER_SLEEP = 2,  ///< Device asleep: drop the radio (unless a capture is running).
+  SPI_POWER_ACTIVE = 0, ///< Keep the bridge awake.
+  SPI_POWER_IDLE = 1,   ///< Short idle window; active operations veto sleep.
+  SPI_POWER_SLEEP = 2,  ///< Screen off: longer idle window, same activity guards.
 } spi_power_state_t;
+
+#define SPI_POWER_REVISION     1
+#define SPI_POWER_REQUEST_SIZE 2
+#define SPI_POWER_IDLE_MS      100
+#define SPI_POWER_SLEEP_MS     1000
 
 /**
  * @brief Companion settings section id (payload byte 0 of SPI_ID_SYSTEM_CONFIG_*).
@@ -590,7 +608,8 @@ typedef enum {
   SPI_STATUS_BUSY = 0x01,
   SPI_STATUS_ERROR = 0x02,
   SPI_STATUS_UNSUPPORTED = 0x03,
-  SPI_STATUS_INVALID_ARG = 0x04
+  SPI_STATUS_INVALID_ARG = 0x04,
+  SPI_STATUS_NOT_FOUND = 0x05
 } spi_status_t;
 
 /**
@@ -702,6 +721,7 @@ typedef struct __attribute__((packed)) {
 #define SPI_BOARD_CAP_USB           (1U << 2)
 #define SPI_BOARD_CAP_HAPTIC_INPUT  (1U << 3)
 #define SPI_BOARD_OUTPUT_MASK       (SPI_BOARD_CAP_AMP | SPI_BOARD_CAP_HAPTIC | SPI_BOARD_CAP_USB)
+#define SPI_BOARD_CAP_SLEEP         (1U << 4)
 #define SPI_BOARD_CAPS              (SPI_BOARD_OUTPUT_MASK | SPI_BOARD_CAP_HAPTIC_INPUT)
 #define SPI_BOARD_SAFE_VALUES       SPI_BOARD_CAP_USB
 #define SPI_BOARD_AMP               0
@@ -782,6 +802,37 @@ static inline void spi_header_set_cmd(spi_header_t *h, uint16_t cmd) {
   h->category = SPI_CMD_CAT(cmd);
   h->op = SPI_CMD_OP(cmd);
 }
+
+#define SPI_ETHERNET_MTU               1514
+#define SPI_ETHERNET_HEADER_SIZE       14
+#define SPI_ETHERNET_CAP_PACKET        UINT32_C(1)
+#define SPI_ETHERNET_REQUEST_META_SIZE 4
+#define SPI_ETHERNET_REPLY_META_SIZE   5
+#define SPI_ETHERNET_CHUNK             240
+#define SPI_ETHERNET_MAC_SIZE          6
+#define SPI_ETHERNET_SSID_SIZE         33
+#define SPI_ETHERNET_STATE_DHCP        1
+#define SPI_ETHERNET_STATE_SHARING     2
+#define SPI_ETHERNET_STATE_ERROR       3
+
+typedef struct __attribute__((packed)) {
+  uint32_t token;
+  uint8_t mac[SPI_ETHERNET_MAC_SIZE];
+} spi_ethernet_start_t;
+typedef struct __attribute__((packed)) {
+  uint32_t token;
+  uint16_t sequence;
+  uint16_t offset;
+  uint16_t total;
+} spi_ethernet_fragment_t;
+typedef struct __attribute__((packed)) {
+  uint32_t token;
+  uint8_t state;
+  int32_t error;
+  uint32_t ip, mask, gateway;
+  uint32_t dropped;
+  char ssid[SPI_ETHERNET_SSID_SIZE];
+} spi_ethernet_status_t;
 
 // Frame integrity (CRC-16/CCITT via the ROM implementation). The CRC covers the
 // header's [type,category,op,length] plus the `data_len` data bytes that follow
@@ -926,12 +977,14 @@ typedef struct __attribute__((packed)) {
   uint8_t is_authorized; // upsert/remove exact MAC; RAM-only, max 32 entries
 } spi_wifi_quick_whitelist_req_t;
 
-// Larger fixed transfer size used ONLY by the SYSTEM_STREAM response, which
+// Larger fixed transfer size used by Ethernet EXCHANGE and SYSTEM_STREAM, which
 // batches many stream records into one transfer to amortize per-frame overhead.
-// The command/response path keeps using SPI_FRAME_SIZE. Must be a multiple of 4
-// for SPI DMA. Stream frame layout (after the 7-byte header, type = STREAM):
+// Other commands keep SPI_FRAME_SIZE. Both sizes are multiples of 4 for SPI DMA.
+// SYSTEM_STREAM layout (after the 7-byte header, type = STREAM):
 //   [u16 batch_len][record]... where each record = [u16 op][u8 len][len bytes]
 // and `record` data is exactly what session_manager queued (meta + payload).
+// EXCHANGE instead uses [u16 body_len][u32 token][packet] in CMD requests and
+// [u16 body_len][u32 token][u8 RX status][packet] in STREAM replies, short length=0.
 #define SPI_STREAM_FRAME_SIZE 2048
 
 // SPI-only envelope. USB/BLE retain spi_header_t and their existing framing.
@@ -1010,6 +1063,8 @@ static inline bool spi_transport_matches(const spi_transport_header_t *header,
 
 /**
  * @brief WiFi connect request payload.
+ * Send only the SSID field to reuse saved credentials (NOT_FOUND if absent).
+ * A full payload supplies a password; an empty password explicitly joins an open network.
  */
 typedef struct {
   char ssid[32];
@@ -1223,6 +1278,36 @@ typedef struct {
   uint32_t gw;
 } __attribute__((packed)) spi_wifi_ip_info_t;
 
+#define SPI_WIFI_HOST_PROBE_IP_LENGTH 16
+#define SPI_WIFI_HOST_PROBE_BATCH_MAX 8
+
+typedef struct __attribute__((packed)) {
+  uint32_t error;
+  uint8_t is_running;
+  uint8_t is_reachable;
+  uint8_t reserved[2];
+} spi_wifi_host_probe_status_t;
+
+typedef struct __attribute__((packed)) {
+  uint32_t first_ip; // Network byte order; consecutive addresses.
+  uint8_t count;
+  uint8_t reserved[3];
+} spi_wifi_host_probe_batch_req_t;
+
+typedef struct __attribute__((packed)) {
+  uint32_t error;
+  uint32_t first_ip;
+  uint16_t reachable_mask; // Bit i corresponds to first_ip + i.
+  uint8_t count;
+  uint8_t is_running;
+} spi_wifi_host_probe_batch_status_t;
+
+typedef struct __attribute__((packed)) {
+  uint32_t error;
+  uint8_t is_running;
+  uint8_t reserved[3];
+} spi_wifi_udp_scan_status_t;
+
 /**
  * @brief Port scan request with target IP and port range.
  */
@@ -1266,7 +1351,7 @@ typedef struct {
   char ip_str[16];
   uint16_t port;
   uint8_t protocol; // 0 = TCP, 1 = UDP
-  uint8_t status;   // 0 = OPEN, 1 = OPEN_FILTERED
+  uint8_t status;   // 0 = OPEN, 1 = OPEN_FILTERED, 2 = FILTERED
   char banner[64];
 } __attribute__((packed)) spi_port_scan_result_t;
 

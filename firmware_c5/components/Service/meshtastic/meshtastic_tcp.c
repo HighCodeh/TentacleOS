@@ -18,8 +18,10 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -35,6 +37,7 @@ static const char *TAG = "MESH_TCP";
 #define TCP_TASK_STACK            4096
 #define TCP_TASK_PRIO             SYS_PRIO_SERVICE_HI
 #define TCP_TASK_TICK_MS          50
+#define TCP_STOP_TIMEOUT_MS       3000
 #define TCP_RX_BUF_SIZE           512
 #define TCP_FRAME_MAX             512
 #define TCP_HEADER_LEN            4
@@ -44,12 +47,14 @@ static const char *TAG = "MESH_TCP";
 #define TCP_HOSTNAME_LEN          32
 #define TCP_INSTANCE_LEN          32
 
-static volatile bool s_is_running = false;
+static atomic_bool s_is_running = false;
 static int s_server_fd = -1;
 static int s_client_fd = -1;
 static uint32_t s_node_num = 0;
 static TaskHandle_t s_task_handle = NULL;
 static SemaphoreHandle_t s_send_mutex = NULL;
+static StaticSemaphore_t s_exit_storage;
+static SemaphoreHandle_t s_exit_sem;
 static uint8_t s_rx_assembly[TCP_FRAME_MAX];
 static uint16_t s_rx_assembly_len = 0;
 static uint16_t s_rx_expected_len = 0;
@@ -65,7 +70,7 @@ static void feed_rx_byte(uint8_t b);
 static esp_err_t register_mdns(void);
 
 esp_err_t meshtastic_tcp_init(uint32_t node_num) {
-  if (s_is_running) {
+  if (s_task_handle != NULL) {
     return ESP_ERR_INVALID_STATE;
   }
   s_node_num = node_num;
@@ -79,13 +84,20 @@ esp_err_t meshtastic_tcp_init(uint32_t node_num) {
   }
 
   if (s_send_mutex == NULL) {
-    s_send_mutex = xSemaphoreCreateMutex();
+    s_send_mutex = xSemaphoreCreateRecursiveMutex();
     if (s_send_mutex == NULL) {
       ESP_LOGE(TAG, "Failed to create send mutex");
       return ESP_ERR_NO_MEM;
     }
   }
 
+  if (s_exit_sem == NULL)
+    s_exit_sem = xSemaphoreCreateBinaryStatic(&s_exit_storage);
+  if (s_exit_sem == NULL) {
+    ESP_LOGE(TAG, "Failed to create completion semaphore");
+    return ESP_ERR_NO_MEM;
+  }
+  xSemaphoreTake(s_exit_sem, 0);
   ret = open_listener();
   if (ret != ESP_OK) {
     return ret;
@@ -96,11 +108,18 @@ esp_err_t meshtastic_tcp_init(uint32_t node_num) {
   }
 
   s_is_running = true;
-  BaseType_t ok =
-      xTaskCreate(tcp_task, "mesh_tcp", TCP_TASK_STACK, NULL, TCP_TASK_PRIO, &s_task_handle);
+  BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(tcp_task,
+                                                  "mesh_tcp",
+                                                  TCP_TASK_STACK,
+                                                  NULL,
+                                                  TCP_TASK_PRIO,
+                                                  &s_task_handle,
+                                                  SYS_CORE_MAIN,
+                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (ok != pdPASS) {
     s_is_running = false;
     close_listener();
+    mdns_service_remove("_meshtastic", "_tcp");
     ESP_LOGE(TAG, "Failed to create tcp task");
     return ESP_ERR_NO_MEM;
   }
@@ -110,31 +129,40 @@ esp_err_t meshtastic_tcp_init(uint32_t node_num) {
 }
 
 void meshtastic_tcp_stop(void) {
-  if (!s_is_running) {
+  s_is_running = false;
+  if (s_task_handle == NULL)
+    return;
+  if (xSemaphoreTake(s_exit_sem, pdMS_TO_TICKS(TCP_STOP_TIMEOUT_MS)) != pdTRUE) {
+    ESP_LOGE(TAG, "TCP worker is still stopping");
     return;
   }
-  s_is_running = false;
-  close_client();
-  close_listener();
+  vTaskDeleteWithCaps(s_task_handle);
+  s_task_handle = NULL;
   mdns_service_remove("_meshtastic", "_tcp");
 }
 
 bool meshtastic_tcp_is_running(void) {
-  return s_is_running;
+  return s_task_handle != NULL;
 }
 
 uint8_t meshtastic_tcp_get_client_count(void) {
-  return (s_client_fd >= 0) ? 1 : 0;
+  if (s_send_mutex == NULL ||
+      xSemaphoreTakeRecursive(s_send_mutex, pdMS_TO_TICKS(TCP_SEND_MUTEX_TIMEOUT_MS)) != pdTRUE) {
+    return 0;
+  }
+  uint8_t count = (s_client_fd >= 0) ? 1 : 0;
+  xSemaphoreGiveRecursive(s_send_mutex);
+  return count;
 }
 
 void meshtastic_tcp_send_fromradio(const uint8_t *frame, uint16_t len) {
   if (frame == NULL || len == 0 || len > TCP_FRAME_MAX) {
     return;
   }
-  if (s_client_fd < 0 || s_send_mutex == NULL) {
+  if (!s_is_running || s_send_mutex == NULL) {
     return;
   }
-  if (xSemaphoreTake(s_send_mutex, pdMS_TO_TICKS(TCP_SEND_MUTEX_TIMEOUT_MS)) != pdTRUE) {
+  if (xSemaphoreTakeRecursive(s_send_mutex, pdMS_TO_TICKS(TCP_SEND_MUTEX_TIMEOUT_MS)) != pdTRUE) {
     return;
   }
 
@@ -152,21 +180,27 @@ void meshtastic_tcp_send_fromradio(const uint8_t *frame, uint16_t len) {
     }
   }
 
-  xSemaphoreGive(s_send_mutex);
+  xSemaphoreGiveRecursive(s_send_mutex);
 }
 
 static void tcp_task(void *pvParameters) {
   (void)pvParameters;
   while (s_is_running) {
+    xSemaphoreTakeRecursive(s_send_mutex, portMAX_DELAY);
     if (s_client_fd < 0) {
       accept_client();
     } else {
       drain_recv();
     }
+    xSemaphoreGiveRecursive(s_send_mutex);
     vTaskDelay(pdMS_TO_TICKS(TCP_TASK_TICK_MS));
   }
-  s_task_handle = NULL;
-  vTaskDelete(NULL);
+  xSemaphoreTakeRecursive(s_send_mutex, portMAX_DELAY);
+  close_client();
+  close_listener();
+  xSemaphoreGiveRecursive(s_send_mutex);
+  xSemaphoreGive(s_exit_sem);
+  vTaskSuspend(NULL);
 }
 
 static esp_err_t open_listener(void) {
@@ -199,7 +233,11 @@ static esp_err_t open_listener(void) {
   }
 
   int flags = fcntl(s_server_fd, F_GETFL, 0);
-  fcntl(s_server_fd, F_SETFL, flags | O_NONBLOCK);
+  if (flags < 0 || fcntl(s_server_fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    ESP_LOGE(TAG, "Failed to configure nonblocking listener");
+    close_listener();
+    return ESP_FAIL;
+  }
   return ESP_OK;
 }
 
@@ -218,7 +256,11 @@ static void accept_client(void) {
     return;
   }
   int flags = fcntl(fd, F_GETFL, 0);
-  fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    ESP_LOGE(TAG, "Failed to configure nonblocking client");
+    close(fd);
+    return;
+  }
   s_client_fd = fd;
   s_rx_state = 0;
   s_rx_assembly_len = 0;

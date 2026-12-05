@@ -24,7 +24,7 @@ the component READMEs, and the byte-level wire format lives in the protocol spec
 
 - Companion app implementation guide: [`app-guide.md`](./app-guide.md)
 - Wire spec: [`protocol.md`](./protocol.md)
-- Ephemeral pairing and physical confirmation: [`pairing.md`](./pairing.md)
+- PSK authentication and ephemeral keys: [`pairing.md`](./pairing.md)
 - WiFi command reference (per-command payloads): [`wifi-commands.md`](./wifi-commands.md)
 - Bluetooth command reference (per-command payloads): [`bluetooth-commands.md`](./bluetooth-commands.md)
 - System command reference (housekeeping, data pipe, OTA): [`system-commands.md`](./system-commands.md)
@@ -40,6 +40,33 @@ the component READMEs, and the byte-level wire format lives in the protocol spec
 - SPI bridge (P4↔C5 transport this rides on): [`../spi_bridge/README.md`](../spi_bridge/README.md)
 - P4 component reference: the [`# P4`](#p4) section below.
 - C5 component reference: the [`# C5`](#c5) section below.
+
+## P4 queue memory
+
+The log relay queue (24 entries) and incoming command queue (64 entries) allocate
+payload storage explicitly in PSRAM, with no internal-memory fallback. Their
+`StaticQueue_t` controls and task stacks remain internal. Both queues are used
+only from task context with the cache enabled. The command worker can access
+flash, so its stack must remain internal.
+
+The P4 log worker and its PSRAM queue are created only when the command worker
+or native MSC diagnostics are requested, not during a normal UART-mode boot.
+This avoids its 6 KiB internal stack before first use. Initialization is guarded
+against concurrent transport startup; failures unwind the queue and permit retry.
+No task/queue allocation occurs inside the logging hook. Once started, relay
+workers remain resident; this change defers startup rather than forcibly deleting
+a worker that may still own a transport operation. UART logs remain active
+before and after relay initialization. Relay storage is retained with the workers; closing the Companion screen does not destroy an authenticated session.
+Initialization failures release queue storage before a retry where no worker
+owns it. This moves approximately 10.6 KiB of payload storage out of internal
+RAM without reducing queue depths. Build verification does not establish runtime
+heap headroom; measure with USB Ethernet and the authenticated BLE relay active.
+`python3 tools/host_link/test_queue_memory.py` exercises PSRAM allocation failure,
+queue/task creation failure, cleanup, retries and idempotent initialization.
+
+File response staging, captured console text, Sub-GHz file lists and the IR RAW
+copy are CPU-only external BSS. Internal locks, task stacks and SPI DMA storage
+are unchanged. These buffers remain bounded and preserve their existing ownership.
 
 ## The model
 
@@ -78,11 +105,11 @@ shared by app, P4 and C5. Types: `CMD`, `RESP`, `STREAM`, `LOG`, `HELLO`,
 ## Security (P4 only)
 
 The [v2 pairing contract](pairing.md) combines the existing out-of-band PSK with
-fresh X25519 keys and transcript-bound HKDF direction keys. Every connection
-requires a matching six-digit code and physical OK on the Companion screen,
-followed by signed FINISH/READY. Pending keys do not authorize commands or logs.
-The window and pending exchange expire; cancellation invalidates the transport
-generation. Both USB reference clients verify response MACs and replay counters.
+fresh X25519 keys and transcript-bound HKDF direction keys. The PSK is the only
+user credential; signed FINISH/READY completes automatically without a PIN,
+physical OK or pairing window. Pending keys expire after 30 seconds and do not
+authorize commands or logs. Both USB reference clients verify response MACs and
+replay counters.
 
 The HMAC frame envelope remains version 1 and provides integrity; payloads remain
 visible on the underlying transport. BLE Secure Connections is separate.
@@ -115,6 +142,13 @@ are emitted directly; C5 logs stream to the P4 (`SPI_ID_SYSTEM_LOG`) and are
 re-emitted. Each `LOG` frame carries a `source` byte (P4 / C5) so the app renders
 two separate consoles. Console-exec output is delivered as console LOG frames.
 
+The P4 relay recursion guard is task-local: a frame writer keeps its transport
+logs on UART without feeding them back into the relay. Concurrent tasks still
+enqueue their logs while Bluetooth/SPI is transmitting, including Ethernet
+errors. The bounded queue can drop older entries under sustained overload.
+`python3 tools/host_link/test_log_concurrency.py` checks concurrent logging and
+recursive UART logging using host threads; hardware capture remains necessary.
+
 ## Toggles (NVS, default on)
 
 | Setting | Off behavior |
@@ -125,9 +159,9 @@ two separate consoles. Console-exec output is delivered as console LOG frames.
 ## Boot order
 
 **P4 (`kernel.c`):** `host_link_state_init` → `host_link_stream_init` →
-`host_link_init` → `host_link_cdc_init` → `host_link_log_init` →
-`host_link_c5log_init` → `host_link_ble_init` (BLE advertising starts on demand:
-`hostlink ble on`).
+`host_link_init` → `host_link_cdc_init` (deferred while the mux is on UART).
+`host_link_log_init` runs from first transport use; BLE relay/advertising starts
+on demand (`hostlink ble on`). C5 log relay is not started by the kernel.
 
 **C5 (`kernel.c`):** `c5_log_init` right after `spi_bridge_slave_init`. The GATT
 server is started on demand by the P4, not at boot.
@@ -175,7 +209,7 @@ the wire spec; the end-to-end (app↔P4↔C5) picture is in the unified overview
 | `host_link.c` | Core: reassembly, frame encode/decode, dispatch, single-session arbitration, `emit_frame` (RESP/LOG/STREAM). |
 | `host_link_cdc.c` | USB CDC-ACM transport (TinyUSB composite). Claims the session on DTR; drops bytes when no app is attached. |
 | `host_link_ble.c` | BLE transport relay: chunks frames to the C5 (`SPI_ID_HOST_TX`), reassembles inbound (`SPI_ID_HOST_RX` stream), drives the C5 GATT on/off and connection status. |
-| `host_link_sec.c` | Security: PSK in NVS, ephemeral X25519, physical confirmation, HKDF direction keys and MAC/replay checks; libsodium + public PSA Crypto. |
+| `host_link_sec.c` | Security: PSK in NVS, ephemeral X25519, automatic key confirmation, HKDF direction keys and MAC/replay checks; libsodium + public PSA Crypto. |
 | `host_link_log.c` | P4 log tee (`esp_log_set_vprintf`): ANSI strip, level, drop-oldest ring, worker → `LOG` frames `source=P4`. |
 | `host_link_c5log.c` | Consumes the `SPI_ID_SYSTEM_LOG` stream from the C5 → `LOG` frames `source=C5`. |
 | `host_link_files.c` | P4-local `FILE_*` ops over `/assets`, `/littlefs`, `/sdcard` (POSIX VFS), path-sandboxed, chunked. |
@@ -198,9 +232,9 @@ After authentication, `process_frame` routes each `CMD` by id:
 - Only `HELLO` is accepted before keys exist. Every other inbound frame must be
   authenticated (valid MAC, fresh counter) or it is dropped + logged.
 - Per-direction HKDF keys bind both ephemeral public keys, nonces and device
-  identity; physical confirmation and signed FINISH are required. See [pairing](pairing.md).
-- The PSK is provisioned out-of-band: shown as a QR + hex on the P4 pairing
-  screen (Settings → PAIRING) and via the `hostlink psk` console command.
+  identity; a valid PSK proof and signed FINISH are required. See [pairing](pairing.md).
+- The PSK is provisioned out-of-band: shown as QR/hex on the P4 Companion
+  screen (Bluetooth → Companion) and PC Monitor waiting screen and via the `hostlink psk` console command.
 - BLE bonding is "just works" (LE Secure Connections, no MITM) on top of the PSK
   envelope, which is the real trust boundary.
 
@@ -218,9 +252,7 @@ host_link_state_init();   // load toggles
 host_link_stream_init();  // streaming proxy
 host_link_init();         // core + PSK
 host_link_cdc_init();     // USB transport
-host_link_log_init();     // P4 log tee
-host_link_c5log_init();   // C5 log relay
-host_link_ble_init();     // BLE relay infra (advertising on demand: `hostlink ble on`)
+// P4 log tee and BLE relay workers start from transport use, not here.
 ```
 
 ## Status
@@ -368,3 +400,22 @@ mode. The host-link command worker is not started solely for USB Storage.
 After leaving MSC, normal native companion initialization starts that worker
 if needed. Open `/dev/cu.usbmodem*` on macOS to inspect storage errors while the
 USB mux hides the UART bridge. This diagnostic stream is not the console REPL.
+
+## Native USB role changes
+
+CDC is a restartable transport. USB host acquisition drains device callbacks and
+uninstalls TinyUSB before running registered CDC cleanup. Cleanup invalidates the
+companion session, stops its connection watchdog and deinitializes ACM. The shared
+core/log worker remains available to other transports. CDC TX and watchdog reads
+use device I/O leases; they skip access while the role is unavailable. Returning to
+a native USB device function reinstalls TinyUSB and registers fresh CDC callbacks.
+See [role ownership](../tusb_desc/README.md#explicit-ethernet-host-ownership).
+
+## C5 transport memory
+
+The 4 KiB reassembly buffer and 4 KiB transmit snapshot are explicitly allocated
+in PSRAM on first transport initialization. Allocation failure unwinds the mutex.
+These bounded buffers and mutex persist for the boot; reset clears assembly
+state without freeing memory that asynchronous transport users may access.
+The log forwarding task uses a checked, pinned PSRAM stack. Its queue remains
+internal because producers include logging paths with stricter access contexts.

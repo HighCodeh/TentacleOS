@@ -19,19 +19,6 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 This component provides a full driver for the Texas Instruments CC1101 low-power sub-GHz RF transceiver. It handles SPI communication, frequency configuration, modulation presets, and TX/RX operations.
 
-## Frequency analyzer sampling
-
-`cc1101_scan_rssi(frequency, &rssi)` performs checked tune/calibration, RX entry,
-2 ms settling and a single RSSI read under one bounded SPI3 reservation. Only
-that owning task uses polling SPI inside the reservation. Every failure path
-releases the bus and leaves the output unchanged; the caller retains radio
-ownership for checked IDLE cleanup. Other users retain the existing transaction
-path. The analyzer configures manual calibration (MCSM0=0x08) to avoid repeating
-SCAL on SRX. See [frequency analyzer](../frequency_analyzer/README.md).
-
-Production-driver host tests cover one reservation per sample, every SPI failure,
-failed lock acquisition, calibration timeout, invalid arguments and release.
-
 ## Overview
 
 - **Location:** `components/Drivers/cc1101/`
@@ -71,82 +58,68 @@ they are distinct from the current prototype selection below. The report notes
 high measurement uncertainty at 315/433 MHz.
 These supplied hardware documents are reference inputs, not packaged firmware assets.
 
-The current lab profile uses the 20 November 2026 comparison on unit **02018913**:
+After the owner confirmed the matching circuit was repaired (28 November 2026),
+the driver uses all four nominal branches from the board report:
 
 | Supported tuning range | Selected branch | V1 / GPIO17 | V2 / GPIO18 |
 | --- | --- | --- | --- |
 | 300–348 MHz (315 band) | RF1 | 0 | 0 |
 | 387–464 MHz (433 band) | RF2 | 0 | 1 |
 | 779–<900 MHz (868 band) | RF4 | 1 | 1 |
-| 900–928 MHz (915 band) | RF2 | 0 | 1 |
+| 900–928 MHz (915 band) | RF3 | 1 | 0 |
 
-At 433.92 MHz, RF2 improved received Flipper signal by 11.5 dB over RF1;
-High Boy carrier transmission at nominal 0 dBm improved by 13 dB. At
-868.35 MHz RF4 led RF2 by 4.5 dB for High Boy transmission. These are uncalibrated
-RSSI comparisons with adjacent devices on an open bench, not range or antenna
-efficiency certification. The 315/915 selections are retained from the earlier
-unit 0201891B comparison; only configuration/noise was checked there on 20 November.
-The upper-band Flipper-to-High-Boy known-signal test remains unverified.
+This replaces the provisional RF1-for-low/RF2-for-high workaround based on
+Vini's measurements of the unrepaired prototype. The repaired-board mapping
+still needs over-the-air validation; register/GPIO tests cannot establish range.
 
-The 13 November profile used RF1 at 315/433 and RF2 at 868/915 on another unit.
-Different assembly and positioning produced different optima. Do not generalize
-this prototype profile to all units without conducted and over-the-air measurements.
-All four paths remain available in RF Lab. PA tables remain frequency-specific.
-Invalid frequencies are rejected before touching GPIOs or the radio.
-
+This selection applies independently of `CONFIG_HIGHBOY_BOARD_V203`. The PA
+tables remain frequency-specific, with their existing 900 MHz boundary between
+868/915 tables; that boundary also switches RF4 to RF3. Invalid frequencies
+are rejected before touching the GPIOs or radio.
 Changes to either switch pin require a confirmed IDLE state, followed by the
 switch's 5 us maximum settling interval before tuning.
 
-### Power and OOK gain profile
-
-The nominal power steps are -30, -20, -15, -10, 0, 5, 7 and 10 dBm.
-The 868/915 MHz tables follow TI SWRS061I table 37, retaining the existing
-wire-wound reference profile; 315/433 MHz use table 39. The former upper-band
-arrays included an extra -6 dBm entry but used the eight-step index, so requests
-for 0/5/7/10 dBm selected -6/0/5/7 dBm codes. The corrected indices select the
-requested nominal step, including C5/C3 for 10 dBm at 868/915 MHz. These are
-reference register values; output on this PCB still requires conducted calibration.
-See [TI CC1101 datasheet, tables 37 and 39](https://www.ti.com/lit/ds/symlink/cc1101.pdf).
-
-The standard OOK270/OOK650 and 2-FSK 2.38/47.6 kHz modem profiles follow
-[official Flipper revision a8a24de3](https://github.com/flipperdevices/flipperzero-firmware/blob/a8a24de3ff394f77d599ea8ba9c073398670c880/lib/subghz/devices/cc1101_configs.c).
-Each profile programs its complete modem, AGC, FIFO retention, frequency compensation
-and frontend settings after reset, before tuning/calibration and RX entry.
-
-| Profile | MDMCFG4/3/2/1/0 | AGCCTRL2/1/0 | FIFOTHR | FOCCFG |
-| --- | --- | --- | --- | --- |
-| OOK270 | 67/32/30/00/00 | 03/00/40 | 47 | 18 |
-| OOK650 | 17/32/30/00/00 | 07/00/91 | 07 | 18 |
-| 2-FSK 2.38 | 67/83/04/02/00 | 07/00/91 | 07 | 16 |
-| 2-FSK 47.6 | 67/83/04/02/00 | 07/00/91 | 07 | 16 |
-
-Values are hexadecimal. OOK modem rate is 3.793716 kbaud; 2-FSK is 4.79794 kbaud.
-OOK uses FREND1=B6; FSK uses 56. All four use BSCFG=6C, WORCTRL=FB,
-MCSM0=18 and async PKTCTRL0=32. OOK270 no longer shares OOK650's gain target
-and hysteresis. FSK 2.38 now uses the reference 270.833 kHz receive filter;
-its previous 58 kHz filter was not the Flipper profile. Stored numeric preset IDs
-remain stable, but their radio settings have changed. The OOK812 and FSK95
-extensions, including the legacy generic async entry points, retain their prior
-modem behavior and are not claimed to be Flipper presets.
-
-PA tables, High Boy switch GPIOs, GDO2 high impedance and checked synthesizer
-calibration remain board-specific. AGC is automatic; these settings do not prove
-maximum sensitivity or equivalent range. The 21 November candidate is host-tested
-and requires new physical acceptance; earlier hardware results used the prior
-profiles. Host checks cover register values, nominal PA steps, IDLE ordering and
-failure at every SPI transaction. No increased radiated power is inferred.
+The upper-band PA tables now align their entries with the driver's nominal
+-30/-20/-15/-10/0/5/7/10 dBm selector (adapted from lab/rf `9c84ed6e`).
+For example, the 868/915 MHz 0 dBm entries are 0x50/0x8E and the 10 dBm entries
+are 0xC5/0xC3. These are register selections, not measured antenna output power.
+The user-selected power remains unchanged.
 
 ## Modulation Presets (`cc1101_preset_t`)
 
-| Preset                     | Mode    | RX Bandwidth |
-|----------------------------|---------|--------------|
-| `CC1101_PRESET_IDLE`       | Idle    | -            |
-| `CC1101_PRESET_OOK_270KHZ`| ASK/OOK | 270 kHz     |
-| `CC1101_PRESET_OOK_650KHZ`| ASK/OOK | 650 kHz     |
-| `CC1101_PRESET_OOK_800KHZ`| ASK/OOK | 812 kHz     |
-| `CC1101_PRESET_2FSK_2KHZ` | 2-FSK   | 270 kHz      |
-| `CC1101_PRESET_2FSK_47KHZ`| 2-FSK   | 270 kHz      |
-| `CC1101_PRESET_2FSK_95KHZ`| 2-FSK   | 540 kHz      |
+BSCFG is explicitly set per profile: 0x6C for the four standard AM/FM presets,
+0x1C for the existing High Boy extensions/legacy FSK. Profile application no
+longer overwrites standard bit synchronization with a shared legacy constant.
+The custom bandwidth/rate/deviation/gain controls remain available.
+
+
+| UI name | Preset | Mode | RX bandwidth | Nominal modem rate | FSK deviation |
+| --- | --- | --- | --- | --- | --- |
+| — | `CC1101_PRESET_IDLE` | Idle | — | — | — |
+| AM270 | `CC1101_PRESET_OOK_270KHZ` | ASK/OOK | 270.83 kHz | 3.794 kBaud | — |
+| AM650 | `CC1101_PRESET_OOK_650KHZ` | ASK/OOK | 650 kHz | 3.794 kBaud | — |
+| FM238 | `CC1101_PRESET_2FSK_2KHZ` | 2-FSK | 270.83 kHz | 4.798 kBaud | 2.38 kHz |
+| FM476 | `CC1101_PRESET_2FSK_47KHZ` | 2-FSK | 270.83 kHz | 4.798 kBaud | 47.61 kHz |
+| AM812 | `CC1101_PRESET_OOK_800KHZ` | ASK/OOK | 812.5 kHz | 4.798 kBaud | — |
+| FM952 | `CC1101_PRESET_2FSK_95KHZ` | 2-FSK | 541.67 kHz | 4.798 kBaud | 95.21 kHz |
+
+AM270, AM650, FM238 and FM476 use the modem register values from
+[Flipper Zero/Momentum's CC1101 profiles](https://github.com/Next-Flip/Momentum-Firmware/blob/d3f89dfe2ef6b01839201598e9be1590cba80322/lib/subghz/devices/cc1101_configs.c)
+(GPL-3.0). These are adapted register data, not an imported driver. Changing a
+preset resets the chip and restores modulation, rate, bandwidth, deviation,
+channel spacing, packet mode, FIFO/ADC retention, frequency compensation, AGC,
+front-end and WOR controls before calibration. In particular, AM270 uses
+AGCCTRL2/1/0 `03/00/40`, while AM650 uses `07/00/91`; they are not merely two
+bandwidth settings. FM238 now uses the reference 270.83 kHz bandwidth instead of
+the previous High Boy 58 kHz filter. The FM reference uses carrier-sense gating
+without sync-word qualification (`MDMCFG2=04`). AM812 and FM952 retain the existing
+High Boy profiles, and serialized numeric preset IDs remain unchanged.
+
+High Boy retains its own GDO2 high-impedance setting, fixed channel zero,
+calibration sequence, selected carrier frequency, four-branch policy and requested
+PA level/band-specific table. Flipper's fixed PA table is not imported. Async
+RMT pulse durations remain those of the received/saved signal; the modem rate is
+a receiver configuration, not a resampling rate for captured timings.
 
 ## API Reference
 
@@ -200,11 +173,36 @@ Any future crystal correction requires a measured reference, recorded per board.
 ```c
 esp_err_t cc1101_set_preset(cc1101_preset_t preset, uint32_t freq_hz);
 ```
-Configures the complete modulation/bandwidth/deviation profile in IDLE, selects
+Resets and configures the complete modem profile in IDLE, selects
 the matching branch, calibrates, applies the PA table, and then enters RX.
 Calibration results are not overwritten by later profile writes. Invalid preset
 IDs are rejected; the active preset is published only after RX entry succeeds.
 The idle preset stops the radio without requiring a carrier frequency.
+
+#### Editable radio configuration
+
+`cc1101_config_from_preset()` copies the base preset's MDMCFG4/3, DEVIATN and
+AGCCTRL2 into `cc1101_radio_config_t`. The common profile table and integer modem
+math live in `cc1101_config.c`; UI code does not duplicate register formulas.
+`cc1101_config_value()`, `cc1101_config_step()`, `cc1101_config_is_custom()` and
+`cc1101_config_is_fsk()` are pure helpers and require no hardware ownership.
+Steps preserve unrelated fields and choose representable bandwidths/rates rather
+than merely changing a label. Validation rejects idle/unknown presets, reserved
+deviation bits and rates outside 600–600000 baud. Modulation and the remaining
+AGC/FIFO/front-end registers continue to follow the base preset.
+
+LNA controls the maximum allowed gain relative to the chip's maximum: 0, −2.6,
+−6.1, −7.4, −9.2, −11.5, −14.6 or −17.1 dB. DVGA allows all gain steps or excludes
+the highest one, two or three. These are AGC limits, not fixed gain settings or
+TX power. AGCCTRL2's magnitude target is preserved when either limit changes.
+See [TI's CC1101 datasheet, AGCCTRL2](https://www.ti.com/lit/ds/symlink/cc1101.pdf).
+
+`cc1101_set_radio_config(config, frequency)` validates, restores the complete base
+profile with those four overrides, calibrates and enters RX under the existing
+radio lease. `cc1101_get_radio_config(out)` reads the active register values under
+that lease; it rejects an untuned/idle radio and publishes output only on complete
+success. RX startup and TX/replay workers apply copied configurations, so later
+menu edits cannot change a queued capture/transmission.
 
 #### `cc1101_get_active_preset_id`
 ```c
@@ -220,7 +218,7 @@ esp_err_t cc1101_enable_async_mode(uint32_t freq_hz);
 ```
 Configures **ASK/OOK async serial output** on GDO0 for RMT capture, with infinite
 packet length, no sync-word qualification, and approximately 812 kHz RX bandwidth.
-Retains the extension AGCCTRL2/1/0 profile `07/00/91`; this is not a maximum-gain
+Retains the existing AGCCTRL2/1/0 profile `C7/00/91`; this is not a maximum-gain
 claim. OOK disables frequency-offset compensation (`FOC_LIMIT=0`), as required
 by the CC1101 datasheet. The current PA request is retained across presets.
 
@@ -376,13 +374,6 @@ This lease is internal, not an app-visible raw driver API. See
 [Sub-GHz ABI](../app_sdk/README.md#bounded-sub-ghz-api-abi-113) for bounds and
 [Sub-GHz](../SubGhz/README.md) for native worker shutdown.
 
-## Chamber backend
-
-The separate checked backend exposes CW, fixed-packet TX/RX and explicit shunt
-branch selection under the task lease. It saves/restores register configuration
-and PATABLE and reports failures instead of assuming successful SPI writes.
-See [RF chamber service](../rf_chamber/README.md) for exact PHY, bounds and validation.
-
 ## References and validation
 
 Register equations, OOK compensation requirements and calibration states follow
@@ -396,9 +387,21 @@ The supplied driver checkouts were consulted for comparison:
 `python3 tools/subghz_api/test_subghz_api.py` compiles the production driver with
 explicit SPI/GPIO/clock fakes and address/undefined-behavior sanitizers. It checks
 band boundaries and gaps, switch levels and IDLE ordering, carrier quantization,
-PA indexing, all presets, modem rounding, initialization/recovery, FIFO
+PA indexing, reference profile settings, all 36 preset transitions (including
+overwritten manual settings), modem rounding, initialization/recovery, FIFO
 completion/timeout/underflow, checked RSSI reads, all 256 RSSI conversions,
 and injected SPI/GPIO/allocation/timeouts. The existing ownership, RX/TX and spectrum tests
 remain part of that suite. These are host checks, not RF measurements; physical
 RX sensitivity, TX output, antenna matching and repeated band changes must still
 be verified on the assembled board.
+
+## Carrier-discovery sampling
+
+`cc1101_scan_rssi()` validates the RF range, tunes/calibrates, enters RX, waits
+2 ms and reads RSSI. It holds one shared SPI reservation per point and uses polling
+transactions only in the owning task, avoiding display DMA interleaving at every
+register. All error paths release the reservation and retain the first lease error;
+the output is written only on success. Other radio operations keep their existing
+transaction path. Calibration/RX state waits remain bounded; physical display
+responsiveness and sweep latency require testing on the board. See the
+[frequency analyzer](../frequency_analyzer/README.md).

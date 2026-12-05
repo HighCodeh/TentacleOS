@@ -45,7 +45,7 @@ typedef enum {
   CAP_ACT_MAX,         ///< action count sentinel
 } capture_action_t;
 
-#define CAP_RESULT_MAX_ACTIONS 8
+#define CAP_RESULT_MAX_ACTIONS 9
 
 /** One row in a protocol-specific post-capture action list. */
 typedef struct {
@@ -64,6 +64,7 @@ typedef struct {
   const char *card_sub;      ///< e.g. "NEC protocol" (may be NULL)
   const char *card_value;    ///< e.g. "cmd 08 F7" — shown in accent (may be NULL)
   const char *primary_label; ///< "Emulate" / "Send"
+  bool full_width_text;      ///< Three single-line fields; long text scrolls horizontally
   const char *again_label;   ///< "Read again" / "Receive again" / "Capture again"
 } capture_result_cfg_t;
 
@@ -71,6 +72,7 @@ typedef struct {
  * @brief Runtime handle for a capture-result panel.
  */
 typedef struct {
+  lv_obj_t *title;                          ///< summary name
   lv_obj_t *root;                           ///< root container of the panel
   lv_obj_t *rows[CAP_RESULT_MAX_ACTIONS];   ///< action row containers
   lv_obj_t *icons[CAP_RESULT_MAX_ACTIONS];  ///< action row icon labels
@@ -129,6 +131,9 @@ int capture_result_selected_id(const capture_result_t *cr);
  * @param cr  Panel handle.
  */
 void capture_result_mark_saved(capture_result_t *cr);
+
+/** Update the summary after a successful save or rename (copies the text). */
+void capture_result_set_title(capture_result_t *cr, const char *title);
 
 /** Mark a caller-defined action row as completed and optionally relabel it. */
 void capture_result_mark_action_done(capture_result_t *cr, int action_id, const char *label);

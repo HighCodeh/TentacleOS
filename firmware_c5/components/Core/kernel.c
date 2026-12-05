@@ -27,6 +27,7 @@
 #include "nvs_flash.h"
 
 #include "board_service.h"
+#include "power_manager.h"
 #include "ir_remote.h"
 #include "c5_log.h"
 #include "ota_service.h"
@@ -72,7 +73,7 @@ void kernel_init(void) {
   // V2 PCB has no bridge IRQ trace: run the slave in POLL mode (matches the P4).
   ESP_ERROR_CHECK(board_service_init());
   ESP_ERROR_CHECK(ir_remote_init());
-  spi_bridge_slave_init_mode(SPI_BRIDGE_MODE_POLL);
+  ESP_ERROR_CHECK(spi_bridge_slave_init_mode(SPI_BRIDGE_MODE_POLL));
   c5_log_init(); // tee C5 logs to the P4 over SPI for the companion console
   // OTA is triggered on demand over SPI (SPI_ID_SYSTEM_START_UART_OTA); UART0 is
   // the console until then. No always-on UART receiver here anymore.
@@ -82,6 +83,7 @@ void kernel_init(void) {
   wifi_service_init();
 
   vTaskDelay(pdMS_TO_TICKS(BOOT_SETTLE_MS));
+  power_manager_set_ready();
 }
 
 // Safeguards

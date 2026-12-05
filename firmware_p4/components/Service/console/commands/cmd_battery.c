@@ -27,46 +27,71 @@
 #include "esp_log.h"
 
 #include "battery_service.h"
-#include "bq27220_bench.h"
+#include "bq27220.h"
 #include "bq25896.h"
 #include "power_profile.h"
+#include "usb_power.h"
+#include "led_control.h"
+#include "tos_config.h"
 
 static const char *TAG = "BATTERY_PROFILE";
 
-static int print_profile(void) {
+static void show_profile(const battery_service_profile_t *profile) {
   ESP_LOGI(TAG,
-           "Candidate pack=%s capacity=%u mAh energy=%u mWh",
-           POWER_PROFILE_BATTERY_MODEL,
-           POWER_PROFILE_CAPACITY_MAH,
-           POWER_PROFILE_ENERGY_MWH);
+           "Profile: %s (%s), %u mAh, %u mV nominal",
+           profile->id,
+           profile->name,
+           profile->capacity_mah,
+           profile->nominal_mv);
+  if (profile->specified_recovery_ma != 0)
+    ESP_LOGI(TAG,
+             "Cell recovery specification: %u mA; not supported by retained charger policy",
+             profile->specified_recovery_ma);
+  else
+    ESP_LOGI(TAG, "Cell recovery specification unavailable");
   ESP_LOGI(TAG,
-           "Charge: standard=%u mA ceiling=%u mV; BQ setpoints=%u mA/%u mV (not applied)",
-           POWER_PROFILE_CHARGE_STANDARD_MA,
-           POWER_PROFILE_CHARGE_MAX_MV,
-           power_profile_charge_current_ma(POWER_PROFILE_CHARGE_STANDARD_MA),
-           power_profile_charge_voltage_mv(POWER_PROFILE_CHARGE_MAX_MV));
-  ESP_LOGI(TAG,
-           "Charge temperature=%d..%d C; NTC=%u ohm B=%u K; discharge max=%u mA cutoff=%u mV",
-           POWER_PROFILE_CHARGE_MIN_DECIC / 10,
-           POWER_PROFILE_CHARGE_MAX_DECIC / 10,
-           POWER_PROFILE_NTC_OHMS,
-           POWER_PROFILE_NTC_BETA_K,
-           POWER_PROFILE_DISCHARGE_MAX_MA,
-           POWER_PROFILE_CUTOFF_MV);
-  ESP_LOGW(TAG,
-           "BLOCKED: pack/polarity and board NTC conversion need validation; "
-           "pack termination=%u mA, BQ minimum=%u mA; deep-discharge precharge=%u mA",
-           POWER_PROFILE_TERMINATION_MA,
-           POWER_PROFILE_BQ_TERMINATION_MIN_MA,
-           POWER_PROFILE_PRECHARGE_MA);
-  ESP_LOGI(TAG,
-           "Motor=%s rated=%u mV max=%u mV running<=%u mA; AW8623 output unqualified",
-           POWER_PROFILE_MOTOR_MODEL,
-           POWER_PROFILE_MOTOR_RATED_MV,
-           POWER_PROFILE_MOTOR_MAX_MV,
-           POWER_PROFILE_MOTOR_MAX_MA);
-  ESP_LOGW(TAG, "Read-only profile. No charger/gauge/motor writes; not a hardware PASS.");
-  return 0;
+           "Charge policy: %u-4200 mV, <=384 mA / 4176 mV; low-cell recovery "
+           "unavailable; gauge unqualified",
+           power_profile_charge_min_mv(profile->charge_profile));
+}
+
+static int profile_command(int argc, char **argv) {
+  if (strcmp(argv[1], "profiles") == 0 && argc == 2) {
+    const battery_service_profile_t *active = battery_service_profile_get();
+    const battery_service_profile_t *profile;
+    for (uint32_t index = 0; (profile = battery_service_profile_at(index)) != NULL; ++index)
+      ESP_LOGI(TAG,
+               "%s %s: %s, %u mAh, %u mV nominal",
+               profile == active ? "*" : " ",
+               profile->id,
+               profile->name,
+               profile->capacity_mah,
+               profile->nominal_mv);
+    return 0;
+  }
+  if (strcmp(argv[1], "profile") == 0) {
+    if (argc == 2) {
+      show_profile(battery_service_profile_get());
+      return 0;
+    }
+    if (argc == 3) {
+      esp_err_t result = tos_config_set_battery_profile(argv[2]);
+      if (result != ESP_OK) {
+        ESP_LOGE(TAG,
+                 "Battery profile not saved: %s; use battery profiles for valid IDs",
+                 esp_err_to_name(result));
+        led_signal_error();
+        return 1;
+      }
+      ESP_LOGI(TAG, "Battery profile saved and selected");
+      led_signal_info();
+      show_profile(battery_service_profile_get());
+      return 0;
+    }
+  }
+  ESP_LOGW(TAG, "Usage: battery profiles | battery profile [ID]");
+  led_signal_warning();
+  return 1;
 }
 
 static const char *chg_name(bq25896_charge_status_t state) {
@@ -85,9 +110,9 @@ static const char *chg_name(bq25896_charge_status_t state) {
 static const char *vbus_name(bq25896_vbus_status_t state) {
   switch (state) {
     case VBUS_STATUS_USB_HOST:
-      return "USB host / SDP";
+      return "USB500 (PSEL)";
     case VBUS_STATUS_ADAPTER_PORT:
-      return "adapter";
+      return "adapter (PSEL)";
     case VBUS_STATUS_OTG:
       return "OTG output";
     default:
@@ -139,6 +164,22 @@ static int print_registers(void) {
 }
 
 static int cmd_battery(int argc, char **argv) {
+  if (argc == 2 && strcmp(argv[1], "repair") == 0) {
+    esp_err_t error = battery_service_restore_profile();
+    if (error == ESP_OK) {
+      ESP_LOGI(TAG,
+               "Confirmed battery profile restored and verified; charging paused. Reboot, then "
+               "check battery.");
+      led_signal_info();
+    } else {
+      ESP_LOGE(
+          TAG, "Battery profile restore failed: %s; check battery status", esp_err_to_name(error));
+      led_signal_error();
+    }
+    return error == ESP_OK ? 0 : 1;
+  }
+  if (argc >= 2 && (strcmp(argv[1], "profiles") == 0 || strcmp(argv[1], "profile") == 0))
+    return profile_command(argc, argv);
   if (argc == 3 && strcmp(argv[1], "charge") == 0 &&
       (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
     esp_err_t error = battery_service_request_charge(strcmp(argv[2], "on") == 0);
@@ -146,15 +187,33 @@ static int cmd_battery(int argc, char **argv) {
            esp_err_to_name(error));
     return error == ESP_OK ? 0 : 1;
   }
+  if (argc != 1 && !(argc == 2 && strcmp(argv[1], "regs") == 0)) {
+    ESP_LOGW(TAG, "Usage: battery [regs|profiles|profile [ID]|repair|charge on|charge off]");
+    led_signal_warning();
+    return 1;
+  }
+  show_profile(battery_service_profile_get());
   battery_charge_snapshot_t service = {0};
   bool have_service = battery_service_get_charge(&service);
+  usb_power_snapshot_t usb;
+  if (usb_power_get(&usb)) {
+    ESP_LOGI(TAG,
+             "USB-C: valid=%d attached=%d advertised=%u mA (0=default/unknown); "
+             "source=%s last_reg=0x%02X; input=%u mA control=%s",
+             usb.is_source_valid,
+             usb.is_attached,
+             usb.advertised_ma,
+             esp_err_to_name(usb.source_error),
+             usb.source_reg,
+             usb.applied_ma,
+             esp_err_to_name(usb.input_error));
+  } else {
+    ESP_LOGI(TAG, "USB-C input policy unavailable");
+  }
   printf("Charge service: requested=%d valid=%d status=%s\n",
          service.requested,
          have_service,
          service.status ? service.status : "not ready");
-  if (argc == 2 && strcmp(argv[1], "profile") == 0) {
-    return print_profile();
-  }
   if (argc > 1 && strcmp(argv[1], "regs") == 0) {
     return print_registers();
   }
@@ -206,6 +265,11 @@ static int cmd_battery(int argc, char **argv) {
          (unsigned long)(t.ts_milli_pct % 1000));
 
   printf("Battery / system\n");
+  if (have_service && service.soc >= 0)
+    ESP_LOGI(TAG,
+             "Battery charge: %d%% (%s)",
+             service.soc,
+             service.gauge_valid ? "gauge" : "filtered voltage estimate");
 #ifdef CONFIG_HIGHBOY_BOARD_V203
   bq27220_sample_t gauge;
   if (bq27220_read_sample(&gauge) == ESP_OK) {
@@ -219,7 +283,7 @@ static int cmd_battery(int argc, char **argv) {
              gauge.current_ma,
              gauge.voltage_mv);
   } else {
-    ESP_LOGW(TAG, "BQ27220 unavailable; SoC unknown (no voltage fallback)");
+    ESP_LOGW(TAG, "BQ27220 unavailable; using voltage estimate when telemetry is valid");
   }
 #else
   printf("  SoC      : %u %% voltage estimate", t.soc);
@@ -286,8 +350,8 @@ static int cmd_battery(int argc, char **argv) {
 void register_battery_commands(void) {
   const esp_console_cmd_t cmd = {
       .command = "battery",
-      .help = "BQ25896 telemetry; regs for raw values; profile for pack/motor specifications",
-      .hint = "[regs|profile|charge on|charge off]",
+      .help = "Battery telemetry, guarded charge control and persistent profile selection",
+      .hint = "[regs|profiles|profile [ID]|charge on|charge off]",
       .func = &cmd_battery,
   };
   ESP_ERROR_CHECK_WITHOUT_ABORT(esp_console_cmd_register(&cmd));

@@ -32,6 +32,8 @@ extern "C" {
 
 #include "tos_flash_paths.h"
 
+#define TOS_CONFIG_BLE_MAX_CLIENTS 3
+
 // Flash fallback aliases for tos_config_load_all()
 #define ASSETS_CONFIG_SCREEN FLASH_CONFIG_SCREEN
 #define ASSETS_CONFIG_WIFI   FLASH_CONFIG_WIFI_AP
@@ -70,6 +72,8 @@ typedef struct {
 
 typedef struct {
   char name[32];
+  uint8_t max_conn;
+  bool advertising;
   bool enabled;
 } tos_config_ble_t;
 
@@ -82,11 +86,16 @@ typedef struct {
   bool enabled;
 } tos_config_lora_t;
 
+#define TOS_CONFIG_BATTERY_PROFILE_ID_SIZE 32
+
 typedef struct {
   char name[32];
   char locale[8];
   int timezone_offset;
   int volume;
+  uint16_t battery_capacity_mah;
+  char battery_profile[TOS_CONFIG_BATTERY_PROFILE_ID_SIZE];
+  bool power_saving;
   bool vibration;
   int vibration_intensity;
   bool ui_sound_fx;
@@ -112,6 +121,9 @@ extern tos_config_led_t g_config_led;
 
 esp_err_t tos_config_load(const char *sd_path, const char *flash_path, const char *module);
 void tos_config_load_all(void);
+/** Persist a catalog profile and apply it only after a successful write. */
+esp_err_t tos_config_set_battery_profile(const char *id);
+esp_err_t tos_config_set_power_saving(bool enabled);
 esp_err_t tos_config_save(const char *sd_path, const char *module);
 
 #ifdef __cplusplus

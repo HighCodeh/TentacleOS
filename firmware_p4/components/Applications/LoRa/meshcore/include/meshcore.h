@@ -335,9 +335,6 @@ esp_err_t meshcore_send_advert_throttled(void);
 #define MESHCORE_FAST_PREAMBLE 32
 #define MESHCORE_SLOW_PREAMBLE 16
 
-/* Bench startup only, before RX/workers. Does not write NVS. */
-bool meshcore_channel_use_public_volatile(void);
-
 const meshcore_channel_t *meshcore_channel_get(uint8_t idx);
 
 /**

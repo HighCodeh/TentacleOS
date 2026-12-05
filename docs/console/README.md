@@ -21,6 +21,58 @@ The Console Service provides an interactive command-line interface (CLI) for the
 
 It is built on top of the ESP-IDF `esp_console` component and uses `linenoise` for line editing and `argtable3` for argument parsing.
 
+## Interactive presentation
+
+The P4 prints the Octobit after kernel boot and the OTA post-boot check, before
+starting the first REPL prompt. The flash tool's `mascot_lines()` remains the
+single artwork source; `tools/console/generate_banner.py` generates a header in
+`build/highboy_console` during configuration. No SD asset is required. This is a
+boot banner, not a host monitor reconnect banner. Recovery releases the prompt
+as well if the console was initialized. Terminal capability probing retains the
+SDK fallback: unsupported terminals get plain artwork and plain input.
+
+ANSI mode uses a purple `highboy>` prompt, cyan command text, normal argument
+text and gray completion/usage hints. Display colors never enter the command
+buffer or change cursor offsets. Up/Down retains session history. Tab cycles
+command names and supported subcommands (including `c5 spiclock`, battery charge,
+Wi-Fi, hostlink, LED and SD). Unique prefixes show the remaining text in gray;
+Tab accepts it. Existing `help [command]` remains the detailed usage reference.
+
+Tab also completes unquoted paths for `ls`, `cd`, `cat` and `apprun`, relative
+to the console directory or absolute (including `/sdcard/`). Directory entries
+get a trailing slash; `cd` filters files. Completion examines at most 256 entries
+and returns at most 32 candidates. Paths containing spaces/quotes must still be
+typed using the command's normal quoting. Directory I/O occurs only on Tab,
+never for per-keystroke hints; completion performs no writes or radio actions.
+Background logs remain enabled and can still interrupt the visual input line.
+
+Validation: `tools/console/test_editor.py` exercises production callbacks under
+ASan/UBSan; `test_console.py` exercises the actual patched SDK editor, with ANSI
+output isolated from returned input. The P4 build installs the generated art and
+editor. Physical terminal rendering and boot timing still need device validation.
+
+## Ethernet sharing diagnostics
+
+`ethernet` reads the P4-local synchronized sharing snapshot: state, stage, error,
+IP, transferred bytes and retained power-check detail. It performs no SPI or I2C
+operation and works after reconnecting Companion. Errors remain available after
+cleanup, until a new sharing session starts. See [Ethernet sharing](../ethernet_share/README.md).
+
+## Retained SPI failure diagnostics
+
+`c5 diagnostics clear` reads and clears P4-local diagnostic records before a test.
+`c5 diagnostics` reads them afterward, over UART or a reconnected Companion,
+without sending any SPI command. Each group retains the first failure since clear
+and counts subsequent failures: board controls (0), Ethernet (1), other commands
+(2). Records contain command ID, local/lock/send/receive/validate/peer phase,
+ESP error, P4 uptime in microseconds and elapsed command time. Confirmed peer BUSY
+responses and Ethernet STOP cleanup are excluded. Small synchronized control
+records remain in internal RAM until clear or reboot; packet data and credentials
+are never retained. These diagnostics do not change timeouts, retries or fail-closed
+USB routing. A lock timeout is distinguishable from a sent command whose response
+was lost. Host tests exercise record retention; hardware reproduction is still
+needed to identify the Ethernet failure.
+
 ## Accessing the Console
 
 Connect the Highboy to a computer via USB. Use a serial terminal program (e.g., Putty, Screen, minicom) with the following settings:
@@ -54,7 +106,7 @@ it does not change security settings or the C5's separate Muse console.
 
 ```sh
 python3 tools/console/test_console.py --idf "$HIGHBOY_P4_IDF_PATH" \
-  --build firmware_p4/build_highboy
+  --build firmware_p4/build
 ```
 
 The host test first reproduces the unmodified SDK's rapid-DEL failure, then
@@ -79,8 +131,32 @@ require device acceptance.
 | `date` | Shows the UTC wall-clock (with sync state and source), or sets it. | `date [<YYYY-MM-DD> <HH:MM:SS>]` |
 | `ip` | Shows current network interfaces (IP, Mask, GW, MAC) for STA and AP. | `ip` |
 | `reboot` | Reboots the Highboy (P4). | `reboot` |
+| `p4 boot` | Restarts P4 into the ROM serial downloader. | `p4 boot` |
 | `firstboot` | Clears the first-boot onboarding + screen-tips flags so they run on the next reset. | `firstboot` |
 | `capprep` | Skips onboarding (wizard + tips) and restarts clean, for screen capture. | `capprep` |
+
+### P4 download mode (`p4 boot`)
+
+Run `p4 boot` at the `highboy>` prompt to request ROM download mode without
+holding LEFT or unplugging the cable. This command requires a running P4
+application; it does not recover an unresponsive firmware. Close the serial
+monitor after the restart so the programmer can open the same P4 UART port.
+For manual esptool access, select `--before no-reset` to preserve the mode
+already selected by the command. Existing [update and partition checks](../highboy/APP_UPDATE.md)
+still apply; entering ROM mode does not authorize a full flash or migrate assets.
+
+The command drains UART output, calls the [P4 board boot control](../pins/README.md#p4-software-download),
+then uses `esp_restart()` so registered shutdown handlers still run (including
+disabling bridge recovery and unmounting storage). A UART timeout, disabled
+download eFuse or failed register readback aborts the command with an error.
+It does not change eFuses, firmware, partitions or the C5 boot mode.
+
+`--after no-reset` intentionally leaves the chip in the downloader after flashing.
+The forced-download flag is retained hardware state; do not assume every warm
+reset clears it. A full power cycle can clear it if the programmer leaves the
+device in ROM. Entry and return-to-app behavior on the board still require
+physical acceptance; host tests cover argument rejection, error paths and
+the drain/arm/restart sequence.
 
 ### External UART GPS (`gps`)
 
@@ -177,7 +253,7 @@ RMT-backed IR receive/transmit. The `rx`/`send` channels are brought up on deman
 
 | Command | Description | Usage |
 | :--- | :--- | :--- |
-| `battery` | Shows battery/charger (BQ25896) status: SoC (raw + smoothed), voltage, charge state, VBUS source and limits, faults. | `battery` |
+| `battery` | Charger telemetry and active battery profile. `profiles` lists the catalog; `profile [ID]` shows or persistently selects it. UI profile selection is unavailable; charge guards remain active. See [battery profiles](../bq25896/README.md). | `battery profile knlypow_604858` |
 | `i2cscan` | Scans the I2C bus (`0x08`-`0x77`) and lists responding addresses. | `i2cscan` |
 
 ### UI / Screen Commands

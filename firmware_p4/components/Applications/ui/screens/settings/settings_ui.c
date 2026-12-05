@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "settings_ui.h"
+#include "esp_attr.h"
 
 #include <stdio.h>
 
@@ -29,7 +30,6 @@
 #include "menu_component_ui.h"
 #include "reboot_ui.h"
 #include "ui_manager.h"
-#include "app_switcher_ui.h"
 #include "lv_port_indev.h"
 #include "c5_flasher.h"
 #include "spi_bridge.h"
@@ -84,7 +84,7 @@ typedef struct {
 } settings_item_t;
 
 static const settings_item_t MAIN_ITEMS[] = {
-    {"CONNECTION", "/assets/icons/wifi.bin", SCREEN_CONNECTION_SETTINGS},
+    {"CONNECTIONS", "/assets/icons/wifi.bin", SCREEN_CONNECTION_SETTINGS},
     {"DISPLAY", "/assets/icons/display_settings.bin", SCREEN_DISPLAY_SETTINGS},
     {"INTERFACE", "/assets/icons/tune.bin", SCREEN_INTERFACE_SETTINGS},
     {"THEME", "/assets/icons/palette.bin", SCREEN_THEME_SELECTOR},
@@ -134,7 +134,7 @@ static const settings_item_t DEV_ITEMS[] = {
 #define DEV_COUNT ((int)(sizeof(DEV_ITEMS) / sizeof(DEV_ITEMS[0])))
 
 static lv_obj_t *s_screen = NULL;
-static menu_component_t s_menu;
+EXT_RAM_BSS_ATTR static menu_component_t s_menu;
 static settings_view_t s_view = VIEW_MAIN;
 static int s_selection[3];
 
@@ -765,8 +765,6 @@ void ui_settings_open(void) {
       view = VIEW_LAB;
   }
   if (from == SCREEN_C5_STATUS || from == SCREEN_SETTINGS || from == SCREEN_SETTINGS_DEV)
-    view = s_view;
-  if (ui_tasks_is_resuming())
     view = s_view;
   build_settings_view(view);
 }

@@ -237,17 +237,6 @@ The IDF v6.1 build declares its GPIO/SPI driver dependencies explicitly.
 Optional disconnected GPIOs contribute a zero mask before any bit shift,
 retaining the board pin mapping while avoiding GCC 15 negative-shift diagnostics.
 
-## V2.03 chamber qualification
-
-This board has a 32 MHz crystal and no populated DC-DC inductor network. LDO mode
-is intentional. Explicit full/image calibration is deferred after prior BUSY
-lockups, not confirmed unnecessary. NRESET is not routed, so the reset hook
-cannot physically reset the SX1262. Keep these limits attached to sensitivity
-results. The laboratory service adds bounded CW and checks GetStatus for actual
-STDBY_RC before reporting RF off; ChipMode TX=6 differs from software FSM TX=5.
-See [RF chamber service](../rf_chamber/README.md). Normal packet airtime policy
-remains active; its remaining wait can be queried without consuming airtime.
-
 The LoRa configuration accepts an optional exact `sync_word`. Zero retains the
 private/public selector. Meshtastic uses 0x24B4; the generic private value 0x1424
-is not the Meshtastic network identifier. See the [native mesh bench](../LoRa/README.md).
+is not the Meshtastic network identifier. See the [native mesh integration](../LoRa/README.md).

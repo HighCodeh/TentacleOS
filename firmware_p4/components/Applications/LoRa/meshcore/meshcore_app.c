@@ -112,7 +112,6 @@ esp_err_t meshcore_app_start(void) {
   cfg.is_implicit_hdr = false;
   cfg.is_public_network = false;
 
-  lora_session_apply_start_radio(&cfg);
   cfg.preamble_len =
       cfg.sf <= MESHCORE_FAST_SF_MAX ? MESHCORE_FAST_PREAMBLE : MESHCORE_SLOW_PREAMBLE;
   ret = sx1262_init(&cfg);
@@ -152,9 +151,6 @@ esp_err_t meshcore_app_start(void) {
     ESP_LOGE(TAG, "meshcore_init failed: %s", esp_err_to_name(ret));
     return ret;
   }
-
-  if (lora_session_radio_is_overridden() && !meshcore_channel_use_public_volatile())
-    return ESP_FAIL;
 
   ret = meshcore_phoneapi_init();
   if (ret != ESP_OK) {

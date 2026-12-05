@@ -17,6 +17,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,23 +33,29 @@
 
 static const char *TAG = "SUBGHZ_STORAGE";
 
-#define DECODED_BUF_SIZE 1024
-/* Full 2048-pulse RMT capture, including signed decimal text and header. */
-#define RAW_BUF_SIZE     32768
+#define DECODED_BUF_SIZE 2048
+#define RAW_BUF_SIZE     65536
 #define STORAGE_DIR      TOS_PATH_SUBGHZ
 #define PATH_BUF_SIZE    128
 #define HEADER_PEEK_SIZE 256
 #define SUB_EXT          ".sub"
+
+static bool valid_name(const char *name) {
+  return name != NULL && name[0] != '\0' && name[0] != '.' &&
+         strlen(name) < SUBGHZ_STORAGE_NAME_MAX && strpbrk(name, "/\\") == NULL;
+}
 
 static void build_path(char *out, size_t out_size, const char *name) {
   snprintf(out, out_size, "%s/%s%s", STORAGE_DIR, name, SUB_EXT);
 }
 
 static esp_err_t write_file(const char *name, const char *content, size_t len) {
-  if (name == NULL || content == NULL || len == 0)
+  if (!valid_name(name) || content == NULL || len == 0)
     return ESP_ERR_INVALID_ARG;
 
-  storage_mkdir_recursive(STORAGE_DIR);
+  esp_err_t directory_error = storage_mkdir_recursive(STORAGE_DIR);
+  if (directory_error != ESP_OK)
+    return directory_error;
 
   char path[PATH_BUF_SIZE];
   build_path(path, sizeof(path), name);
@@ -56,7 +63,7 @@ static esp_err_t write_file(const char *name, const char *content, size_t len) {
   int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
   if (fd < 0) {
     ESP_LOGE(TAG, "open for write failed: %s", path);
-    return ESP_FAIL;
+    return errno == EEXIST ? ESP_ERR_INVALID_STATE : ESP_FAIL;
   }
   FILE *f = fdopen(fd, "wb");
   if (f == NULL) {
@@ -78,6 +85,13 @@ static esp_err_t write_file(const char *name, const char *content, size_t len) {
   return ESP_OK;
 }
 
+esp_err_t subghz_storage_save_capture(const char *name, const char *text) {
+  if (name == NULL || name[0] == '\0' || strpbrk(name, "/\\") != NULL ||
+      strlen(name) >= SUBGHZ_STORAGE_NAME_MAX || text == NULL)
+    return ESP_ERR_INVALID_ARG;
+  return write_file(name, text, strlen(text));
+}
+
 esp_err_t subghz_storage_init(void) {
   esp_err_t err = storage_mkdir_recursive(STORAGE_DIR);
   ESP_LOGI(TAG, "storage ready at %s", STORAGE_DIR);
@@ -93,9 +107,11 @@ esp_err_t subghz_storage_save_decoded(const char *name,
     return ESP_ERR_INVALID_ARG;
   }
 
-  char *buf = malloc(DECODED_BUF_SIZE);
-  if (buf == NULL)
+  char *buf = heap_caps_malloc(DECODED_BUF_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (buf == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate decoded serialization buffer");
     return ESP_ERR_NO_MEM;
+  }
 
   size_t len = subghz_protocol_serialize_decoded(data, frequency, te, buf, DECODED_BUF_SIZE);
   esp_err_t err = write_file(name, buf, len);
@@ -112,8 +128,10 @@ subghz_storage_save_raw(const char *name, const int32_t *pulses, size_t count, u
   }
 
   char *buf = heap_caps_malloc(RAW_BUF_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (buf == NULL)
+  if (buf == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate RAW serialization buffer");
     return ESP_ERR_NO_MEM;
+  }
 
   size_t len = subghz_protocol_serialize_raw(pulses, count, frequency, buf, RAW_BUF_SIZE);
   esp_err_t err = write_file(name, buf, len);
@@ -123,7 +141,7 @@ subghz_storage_save_raw(const char *name, const int32_t *pulses, size_t count, u
 }
 
 int subghz_storage_read(const char *name, char *out_buf, size_t out_size) {
-  if (name == NULL || out_buf == NULL || out_size == 0)
+  if (!valid_name(name) || out_buf == NULL || out_size == 0)
     return -1;
 
   char path[PATH_BUF_SIZE];
@@ -134,7 +152,12 @@ int subghz_storage_read(const char *name, char *out_buf, size_t out_size) {
     return -1;
 
   size_t rd = fread(out_buf, 1, out_size - 1, f);
-  fclose(f);
+  bool failed = ferror(f) != 0;
+  int close_error = fclose(f);
+  if (failed || close_error != 0) {
+    out_buf[0] = '\0';
+    return -1;
+  }
   out_buf[rd] = '\0';
   return (int)rd;
 }
@@ -220,7 +243,7 @@ int subghz_storage_list(subghz_storage_entry_t *out, int max_entries) {
 }
 
 esp_err_t subghz_storage_delete(const char *name) {
-  if (name == NULL)
+  if (!valid_name(name))
     return ESP_ERR_INVALID_ARG;
 
   char path[PATH_BUF_SIZE];

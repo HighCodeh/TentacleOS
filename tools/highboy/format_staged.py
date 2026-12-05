@@ -20,11 +20,12 @@ import json
 from pathlib import Path
 import subprocess
 
+from formatter import resolve_formatter
+
 
 def is_first_party(path):
     if not path.startswith(("firmware_p4/components/", "firmware_p4/main/",
-                            "firmware_c5/components/", "firmware_c5/main/",
-                            "firmware_lab_rfid/components/", "firmware_lab_rfid/main/")):
+                            "firmware_c5/components/", "firmware_c5/main/")):
         return False
     if not path.endswith((".c", ".h")):
         return False
@@ -32,7 +33,7 @@ def is_first_party(path):
         "/Applications/doom/", "/Service/muse_port/sdk/",
         "/Service/script_engine/lua/", "/Service/script_engine/mquickjs/",
         "/legacy_des/des.c", "/legacy_des/des.h",
-        "/Service/noise_core/", "/Service/minimp3/", "/Service/fatfs/",
+        "/Service/flipper_subghz/upstream/", "/Service/noise_core/", "/Service/minimp3/", "/Service/fatfs/",
     ))
 
 
@@ -47,12 +48,11 @@ def main():
         staged = subprocess.check_output(["git", "show", ":" + name])
         if staged != Path(name).read_bytes():
             raise SystemExit("Stage the complete file before formatting: " + name)
-    version = subprocess.check_output(["clang-format", "--version"], text=True).strip()
-    if "version 22.1.5" not in version:
-        raise SystemExit("Use clang-format 22.1.5, matching CI: pip install clang-format==22.1.5")
+    formatter = resolve_formatter()
+    version = subprocess.check_output([formatter, "--version"], text=True).strip()
     before = {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in names}
     for start in range(0, len(names), 100):
-        subprocess.run(["clang-format", "-i", *names[start:start + 100]], check=True)
+        subprocess.run([formatter, "-i", *names[start:start + 100]], check=True)
     journal_path = Path(subprocess.check_output(
         ["git", "rev-parse", "--git-path", "highboy-format-journal.json"], text=True).strip())
     journal = json.loads(journal_path.read_text()) if journal_path.exists() else {}

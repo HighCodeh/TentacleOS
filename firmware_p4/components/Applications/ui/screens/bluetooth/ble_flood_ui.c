@@ -73,6 +73,7 @@ static uint8_t s_target_type = 0;
 static char s_target[40];
 static int s_mode = 0;
 static int64_t s_flood_start_us = 0;
+static bool s_owns_bt = false;
 
 static void ble_flood_input(const input_event_t *ev, void *ctx);
 static void flood_tick_cb(lv_timer_t *timer);
@@ -101,8 +102,11 @@ void ui_ble_flood_stop(void) {
   }
   if (s_phase == PHASE_FLOOD)
     flood_mode_stop();
-  if (bluetooth_service_deinit() != ESP_OK)
-    ESP_LOGW(TAG, "BLE shutdown failed");
+  if (s_owns_bt) {
+    if (bluetooth_service_deinit() != ESP_OK)
+      ESP_LOGW(TAG, "BLE shutdown failed");
+    s_owns_bt = false;
+  }
 }
 
 static lv_obj_t *lit_card(lv_obj_t *parent, int w, int h) {
@@ -139,6 +143,7 @@ void ui_ble_flood_open(void) {
   s_scan_waited = 0;
   s_flood_timer = NULL;
   s_target[0] = '\0';
+  s_owns_bt = !bluetooth_service_is_initialized();
 
   s_screen = ui_chrome_screen_create();
 

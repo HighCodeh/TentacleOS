@@ -18,9 +18,13 @@
 #include <stddef.h>
 
 #include "driver/gpio.h"
+#include "esp_efuse.h"
+#include "esp_efuse_table.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "soc/lp_system_reg.h"
+#include "soc/soc.h"
 
 #include "pin_def.h"
 
@@ -37,10 +41,8 @@ static const gpio_num_t SAFE_OUTPUTS[] = {
 
 esp_err_t board_pins_init(void) {
   for (size_t i = 0; i < sizeof(SAFE_OUTPUTS) / sizeof(SAFE_OUTPUTS[0]); i++) {
-    // Hold C5 in reset until the boot profile has been loaded; other controls stay low.
-    esp_err_t ret = gpio_set_level(SAFE_OUTPUTS[i],
-                                   SAFE_OUTPUTS[i] == GPIO_C5_RESET_PIN ? BOARD_C5_RESET_ASSERTED
-                                                                        : BOARD_SAFE_OUTPUT_LEVEL);
+    // Preload the latch before enabling output to avoid an assertion pulse.
+    esp_err_t ret = gpio_set_level(SAFE_OUTPUTS[i], BOARD_SAFE_OUTPUT_LEVEL);
     if (ret == ESP_OK) {
       const gpio_config_t config = {
           .pin_bit_mask = 1ULL << SAFE_OUTPUTS[i],
@@ -60,9 +62,15 @@ esp_err_t board_pins_init(void) {
   return ESP_OK;
 }
 
-esp_err_t board_pins_hold_c5(bool held) {
-  return gpio_set_level(GPIO_C5_RESET_PIN,
-                        held ? BOARD_C5_RESET_ASSERTED : BOARD_SAFE_OUTPUT_LEVEL);
+esp_err_t board_pins_prepare_download_p4(void) {
+  if (esp_efuse_read_field_bit(ESP_EFUSE_DIS_DOWNLOAD_MODE) ||
+      esp_efuse_read_field_bit(ESP_EFUSE_DIS_FORCE_DOWNLOAD)) {
+    return ESP_ERR_NOT_SUPPORTED;
+  }
+
+  REG_SET_BIT(LP_SYSTEM_REG_SYS_CTRL_REG, LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT);
+  return REG_GET_BIT(LP_SYSTEM_REG_SYS_CTRL_REG, LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT) != 0 ? ESP_OK
+                                                                                         : ESP_FAIL;
 }
 
 esp_err_t board_pins_reset_c5(void) {

@@ -25,14 +25,17 @@
 #include "ui_metrics.h"
 #include "ui_theme.h"
 
-#define DEFAULT_LIMIT 64
-#define KEY_COUNT     32
-#define MAP_SIZE      45
-#define HEX_COUNT     16
-#define FIELD_Y       34
-#define FIELD_H       36
-#define KEYS_Y        96
-#define FOOTER_H      24
+#define DEFAULT_LIMIT         64
+#define KEY_COUNT             32
+#define MAP_SIZE              45
+#define HEX_COUNT             16
+#define QWERTY_TOP_ROW_COUNT  10
+#define QWERTY_HOME_ROW_COUNT 9
+#define QWERTY_LETTER_COUNT   26
+#define FIELD_Y               34
+#define FIELD_H               36
+#define KEYS_Y                96
+#define FOOTER_H              24
 
 static const char *TAG = "KEYBOARD_UI";
 static lv_obj_t *s_screen, *s_keys, *s_text, *s_count, *s_title;
@@ -43,8 +46,8 @@ static unsigned s_page;
 static char s_chars[KEY_COUNT][2];
 static const char *s_map[MAP_SIZE];
 static lv_buttonmatrix_ctrl_t s_controls[KEY_COUNT + 7];
-static const char *const s_pages[] = {"abcdefghijklmnopqrstuvwxyz.,@_-/",
-                                      "ABCDEFGHIJKLMNOPQRSTUVWXYZ.,@_-/",
+static const char *const s_pages[] = {"qwertyuiopasdfghjklzxcvbnm.,@_-/",
+                                      "QWERTYUIOPASDFGHJKLZXCVBNM.,@_-/",
                                       "0123456789.,+-*/=:_@#%&?!()$'\"\\|",
                                       "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"};
 
@@ -69,6 +72,7 @@ static void refresh_count(void) {
 
 static void set_map(void) {
   const bool is_hex = s_config.mode == KEYBOARD_HEX;
+  const bool is_alpha = !is_hex && s_page <= 1;
   const unsigned count = is_hex ? HEX_COUNT : KEY_COUNT;
   const unsigned columns = is_hex ? 4 : 8;
   const char *chars = is_hex ? "0123456789ABCDEF" : s_pages[s_page];
@@ -77,7 +81,13 @@ static void set_map(void) {
     s_chars[i][0] = chars[i];
     s_map[pos++] = s_chars[i];
     s_controls[i] = 1;
-    if ((i + 1) % columns == 0)
+    const unsigned position = i + 1;
+    const bool is_row_end = is_alpha
+                                ? position == QWERTY_TOP_ROW_COUNT ||
+                                      position == QWERTY_TOP_ROW_COUNT + QWERTY_HOME_ROW_COUNT ||
+                                      position == QWERTY_LETTER_COUNT || position == count
+                                : position % columns == 0;
+    if (is_row_end)
       s_map[pos++] = "\n";
   }
   unsigned action = count;
@@ -308,68 +318,4 @@ void keyboard_open_filename(const char *title,
                                             .mode = KEYBOARD_FILENAME},
                        callback,
                        NULL);
-}
-
-struct keyboard_snapshot {
-  size_t bytes;
-  keyboard_config_t config;
-  keyboard_submit_cb_t callback;
-  void *context;
-  uint32_t cursor, selected, page;
-  char strings[];
-};
-
-keyboard_snapshot_t *keyboard_snapshot_capture(void) {
-  if (s_screen == NULL)
-    return NULL;
-  const char *text = lv_textarea_get_text(s_text);
-  const char *title = lv_label_get_text(s_title);
-  size_t text_len = strlen(text), title_len = strlen(title);
-  if (text_len > 4096 || title_len > 128)
-    return NULL;
-  size_t bytes = sizeof(keyboard_snapshot_t) + text_len + title_len + 2;
-  keyboard_snapshot_t *state = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (state == NULL)
-    return NULL;
-  *state = (keyboard_snapshot_t){.bytes = bytes,
-                                 .config = s_config,
-                                 .callback = s_submit,
-                                 .context = s_context,
-                                 .cursor = lv_textarea_get_cursor_pos(s_text),
-                                 .selected = lv_buttonmatrix_get_selected_button(s_keys),
-                                 .page = s_page};
-  memcpy(state->strings, title, title_len + 1);
-  memcpy(state->strings + title_len + 1, text, text_len + 1);
-  state->config.title = state->strings;
-  state->config.initial = state->strings + title_len + 1;
-  return state;
-}
-
-void keyboard_snapshot_restore(const keyboard_snapshot_t *state) {
-  if (state == NULL)
-    return;
-  keyboard_open_config(&state->config, state->callback, state->context);
-  s_page = state->page;
-  set_map();
-  lv_textarea_set_cursor_pos(s_text, state->cursor);
-  uint32_t count = s_config.mode == KEYBOARD_HEX ? HEX_COUNT + 4 : KEY_COUNT + 7;
-  lv_buttonmatrix_set_selected_button(s_keys, state->selected < count ? state->selected : 0);
-}
-
-void keyboard_snapshot_free(keyboard_snapshot_t *state) {
-  if (state == NULL)
-    return;
-  size_t bytes = state->bytes;
-  volatile unsigned char *p = (volatile unsigned char *)state;
-  while (bytes--)
-    *p++ = 0;
-  heap_caps_free(state);
-}
-
-void keyboard_mask_preview(void) {
-  if (s_text == NULL || s_config.mode != KEYBOARD_PASSWORD)
-    return;
-  uint32_t time = lv_textarea_get_password_show_time(s_text);
-  lv_textarea_set_password_show_time(s_text, 0);
-  lv_textarea_set_password_show_time(s_text, time);
 }

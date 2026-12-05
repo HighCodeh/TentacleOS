@@ -21,7 +21,8 @@ file(GLOB_RECURSE RF_FRONTEND_SRCS "rf_frontend/*.c")
 
 
 idf_component_register(SRCS
-  "rf_lab/rf_lab_hw.c"
+  "usb_ethernet/usb_ethernet.c"
+  "usb_ethernet/usb_ethernet_ntb.c"
   "pins/board_pins.c"
   "pins/board_control.c"
   "husb320/husb320.c"
@@ -29,10 +30,10 @@ idf_component_register(SRCS
   "bq25896/bq25896.c"
   "bq25896/bq25896_ext.c"
   "bq25896/battery_service.c"
-  "bq25896/bq27220_bench.c"
+  "bq25896/bq27220.c"
   "cc1101/cc1101.c"
+  "cc1101/cc1101_config.c"
   "cc1101/cc1101_lease.c"
-  "cc1101/cc1101_bench.c"
   "st7789/st7789.c"
   "led/led_control.c"
   "spi/spi.c"
@@ -40,6 +41,7 @@ idf_component_register(SRCS
   "tusb_desc/tusb_desc.c"
   "buttons_gpio/buttons_gpio.c"
   "gpio_header/gpio_header.c"
+  "header_spi/header_spi.c"
   "input_manager/input_manager.c"
   "spi_bridge_phy/spi_bridge_phy.c"
   "audio_i2s/audio_i2s.c"
@@ -53,6 +55,7 @@ idf_component_register(SRCS
   ${RF_FRONTEND_SRCS}
 
   INCLUDE_DIRS
+  "usb_ethernet/include"
   "sys_prio/include"
   "input_manager/include"
   "bq25896/include"
@@ -60,13 +63,13 @@ idf_component_register(SRCS
   "st7789/include"
   "led/include"
   "pins/include"
-  "rf_lab/include"
   "husb320/include"
   "spi/include"
   "i2c_init/include"
   "tusb_desc/include"
   "buttons_gpio/include"
   "gpio_header/include"
+  "header_spi/include"
   "spi_bridge_phy/include"
   "audio_i2s/include"
   "grok_usb_audio/include"
@@ -87,7 +90,6 @@ idf_component_register(SRCS
   esp_driver_gpio
   esp_driver_i2c
   esp_driver_ledc
-  esp_driver_mcpwm
   esp_driver_pcnt
   esp_driver_spi
   esp_driver_rmt
@@ -95,8 +97,10 @@ idf_component_register(SRCS
   Service
   esp_lcd
   PRIV_REQUIRES
-  esp_adc
+  efuse
   esp_timer
+  usb
+  usb_host_cdc_acm
   esp_tinyusb
   soc
   "led_strip")

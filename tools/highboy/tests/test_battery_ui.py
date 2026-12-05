@@ -31,7 +31,8 @@ code=r"""
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
-#define POWER_PROFILE_CAPACITY_MAH 2475U
+#define POWER_PROFILE_CAPACITY_MAH 2450U
+#define POWER_PROFILE_CAPACITY_SMALL_MAH 2000U
 #define BATTERY_MV_PER_V 1000
 #define BATTERY_MV_PER_CENTIVOLT 10
 #define UI_COL_SUCCESS 1
@@ -44,8 +45,8 @@ typedef int lv_timer_t;
 typedef struct {void *target;} lv_event_t;
 static void *lv_event_get_target(lv_event_t *e){return e->target;}
 typedef struct {char text[100];int value;} lv_obj_t;
-typedef struct {int soc,vbat_mv,chg;bool present,charging,vbus_present,low;} battery_snapshot_t;
-typedef struct {int vbat_mv;bool power_good;int vbus_mv;} charger_t;
+typedef struct {int soc,vbat_mv,chg;bool present,charging,vbus_present,low,is_soc_estimated;} battery_snapshot_t;
+typedef struct {int vbat_mv;bool power_good;int vbus_mv;int input_current_limit_ma;} charger_t;
 typedef struct {bool requested,current_valid;int battery_current_ma;const char *status;charger_t charger;} battery_charge_snapshot_t;
 static struct {int text_main,text_secondary;} current_theme;
 static battery_snapshot_t snap;
@@ -56,6 +57,25 @@ static lv_obj_t *s_screen=nodes,*s_pct=nodes+1,*s_source=nodes+2,*s_state=nodes+
  *s_current=nodes+4,*s_reason=nodes+5,*s_note=nodes+6,*s_caption=nodes+7,*s_footer=nodes+8;
 static lv_timer_t timer,*s_refresh_timer=&timer;
 static int deletions;
+typedef struct {const char *name;uint16_t capacity_mah;} battery_service_profile_t;
+static const battery_service_profile_t profile={"KNLYPOW 604858",2000};
+static const battery_service_profile_t *battery_service_profile_get(void){return &profile;}
+static int warnings, screens, requests;
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+#define INPUT_ACTION_PRESS 1
+#define INPUT_BTN_BACK 1
+#define INPUT_BTN_OK 2
+#define INPUT_BTN_LEFT 3
+#define INPUT_BTN_RIGHT 4
+#define SCREEN_SETTINGS 7
+typedef struct {int action,button;} input_event_t;
+static void ui_switch_screen(int screen){assert(screen==SCREEN_SETTINGS);screens++;}
+static int battery_service_request_charge(bool enable){requests++;ch.requested=enable;return 0;}
+static void led_signal_warning(void){warnings++;}
 static bool battery_service_get(battery_snapshot_t *out){*out=snap;return valid;}
 static bool battery_service_get_charge(battery_charge_snapshot_t *out){*out=ch;return charge_valid;}
 static int lv_color_hex(int c){return c;}
@@ -66,20 +86,34 @@ static void lv_label_set_text_fmt(lv_obj_t *o,const char *f,...){va_list a;va_st
 static void lv_timer_delete(lv_timer_t *t){assert(t);++deletions;}
 static void ui_chrome_footer_set_text(lv_obj_t *o,const char *s){lv_label_set_text(o,s);}
 """
-code+=function('static void refresh_cb(')+function('void ui_battery_settings_close(')+function('static void screen_delete_cb(')
+code+=function('static void refresh_cb(')+function('void ui_battery_settings_close(')+function('static void screen_delete_cb(')+function('static void battery_settings_input(')
 code+=r"""
 int main(void){
  snap=(battery_snapshot_t){.soc=-1,.vbat_mv=3004,.present=true,.vbus_present=true};
- ch=(battery_charge_snapshot_t){.requested=true,.current_valid=true,.status="Battery voltage too low",.charger={3004,true,5100}};
+ ch=(battery_charge_snapshot_t){.requested=true,.current_valid=true,.status="Battery voltage too low",.charger={3004,true,5100,900}};
  refresh_cb(NULL);assert(!strcmp(s_pct->text,"3.00 V"));
- assert(strstr(s_reason->text,"safe recovery") && !strcmp(s_state->text,"Not charging"));
+ assert(!strcmp(s_source->text,"USB 5.10 V\n900 mA limit"));
+ assert(!strcmp(s_reason->text,"Battery voltage too low") && !strcmp(s_state->text,"Not charging"));
  assert(!strcmp(s_current->text,"+0 mA") && !strcmp(s_caption->text,"Percentage unavailable"));
+ ch.status="Low cell: recovery unsupported";refresh_cb(NULL);
+ assert(!strcmp(s_reason->text,ch.status));
+ ch.status="Charge enabled - waiting";refresh_cb(NULL);assert(!strcmp(s_reason->text,ch.status));
  snap.charging=true;snap.vbat_mv=3600;ch.charger.vbat_mv=3600;ch.status="Charging";ch.battery_current_ma=350;
  refresh_cb(NULL);assert(!strcmp(s_state->text,"Charging") && !strcmp(s_pct->text,"3.60 V"));
  snap.soc=45;refresh_cb(NULL);assert(!strcmp(s_pct->text,"45%") && !strcmp(s_caption->text,"State of charge"));
+ snap.is_soc_estimated=true;refresh_cb(NULL);
+ assert(!strcmp(s_pct->text,"~45%") && !strcmp(s_caption->text,"Estimated from voltage"));
  snap.charging=false;snap.chg=3;refresh_cb(NULL);assert(!strcmp(s_state->text,"Fully charged"));
  snap.chg=0;ch.requested=false;refresh_cb(NULL);assert(!strcmp(s_state->text,"Charge paused") && strstr(s_footer->text,"Resume"));
  valid=false;charge_valid=false;refresh_cb(NULL);assert(!strcmp(s_pct->text,"--"));
+ input_event_t event={INPUT_ACTION_PRESS,INPUT_BTN_RIGHT};
+ battery_settings_input(&event,NULL);assert(requests==0 && screens==0);
+ assert(strstr(s_note->text,"KNLYPOW 604858") && strstr(s_note->text,"2000 mAh"));
+ event.button=INPUT_BTN_LEFT;battery_settings_input(&event,NULL);assert(requests==0 && screens==0);
+ assert(strstr(s_note->text,"KNLYPOW 604858"));
+ event.action=INPUT_ACTION_PRESS;event.button=INPUT_BTN_OK;charge_valid=true;
+ battery_settings_input(&event,NULL);assert(requests==1);
+ event.button=INPUT_BTN_BACK;battery_settings_input(&event,NULL);assert(screens==1);
  lv_event_t old={nodes+9},active={s_screen};
  screen_delete_cb(&old);assert(deletions==0 && s_refresh_timer);
  ui_battery_settings_close();screen_delete_cb(&active);assert(deletions==1 && !s_refresh_timer);
@@ -87,6 +121,6 @@ int main(void){
 }
 """
 with tempfile.TemporaryDirectory() as directory:
- p=Path(directory);(p/'test.c').write_text(code)
+ p=Path(directory);(p/'test.c').write_text(source.split('#include',1)[0]+code)
  subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(p/'test.c'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],check=True)

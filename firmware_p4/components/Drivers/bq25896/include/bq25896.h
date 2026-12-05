@@ -31,9 +31,17 @@ extern "C" {
 
 #include "esp_err.h"
 
+#include "power_profile.h"
+
 /* High Boy V2 schematic U4: BQ25896RTWR, 7-bit I2C address 0x6B. */
-#define BQ25896_I2C_ADDR       0x6B
-#define BQ25896_REGISTER_COUNT 0x15
+#define BQ25896_I2C_ADDR         0x6B
+#define BQ25896_REGISTER_COUNT   0x15
+#define BQ25896_USB_FALLBACK_MA  500
+#define BQ25896_USB_BOARD_MAX_MA 900
+
+// V2.03 REG00 owner, independent of slow ADC sampling. Only the USB service calls this.
+// Failure attempts input isolation; out_applied_ma stays zero until verified.
+esp_err_t bq25896_set_usb_input_limit(uint16_t requested_ma, uint16_t *out_applied_ma);
 
 /** Battery charge state reported by REG0B.CHRG_STAT. */
 typedef enum {
@@ -112,7 +120,8 @@ typedef struct {
                    ///< OTG.
   bool vbus_good;
   bool adc_continuous;
-  bool adc_valid; ///< Completed conversion; never inferred from reset ADC codes.
+  bool adc_valid;            ///< Completed conversion; never inferred from reset ADC codes.
+  bool is_recovery_required; ///< A present cell at/below 3.0 V was observed during this boot.
   bool ico_enabled;
   bool ico_optimized;
   bool thermal_regulation;
@@ -145,15 +154,11 @@ esp_err_t bq25896_dump_registers(uint8_t regs[BQ25896_REGISTER_COUNT]);
  * On error, output must not be consumed. */
 esp_err_t bq25896_read_telemetry(bq25896_telem_t *out);
 
-/** Explicit bench session for a user-confirmed 604858 pack; only lowers limits.
- * Does not enable charging if it was disabled. Not a cell-temperature qualification. */
+/** Retained limits for the confirmed 604858 above its discharge cutoff. */
 esp_err_t bq25896_limit_confirmed_604858(void);
-esp_err_t bq25896_bench_stop_charge(void);
-esp_err_t bq25896_bench_charge_test(void);
-/** <=~22s battery-powered measurement; restores USB input on exit, charge OFF.
- * Requires the installed 604858 pack >=3.4V. Not a complete autonomy test. */
-esp_err_t bq25896_bench_discharge(void);
-
+/** Explicit repair of the confirmed pack configuration; leaves charging disabled. */
+esp_err_t bq25896_restore_confirmed_604858(void);
+esp_err_t bq25896_stop_charge(void);
 uint8_t bq25896_get_fault(void);
 bq25896_charge_status_t bq25896_get_charge_status(void);
 bq25896_vbus_status_t bq25896_get_vbus_status(void);
@@ -164,6 +169,8 @@ int bq25896_get_battery_percentage(uint16_t voltage_mv);
 /** Charging is gated by REG03 only; High Boy CE is physically tied low. */
 bool bq25896_get_charge_enable(void);
 esp_err_t bq25896_set_charge_enable(bool enable);
+/** Explicit profile selection; the compatibility setter retains the 3.2 V guard. */
+esp_err_t bq25896_set_charge_enable_for_profile(bool enable, power_profile_charge_t profile);
 
 /** Safe setters return the quantized value actually programmed when requested.
  */
@@ -178,6 +185,11 @@ esp_err_t bq25896_set_otg_profile(uint16_t requested_mv,
                                   uint16_t *actual_mv,
                                   uint16_t *actual_ma);
 esp_err_t bq25896_set_otg_enable(bool enable);
+// Guarded source power, only after HUSB320 confirms an attached sink.
+esp_err_t bq25896_host_power(bool enabled);
+// Requests 500..1500 mA, rounded down to a supported boost step.
+esp_err_t bq25896_host_power_with_limit(bool enabled, uint16_t current_ma);
+esp_err_t bq25896_host_set_current_limit(uint16_t current_ma);
 bool bq25896_get_otg_enable(void);
 
 /** Disconnect BATFET (ship mode). Effective only after external VBUS is

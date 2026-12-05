@@ -28,24 +28,29 @@
 #include "resource_mgr.h"
 #include "sys_prio.h"
 
-#define WORKER_STACK         4096
-#define IDLE_POLL_MS         20
-#define CLEANUP_RETRY_MS     100
-#define WIDE_BANDWIDTH_KHZ   650.0f
-#define FINE_BANDWIDTH_KHZ   58.035714f
-#define FINE_RADIUS_HZ       300000
-#define RSSI_FLOOR_DBM       (-130.0f)
-#define RSSI_STATUS_READ     0x40U
-#define PEAK_TIE_DB          1.0f
-#define MIN_PEAK_CONTRAST_DB 6.0f
-#define FINE_SAMPLES         (2 * FINE_RADIUS_HZ / FREQUENCY_ANALYZER_FINE_STEP_HZ + 1)
-#define HISTORY_MATCH_HZ     100000U
-#define AGC_TARGET           0x07U
-#define AGC_CARRIER_SENSE    0x08U
-#define AGC_SAMPLES          0x30U
-#define ANALYZER_SYMBOL_RATE 0x7FU
+#define WORKER_STACK            4096
+#define IDLE_POLL_MS            20
+#define CLEANUP_RETRY_MS        100
+#define WIDE_BANDWIDTH_KHZ      650.0f
+#define FINE_BANDWIDTH_KHZ      58.035714f
+#define FINE_RADIUS_HZ          300000
+#define RSSI_FLOOR_DBM          (-130.0f)
+#define PEAK_TIE_DB             1.0f
+#define MIN_PEAK_CONTRAST_DB    6.0f
+#define FINE_SAMPLES            (2 * FINE_RADIUS_HZ / FREQUENCY_ANALYZER_FINE_STEP_HZ + 1)
+#define HISTORY_MATCH_HZ        100000U
+#define AGC_TARGET              0x07U
+#define AGC_CARRIER_SENSE       0x08U
+#define AGC_SAMPLES             0x30U
+#define ANALYZER_SYMBOL_RATE    0x7FU
+#define MANUAL_CALIBRATION_MODE 0x08U
 
-typedef enum { WORKER_IDLE, WORKER_STARTING, WORKER_RUNNING, WORKER_STOPPING } worker_state_t;
+typedef enum {
+  WORKER_IDLE,
+  WORKER_STARTING,
+  WORKER_RUNNING,
+  WORKER_STOPPING
+} frequency_analyzer_worker_state_t;
 static const char *TAG = "FREQUENCY_ANALYZER";
 static atomic_uint s_state, s_generation;
 static atomic_bool s_paused;
@@ -269,7 +274,7 @@ static void worker(void *argument) {
     error = cc1101_write_reg(CC1101_AGCCTRL0, AGC_SAMPLES);
   // Every scan point calibrates explicitly; avoid a second calibration on SRX.
   if (error == ESP_OK)
-    error = cc1101_write_reg(CC1101_MCSM0, 0x08U);
+    error = cc1101_write_reg(CC1101_MCSM0, MANUAL_CALIBRATION_MODE);
   if (error != ESP_OK)
     goto cleanup;
   while (atomic_load(&s_state) == WORKER_RUNNING) {

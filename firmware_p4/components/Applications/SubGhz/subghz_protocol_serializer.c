@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "subghz_protocol_serializer.h"
+#include "flipper_subghz.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -27,6 +28,10 @@
 
 #include "cc1101.h"
 #include "subghz_protocol_registry.h"
+
+#define RADIO_TEXT_SIZE   96
+#define RADIO_VALUE_COUNT 4
+#define RADIO_RADIX       10
 
 #define CAPTURE_PROTOCOL_MAX      40
 #define CAPTURE_KEY_BYTES         8
@@ -45,6 +50,8 @@ static const char FREQ_KEY[] = "Frequency: ";
 static const char PRESET_KEY[] = "Preset: ";
 static const char RAW_DATA_KEY[] = "RAW_Data:";
 
+static bool format_radio(char *out_text, size_t size, uint8_t *out_preset);
+
 uint8_t subghz_protocol_get_preset_id(void) {
   return cc1101_get_active_preset_id();
 }
@@ -55,7 +62,30 @@ size_t subghz_protocol_serialize_decoded(
     return 0;
   }
 
+  if (data->protocol_fields[0] != '\0') {
+    char radio[RADIO_TEXT_SIZE];
+    uint8_t preset;
+    if (!format_radio(radio, sizeof(radio), &preset))
+      return 0;
+    int length =
+        snprintf(out_buf,
+                 out_size,
+                 "Filetype: High Boy SubGhz File\nVersion: 1\nFrequency: %lu\nPreset: %u\n%s%s",
+                 (unsigned long)frequency,
+                 (unsigned)preset,
+                 radio,
+                 data->protocol_fields);
+    if (length < 0 || (size_t)length >= out_size) {
+      out_buf[0] = '\0';
+      return 0;
+    }
+    return (size_t)length;
+  }
   uint32_t val = data->raw_value;
+  char radio_text[RADIO_TEXT_SIZE];
+  uint8_t preset;
+  if (!format_radio(radio_text, sizeof(radio_text), &preset))
+    return 0;
   if (data->te_us != 0)
     te = data->te_us;
 
@@ -65,6 +95,7 @@ size_t subghz_protocol_serialize_decoded(
                          "Version 1\n"
                          "Frequency: %lu\n"
                          "Preset: %u\n"
+                         "%s"
                          "Protocol: %s\n"
                          "Bit: %d\n"
                          "Key: 00 00 00 00 %02X %02X %02X %02X\n"
@@ -72,7 +103,8 @@ size_t subghz_protocol_serialize_decoded(
                          "Btn: %u\n"
                          "TE: %lu\n",
                          (unsigned long)frequency,
-                         (unsigned int)subghz_protocol_get_preset_id(),
+                         (unsigned int)preset,
+                         radio_text,
                          data->protocol_name,
                          (int)data->bit_count,
                          (unsigned int)((val >> 24) & 0xFF),
@@ -106,16 +138,22 @@ size_t subghz_protocol_serialize_raw(
     return 0;
   }
 
+  char radio_text[RADIO_TEXT_SIZE];
+  uint8_t preset;
+  if (!format_radio(radio_text, sizeof(radio_text), &preset))
+    return 0;
   int written = snprintf(out_buf,
                          out_size,
                          "Filetype: High Boy SubGhz File\n"
                          "Version 1\n"
                          "Frequency: %lu\n"
                          "Preset: %u\n"
+                         "%s"
                          "Protocol: RAW\n"
                          "RAW_Data:",
                          (unsigned long)frequency,
-                         (unsigned int)subghz_protocol_get_preset_id());
+                         (unsigned int)preset,
+                         radio_text);
 
   if (written < 0 || (size_t)written >= out_size) {
     out_buf[0] = '\0';
@@ -177,6 +215,50 @@ static bool parse_metadata(const char *content, const char *key, uint32_t limit,
     return false;
   *out = (uint32_t)value;
   return true;
+}
+
+esp_err_t subghz_protocol_parse_radio(const char *content,
+                                      cc1101_preset_t preset,
+                                      cc1101_radio_config_t *out_config) {
+  if (content == NULL || out_config == NULL)
+    return ESP_ERR_INVALID_ARG;
+  cc1101_radio_config_t config;
+  if (cc1101_config_from_preset(preset, &config) != ESP_OK)
+    return ESP_ERR_INVALID_ARG;
+  const char *text = find_field(content, "Radio:");
+  if (text == NULL) {
+    if (strstr(content, "Radio:") != NULL)
+      return ESP_ERR_INVALID_ARG;
+    *out_config = config;
+    return ESP_OK;
+  }
+  uint8_t values[RADIO_VALUE_COUNT];
+  for (size_t i = 0; i < RADIO_VALUE_COUNT; ++i) {
+    while (*text == ' ' || *text == '\t')
+      ++text;
+    if (!isdigit((unsigned char)*text))
+      return ESP_ERR_INVALID_ARG;
+    errno = 0;
+    char *end;
+    unsigned long value = strtoul(text, &end, RADIO_RADIX);
+    if (errno != 0 || value > UINT8_MAX ||
+        (i + 1 < RADIO_VALUE_COUNT && *end != ' ' && *end != '\t'))
+      return ESP_ERR_INVALID_ARG;
+    values[i] = (uint8_t)value;
+    text = end;
+  }
+  while (*text == ' ' || *text == '\t' || *text == '\r')
+    ++text;
+  if (*text != '\0' && *text != '\n')
+    return ESP_ERR_INVALID_ARG;
+  config.mdmcfg4 = values[0];
+  config.mdmcfg3 = values[1];
+  config.deviatn = values[2];
+  config.agcctrl2 = values[3];
+  if (cc1101_config_validate(&config) != ESP_OK)
+    return ESP_ERR_INVALID_ARG;
+  *out_config = config;
+  return ESP_OK;
 }
 
 static bool has_field(const char *content, const char *key) {
@@ -254,6 +336,9 @@ size_t subghz_protocol_parse_raw(const char *content,
   uint32_t frequency, preset;
   if (!parse_metadata(content, FREQ_KEY, UINT32_MAX, &frequency) || !parse_preset(content, &preset))
     return 0;
+  cc1101_radio_config_t radio;
+  if (subghz_protocol_parse_radio(content, (cc1101_preset_t)preset, &radio) != ESP_OK)
+    return 0;
   size_t count = 0;
   bool has_raw = false;
   for (const char *line = content; *line != '\0';) {
@@ -304,34 +389,6 @@ size_t subghz_protocol_parse_raw(const char *content,
   return count;
 }
 
-static bool parse_key(const char *text, uint32_t *out) {
-  if (text == NULL)
-    return false;
-  uint32_t key = 0;
-  for (size_t i = 0; i < CAPTURE_KEY_BYTES; ++i) {
-    while (*text == ' ' || *text == '\t')
-      ++text;
-    if (!isxdigit((unsigned char)*text))
-      return false;
-    errno = 0;
-    char *end;
-    unsigned long value = strtoul(text, &end, CAPTURE_KEY_RADIX);
-    if (errno != 0 || value > UINT8_MAX || (i < CAPTURE_KEY_HIGH_BYTES && value != 0))
-      return false;
-    if (i >= CAPTURE_KEY_HIGH_BYTES)
-      key = (key << CAPTURE_BYTE_BITS) | (uint32_t)value;
-    if (i + 1 < CAPTURE_KEY_BYTES && *end != ' ' && *end != '\t')
-      return false;
-    text = end;
-  }
-  while (*text == ' ' || *text == '\t' || *text == '\r')
-    ++text;
-  if (*text != '\0' && *text != '\n')
-    return false;
-  *out = key;
-  return true;
-}
-
 esp_err_t subghz_protocol_parse_capture(const char *content,
                                         int32_t *out_pulses,
                                         size_t capacity,
@@ -363,37 +420,38 @@ esp_err_t subghz_protocol_parse_capture(const char *content,
     const subghz_protocol_t *encoder = subghz_protocol_registry_get_by_name(protocol);
     if (encoder == NULL || encoder->encode == NULL)
       return ESP_ERR_NOT_SUPPORTED;
-    uint32_t bits = 0, serial = 0, button = 0, key = 0;
     if (!parse_metadata(content, FREQ_KEY, UINT32_MAX, &frequency) ||
-        !parse_metadata(content, "Bit: ", UINT8_MAX, &bits) ||
-        !parse_key(find_field(content, "Key: "), &key))
+        (has_field(content, "Preset:") && !parse_preset(content, &preset)))
       return ESP_ERR_INVALID_ARG;
-    serial = key;
-    if ((has_field(content, "Preset:") && !parse_preset(content, &preset)) ||
-        (strstr(content, "Serial:") != NULL &&
-         !parse_metadata(content, "Serial: ", UINT32_MAX, &serial)) ||
-        (strstr(content, "Btn:") != NULL && !parse_metadata(content, "Btn: ", UINT8_MAX, &button)))
-      return ESP_ERR_INVALID_ARG;
-    subghz_data_t data = {.protocol_name = protocol,
-                          .raw_value = key,
-                          .serial = serial,
-                          .bit_count = (uint8_t)bits,
-                          .btn = (uint8_t)button};
-    if (encoder->name != NULL &&
-        (strcmp(encoder->name, "Princeton") == 0 || strcmp(encoder->name, "RCSwitch") == 0)) {
-      if ((has_field(content, "TE:") &&
-           (!parse_metadata(content, "TE: ", CAPTURE_PRINCETON_TE_MAX, &data.te_us) ||
-            data.te_us == 0)) ||
-          (has_field(content, "Guard_time:") &&
-           !parse_metadata(content, "Guard_time: ", UINT32_MAX, &data.guard_time)))
-        return ESP_ERR_INVALID_ARG;
-    }
-    count = subghz_protocol_registry_encode(protocol, &data, out_pulses, capacity);
-    if (count == 0)
-      return ESP_ERR_NOT_SUPPORTED;
+    esp_err_t error = flipper_subghz_encode(content, out_pulses, capacity, &count);
+    if (error != ESP_OK)
+      return error;
   }
+  cc1101_radio_config_t radio;
+  if (subghz_protocol_parse_radio(content, (cc1101_preset_t)preset, &radio) != ESP_OK)
+    return ESP_ERR_INVALID_ARG;
   *out_count = count;
   *out_frequency = frequency;
   *out_preset = (uint8_t)preset;
   return ESP_OK;
+}
+
+static bool format_radio(char *out_text, size_t size, uint8_t *out_preset) {
+  cc1101_radio_config_t radio;
+  if (cc1101_get_radio_config(&radio) != ESP_OK) {
+    ESP_LOGW(TAG, "Cannot read capture radio settings");
+    return false;
+  }
+  *out_preset = radio.preset;
+  out_text[0] = '\0';
+  if (!cc1101_config_is_custom(&radio))
+    return true;
+  int written = snprintf(out_text,
+                         size,
+                         "Radio: %u %u %u %u\n",
+                         radio.mdmcfg4,
+                         radio.mdmcfg3,
+                         radio.deviatn,
+                         radio.agcctrl2);
+  return written > 0 && (size_t)written < size;
 }

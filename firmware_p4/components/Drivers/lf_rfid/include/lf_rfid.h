@@ -18,9 +18,8 @@
  * @brief Native High Boy V2 125 kHz RFID antenna/demodulator driver.
  *
  * Hardware revision notes:
- * - Reader carrier: GPIO2 PWM drives T4/T3/T5; GPIO11 keeps T2 low.
- * - External-reader emulation: GPIO2 stays low; GPIO11 drives T2 load modulation.
- * - GPIO15/CL and GPIO16/DA are receive inputs, never carrier generators.
+ * - T2/T4/T5 are Si2302CDS N-channel MOSFETs, so GPIO2 and GPIO11 are
+ *   active-high in this driver.
  * - T3 (AO3401A) has PCB pads 1 and 2 swapped in the user's revised assembly.
  *   Firmware cannot compensate for a physical gate/source wiring error: run
  *   lf_rfid_self_test() with a current-limited supply before continuous field.
@@ -45,13 +44,6 @@ extern "C" {
 #define LF_RFID_MAX_HZ                140000U
 #define LF_RFID_DEFAULT_DUTY_PERMILLE 500U
 #define LF_RFID_RAW_MAX_EDGES         512U
-#define LF_RFID_EM4100_BYTES          5U
-#define LF_RFID_EMULATE_MIN_MS        100U
-#define LF_RFID_EMULATE_MAX_MS        5000U
-#define LF_RFID_SCOPE_MIN_HZ          20000U
-#define LF_RFID_SCOPE_MAX_HZ          200000U
-#define LF_RFID_SCOPE_MIN_MS          10U
-#define LF_RFID_SCOPE_MAX_MS          5000U
 
 typedef struct {
   uint32_t delta_us;
@@ -90,28 +82,13 @@ typedef struct {
   uint16_t samples_used;
 } lf_rfid_em4100_t;
 
-typedef struct {
-  lf_rfid_field_report_t external_field;
-  uint32_t half_bit_us;
-  uint32_t frame_count;
-  uint32_t duration_us;
-  bool requires_reset;
-} lf_rfid_emulation_report_t;
-
 esp_err_t lf_rfid_init(void);
 void lf_rfid_deinit(void);
 
 esp_err_t lf_rfid_field_start(uint32_t frequency_hz, uint16_t duty_permille);
-/** Bench-only GPIO2 carrier, 50% duty; bounded hold, GPIO11 low, OFF on return.
- * out_generated_hz is the LEDC setting, not a measured antenna frequency.
- */
-esp_err_t
-lf_rfid_scope_drive(uint32_t frequency_hz, uint32_t duration_ms, uint32_t *out_generated_hz);
 void lf_rfid_field_stop(void);
-esp_err_t lf_rfid_field_stop_checked(void);
 bool lf_rfid_field_is_on(void);
 uint32_t lf_rfid_field_frequency(void);
-uint32_t lf_rfid_field_age_ms(void);
 
 /** Measure digital carrier feedback and demodulator activity. Field must be on.
  */
@@ -138,44 +115,8 @@ esp_err_t lf_rfid_capture_edges(uint32_t duration_ms,
                                 size_t capacity,
                                 size_t *out_count);
 
-typedef struct {
-  uint32_t edges;
-  uint32_t dropped;
-  uint32_t invalid_pulses;
-  bool running;
-} lf_rfid_read_stats_t;
-void lf_rfid_read_stats(lf_rfid_read_stats_t *out);
-esp_err_t lf_rfid_reader_quiesce(void);
-
-typedef struct {
-  uint32_t samples;
-  int raw_min;
-  int raw_max;
-  int raw_mean;
-  int min_mv;
-  int max_mv;
-  bool calibrated;
-  bool requires_reset;
-} lf_rfid_voltage_report_t;
-
-/** Lab-only GPIO16 ADC samples, 100..1000 ms. Reserves the idle frontend,
- * optionally drives the reader after checking for an external field, and
- * restores digital input configuration on return. Sampled extrema are not a
- * waveform qualification or a decoded tag. Cleanup failure retains ownership.
- */
-esp_err_t lf_rfid_measure_voltage(bool reader, uint32_t duration_ms, lf_rfid_voltage_report_t *out);
-
-/** Capture DA edges and require three parity-valid RF/64 Manchester frames. */
+/** Read and parity-check a 64-bit Manchester EM4100/EM4102 frame. */
 esp_err_t lf_rfid_read_em4100(uint32_t timeout_ms, lf_rfid_em4100_t *out);
-
-/** Bounded RF/64 Manchester load modulation; requires an external LF reader.
- * GPIO2 stays low. Completion is a waveform result, not reader acceptance.
- * A cleanup failure retains antenna ownership and requires a device reset.
- */
-esp_err_t lf_rfid_emulate_em4100(const uint8_t id[LF_RFID_EM4100_BYTES],
-                                 uint32_t duration_ms,
-                                 bool is_inverted,
-                                 lf_rfid_emulation_report_t *out_report);
 
 /** Short, current-conscious bring-up test; the field is always off on return.
  */

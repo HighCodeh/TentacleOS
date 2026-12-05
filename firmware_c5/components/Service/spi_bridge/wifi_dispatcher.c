@@ -14,14 +14,18 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "wifi_dispatcher.h"
+#include "ethernet_router.h"
 
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
 
 #include <stdatomic.h>
 
@@ -41,6 +45,8 @@
 #include "wifi_deauther.h"
 #include "wifi_flood.h"
 #include "wifi_service.h"
+#include "wifi_host_probe.h"
+#include "wifi_udp_scan.h"
 #include "wardrive_radio.h"
 #include "wifi_sniffer.h"
 #include "wifi_quick_scan.h"
@@ -49,8 +55,25 @@ static const char *TAG = "WIFI_DISPATCHER";
 
 // Compact scan results for the companion app (SPI_ID_WIFI_APP_SCAN_AP). Built
 // from the raw scan once, then served through the generic data pipe.
-static spi_wifi_scan_record_t s_app_scan_records[WIFI_SCAN_LIST_SIZE];
-static spi_wifi_scan_record_ex_t s_app_scan_records_ex[WIFI_SCAN_LIST_SIZE];
+typedef struct {
+  spi_wifi_scan_record_t records[WIFI_SCAN_LIST_SIZE];
+  spi_wifi_scan_record_ex_t details[WIFI_SCAN_LIST_SIZE];
+  spi_wifi_scan_record_t steps[WIFI_SCAN_LIST_SIZE];
+} wifi_dispatcher_scan_storage_t;
+
+static wifi_dispatcher_scan_storage_t *s_scan_storage;
+
+static bool ensure_scan_storage(void) {
+  if (s_scan_storage != NULL)
+    return true;
+  s_scan_storage =
+      heap_caps_calloc(1, sizeof(*s_scan_storage), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (s_scan_storage == NULL) {
+    ESP_LOGE(TAG, "Scan results PSRAM allocation failed");
+    return false;
+  }
+  return true;
+}
 static spi_wifi_scan_config_t s_scan_cfg = {
     .band = SPI_WIFI_BAND_DUAL,
     .passive = 0,
@@ -61,7 +84,6 @@ static spi_wifi_scan_config_t s_scan_cfg = {
 static atomic_bool s_step_busy;
 static uint8_t s_step_slot;
 static spi_wifi_scan_step_status_t s_step_status;
-static spi_wifi_scan_record_t s_step_records[WIFI_SCAN_LIST_SIZE];
 
 static void scan_step_worker(void) {
   esp_err_t err = wifi_service_scan_step(s_step_slot);
@@ -70,7 +92,7 @@ static void scan_step_worker(void) {
     count = WIFI_SCAN_LIST_SIZE;
   for (uint16_t i = 0; i < count; i++) {
     const wifi_ap_record_t *ap = wifi_service_get_ap_record(i);
-    spi_wifi_scan_record_t *record = &s_step_records[i];
+    spi_wifi_scan_record_t *record = &s_scan_storage->steps[i];
     memset(record, 0, sizeof(*record));
     memcpy(record->ssid, ap->ssid, sizeof(record->ssid) - 1);
     memcpy(record->bssid, ap->bssid, sizeof(record->bssid));
@@ -111,6 +133,17 @@ typedef struct {
   int list_size;
   int max_results;
 } port_scan_dispatch_req_t;
+
+static portMUX_TYPE s_udp_lock = portMUX_INITIALIZER_UNLOCKED;
+static spi_wifi_udp_scan_status_t s_udp_status;
+
+static portMUX_TYPE s_probe_lock = portMUX_INITIALIZER_UNLOCKED;
+static spi_wifi_host_probe_status_t s_probe_status;
+static char s_probe_ip[SPI_WIFI_HOST_PROBE_IP_LENGTH];
+static spi_wifi_host_probe_batch_req_t s_probe_batch_req;
+static spi_wifi_host_probe_batch_status_t s_probe_batch_status;
+_Static_assert(SPI_WIFI_HOST_PROBE_BATCH_MAX == WIFI_HOST_PROBE_MAX_HOSTS,
+               "Probe batch capacity must match the wire contract");
 
 static port_scan_dispatch_req_t s_port_scan_req;
 static port_scan_result_t s_port_scan_raw[PORT_SCAN_MAX_RESULTS];
@@ -205,7 +238,7 @@ static void scan_fn_app_ap(void) {
   if (count > WIFI_SCAN_LIST_SIZE)
     count = WIFI_SCAN_LIST_SIZE;
   for (uint16_t i = 0; i < count; i++) {
-    spi_wifi_scan_record_t *rec = &s_app_scan_records[i];
+    spi_wifi_scan_record_t *rec = &s_scan_storage->records[i];
     memset(rec, 0, sizeof(*rec));
     const wifi_ap_record_t *ap = wifi_service_get_ap_record(i);
     if (ap == NULL)
@@ -221,7 +254,7 @@ static void scan_fn_app_ap(void) {
     }
     rec->ssid[j] = '\0';
   }
-  spi_bridge_provide_results(s_app_scan_records, count, sizeof(spi_wifi_scan_record_t));
+  spi_bridge_provide_results(s_scan_storage->records, count, sizeof(spi_wifi_scan_record_t));
 }
 
 static void scan_fn_app_ap_detail(void) {
@@ -230,7 +263,7 @@ static void scan_fn_app_ap_detail(void) {
   if (count > WIFI_SCAN_LIST_SIZE)
     count = WIFI_SCAN_LIST_SIZE;
   for (uint16_t i = 0; i < count; i++) {
-    spi_wifi_scan_record_ex_t *rec = &s_app_scan_records_ex[i];
+    spi_wifi_scan_record_ex_t *rec = &s_scan_storage->details[i];
     memset(rec, 0, sizeof(*rec));
     const wifi_ap_record_t *ap = wifi_service_get_ap_record(i);
     if (ap == NULL)
@@ -253,7 +286,7 @@ static void scan_fn_app_ap_detail(void) {
     }
     rec->ssid[j] = '\0';
   }
-  spi_bridge_provide_results(s_app_scan_records_ex, count, sizeof(spi_wifi_scan_record_ex_t));
+  spi_bridge_provide_results(s_scan_storage->details, count, sizeof(spi_wifi_scan_record_ex_t));
 }
 
 static void scan_fn_app_client(void) {
@@ -290,6 +323,65 @@ static void port_scan_hit(const port_scan_result_t *hit, void *ctx) {
   dst->status = (uint8_t)hit->status;
   strncpy(dst->banner, hit->banner, sizeof(dst->banner) - 1);
   s_port_scan_count++; // bump last: the P4 only reads indices below the count
+}
+
+static void udp_scan_hit(const wifi_udp_scan_result_t *result, void *context) {
+  (void)context;
+  port_scan_result_t hit = {.port = result->port,
+                            .protocol = PORT_SCAN_PROTO_UDP,
+                            .status = result->status == WIFI_UDP_SCAN_OPEN ? PORT_SCAN_STATUS_OPEN
+                                      : result->status == WIFI_UDP_SCAN_FILTERED
+                                          ? PORT_SCAN_STATUS_FILTERED
+                                          : PORT_SCAN_STATUS_OPEN_FILTERED};
+  memcpy(hit.ip_str, s_port_scan_req.ip, sizeof(hit.ip_str));
+  memcpy(hit.banner, result->banner, sizeof(hit.banner));
+  port_scan_hit(&hit, NULL);
+}
+
+static void udp_scan_worker(void) {
+  const wifi_udp_scan_request_t request = {.ip = s_port_scan_req.ip,
+                                           .ports = s_port_scan_req.ports,
+                                           .count = s_port_scan_req.list_size,
+                                           .on_result = udp_scan_hit};
+  esp_err_t error = wifi_udp_scan_run(&request);
+  // Log after socket cleanup so UART output cannot shorten probe reply windows.
+  for (uint16_t i = 0; i < s_port_scan_count; ++i) {
+    const spi_port_scan_result_t *result = &s_port_scan_records[i];
+    const char *state = result->status == PORT_SCAN_STATUS_OPEN       ? "OPEN"
+                        : result->status == PORT_SCAN_STATUS_FILTERED ? "FILTERED"
+                                                                      : "OPEN|FILTERED";
+    const char *detail = result->banner;
+    if (detail[0] == '\0') {
+      detail = result->status == PORT_SCAN_STATUS_OPEN       ? "(Without Banner)"
+               : result->status == PORT_SCAN_STATUS_FILTERED ? "ICMP destination unreachable"
+                                                             : "No UDP reply";
+    }
+    ESP_LOGI(
+        TAG, "HIT: %s:%u [UDP] %s | %s", result->ip_str, (unsigned)result->port, state, detail);
+  }
+  portENTER_CRITICAL(&s_udp_lock);
+  s_udp_status = (spi_wifi_udp_scan_status_t){.error = (uint32_t)error};
+  portEXIT_CRITICAL(&s_udp_lock);
+}
+
+static void host_probe_worker(void) {
+  bool is_reachable = false;
+  esp_err_t error = wifi_host_probe_run(s_probe_ip, &is_reachable);
+  portENTER_CRITICAL(&s_probe_lock);
+  s_probe_status =
+      (spi_wifi_host_probe_status_t){.error = (uint32_t)error, .is_reachable = is_reachable};
+  portEXIT_CRITICAL(&s_probe_lock);
+}
+
+static void host_probe_batch_worker(void) {
+  uint16_t reachable = 0;
+  esp_err_t error =
+      wifi_host_probe_run_batch(s_probe_batch_req.first_ip, s_probe_batch_req.count, &reachable);
+  portENTER_CRITICAL(&s_probe_lock);
+  s_probe_batch_status.error = (uint32_t)error;
+  s_probe_batch_status.reachable_mask = reachable;
+  s_probe_batch_status.is_running = 0;
+  portEXIT_CRITICAL(&s_probe_lock);
 }
 
 static void scan_fn_port_scan(void) {
@@ -370,6 +462,8 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
                                      uint8_t *out_resp_len) {
   (void)TAG;
   *out_resp_len = 0;
+  if (ethernet_router_is_active())
+    return SPI_STATUS_BUSY;
 
   // Voice owns the current STA channel while its TLS worker is alive. Do not
   // retune it for scans/captures or replace its network behind the user's back.
@@ -389,6 +483,12 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
     return SPI_STATUS_BUSY;
   }
 
+  if (((id >= SPI_ID_WIFI_PORT_SCAN_TARGET_RANGE && id <= SPI_ID_WIFI_PORT_SCAN_CIDR) ||
+       id == SPI_ID_WIFI_HOST_PROBE_START || id == SPI_ID_WIFI_HOST_PROBE_BATCH_START ||
+       id == SPI_ID_WIFI_UDP_SCAN_START) &&
+      (spi_bridge_async_scan_busy() || session_manager_is_active() || atomic_load(&s_step_busy)))
+    return SPI_STATUS_BUSY;
+
   switch (id) {
     case SPI_ID_WIFI_WARD_SCAN:
     case SPI_ID_WIFI_WARD_STATUS:
@@ -400,6 +500,8 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
         return SPI_STATUS_INVALID_ARG;
       if (spi_bridge_async_scan_busy() || session_manager_is_active() || atomic_load(&s_step_busy))
         return SPI_STATUS_BUSY;
+      if (!ensure_scan_storage())
+        return SPI_STATUS_ERROR;
       s_step_slot = payload[0];
       atomic_store(&s_step_busy, true);
       if (!spi_bridge_async_scan_start(scan_step_worker)) {
@@ -424,8 +526,8 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
         return SPI_STATUS_BUSY;
       if (index >= s_step_status.count)
         return SPI_STATUS_INVALID_ARG;
-      memcpy(out_resp_payload, &s_step_records[index], sizeof(s_step_records[index]));
-      *out_resp_len = sizeof(s_step_records[index]);
+      memcpy(out_resp_payload, &s_scan_storage->steps[index], sizeof(s_scan_storage->steps[index]));
+      *out_resp_len = sizeof(s_scan_storage->steps[index]);
       return SPI_STATUS_OK;
     }
     case SPI_ID_WIFI_QUICK_START: {
@@ -511,14 +613,19 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
       return SPI_STATUS_OK;
 
     case SPI_ID_WIFI_CONNECT: {
-      if (len < WIFI_SSID_MAX_LEN)
-        return SPI_STATUS_ERROR;
+      if (len != WIFI_SSID_MAX_LEN && len != sizeof(spi_wifi_connect_t))
+        return SPI_STATUS_INVALID_ARG;
       char ssid[WIFI_SSID_BUF_LEN] = {0};
       char pass[WIFI_PASS_BUF_LEN] = {0};
       memcpy(ssid, payload, WIFI_SSID_MAX_LEN);
       if (len > WIFI_SSID_MAX_LEN)
         memcpy(pass, payload + WIFI_SSID_MAX_LEN, len - WIFI_SSID_MAX_LEN);
-      return (wifi_service_connect_to_ap(ssid, pass) == ESP_OK) ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+      esp_err_t err = wifi_service_connect_to_ap(ssid, len == WIFI_SSID_MAX_LEN ? NULL : pass);
+      if (err == ESP_ERR_NOT_FOUND)
+        return SPI_STATUS_NOT_FOUND;
+      if (err == ESP_ERR_INVALID_ARG)
+        return SPI_STATUS_INVALID_ARG;
+      return err == ESP_OK ? SPI_STATUS_OK : SPI_STATUS_ERROR;
     }
 
     case SPI_ID_WIFI_DISCONNECT:
@@ -555,14 +662,24 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
     case SPI_ID_WIFI_SAVE_AP_CONFIG: {
       if (len < sizeof(spi_wifi_ap_config_t))
         return SPI_STATUS_INVALID_ARG;
+      if (spi_bridge_async_scan_busy() || session_manager_is_active())
+        return SPI_STATUS_BUSY;
       const spi_wifi_ap_config_t *cfg = (const spi_wifi_ap_config_t *)payload;
-      return (wifi_service_save_ap_config(
-                  cfg->ssid, cfg->password, cfg->max_conn, cfg->ip_addr, cfg->enabled) == ESP_OK)
+      char ssid[sizeof(cfg->ssid) + 1] = {0};
+      char password[sizeof(cfg->password) + 1] = {0};
+      char ip_addr[sizeof(cfg->ip_addr)] = {0};
+      memcpy(ssid, cfg->ssid, sizeof(cfg->ssid));
+      memcpy(password, cfg->password, sizeof(cfg->password));
+      memcpy(ip_addr, cfg->ip_addr, sizeof(ip_addr) - 1);
+      return (wifi_service_save_ap_config(ssid, password, cfg->max_conn, ip_addr, cfg->enabled) ==
+              ESP_OK)
                  ? SPI_STATUS_OK
                  : SPI_STATUS_ERROR;
     }
 
     case SPI_ID_WIFI_SET_ENABLED:
+      if (spi_bridge_async_scan_busy() || session_manager_is_active())
+        return SPI_STATUS_BUSY;
       if (len < 1)
         return SPI_STATUS_INVALID_ARG;
       return (wifi_service_set_enabled(payload[0] ? true : false) == ESP_OK) ? SPI_STATUS_OK
@@ -611,9 +728,13 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
       return SPI_STATUS_OK;
 
     case SPI_ID_WIFI_APP_SCAN_AP:
+      if (!ensure_scan_storage())
+        return SPI_STATUS_ERROR;
       return spi_bridge_async_scan_start(scan_fn_app_ap) ? SPI_STATUS_OK : SPI_STATUS_BUSY;
 
     case SPI_ID_WIFI_APP_SCAN_AP_DETAIL:
+      if (!ensure_scan_storage())
+        return SPI_STATUS_ERROR;
       return spi_bridge_async_scan_start(scan_fn_app_ap_detail) ? SPI_STATUS_OK : SPI_STATUS_BUSY;
 
     case SPI_ID_WIFI_APP_SCAN_CLIENT:
@@ -993,6 +1114,108 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
     case SPI_ID_WIFI_AP_SAVE_SD:
       return ap_scanner_save_results_to_sd_card() ? SPI_STATUS_OK : SPI_STATUS_ERROR;
 
+    case SPI_ID_WIFI_HOST_PROBE_START: {
+      if (len != sizeof(s_probe_ip) || memchr(payload, '\0', len) == NULL)
+        return SPI_STATUS_INVALID_ARG;
+      memcpy(s_probe_ip, payload, sizeof(s_probe_ip));
+      wifi_host_probe_reset();
+      portENTER_CRITICAL(&s_probe_lock);
+      s_probe_status = (spi_wifi_host_probe_status_t){.is_running = 1};
+      portEXIT_CRITICAL(&s_probe_lock);
+      if (spi_bridge_async_scan_start(host_probe_worker))
+        return SPI_STATUS_OK;
+      portENTER_CRITICAL(&s_probe_lock);
+      s_probe_status = (spi_wifi_host_probe_status_t){.error = ESP_ERR_INVALID_STATE};
+      portEXIT_CRITICAL(&s_probe_lock);
+      return SPI_STATUS_BUSY;
+    }
+
+    case SPI_ID_WIFI_HOST_PROBE_STATUS:
+      portENTER_CRITICAL(&s_probe_lock);
+      memcpy(out_resp_payload, &s_probe_status, sizeof(s_probe_status));
+      portEXIT_CRITICAL(&s_probe_lock);
+      *out_resp_len = sizeof(s_probe_status);
+      return SPI_STATUS_OK;
+
+    case SPI_ID_WIFI_HOST_PROBE_BATCH_START: {
+      if (len != sizeof(spi_wifi_host_probe_batch_req_t))
+        return SPI_STATUS_INVALID_ARG;
+      spi_wifi_host_probe_batch_req_t request;
+      memcpy(&request, payload, sizeof(request));
+      if (request.count == 0 || request.count > SPI_WIFI_HOST_PROBE_BATCH_MAX ||
+          ntohl(request.first_ip) > UINT32_MAX - (request.count - 1U))
+        return SPI_STATUS_INVALID_ARG;
+      for (size_t i = 0; i < sizeof(request.reserved); ++i)
+        if (request.reserved[i] != 0)
+          return SPI_STATUS_INVALID_ARG;
+      s_probe_batch_req = request;
+      wifi_host_probe_reset();
+      portENTER_CRITICAL(&s_probe_lock);
+      s_probe_batch_status = (spi_wifi_host_probe_batch_status_t){
+          .first_ip = request.first_ip, .count = request.count, .is_running = 1};
+      portEXIT_CRITICAL(&s_probe_lock);
+      if (spi_bridge_async_scan_start(host_probe_batch_worker))
+        return SPI_STATUS_OK;
+      portENTER_CRITICAL(&s_probe_lock);
+      s_probe_batch_status.error = ESP_ERR_INVALID_STATE;
+      s_probe_batch_status.is_running = 0;
+      portEXIT_CRITICAL(&s_probe_lock);
+      return SPI_STATUS_BUSY;
+    }
+
+    case SPI_ID_WIFI_HOST_PROBE_BATCH_STATUS:
+      portENTER_CRITICAL(&s_probe_lock);
+      memcpy(out_resp_payload, &s_probe_batch_status, sizeof(s_probe_batch_status));
+      portEXIT_CRITICAL(&s_probe_lock);
+      *out_resp_len = sizeof(s_probe_batch_status);
+      return SPI_STATUS_OK;
+
+    case SPI_ID_WIFI_UDP_SCAN_START: {
+      // Validate before touching storage retained by an active worker.
+      const size_t list_offset = sizeof(s_port_scan_req.ip);
+      const size_t header_bytes = list_offset + 2 * sizeof(uint16_t);
+      if (len < header_bytes || memchr(payload, '\0', list_offset) == NULL)
+        return SPI_STATUS_INVALID_ARG;
+      uint16_t capacity, count;
+      memcpy(&capacity, payload + list_offset, sizeof(capacity));
+      memcpy(&count, payload + list_offset + sizeof(capacity), sizeof(count));
+      struct in_addr address;
+      if (count == 0 || count > WIFI_UDP_SCAN_MAX_PORTS || capacity < count ||
+          capacity > PORT_SCAN_MAX_RESULTS || len != header_bytes + count * sizeof(uint16_t) ||
+          inet_pton(AF_INET, (const char *)payload, &address) != 1)
+        return SPI_STATUS_INVALID_ARG;
+      for (uint16_t i = 0; i < count; ++i) {
+        uint16_t port;
+        memcpy(&port, payload + header_bytes + i * sizeof(port), sizeof(port));
+        if (port == 0)
+          return SPI_STATUS_INVALID_ARG;
+      }
+      memset(&s_port_scan_req, 0, sizeof(s_port_scan_req));
+      memcpy(s_port_scan_req.ip, payload, list_offset);
+      if (!parse_port_list(payload, len, list_offset))
+        return SPI_STATUS_INVALID_ARG;
+      wifi_udp_scan_reset();
+      s_port_scan_count = 0;
+      spi_bridge_provide_results_dynamic(
+          s_port_scan_records, &s_port_scan_count, sizeof(spi_port_scan_result_t));
+      portENTER_CRITICAL(&s_udp_lock);
+      s_udp_status = (spi_wifi_udp_scan_status_t){.is_running = 1};
+      portEXIT_CRITICAL(&s_udp_lock);
+      if (spi_bridge_async_scan_start(udp_scan_worker))
+        return SPI_STATUS_OK;
+      portENTER_CRITICAL(&s_udp_lock);
+      s_udp_status = (spi_wifi_udp_scan_status_t){.error = ESP_ERR_INVALID_STATE};
+      portEXIT_CRITICAL(&s_udp_lock);
+      return SPI_STATUS_BUSY;
+    }
+
+    case SPI_ID_WIFI_UDP_SCAN_STATUS:
+      portENTER_CRITICAL(&s_udp_lock);
+      memcpy(out_resp_payload, &s_udp_status, sizeof(s_udp_status));
+      portEXIT_CRITICAL(&s_udp_lock);
+      *out_resp_len = sizeof(s_udp_status);
+      return SPI_STATUS_OK;
+
     case SPI_ID_WIFI_PORT_SCAN_TARGET_RANGE: {
       if (len < sizeof(spi_port_scan_range_req_t))
         return SPI_STATUS_INVALID_ARG;
@@ -1077,6 +1300,8 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
 
     case SPI_ID_WIFI_PORT_SCAN_STOP:
       port_scan_request_abort();
+      wifi_host_probe_cancel();
+      wifi_udp_scan_cancel();
       return SPI_STATUS_OK;
 
     case SPI_ID_WIFI_GET_MAC: {

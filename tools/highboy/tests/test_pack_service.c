@@ -18,25 +18,39 @@
 #include <stdio.h>
 #include <string.h>
 #include "battery_service.c"
+#include "voltage_curve.h"
 
 static jmp_buf done;
 static bq25896_telem_t input;
 static bq27220_sample_t gauge;
-static esp_err_t read_error;
+static esp_err_t read_error, gauge_error;
+static void (*after_poll)(void);
 static int enables, disables;
+static bool drop_after_enable, fail_control;
 static led_power_state_t power_state;
-void vTaskDelay(int ticks) { (void)ticks; longjmp(done, 1); }
+void vTaskDelay(int ticks) {
+ (void)ticks;
+ if (after_poll != NULL) after_poll();
+ else longjmp(done, 1);
+}
 void vTaskDelete(void *task) { (void)task; }
 int xTaskCreatePinnedToCore(void (*fn)(void *),const char *name,int stack,void *arg,int priority,void *handle,int core) {
  (void)fn;(void)name;(void)stack;(void)arg;(void)priority;(void)handle;(void)core;return pdPASS;
 }
 const char *esp_err_to_name(esp_err_t err) {(void)err;return "mock";}
-esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {*out=input;return read_error;}
-esp_err_t bq27220_read_sample(bq27220_sample_t *out) {*out=gauge;return ESP_OK;}
-esp_err_t bq25896_set_charge_enable(bool enabled) {
- if(enabled)++enables;else ++disables;input.charge_enabled=enabled;return ESP_OK;
+esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {*out=input;out->soc=bq25896_get_battery_percentage(input.vbat_mv);return read_error;}
+esp_err_t bq27220_read_sample(bq27220_sample_t *out) {*out=gauge;return gauge_error;}
+esp_err_t bq25896_set_charge_enable_for_profile(bool enabled, power_profile_charge_t profile) {
+ assert(power_profile_charge_min_mv(profile)>0);
+ if (fail_control) return ESP_FAIL;
+ if(enabled)++enables;else ++disables;
+ input.charge_enabled=enabled;
+ if(enabled && drop_after_enable) {
+   input.vbat_mv=2984;input.is_recovery_required=true;
+ }
+ return ESP_OK;
 }
-esp_err_t bq25896_bench_stop_charge(void) {++disables;return ESP_OK;}
+esp_err_t bq25896_stop_charge(void) {++disables;input.charge_enabled=false;return ESP_OK;}
 esp_err_t bq25896_reapply_runtime_config(void) {return ESP_OK;}
 bool bq25896_is_present(void) {return true;}
 void led_set_power_state(led_power_state_t state) {power_state=state;}
@@ -45,33 +59,103 @@ void led_signal_warning(void) {}
 static void poll(void) {
  if(!setjmp(done)) battery_pack_task(NULL);
 }
+static unsigned sequence_step;
+static void check_sequence(void) {
+ if (sequence_step == 181 || sequence_step == 184) {
+  assert(s_snap.soc == -1 && !s_snap.is_soc_estimated);
+ } else {
+  assert(s_snap.valid && s_snap.present && s_snap.soc == 50 && s_snap.is_soc_estimated);
+  assert(s_charge.soc == 50 && !s_charge.gauge_valid);
+ }
+ switch (sequence_step++) {
+  case 0: input.vbat_mv=3900;input.power_good=true;input.charging=true;break;
+  case 60: input.vbat_mv=3700;input.power_good=false;input.charging=false;break;
+  case 180: input.adc_valid=false;break;
+  case 181: input.adc_valid=true;break;
+  case 182: gauge_error=ESP_FAIL;break;
+  case 183: input.vbat_mv=2304;break;
+  case 184: input.vbat_mv=3700;break;
+  case 185: longjmp(done, 1);break;
+ }
+}
 int main(void) {
+ assert(battery_service_capacity_mah()==2450);
+ assert(!strcmp(battery_service_profile_get()->id,"generic_2450"));
+ assert(battery_service_set_profile("generic_2000")==ESP_OK && battery_service_capacity_mah()==2000);
+ assert(battery_service_profile_get()->nominal_mv==3700);
+ assert(battery_service_profile_get()->specified_recovery_ma==0);
+ assert(battery_service_set_profile("invalid")==ESP_ERR_INVALID_ARG && battery_service_capacity_mah()==2000);
+ assert(battery_service_set_profile(NULL)==ESP_ERR_INVALID_ARG);
+ assert(battery_service_set_profile("knlypow_604858")==ESP_OK);
+ assert(battery_service_profile_get()->specified_recovery_ma==20);
+ assert(battery_service_set_profile("generic_2450")==ESP_OK && battery_service_capacity_mah()==2450);
+ assert(!battery_service_profile_at(UINT32_MAX));
+ assert(!battery_service_profile_at(3));
+ assert(battery_service_set_profile("knlypow_504858")==ESP_ERR_INVALID_ARG);
  s_mtx=(void*)1;s_charge_control=(void*)2;s_started=true;
- input=(bq25896_telem_t){.adc_valid=true,.power_good=true,.vbat_mv=3004,
+ input=(bq25896_telem_t){.adc_valid=true,.power_good=true,.vbat_mv=3024,
     .ts_milli_pct=55000,.charge_current_limit_ma=384,.charge_voltage_limit_mv=4176};
- gauge=(bq27220_sample_t){.voltage_mv=2992,.design_mah=3000,.full_mah=3000,
+ gauge=(bq27220_sample_t){.voltage_mv=3038,.design_mah=3000,.full_mah=3000,
    .remaining_mah=139,.soc_pct=5,.current_ma=0};
- poll();assert(s_snap.valid && s_snap.present && s_snap.vbus_present && s_snap.soc==-1);
- assert(s_charge.current_valid && !s_charge.gauge_valid && !enables);
- assert(power_state==LED_POWER_BLOCKED);
+ for (uint32_t i=0;battery_service_profile_at(i);++i) {
+   assert(battery_service_set_profile(battery_service_profile_at(i)->id)==ESP_OK);
+   poll();assert(s_snap.valid && s_snap.present && s_snap.vbus_present && s_snap.soc==0 && s_snap.is_soc_estimated);
+   assert(s_charge.current_valid && !s_charge.gauge_valid);
+   if (!strcmp(battery_service_profile_get()->id,"knlypow_604858")) {
+     assert(input.charge_enabled && enables==1);
+     assert(!strcmp(s_charge.status,"Charge enabled - waiting"));
+   } else {
+     assert(!input.charge_enabled && !enables && power_state==LED_POWER_BLOCKED);
+     assert(!strcmp(s_charge.status,"Battery voltage too low"));
+   }
+ }
+ assert(battery_service_set_profile("generic_2450")==ESP_OK);
+ poll();assert(!input.charge_enabled && disables==1);
+ assert(battery_service_set_profile("knlypow_604858")==ESP_OK);
+ input.vbat_mv=3000;poll();assert(!input.charge_enabled);
+ assert(!strcmp(s_charge.status,"Low cell: recovery unsupported"));
+ input.vbat_mv=3024;input.is_recovery_required=true;poll();assert(!input.charge_enabled);
+ assert(!strcmp(s_charge.status,"Low cell: recovery unsupported"));
+ assert(battery_service_request_charge(false)==ESP_OK);poll();
+ assert(battery_service_request_charge(true)==ESP_OK);poll();assert(!input.charge_enabled);
+ assert(battery_service_set_profile("generic_2000")==ESP_OK);
+ input.vbat_mv=3700;poll();assert(!input.charge_enabled);
+ input.is_recovery_required=false; // A new boot in the driver fixture, not a runtime reset API.
+ assert(battery_service_set_profile("knlypow_604858")==ESP_OK);
+ input.vbat_mv=3024;drop_after_enable=true;poll();
+ assert(!input.charge_enabled && s_charge.valid && input.is_recovery_required);
+ assert(!strcmp(s_charge.status,"Low cell: recovery unsupported"));
+ drop_after_enable=false;input.is_recovery_required=false;input.vbat_mv=3024;
+ fail_control=true;poll();assert(!s_charge.valid && !input.charge_enabled);
+ assert(!strcmp(s_charge.status,"Charge control failed"));
+ fail_control=false;poll();assert(s_charge.valid && input.charge_enabled);
+ assert(battery_service_request_charge(false)==ESP_OK);poll();
+ assert(!input.charge_enabled && !strcmp(s_charge.status,"Charging paused"));
+ assert(battery_service_request_charge(true)==ESP_OK);poll();assert(input.charge_enabled);
+ assert(battery_service_set_profile("generic_2450")==ESP_OK);poll();assert(!input.charge_enabled);
+ enables=disables=0;
  input.vbat_mv=3600;gauge.voltage_mv=3600;input.charging=true;input.chg=CHARGE_STATUS_FAST_CHARGE;
- poll();assert(enables==1 && s_snap.charging && s_snap.soc==-1);
+ poll();assert(enables==1 && s_snap.charging && s_snap.soc==40 && s_snap.is_soc_estimated);
  assert(power_state==LED_POWER_CHARGING);
  gauge.design_mah=2000;gauge.full_mah=2000;gauge.soc_pct=40;
- poll();assert(s_snap.soc==-1 && !s_charge.gauge_valid);
- gauge.design_mah=2475;gauge.full_mah=2475;
- poll();assert(s_snap.soc==-1 && !s_charge.gauge_valid); // Capacity alone is not calibration.
+ poll();assert(s_snap.soc==40 && !s_charge.gauge_valid && s_snap.is_soc_estimated);
+ gauge.design_mah=2450;gauge.full_mah=2450;
+ poll();assert(s_snap.soc==40 && !s_charge.gauge_valid && s_snap.is_soc_estimated); // Capacity alone is not calibration.
  input.charge_current_limit_ma=448;poll();assert(!input.charge_enabled && disables==1);
  input.charge_current_limit_ma=384;input.vbat_mv=2990;input.charge_enabled=true;
  input.charging=false;input.chg=CHARGE_STATUS_NOT_CHARGING;poll();assert(!input.charge_enabled);
  input.vbat_mv=3600;input.ts_milli_pct=49000;poll();assert(enables==1);
  input.ts_milli_pct=55000;input.fault_live=8;poll();assert(enables==1);
  input.fault_live=0;input.otg_enabled=true;poll();assert(enables==1);
- input.otg_enabled=false;input.adc_valid=false;poll();assert(!s_snap.valid && enables==1);
- input.adc_valid=true;read_error=ESP_FAIL;poll();assert(!s_snap.valid && !s_snap.charging);
+ input.otg_enabled=false;input.adc_valid=false;poll();assert(!s_snap.valid && s_snap.soc==-1 && enables==1);
+ input.adc_valid=true;read_error=ESP_FAIL;poll();assert(!s_snap.valid && !s_snap.charging && s_snap.soc==-1);
  read_error=ESP_OK;input.power_good=false;input.vbat_mv=3100;gauge.design_mah=3000;
- poll();assert(s_snap.valid && s_snap.low && s_snap.soc==-1 && power_state==LED_POWER_LOW);
- input.vbat_mv=3700;poll();assert(!s_snap.low && power_state==LED_POWER_OFF);
+ poll();assert(s_snap.valid && s_snap.low && s_snap.soc==0 && s_snap.is_soc_estimated && power_state==LED_POWER_LOW);
+ input.vbat_mv=3700;poll();assert(!s_snap.low && s_snap.soc==50 && power_state==LED_POWER_OFF);
  input.power_good=true;s_charge_requested=false;poll();assert(enables==1);
- puts("PASS: real V203 battery service, independent voltage/current/SoC, guard limits, faults, USB and low-cell alerts");
+ input=(bq25896_telem_t){.adc_valid=true,.vbat_mv=3700,.ts_milli_pct=55000,
+    .charge_current_limit_ma=384,.charge_voltage_limit_mv=4176};
+ gauge.soc_pct=99;s_charge_requested=true;after_poll=check_sequence;poll();after_poll=NULL;
+ assert(sequence_step==186);
+ puts("PASS: V203 voltage estimate, USB transition filtering, invalid/missing/gauge-failed samples, independent charge guards and low-cell alerts");
 }

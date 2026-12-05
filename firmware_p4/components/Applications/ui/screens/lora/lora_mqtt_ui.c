@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ui_chrome.h"
+#include "esp_attr.h"
 #include "lora_mqtt_ui.h"
 
 #include <string.h>
@@ -27,7 +28,6 @@
 #include "notify_ui.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
-#include "app_switcher_ui.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
 
@@ -50,7 +50,7 @@ static const char *TAG = "LORA_MQTT";
 enum { ROW_BROKER = 0, ROW_USER, ROW_PASS, ROW_STATUS, ROW_ACTION, ROW_COUNT };
 
 static lv_obj_t *s_screen = NULL;
-static menu_component_t s_menu;
+EXT_RAM_BSS_ATTR static menu_component_t s_menu;
 static lv_timer_t *s_refresh;
 
 static char s_broker[FIELD_MAX];
@@ -221,8 +221,7 @@ void ui_lora_mqtt_open(void) {
     store_field(s_broker, HOST_DEFAULT);
   if (s_user[0] == '\0')
     store_field(s_user, USER_DEFAULT);
-  if (!ui_tasks_is_resuming())
-    s_edit_field = ROW_BROKER;
+  s_edit_field = ROW_BROKER;
 
   s_screen = ui_chrome_screen_create();
 

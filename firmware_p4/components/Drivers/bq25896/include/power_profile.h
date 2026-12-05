@@ -24,10 +24,11 @@ extern "C" {
 #endif
 
 /* Replacement nominal ratings reported by the owner; gauge model not qualified. */
-#define POWER_PROFILE_BATTERY_MODEL   "Replacement / 2475mAh"
-#define POWER_PROFILE_CAPACITY_MAH    2475U
-#define POWER_PROFILE_ENERGY_MWH      9158U
-#define POWER_PROFILE_GAUGE_QUALIFIED false
+#define POWER_PROFILE_BATTERY_MODEL      "Replacement / 2450mAh"
+#define POWER_PROFILE_CAPACITY_SMALL_MAH 2000U
+#define POWER_PROFILE_CAPACITY_MAH       2450U
+#define POWER_PROFILE_ENERGY_MWH         9065U
+#define POWER_PROFILE_GAUGE_QUALIFIED    false
 /* Retained lower charge limits; these do not certify the replacement pack. */
 #define POWER_PROFILE_CHARGE_MAX_MV      4200U
 #define POWER_PROFILE_CHARGE_STANDARD_MA 400U
@@ -52,6 +53,27 @@ extern "C" {
 #define POWER_PROFILE_BQ_VOLTAGE_BASE_MV    3840U
 #define POWER_PROFILE_BQ_VOLTAGE_STEP_MV    16U
 #define POWER_PROFILE_BQ_TERMINATION_MIN_MA 64U
+
+#define POWER_PROFILE_GUARDED_CHARGE_MIN_MV 3200U
+#define POWER_PROFILE_604858_CHARGE_MIN_MV  (POWER_PROFILE_CUTOFF_MV + 1U)
+
+typedef enum {
+  POWER_PROFILE_CHARGE_GUARDED = 0,
+  POWER_PROFILE_CHARGE_604858,
+  POWER_PROFILE_CHARGE_COUNT,
+} power_profile_charge_t;
+
+/* The 604858 specification permits normal charging above 3.0 V, not recovery. */
+static inline uint16_t power_profile_charge_min_mv(power_profile_charge_t profile) {
+  switch (profile) {
+    case POWER_PROFILE_CHARGE_GUARDED:
+      return POWER_PROFILE_GUARDED_CHARGE_MIN_MV;
+    case POWER_PROFILE_CHARGE_604858:
+      return POWER_PROFILE_604858_CHARGE_MIN_MV;
+    default:
+      return 0;
+  }
+}
 
 static inline uint16_t power_profile_charge_current_ma(uint16_t requested_ma) {
   uint16_t limited = requested_ma > POWER_PROFILE_CHARGE_STANDARD_MA

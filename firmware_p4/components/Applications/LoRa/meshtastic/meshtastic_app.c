@@ -111,7 +111,6 @@ esp_err_t meshtastic_app_start(void) {
   cfg.is_public_network = false;
   cfg.sync_word = 0x24B4; /* Official Meshtastic 8-bit 0x2B, SX126x control bits 0x44. */
 
-  lora_session_apply_start_radio(&cfg);
   ret = sx1262_init(&cfg);
   if (ret != ESP_OK) {
     ESP_LOGE(TAG, "sx1262_init failed: %s", esp_err_to_name(ret));

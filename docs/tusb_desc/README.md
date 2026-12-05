@@ -160,13 +160,39 @@ Recovery boot keeps the boot-selected CP2105 route and does not start native USB
 
 ## Type-C role and power
 
-U2 HUSB320-BA000 has ADDR strapped low through R26 (910 kΩ), selecting `0x42`;
+U2 HUSB320-BA000 has ADDR strapped low through R26 (910 kΩ), selecting the
+**seven-bit address `0x21`**. Datasheet Table 11 places R/W in bit 0: `0x42` and
+`0x43` are the on-wire write/read address bytes, not ESP-IDF device addresses.
+Passing `0x42` to the seven-bit SDK API sends `0x84` and targets the wrong device.
+The owner's repeated bus scans confirmed `0x21`. With the corrected app installed,
+the reported 2026-11-22 boot passed identity and sink configuration readback and
+reported a valid attached source advertising 3 A. Other source/cable scenarios
+remain subject to the hardware checks below.
+
 PORT is floating (DRP default), EN_N is grounded, and INT/ID are not routed to
-firmware inputs. The new `Drivers/husb320` boot initializer checks DEVICE_TYPE,
+firmware inputs. The `Drivers/husb320` initializer checks DEVICE_TYPE,
 sets PORTROLE to sink-only with Try/accessory modes disabled, enables CONTROL1,
 and reads both settings back. It runs after I²C initialization even in recovery.
 No automatic source/OTG or VBUS discharge command is issued. Charger current
-policy remains with BQ25896; this driver does not infer a current budget from CC.
+policy remains outside this driver. `husb320_read_source()` reads the advertised
+CC current only after checking sink role, enable, attachment, VBUS, orientation,
+TYPE and consistent STATUS reads (tables 29–30). The device handle and mutex
+live until reboot; retries reuse them. Boot and the USB power worker serialize
+initialization. Invalid or incomplete samples never report a high-current source.
+Host attachment polling re-reads the complete role/status/type/status sample once
+after `ESP_ERR_TIMEOUT`, releasing its mutex and yielding one tick between
+attempts. It rechecks host ownership after acquiring the mutex. Two timeouts,
+role loss, NACK and inconsistent samples remain failures; a newly observed detach
+returns detached. No register writes or previously successful sample are replayed
+to manufacture a valid result. Ethernet sharing samples attachment every 50 ms
+instead of once per packet-loop iteration; a due check must succeed before more
+packets are forwarded. Per-lock/per-transfer timeouts remain 15 ms.
+A failed initialization preserves its actual error for later reads; failed samples
+include the last accessed register, rather than replacing every error with
+`ESP_ERR_INVALID_STATE`. The register identifies the last transaction, not an
+electrical diagnosis or proof of a damaged chip.
+See [automatic USB input policy](../power_manager/README.md#usb-input-budget-on-v203)
+for polling, fallback, charging limits and test scope.
 
 Register definitions and enable behavior follow the manufacturer's
 [HUSB320 datasheet, tables 21 and 23](https://en.hynetek.com/uploadfiles/site/219/news/cd136f46-0b6d-43db-81da-3750dd522663.pdf).
@@ -179,7 +205,11 @@ P4/C5 resets, J15, UART/native enumeration and shutdown with/without VBUS on V2.
 
 `tools/board_control/test_consumers.py` exercises the production mux and HUSB320
 code with fault injection, including GPIO failure, lost/late acknowledgement,
-reboot during detach, readback mismatch and every I²C transaction failure.
+reboot during detach, readback mismatch and every I²C transaction failure. The
+HUSB320 mock checks on-wire address bytes independently of the driver constant
+and rejects the former `0x42` seven-bit configuration with NACK.
+Host-read tests inject a timeout at each register, persistent timeouts, mutex
+contention, detach and role loss during recovery, and non-timeout failures.
 
 ## TinyUSB Callbacks
 
@@ -240,3 +270,27 @@ CDC and storage use new PIDs so hosts do not reuse the old keyboard-containing
 layouts. The descriptor test checks HID absence in both profiles, FS/HS endpoint
 sizes, Other Speed descriptors and identity. Hardware validation requires a
 reflash and reconnect, then entry/exit of storage and explicit HID sessions.
+
+## Explicit Ethernet host ownership
+
+The [Ethernet sharing service](../ethernet_share/README.md) exclusively claims the
+native PHY before changing the mux. It bypasses TinyUSB device initialization for
+that route. Device requests are rejected while host owns the PHY. Idle TinyUSB installations
+are now fully uninstalled during host claim; previous use does not require reboot.
+The role mutex covers installation, descriptor exposure, I/O leases and teardown.
+CDC TX/watchdog and storage-log writes use nonblocking device leases, so they cannot
+access FIFOs while the USB task/PHY is being removed. CDC transport cleanup runs
+after the USB task is stopped, invalidates the session, waits for its watchdog to
+exit, deinitializes ACM and resets its init state. Device use reinstalls on demand.
+The MSC callback barrier is serialized with role changes and has a bounded timeout.
+Active HID/MSC/audio exposure blocks host claim until its normal stop hook finishes.
+Uninstall failures retain an isolated error state; only confirmed teardown releases
+the PHY. The explicit HS device VBUS/session overrides are cleared for host use.
+
+`tools/highboy/tests/test_usb_roles.py` tests production arbitration with SDK fakes:
+100 role cycles, active consumers, I/O contention, callback timeout, cleanup retry
+and partial-uninstall isolation. `tools/highboy/tests/test_usb_cdc_lifecycle.py` additionally exercises 100 CDC
+init/cleanup cycles, callback registration and allocation-failure retries.
+Descriptor and MSC host tests cover their respective contracts. These are not physical cable/enumeration or sustained-transfer tests. HUSB320 remains sink-only at
+boot; only this session may disable it, select source/default Rp, read back and
+re-enable detection. Failure retains host ownership until sink restoration.

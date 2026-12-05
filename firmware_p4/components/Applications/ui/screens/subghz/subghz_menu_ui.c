@@ -31,14 +31,12 @@
 #include "octobit_ui.h"
 #include "sigwave_ui.h"
 #include "subghz_receiver.h"
-#include "subghz_replay.h"
-#include "subghz_transmitter.h"
-#include "subghz_scope_ui.h"
+#include "subghz_send_ui.h"
+#include "subghz_settings.h"
 #include "subghz_storage.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
-#include "lora_rnode_ui.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
 
@@ -64,6 +62,8 @@ static const char *TAG = "SUBGHZ_MENU_UI";
 #define INFO_ACT_W        200
 #define INFO_ACT_H        32
 #define INFO_ACT_GAP      8
+
+#define HINT_ANALYZER "BACK exit"
 
 #define SGC_LEFT        6
 #define SGC_GUTTER      16
@@ -92,7 +92,6 @@ static const char *TAG = "SUBGHZ_MENU_UI";
 
 #define SEND_ANIM_MS  1500
 #define SEND_DONE_MS  750
-#define SEND_POLL_MS  140
 #define SEND_STATUS_Y 48
 #define SEND_FREQ_Y   68
 #define SEND_SCOPE_Y  -8
@@ -109,19 +108,17 @@ static const struct {
     {"Saved", "/assets/icons/folder.bin", false},
     {"Send", "/assets/icons/sensors.bin", false},
     {"Radio Config", "/assets/icons/tune.bin", false},
-    {"RF Lab", "/assets/icons/tune.bin", false},
 };
 #define ITEM_COUNT ((int)(sizeof(ITEMS) / sizeof(ITEMS[0])))
 
-#define IDX_RAW      1
+#define IDX_READ_RAW 1
 #define IDX_ANALYZER 2
 #define IDX_BRUTE    3
 #define IDX_SAVED    4
 #define IDX_SEND     5
 #define IDX_CONFIG   6
-#define IDX_RF_LAB   7
 
-#define SAVED_MAX 128
+#define SAVED_MAX 64
 EXT_RAM_BSS_ATTR static subghz_storage_entry_t s_saved[SAVED_MAX];
 static int s_saved_count = 0;
 
@@ -158,9 +155,11 @@ typedef enum {
 } view_t;
 
 static lv_obj_t *s_screen = NULL;
-static menu_component_t s_menu;
+EXT_RAM_BSS_ATTR static menu_component_t s_menu;
 static view_t s_view = VIEW_LIST;
 static int s_saved_sel = 0;
+static uintptr_t s_generation;
+static uintptr_t s_delete_generation;
 
 static lv_obj_t *s_info_rows[INFO_ACTION_COUNT];
 static lv_obj_t *s_info_icons[INFO_ACTION_COUNT];
@@ -173,25 +172,12 @@ EXT_RAM_BSS_ATTR static lv_obj_t *s_sig_name[SAVED_MAX];
 EXT_RAM_BSS_ATTR static lv_obj_t *s_sig_val[SAVED_MAX];
 static lv_obj_t *s_sig_thumb = NULL;
 
-static lv_obj_t *s_send_overlay = NULL;
-static bool s_owns_tx;
-static lv_obj_t *s_send_status = NULL;
-static lv_timer_t *s_send_t1 = NULL;
-static lv_timer_t *s_send_t2 = NULL;
-
 static void subghz_menu_input(const input_event_t *ev, void *ctx);
 static void build_screen(void);
 
 static void rebuild_async(void *p) {
-  (void)p;
-  build_screen();
-}
-
-static void stop_tx(void) {
-  if (s_owns_tx) {
-    subghz_tx_stop();
-    s_owns_tx = false;
-  }
+  if ((uintptr_t)p == s_generation)
+    build_screen();
 }
 
 static void opa_anim_cb(void *var, int32_t v) {
@@ -549,14 +535,22 @@ static void build_saved_info(void) {
 }
 
 static void info_del_confirm(bool confirm) {
-  if (!confirm)
+  if (!confirm || s_delete_generation != s_generation || s_saved_count <= 0 || s_saved_sel < 0 ||
+      s_saved_sel >= s_saved_count)
     return;
   esp_err_t err = subghz_storage_delete(s_saved[s_saved_sel].name);
-  ui_feedback(UI_FB_WRITE);
+  if (err == ESP_OK) {
+    ESP_LOGI(TAG, "Signal deleted");
+    led_signal_info();
+    ui_feedback(UI_FB_WRITE);
+  } else {
+    ESP_LOGW(TAG, "Delete failed: %s", esp_err_to_name(err));
+    led_signal_warning();
+  }
   notify(err == ESP_OK ? NOTIFY_INFO : NOTIFY_WARNING,
          err == ESP_OK ? "Signal deleted" : "Delete failed");
   s_view = VIEW_SAVED;
-  ui_async_call(rebuild_async, NULL);
+  ui_async_call(rebuild_async, (void *)s_generation);
 }
 
 static void screen_deleted_cb(lv_event_t *event) {
@@ -565,24 +559,12 @@ static void screen_deleted_cb(lv_event_t *event) {
 }
 
 static void build_screen(void) {
-  stop_tx();
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
   }
   s_sig_cont = NULL;
   s_sig_thumb = NULL;
-  if (s_send_t1 != NULL) {
-    lv_timer_delete(s_send_t1);
-    s_send_t1 = NULL;
-  }
-  if (s_send_t2 != NULL) {
-    lv_timer_delete(s_send_t2);
-    s_send_t2 = NULL;
-  }
-  subghz_scope_stop();
-  s_send_overlay = NULL;
-  s_send_status = NULL;
 
   s_screen = ui_chrome_screen_create();
   lv_obj_add_event_cb(s_screen, screen_deleted_cb, LV_EVENT_DELETE, NULL);
@@ -611,125 +593,18 @@ static void build_screen(void) {
 }
 
 void ui_subghz_menu_stop(void) {
-  stop_tx();
-  subghz_scope_stop();
-  if (s_send_t1 != NULL) {
-    lv_timer_delete(s_send_t1);
-    s_send_t1 = NULL;
-  }
-  if (s_send_t2 != NULL) {
-    lv_timer_delete(s_send_t2);
-    s_send_t2 = NULL;
-  }
-}
-
-static void send_finish_cb(lv_timer_t *t) {
-  lv_timer_delete(t);
-  s_send_t2 = NULL;
-  subghz_scope_stop();
-  if (s_send_overlay != NULL) {
-    lv_obj_del(s_send_overlay);
-    s_send_overlay = NULL;
-    s_send_status = NULL;
-  }
-  notify(NOTIFY_INFO, "Signal sent");
-}
-
-static void send_lock_cb(lv_timer_t *t) {
-  if (lv_screen_active() != s_screen) {
-    ui_subghz_menu_stop();
-    return;
-  }
-  subghz_tx_status_t status;
-  subghz_tx_get_status(&status);
-  if (status.error == ESP_OK && status.is_busy)
-    return;
-  lv_timer_delete(t);
-  s_send_t1 = NULL;
-  stop_tx();
-  if (status.error != ESP_OK) {
-    subghz_scope_stop();
-    if (s_send_status != NULL)
-      lv_label_set_text(s_send_status, "Transmission failed. BACK to exit");
-    return;
-  }
-  subghz_scope_lock();
-  if (s_send_status != NULL) {
-    lv_label_set_text(s_send_status, "Signal sent!");
-    lv_obj_set_style_text_color(s_send_status, current_theme.text_main, 0);
-  }
-  ui_feedback(UI_FB_WRITE);
-  s_send_t2 = lv_timer_create(send_finish_cb, SEND_DONE_MS, NULL);
-  if (s_send_t2 != NULL)
-    lv_timer_set_repeat_count(s_send_t2, 1);
+  ++s_generation;
 }
 
 static void start_saved_send(void) {
-  esp_err_t rerr = subghz_replay_file(s_saved[s_saved_sel].name);
-  if (rerr == ESP_ERR_NOT_SUPPORTED) {
-    notify(NOTIFY_WARNING, "Replay not supported");
-    return;
-  }
-  if (rerr != ESP_OK) {
-    notify(NOTIFY_WARNING, "Send failed");
-    return;
-  }
-
-  s_owns_tx = true;
-  s_send_overlay = lv_obj_create(s_screen);
-  lv_obj_set_size(s_send_overlay, lv_pct(100), lv_pct(100));
-  lv_obj_center(s_send_overlay);
-  lv_obj_remove_flag(s_send_overlay, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_bg_color(s_send_overlay, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(s_send_overlay, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(s_send_overlay, 0, 0);
-  lv_obj_set_style_pad_all(s_send_overlay, 0, 0);
-
-  ui_chrome_header_overlay(s_send_overlay, "SEND", "/assets/icons/settings_input_antenna.bin");
-
-  s_send_status = lv_label_create(s_send_overlay);
-  lv_label_set_text(s_send_status, "Transmitting...");
-  lv_obj_set_style_text_color(s_send_status, current_theme.text_main, 0);
-  lv_obj_set_style_text_font(s_send_status, &lv_font_montserrat_14, 0);
-  lv_obj_align(s_send_status, LV_ALIGN_TOP_MID, 0, SEND_STATUS_Y);
-
-  char freq_str[16];
-  fmt_mhz(s_saved[s_saved_sel].frequency, freq_str, sizeof(freq_str));
-  lv_obj_t *freq = lv_label_create(s_send_overlay);
-  lv_label_set_text(freq, freq_str);
-  lv_obj_set_style_text_color(freq, current_theme.border_accent, 0);
-  lv_obj_set_style_text_font(freq, &lv_font_montserrat_12, 0);
-  lv_obj_align(freq, LV_ALIGN_TOP_MID, 0, SEND_FREQ_Y);
-
-  subghz_scope_create(s_send_overlay, LV_ALIGN_CENTER, 0, SEND_SCOPE_Y);
-  ui_chrome_footer(s_send_overlay, "Transmitting...");
-
-  ui_feedback(UI_FB_EMULATE);
-  s_send_t1 = lv_timer_create(send_lock_cb, SEND_POLL_MS, NULL);
-  if (s_send_t1 == NULL) {
-    ESP_LOGE(TAG, "Cannot allocate transmission monitor");
-    led_signal_error();
-    stop_tx();
-    subghz_scope_stop();
-    lv_label_set_text(s_send_status, "Cannot monitor transmission. BACK to exit");
-    notify(NOTIFY_WARNING, "Cannot monitor transmission");
-  }
+  ui_subghz_send_select(s_saved[s_saved_sel].name);
+  ui_switch_screen(SCREEN_SUBGHZ_SEND);
 }
 
 static void subghz_menu_input(const input_event_t *ev, void *ctx) {
   (void)ctx;
   const bool press = (ev->action == INPUT_ACTION_PRESS);
   const bool nav = press || (ev->action == INPUT_ACTION_REPEAT);
-
-  if (s_send_overlay != NULL) {
-    if (press && ev->button == INPUT_BTN_BACK) {
-      ui_subghz_menu_stop();
-      lv_obj_delete(s_send_overlay);
-      s_send_overlay = NULL;
-      s_send_status = NULL;
-    }
-    return;
-  }
 
   switch (s_view) {
     case VIEW_LIST:
@@ -757,11 +632,8 @@ static void subghz_menu_input(const input_event_t *ev, void *ctx) {
               ui_switch_screen(SCREEN_SUBGHZ_SEND);
             } else if (sel == IDX_CONFIG) {
               ui_switch_screen(SCREEN_SUBGHZ_CONFIG);
-            } else if (sel == IDX_RF_LAB) {
-              ui_rf_lab_from_subghz(true);
-              ui_switch_screen(SCREEN_LORA_RNODE);
             } else if (sel >= 0 && sel < ITEM_COUNT && ITEMS[sel].capture) {
-              ui_subghz_read_set_raw(sel == IDX_RAW);
+              ui_subghz_read_set_raw(sel == IDX_READ_RAW);
               ui_switch_screen(SCREEN_SUBGHZ_READ);
             }
           }
@@ -792,7 +664,7 @@ static void subghz_menu_input(const input_event_t *ev, void *ctx) {
           }
           break;
         case INPUT_BTN_OK:
-          if (press) {
+          if (press && s_saved_count > 0 && s_saved_sel >= 0 && s_saved_sel < s_saved_count) {
             s_view = VIEW_SAVED_INFO;
             build_screen();
           }
@@ -829,6 +701,7 @@ static void subghz_menu_input(const input_event_t *ev, void *ctx) {
             if (s_info_sel == 0) {
               start_saved_send();
             } else {
+              s_delete_generation = s_generation;
               msgbox_open(LV_SYMBOL_TRASH, "Delete signal?", "Delete", "Cancel", info_del_confirm);
             }
           }

@@ -29,6 +29,9 @@ with tempfile.TemporaryDirectory(prefix="frequency-analyzer-") as directory:
         path = directory / name
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_text('#include "test_platform.h"\nvoid led_signal_error(void);\n')
+    notice = "\n".join("//" + line[1:] for line in Path(__file__).read_text().splitlines()[:14]) + "\n\n"
+    for header in directory.rglob("*.h"):
+        header.write_text(notice + header.read_text())
     includes = [directory, ROOT / "tools/subghz_api/fixtures", SERVICE, SERVICE / "include",
                 ROOT / "firmware_p4/components/Drivers/cc1101/include",
                 ROOT / "firmware_p4/components/Core/resource_mgr/include"]

@@ -26,6 +26,35 @@ This component manages the Bluetooth Low Energy (BLE) functionality of the devic
 - **Stack:** Apache NimBLE (via `nimble_port`)
 - **Dependencies:** `nvs_flash`, `storage_assets`, `cJSON`, `esp_random`
 
+## Boot and user preference
+
+The C5 INIT, START, STOP and DEINIT commands use the same ownership handoff:
+active scans/sessions reject the transition, otherwise MeshCore, Companion and
+Meshtastic GATT owners are stopped before the generic BLE lifecycle runs. This
+also makes Radio Off release an exclusive GATT owner. Lifecycle failures log
+the command and original ESP error on the C5 before the SPI status conversion;
+a successful configuration-file write does not imply a successful radio start.
+
+
+Bluetooth defaults to off. P4 starts the C5 generic host at boot only when an
+explicit enabled preference has been saved. Opening the Bluetooth menu neither
+starts the radio nor changes the boot preference. Individual applications may
+acquire BLE on demand and release their ownership on exit.
+
+Use **Settings → Connections → Bluetooth** to edit power, name, visibility and
+maximum clients, then choose **Save & apply**. The quick panel no longer owns a
+Bluetooth switch. The [connection settings service](../connection_settings/README.md)
+applies changes in a worker, rejects overlap and saves after success. Failures
+remain visible and retryable; a storage failure distinguishes applied from saved.
+The generic advertiser supports 1–3 clients; HID remains single-peer with its
+existing pairing. Names use the scan response (up to 29 bytes).
+
+P4 `config/ble.conf` stores `enabled` and `enabled_by_user`. Older files without
+`enabled_by_user: true` load as disabled because earlier menu navigation could
+persist `enabled: true` without an explicit choice. Enable Bluetooth once in
+settings to save the new preference. No asset reinstallation is needed; this is
+a config-reader migration in the P4 application.
+
 ## API Functions
 
 ### Initialization & Lifecycle
@@ -46,23 +75,40 @@ Allocates resources and prepares the BLE stack.
 ```c
 esp_err_t bluetooth_service_start(void);
 ```
-Spawns the NimBLE host task and waits (up to 10s) for the controller to synchronize.
+Creates a checked, pinned NimBLE host task and waits up to 2 seconds for
+synchronization. A prior fault or completed stop triggers cleanup and a fresh
+initialization. Failed allocation, task creation or synchronization unwinds
+resources; incomplete cleanup remains owned for the next attempt.
 
 #### `bluetooth_service_stop`
 ```c
 esp_err_t bluetooth_service_stop(void);
 ```
-Stops the NimBLE host task. The service is "paused", but resources remain allocated in memory.
+On C5, stops the host while retaining initialized resources. A subsequent start
+rebuilds the stopped stack. On P4, STOP releases the remote stack through DEINIT.
+
+C5 runs the SDK's blocking stop in an owned worker, waits up to 3 seconds for it
+and up to 500 ms for host exit. Timeout returns an error while retaining the
+worker, host and synchronization objects. Another attempt resumes pending
+cleanup; it never frees a still-running stack. An unresponsive SDK/controller
+can still prevent shutdown and requires diagnosis on hardware.
 
 #### `bluetooth_service_deinit`
 ```c
 esp_err_t bluetooth_service_deinit(void);
 ```
-Completely shuts down the stack and frees all allocated memory and semaphores.
+Shuts down the stack and frees resources only after host exit is confirmed.
+Host teardown and controller disable/deinit are tracked separately so retrying
+a partial failure cannot deinitialize the host twice. HID registration is reset
+when its underlying host is released. Concurrent lifecycle operations, active
+scans and owned application sessions reject competing transitions.
 
 #### `Status Checks`
-- `bluetooth_service_is_initialized()`: Returns `true` if resources are allocated.
-- `bluetooth_service_is_running()`: Returns `true` if the host task is active.
+- `bluetooth_service_is_initialized()`: Returns `true` while owned host/controller
+  resources remain, including cleanup pending after an error.
+- `bluetooth_service_is_running()`: Returns `true` only after synchronization and
+  while neither faulted nor stopping. A host reset invalidates readiness and
+  wakes pending start/scan waits; the next initialization can recover it.
 
 ### Scanning
 
@@ -70,7 +116,11 @@ Completely shuts down the stack and frees all allocated memory and semaphores.
 ```c
 void bluetooth_service_scan(uint32_t duration_ms);
 ```
-Performs a blocking discovery procedure for the specified duration. Results are stored in an internal cache.
+Performs a blocking discovery procedure for 1–30000 ms. Results are stored in an
+internal cache. The wait is bounded by the requested duration plus 2 seconds.
+Timeout cancels discovery, discards partial results and marks the service for
+reinitialization. Scan completion restores advertising only if it was requested
+before scanning.
 
 #### `Scan Results`
 - `bluetooth_service_get_scan_count()`: Returns the number of unique devices found.
@@ -129,7 +179,7 @@ Stops the RSSI tracker.
 ### Advertising Management
 
 #### `bluetooth_service_start_advertising` / `stop_advertising`
-Standard connectable advertising using the configured device name. Advertising automatically restarts on disconnection.
+Standard connectable advertising using the configured device name. Advertising restarts on disconnection only while advertising remains requested.
 
 ### Connection Management
 
@@ -207,6 +257,35 @@ Helper function to safely free the memory allocated by `bluetooth_service_load_s
 
 ## Internal Implementation Details
 
+### C5 memory placement and exclusive GATT lifecycle
+
+The scan-results cache is allocated explicitly in PSRAM on first generic host
+initialization, before semaphores or the radio start. Failure returns NO_MEM;
+there is no internal-RAM fallback. The bounded cache remains allocated for the
+boot because result readers can outlive radio teardown. Host/controller task
+stacks and synchronization objects remain internal. Ready logs report internal
+free bytes, largest block and PSRAM separately.
+
+Companion, MeshCore and Meshtastic check host task creation and unwind failed
+GATT registration. Stop retains ownership on failure, waits for host-task exit,
+and retries host and controller teardown separately. A successful host teardown
+is never repeated after a controller failure. These paths are covered by the
+BLE lifecycle host tests; hardware interoperability must still be retested.
+
+
+
+Tracker and Skimmer allocate worker stacks in PSRAM with internal TCBs through
+`xTaskCreatePinnedToCoreWithCaps`. Stop requests exit and waits up to three
+seconds; only the caller deletes the completed worker and its storage. Timeout
+retains the handle and prevents reentry. Sniffer startup failure takes the same
+completion path. Result tables and mutexes remain bounded and boot-retained.
+The standalone BLE Scanner uses an internal stack because it saves to flash;
+results cannot be freed while its worker is still scanning/saving.
+
+`python3 tools/bluetooth/test_dynamic_lifecycle.py` fault-injects task, mutex and
+PSRAM failures and verifies stop timeout/retry/reentry using production functions
+with host mocks. This does not replace hardware heap/stack measurements.
+
 ### Connection Tracking
 The service maintains an internal array (`connection_handles`) of active peers. This is updated via `BLE_GAP_EVENT_CONNECT` and `BLE_GAP_EVENT_DISCONNECT` in the GAP event handler to allow mass disconnection and status reporting without relying on private NimBLE headers.
 
@@ -275,5 +354,23 @@ cleanup removes both timers and releases HID, except when moving between its
 pairing and control screens, which intentionally share the connection. C5
 clears advertising intent and old scan callbacks during deinit. Routine BLE
 startup/result-list diagnostics are DEBUG to preserve P4 flash space.
-Run `python3 tools/bluetooth/test_screen_cleanup.py` for timer/operation cleanup
-and repeated-stop regression checks.
+
+## Lifecycle regression validation
+
+- `python3 tools/bluetooth/test_lifecycle.py` compiles production C5 lifecycle
+  functions with threaded host/controller fakes and ASan/UBSan. It covers allocation,
+  task creation, synchronization, reset, stop timeout, phased teardown retry,
+  scan timeout and repeated init/start/stop/deinit.
+- `python3 tools/bluetooth/test_settings.py` checks boot preference migration and
+  SPI lifecycle timeouts without lengthening status polling.
+- [Connection settings validation](../connection_settings/README.md#validation-and-deployment)
+  covers apply/save failures, overlap, settings UI and C5 configuration rollback.
+- `python3 tools/bluetooth/test_screen_cleanup.py` covers timer/operation cleanup
+  and repeated screen stops.
+- `python3 tools/highboy/tests/test_ble_ui_lifecycle.py` covers application worker
+  allocation and advertisement-stream ownership.
+
+These are host regressions, not device qualification. Build and update both C5
+and P4 for the paired lifecycle change. Validate cold boot off, explicit on/off
+across reboot, repeated entry/exit, HID/GATT handover and recovery after a real
+controller or SPI error on hardware.

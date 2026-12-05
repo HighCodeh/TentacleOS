@@ -29,6 +29,7 @@ extern "C" {
  * @brief Progress of a running brute-force sweep.
  */
 typedef struct {
+  esp_err_t error;
   uint32_t sent;  /**< @brief Codes transmitted so far. */
   uint32_t total; /**< @brief Total codes in the sweep. */
   bool running;   /**< @brief true while the sweep is active. */
@@ -42,7 +43,7 @@ typedef struct {
  * transmits each candidate code. There is no "hit" detection on fixed-code
  * remotes — the sweep simply completes.
  *
- * @param protocol   Protocol name (must have an encoder: e.g. "CAME", "RCSwitch").
+ * @param protocol   Protocol name (must have an encoder: e.g. "CAME", "Princeton").
  * @param bit_count  Code width in bits (sweep size is capped internally).
  * @param freq       Transmit frequency in Hz.
  * @return ESP_OK if the sweep started, or an error code on failure.

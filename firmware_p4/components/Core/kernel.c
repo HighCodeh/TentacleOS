@@ -25,16 +25,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sys_prio.h"
-#ifdef CONFIG_HIGHBOY_V203_CPU_200M
-#include "soc/rtc.h"
-#include "esp_private/startup_internal.h"
-#endif
 
 #include "spi.h"
 #include "i2c_init.h"
 #include "st7789.h"
 #include "cc1101.h"
-#include "rf_passive.h"
 #include "bq25896.h"
 #include "battery_service.h"
 #include "led_control.h"
@@ -43,6 +38,7 @@
 #include "audio_i2s.h"
 #include "board_service.h"
 #include "husb320.h"
+#include "usb_power.h"
 #include "boot_sound.h"
 #include "input_manager.h"
 #include "bridge_manager.h"
@@ -77,23 +73,6 @@ static const char *TAG = "KERNEL";
 #define BOOT_SOUND_PATH        "/assets/storage/ghost_cyberpunk_boot.mp3"
 #define BOOT_SETTLE_MS         1500
 #define DISPLAY_RETRY_DELAY_MS 100
-
-#ifdef CONFIG_HIGHBOY_V203_CPU_200M
-#define STABILITY_CPU_MHZ       200
-#define STABILITY_INIT_PRIORITY 9
-/* CORE runs with the other CPU paused, before heap and scheduler initialization. */
-ESP_SYSTEM_INIT_FN(highboy_stability_clock, CORE, BIT(0), STABILITY_INIT_PRIORITY) {
-  rtc_cpu_freq_config_t config;
-  if (!rtc_clk_cpu_freq_mhz_to_config(STABILITY_CPU_MHZ, &config))
-    return ESP_ERR_NOT_SUPPORTED;
-  rtc_clk_cpu_freq_set_config(&config);
-  rtc_clk_cpu_freq_get_config(&config);
-  if (config.freq_mhz != STABILITY_CPU_MHZ)
-    return ESP_FAIL;
-  ESP_EARLY_LOGW(TAG, "Conservative CPU profile: %u MHz", (unsigned)config.freq_mhz);
-  return ESP_OK;
-}
-#endif
 
 // Safe-mode entry: OK + BACK must be held together at power-on. Wait for the
 // input sampler to debounce, then require the combo to stay held across the
@@ -185,11 +164,6 @@ esp_err_t kernel_init(void) {
   esp_err_t ret = nvs_flash_init();
   boot_report_record("nvs", true, ret);
 
-  boot_report_record("rf-lab-config", true, rf_passive_load());
-  bool is_passive = rf_passive_is_boot();
-  if (!is_passive && ret == ESP_OK)
-    ESP_ERROR_CHECK(board_pins_hold_c5(false));
-
   sys_time_init();
 
   // Capture last-run crash forensics before anything can overwrite the reason.
@@ -216,8 +190,6 @@ esp_err_t kernel_init(void) {
   boot_report_record("rfid-lf", false, lf_rfid_init());
 
   spi_init();
-  if (is_passive)
-    rf_passive_startup();
 
   input_manager_init();
   bool is_safe_mode =
@@ -271,27 +243,24 @@ esp_err_t kernel_init(void) {
 
   // 5. Peripherals
   led_rgb_init();
+  boot_report_record("usb-power", false, usb_power_init());
   battery_service_init();
   // AW8623 stays in remote reset until the haptic worker owns an operation.
-  if (!is_passive)
-    cc1101_init();
+  cc1101_init();
   // C5 radio coprocessor bridge (SPI2, POLL mode to match the C5 slave). Inits
   // the bridge bus, starts the link monitor, and probes the C5 version. If the
   // C5 is absent this marks the bridge down and the monitor re-probes until it
   // appears, so a late-booting C5 is still picked up. Never blocks the boot.
-  if (!is_passive)
-    bridge_manager_init();
+  bridge_manager_init();
   audio_i2s_bind_controls(board_service_controls());
   usb_mux_bind_controls(board_service_controls());
   usb_mux_init();
-  if (!is_passive)
-    config_sync_start(); // push changed config files to the C5 (hash-gated, background)
+  config_sync_start(); // push changed config files to the C5 (hash-gated, background)
   buttons_init();
   // Creates the TX mutex that serializes access to the single I2S_NUM_0 TX
   // channel and queued UI effects. Amplifier negotiation happens in playback
   // workers; microphone capture does not depend on the remote amplifier.
-  if (!is_passive)
-    boot_report_record("audio", false, audio_i2s_init());
+  boot_report_record("audio", false, audio_i2s_init());
   audio_i2s_set_volume((uint8_t)g_config_system.volume);
 
   ui_init();
@@ -301,26 +270,31 @@ esp_err_t kernel_init(void) {
 
   // 7. Services
   ESP_ERROR_CHECK(sys_monitor_start(false));
-  if (!is_passive) {
-    wifi_service_init();
-    if (g_config_wifi.enabled)
-      wifi_service_start();
-    else
-      wifi_service_stop();
-    if (g_config_ble.enabled) {
-      bluetooth_service_init();
-      bluetooth_service_start();
-    } else {
-      bluetooth_service_stop();
-    }
-
-    // Companion host link (USB CDC). Bridge must be up first (commands relay to C5).
-    host_link_state_init();  // load toggle settings before the link comes up
-    host_link_stream_init(); // streaming + heartbeat proxy state
-    host_link_init();
-    host_link_cdc_init();
-    host_link_log_init();
+  wifi_service_init();
+  esp_err_t wifi_error = wifi_service_save_ap_config(g_config_wifi.ap.ssid,
+                                                     g_config_wifi.ap.password,
+                                                     (uint8_t)g_config_wifi.ap.max_conn,
+                                                     g_config_wifi.ap.ip_addr,
+                                                     g_config_wifi.enabled);
+  boot_report_record("wifi-config", false, wifi_error);
+  esp_err_t ble_error =
+      bluetooth_service_save_announce_config(g_config_ble.name, g_config_ble.max_conn);
+  if (g_config_ble.enabled) {
+    if (ble_error == ESP_OK)
+      ble_error = bluetooth_service_init();
+    if (ble_error == ESP_OK)
+      ble_error = bluetooth_service_start();
+    if (ble_error == ESP_OK && g_config_ble.advertising)
+      ble_error = bluetooth_service_start_advertising();
   }
+  boot_report_record("bluetooth", false, ble_error);
+
+  // Companion host link (USB CDC). Bridge must be up first (commands relay to C5).
+  host_link_state_init();  // load toggle settings before the link comes up
+  host_link_stream_init(); // streaming + heartbeat proxy state
+  host_link_init();
+  host_link_cdc_init();
+  // The relay log worker starts only when a transport is used.
 
   // Console last: esp_console_new_repl_uart takes over UART0 (installs the driver
   // + redirects stdout). Do it after all the boot logging above so the takeover
@@ -343,12 +317,12 @@ esp_err_t kernel_init(void) {
   bool required_ok = boot_report_all_required_ok();
   if (!required_ok) {
     led_signal_error(); // a required subsystem failed (running degraded)
-  } else if (!is_passive && !spi_bridge_is_alive()) {
+  } else if (!spi_bridge_is_alive()) {
     led_signal_warning(); // C5 radio coprocessor absent: degraded but usable
   } else {
     led_signal_info(); // booted clean: idle / OK indicator
   }
-  if (required_ok && !is_passive && g_config_system.ui_sound_fx) {
+  if (required_ok && g_config_system.ui_sound_fx) {
     boot_report_record("boot-sound", false, boot_sound_play(BOOT_SOUND_PATH));
   }
   boot_report_complete();

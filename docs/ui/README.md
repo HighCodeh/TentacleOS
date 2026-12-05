@@ -114,8 +114,51 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
 This supersedes the old advice of calling `ble_init()` / `ble_deinit()` inside
 `ui_switch_screen`. A plain menu that owns no hardware needs no close hook.
 
-Enabling a radio for a whole area is done at the menu, not here: `menu_ui.c`'s
-`ensure_radio_on()` powers Wi-Fi / BLE on when the user opens that area's menu.
+Opening the Wi-Fi or Bluetooth menu does not enable its radio or save a
+preference. Wi-Fi stays off along the menu path to Ethernet sharing; BLE operations
+acquire the radio when started and release it through their close hooks.
+**Settings → Connections** contains Wi-Fi and Bluetooth submenus alongside
+USB Native. Each radio submenu holds drafts until Save & apply; name/password
+editing uses the contextual keyboard. Wi-Fi also links to Connect to network.
+That screen reuses saved Wi-Fi credentials and offers password editing after a
+failed join. Its synchronized completion timer is closed before navigation, so
+a late reply cannot open the keyboard on another screen. See
+[Wi-Fi connections](../wifi/README.md#connection--management).
+Holding UP opens the quick panel only on Home and the main coverflow menu,
+including Wi-Fi and Bluetooth on/off switches backed by the same service.
+Submenus and lists retain held-UP navigation without opening the panel.
+It opens on brightness; tap UP to select the radio
+row, LEFT/RIGHT to choose a shortcut and OK to apply it. Filled icons indicate
+the applied preference; pending operations dim both radio controls. Compact spacing
+keeps the panel inside the landscape display. Screen close hooks release the
+keyboard/timer; a Service-owned worker completes independently after BACK.
+Progress and apply/save errors appear on screen. See
+[connection settings](../connection_settings/README.md) for fields and lifecycle.
+
+Wi-Fi → Port Scan opens target/port configuration before starting. It supports
+live gateway/subnet discovery, IPv4 ranges, CIDR and custom port lists/ranges, plus
+TCP/UDP/Both selection and optional Ping first (off by default). Scan opens a separate execution view showing
+current IP, phase, counters, progress and a flat IP:port/banner list. `PING xN`
+shows discovery of up to eight addresses and the first IP in that batch.
+With Ping first, **1/2 DISCOVERY** completes the entire interval and shows
+probed/total IPs plus responders; **2/2 TCP SCAN** or **2/2 UDP SCAN** then scans those hosts one at a
+time and shows completed/responding hosts and current ports. The bar measures
+each phase separately. Cancelling discovery starts no port work; cancelling ports
+keeps the partial port results. Its first BACK
+stops in place; the second returns to setup. Themed layout supports both orientations.
+UDP results show OPEN, OPEN|FILTERED (silence) or FILTERED (ICMP rejection).
+Only OPEN increments the open counter; uncertainty and filtering have separate
+counters. Saved rows retain protocol and state, with full labels in details.
+Its Service worker publishes progress and saves all collected results to an
+SD archive keyed by the scanned interval, keeping a bounded live preview. A new
+scan of that interval replaces the old one, retaining the new partial data on
+cancellation. Saved scans opens networks/intervals, then unique IPs, then their
+ports and banner details. Results opens the current scan's IP list. LEFT/RIGHT
+pages directly, without Previous/Next rows. The IP list includes Delete scan with
+confirmation and asynchronous deletion; BACK returns one level. Eight entries
+are read per page through a cancellable Service worker, including archives from
+previous boots. SD errors appear on screen. The close hook also cancels pending reads. Neither SPI nor
+file I/O runs in LVGL. See [port scanner](../port_scanner/README.md) for the full workflow.
 
 ### 4. Create the screen source
 Create the files under `ui/screens/bluetooth/`.
@@ -320,11 +363,11 @@ is blocked during modal dialogs and consumed gestures.
 See the [navigation audit](navigation-audit.md) for route coverage, corrected
 parent destinations and the remaining lifecycle findings.
 
-Opening a feature from Home now retains Home as that feature root's return.
-Nested BACK actions still go through their declared submenus; only the root's
-normal exit to Menu is redirected to Home. Entering the coverflow or Home clears
-that shortcut origin. Settings remembers the selected row separately for its
-main and Audio & Haptics lists; its firmware grid, Infrared and Interface menus
+Home opens the selected shortcut with OK and the main menu with DOWN. Features
+return through their declared
+parents. Screen changes do not retain a cross-application history, previews or
+keyboard drafts. Settings remembers the selected row separately for its main
+and Audio & Haptics lists; its firmware grid, Infrared and Interface menus
 also retain selection when returning from a child.
 
 The UI dispatches a short physical BACK as one `PRESS` **on release**, preserving
@@ -350,12 +393,14 @@ behaviour in a single `lv_timer`, started once from `ui_init` under the LVGL
 lock. It reads `input_last_activity_ms()` (from `input_manager`) and the
 `screen` config (`g_config_screen.auto_lock_seconds`, `auto_dim`):
 
-- After `auto_lock_seconds` of no input it **fades** the backlight (a ramp, not
-  a step) and, when faded to zero, calls `lcd_display_sleep(true)` to cut the
-  panel. When `auto_dim` is set it first dims to a low level a few seconds
-  before sleeping.
-- The user's chosen brightness is captured before dimming and restored on the
-  next input, so auto-dim never overwrites it. Transient changes use
+- After `auto_lock_seconds` of no input it sets the backlight to zero and calls
+  `lcd_display_sleep(true)` to cut the panel. When `auto_dim` is set it first
+  dims to a low level a few seconds before sleeping. Later inactivity ticks
+  cannot reapply dim brightness while asleep: the backlight remains off and
+  the [charging LED cadence](../led/README.md#p4-ownership-and-feedback) remains
+  eligible until a wake condition occurs.
+- The user's configured brightness is restored on the next input, so auto-dim
+  never overwrites it. Transient changes use
   `lcd_apply_brightness` (no persist); see [st7789](../st7789/README.md).
 - Any input wakes the screen. `power_policy_is_asleep()` gates the central input
   router so the wake press only wakes the display instead of also acting on the
@@ -364,10 +409,15 @@ lock. It reads `input_last_activity_ms()` (from `input_manager`) and the
 The display settings screen writes `auto_lock_seconds` / `auto_dim` / brightness
 through `tos_config`, which is the sole writer of the `screen` config file.
 
+`python3 tools/highboy/tests/test_power_feedback.py` exercises the production
+inactivity functions together with backlight publication and LED selection on
+the host. It verifies repeated sleep ticks and charge pulses across two periods,
+with and without auto-dim, plus brightness restoration and the wake-press guard.
+
 ## Execution flow summary
 1. User selects **Bluetooth** in the main menu.
 2. The menu resolves the item's `target` (`SCREEN_BLE_MENU`), calls
-   `ensure_radio_on(target)` (powers BLE on for the area), then
+   `ensure_radio_on(target)` (no radio change for the BLE menu), then
    `ui_switch_screen(SCREEN_BLE_MENU)`.
 3. `ui_switch_screen`:
   - Looks the id up in `screen_open_fn()`; stays put if it is `NULL`.
@@ -415,12 +465,16 @@ applies this policy without rewriting theme files or rebuilding assets.
 
 Home and the Apps library take their card, text, focus and icon colors from the
 active theme. The original mascot and media artwork retain their source colors.
-Home uses the event input path, labels the selected shortcut, preserves its
-selection and lays out the mascot beside the shortcuts in landscape. Without
-user favorites, NFC, Infrared, Music and Settings provide defaults; Octobit stays
-available. Its 30-second date refresh is stopped by the central close hook.
-No binary font is loaded just for the Home date. Home leaves the breadcrumb title
-empty; the redundant HIGH BOY caption is not shown below the status bar.
+Home uses the event input path. Settings is its permanent first shortcut and
+the only default; the remaining shortcuts come from manually pinned main-menu
+apps. Hold OK on a main-menu app to pin/unpin it; Settings cannot be unpinned.
+LEFT/RIGHT selects shortcuts, including additional pages, and OK opens the
+selection. No recent-app history is recorded or displayed. Portrait shows the
+date, mascot and shortcuts vertically; landscape places the mascot beside the
+date and shortcuts. Its 30-second date refresh is stopped by the central close
+hook
+and an idempotent screen-deletion callback. No binary font is loaded just for the
+Home date. Home leaves the breadcrumb title empty; the redundant HIGH BOY caption is not shown below the status bar.
 
 The shared 22-pixel footer has a bounded, centered hint label. Long hints scroll
 inside its margins instead of extending off-screen; normal menu hints are kept
@@ -452,6 +506,39 @@ on theme/orientation changes; this helper is for newly created, fixed-height obj
 Artwork and other custom gradient renderers are not changed by this helper.
 `tools/highboy/tests/test_ui_gradient.py` checks dark-ramp average color, endpoints,
 height bounds, PSRAM allocation failure, registration failure and deletion ownership.
+
+## Companion connection screens
+
+Companion and the PC Monitor waiting screen display a centered QR containing
+only the complete 64-character hexadecimal PSK, without a URI, prefix or newline.
+OK toggles between QR and four readable text rows. PC Monitor replaces the QR
+with telemetry after authentication and restores it after disconnection. Both use
+[automatic PSK authentication](../host_link/pairing.md),
+without a comparison PIN or OK approval. Screen close hooks release timers and
+an unlinked BLE relay started by that screen, while authenticated connections
+survive navigation. When BLE startup fails, PC Monitor's OK retries that relay.
+USB authentication does not require either screen to remain open.
+
+The shared `components/psk_qr` view uses the parent's content bounds between
+chrome bars. It renders version-5 QR modules at an integer scale, with four white
+modules of quiet space on every side: 180 px in 240x320 and 135 px in 320x240.
+The QR is static, with black/white scanner colors centralized in `ui_semantic.h`;
+labels and screen surfaces follow the selected theme, including SD themes.
+Theme/orientation rebuilds release the old view and generate a fresh one.
+
+QR scratch and 1-bit pixels allocate explicitly in PSRAM. Scratch is released
+after encoding; pixel storage belongs to the canvas and is released on view
+cleanup/deletion. The screen close hooks clean the view before navigation.
+Failure to allocate/render a QR leaves the complete text key available and
+reports an error. Missing PSK and timer errors keep BACK usable; radio startup
+requires the status timer. No QR or PSK file is written to storage.
+
+Use the host LVGL build prepared by `tools/highboy/tests/test_keyboard_ui.py`.
+`tools/highboy/tests/test_psk_qr_ui.py <lvgl-host-build>` renders the production
+widget and both screens against host LVGL, checking bounds, centering, quiet
+space, text toggling, themes, both orientations, allocation failures and cleanup.
+Its PPM captures use a fixed test PSK and can be decoded independently; they are
+not evidence of scanning the physical LCD.
 
 ## Theme path limits
 
@@ -494,16 +581,17 @@ Game Boy, Doom and external app discovery retain their existing behavior.
 
 ## Coverflow navigation timing
 
-The main and theme carousels transition in 180 ms. A new directional press
-retargets movement from the current position; opening the selected app and
-changing favorites remain available during movement. Shared content fades use
+The main carousel transitions in 160 ms; the theme carousel uses 180 ms. The
+main menu waits until its card animations finish before accepting another
+directional event, opening an app or changing a favorite. Events received during movement are discarded,
+not queued; the guard checks active LVGL animations instead of a fixed delay.
+BACK remains available during movement and preload. Shared content fades use
 120 ms. The 80 ms native-entry guard consumes the initiating held gesture until
-release, rather than discarding independent clicks for half a second. BACK is
-available during movement and preload; worker shutdown can still take longer
-than the visual transition. The input regression suite is
+release. Worker shutdown can
+still take longer than the visual transition. The input regression suite is
 `tools/highboy/tests/test_ui_transitions.py`.
-`test_menu_preload.py` also verifies that navigation remains responsive during
-movement while preserving decoder deduplication, idle preloading and cleanup.
+`test_menu_preload.py` also verifies the animation guard, BACK during movement,
+and idle navigation while preserving decoder deduplication, preloading and cleanup.
 
 On opening the menu, the visible images load first and navigation is immediately
 available. A 20 ms UI timer preloads one remaining item/frame pair per idle tick;
@@ -518,6 +606,16 @@ and retains on-demand loading. Rapid navigation to a not-yet-preloaded image can
 still require a synchronous load. Display DMA buffers and the separate coverflow
 preview are unchanged.
 
+Larger packaged frames use lossless LZ4 BIN encoding. The asset manager decodes
+these with LVGL's bundled LZ4 library into the same ARGB8888 cache buffers; raw
+flash/SD images remain supported. A checked PSRAM scratch buffer exists only
+during decompression. Invalid lengths, unsupported compression and allocation
+failures reject the image without retaining that buffer. See
+[asset generation and deployment](../storage_assets/README.md#v203-p4-assets-build-and-flash).
+`test_assets_compression.py <native-lvgl-build-directory>`, run with the image
+converter's Python environment, compares all generated frame pixels, exercises
+malformed files, SD preloads, cache eviction and allocation failure with real LVGL.
+
 ### USB Storage with an unavailable SD
 
 USB exit no longer depends on successfully mounting the card. After USB I/O has
@@ -529,31 +627,55 @@ successful return to Files are unchanged.
 
 ## Live battery display
 
-Header, dropdown, Battery and Power consume the battery service. The header
-shows numeric percentage only for a qualified gauge; otherwise it shows measured
-voltage with its V unit, or `--` when telemetry is unavailable. The battery fill
-is static and represents only a known level. Unknown levels use a neutral icon;
-lightning means actual charging, and USB means external power. Static overlays
-use the same renderer without rebinding the live header. No charge-fill or
-lightning animation timer runs.
+Header, dropdown, Battery and Power consume the battery service. A qualified
+gauge supplies percent when available; otherwise valid voltage supplies the
+shared filtered estimate, displayed as `~NN%`. Unavailable telemetry shows `--`.
+The header and its static snapshots never show voltage beside the battery icon;
+when no percentage is available they show `--`. Voltage remains in the battery
+details and quick panel.
+The four header battery levels represent 0–24%, 25–49%, 50–74% and 75–100%.
+During actual charging, an object-owned LVGL animation cycles those frames at
+approximately 350 ms per frame while the percentage text retains the service value.
+Pausing, finishing charge or losing telemetry restores a static icon. Lightning
+means actual charging, and USB means external power. Static overlays use the
+same renderer without rebinding or animating the live header. Header replacement
+cancels the old animation; object deletion also releases it. The dropdown's
+continuous fill remains tied to the reported percentage.
 
-Battery settings use a responsive information card instead of an empty gauge
-ring. The primary reading is percent when qualified or voltage otherwise, with
-a clear caption. Net current and USB supply are separate labeled values; the
-nominal capacity and unavailable-percent explanation remain visible. The footer
-names the actual Pause/Resume action. The card shows charging/paused/full state
-and the service's blocked reason. The nominal replacement capacity is 2475 mAh; percentage
-calibration is still pending and is identified on-screen. Power uses the same
-cached telemetry, never the charger's linear voltage-to-percent calculation,
-and queues charge requests through the service. Entering Power does not
-initialize the charger or perform an ADC conversion in LVGL. Its explicit
-Registers/I2C Scan diagnostics remain user-triggered.
+Battery settings show the estimate with "Estimated from voltage" and retain
+measured voltage, net current, USB supply and nominal capacity as separate values.
+The supply field shows USB voltage and the sampled input current limit on two lines;
+this limit is separate from net cell current. Automatic source policy is documented
+in [power management](../power_manager/README.md#usb-input-budget-on-v203).
+The footer names the actual Pause/Resume action; the card shows the actual charge
+state and blocked reason. The active model and nominal capacity are read-only;
+LEFT/RIGHT does not change the battery profile. Use `battery profiles` and
+`battery profile <id>` in the P4 console to select and persist a catalog entry.
+The next refresh displays the selected profile. Block reasons come from the
+service; the screen does not impose its own 3200 mV rule. Selecting the confirmed
+604858 allows normal charging above 3000 mV; generic profiles retain 3200 mV.
+This does not recalibrate the
+voltage curve or gauge, or enable low-cell recovery. Power uses the same cached,
+filtered value and queues charge requests through the service. Entering Power
+does not initialize the charger or perform ADC conversions in LVGL.
+Its **Battery saver** row persists the C5 idle-sleep preference (enabled by
+default). Active operations veto sleep; display-off selects a longer idle window.
+The [power manager](../power_manager/README.md) owns this policy and the bridge
+worker applies it outside LVGL. A failed save retains the previous setting and
+is shown on screen. Its explicit
+Registers/I2C Scan diagnostics remain user-triggered. V2.03 low-cell alerts and
+shutdown still use voltage thresholds while the percentage is estimated.
 
 The battery refresh timer is stopped by the central close hook; a DELETE
 fallback checks the owning root so deletion of an old screen cannot cancel the
 new screen's timer. Screen refresh timers are released on close. USB presence alone does not imply
 full charge. The service's hardware guards remain active for every UI request.
-See [battery service](../bq25896/README.md) for qualification and charge limits.
+While the backlight is lit, normal charging is indicated on screen without a
+continuous charging LED. Screen-off charging uses a 200 ms red pulse every
+10 seconds; charge completion permits one green pulse of at most one second.
+Application events and activity patterns take priority throughout their cadence.
+See [LED](../led/README.md) for brightness caps and alerts, and
+[battery service](../bq25896/README.md) for qualification and charge limits.
 
 
 ## IMU motion monitor
@@ -562,16 +684,24 @@ The monitor is in `Applications/ui/screens/imu`. It consumes snapshots and
 requests from `Service/imu`; sensor transactions and calibration belong to the
 service and `Drivers/qmi8658a`. The sampling worker never touches LVGL.
 
-OK recenters, UP recalibrates, RIGHT toggles raw data/3D, and BACK exits. The
-layout uses `ui_metrics` for 240×320 and 320×240. Canvas dimensions and projection
+The entry is Settings → Audio & Haptics → Motion / IMU. OK recenters, UP
+recalibrates, RIGHT toggles raw data/3D, and BACK exits. After the service exhausts
+automatic recovery and stops, UP retries startup. The layout uses `ui_metrics`
+for 240×320 and 320×240. Canvas dimensions and projection
 scale follow the available content area, leaving header, values and footer visible.
-Warm-up, calibration, stale samples and failures have explicit status text.
+Warm-up, calibration, stale samples, automatic recovery and failures have explicit
+status text. Canvas background, axes and labels use the selected theme; the mesh
+retains its material colors.
 
 `screen_close_fn()` registers `ui_imu_monitor_stop()` before navigation teardown.
 The delete event is an idempotent fallback and frees the screen-owned PSRAM model,
 pixel and depth buffers. The refresh timer is created before starting the worker;
 failed allocations/model loads/timer creation/start leave an error page with BACK
 available, without a display hold or a newly started sensor worker.
+Only a screen that started the service requests its stop, so the delete fallback
+does not report the same shutdown twice. A worker that stops after a sensor error
+also releases the screen's display hold. Error notifications are deduplicated;
+an actual shutdown timeout leaves cleanup with the service, not the UI.
 
 The model is `/assets/models/highboy_imu.bin`, loaded into PSRAM. Deploy the asset
 with the P4 app; an app-only update does not install assets. Its format and source
@@ -579,8 +709,9 @@ mesh are verified by `python3 tools/highboy/build_imu_mesh.py --check`.
 
 Run `python3 tools/highboy/test_imu_motion_ui.py --output /tmp/imu-ui` for actual
 LVGL renders in portrait/landscape with simulated samples, controls, repeat
-entry/exit, missing/corrupt models and injected timer allocation failure. These
-checks do not establish physical sensor accuracy or on-device rendering speed.
+entry/exit, missing/corrupt models, injected allocation/start failures, retry and
+display-hold release. These checks do not establish physical sensor accuracy or
+on-device rendering speed.
 
 ## Responsive activity layouts
 
@@ -613,9 +744,10 @@ inside scrollable content are not automatically layout defects.
 
 ## Physical-button text editor
 
-The shared editor uses an eight-column alphabetic button matrix with lower-case,
-upper-case, numbers and symbol pages. It covers printable ASCII; existing UTF-8
-text is retained and counted by character. Hex fields use a four-column 0–F map.
+The shared editor uses a button matrix with lower-case and upper-case QWERTY
+pages: `QWERTYUIOP`, `ASDFGHJKL`, `ZXCVBNM`, then the punctuation row. Number
+and symbol pages use eight columns; hex fields use a four-column 0–F map.
+It covers printable ASCII; existing UTF-8 text is retained and counted by character.
 Arrows move selection, OK activates a key, the arrow keys drawn on screen move
 the text cursor, backspace erases, the checkmark confirms, and physical BACK
 cancels without invoking the submit callback. The same controls fit 240x320 and
@@ -643,8 +775,8 @@ than a decorative waveform. The title identifies it as the signal start. The
 projection and bounds are checked by `test_ir_raw_ui.py`; physical replay still
 requires a fixture. Direct entry into an audio/video viewer without a path asks
 for a file instead of reporting a corrupt file. Offline LoRa pages name the
-protocol setup step; diagnostics display voltage when the gauge has no qualified
-percentage.
+protocol setup step; diagnostics consume the service percentage, with voltage
+as a fallback when no percentage is available.
 
 ## P4 UI memory policy
 
@@ -679,34 +811,83 @@ The close hook and delete fallback release UI timers; leaving the screen does
 not stop the mesh session. The keyboard accepts a retained draft and reflows in
 landscape. Immediate queue failures retain that draft for retry.
 
-The protocol picker and Sub-GHz menu both expose **RF Lab**, backed by the
-[RF chamber service](../rf_chamber/README.md). It offers timed CW, packet TX and RX,
-configuration selectors and a scrolling live result view in either orientation.
-The close hook stops only the screen-owned run; checked cleanup remains in Service.
-Sub-GHz > Config edits the actual Read/Read RAW frequency and preset. Apply stores
-these in RAM; re-entry reflects the current values. The initial selection is
-315 MHz / OOK270. File replay uses its own metadata.
-Sub-GHz > Frequency Analyzer uses the dedicated
-[carrier discovery service](../frequency_analyzer/README.md). LEFT/RIGHT chooses
-the search band, UP/DOWN sets the threshold, and OK pauses. While paused,
-LEFT/RIGHT selects Resume or Read RAW. The RAW handoff waits for checked radio
-cleanup. BACK always exits; errors release display hold. Both orientations use
-theme colors and bounded snapshot updates without UI-thread SPI.
+Sub-GHz > Radio Config selects complete AM270/AM650/FM238/FM476 profiles, plus
+AM812/FM952. Selecting a preset populates Mode, BW, Rate, Dev, LNA and DVGA.
+The first settings item is a large inline frequency dial, with a central value,
+MHz/AUTO caption, left/right arrows and a tick ruler. Preset, Mode, BW, Rate, Dev,
+LNA and DVGA remain the existing compact rows beneath it. UP/DOWN moves between
+fields; LEFT/RIGHT changes the selected dial immediately across 52 fixed carriers
+and Hop bands. OK is inert on the dial; BACK returns to Sub-GHz with settings
+retained. No picker page or confirmation step is involved. The dial is part of
+the shared scroll container, so other fields remain reachable in both display
+orientations. Theme colors come from `current_theme`; labels/ruler are owned by
+the config screen, with no task, timer or radio ownership. The ruler is a discrete
+selection indicator rather than an RSSI trace or linear frequency scale.
+LEFT/RIGHT or OK edits bandwidth, rate, FSK deviation and gain limits individually;
+Mode follows the preset and OOK deviation shows N/A. A `*` marks a customized
+profile. `Reset preset` restores defaults while preserving frequency; selecting a
+different preset reloads all modem fields. LNA/DVGA hints explain their AGC limits.
+Settings update immediately in RAM; BACK returns without an extra Apply step,
+and re-entry reflects current values. The screen uses the shared themed menu and
+live display metrics. Read passes a copied configuration to the receiver, which
+applies it after acquiring the radio; the screen performs no hardware access.
+Saved ignores OK when no captures exist and invalidates pending delete/rebuild
+callbacks when its screen closes. Brute Force counts only completed transmissions;
+errors preserve the partial count. Its scope/readout use theme colors and fit both
+orientations. The screen close hook cancels its worker and timers before navigation;
+`test_subghz_brute_ui.py` exercises layout, partial/error results and cleanup.
+Frequency Analyzer has its own [discovery service](../frequency_analyzer/README.md),
+with Auto, Radio Config carrier selection, preset groups/full search, threshold, RSSI history, pause and Read RAW handoff.
+The Waterfall action opens a separate spectrum/history screen with center, span,
+RX bandwidth, cursor, max hold and pause controls. Center is selected on entry and
+uses the same Radio Config catalog, including jumps across RF gaps. Each complete
+row measures 40 frequencies to reduce sweep work; a narrower span increases detail.
+Its bounded PSRAM history is
+freed by the screen close hook; theme changes rebuild it.
+RAW opens only after analyzer cleanup and preserves Radio Config modulation at
+the detected frequency. Read and Read RAW explicitly select their respective modes. File replay uses its saved preset and
+custom values. Read's Send action, Saved's Send action and the Send picker open a
+shared transmit detail screen without emitting a signal on entry. It displays the
+filename, frequency, protocol, key or RAW pulse count and transmission status.
+Pressing OK immediately starts PTT and repeats while held, with at most one burst
+outstanding; no LONG_PRESS delay is required. Repeats are scheduled by the radio
+worker with the same waveform/configuration, rather than by UI refresh.
+Decoded bursts include the checked file/default frame repeats; each RAW repeat
+plays the complete loaded waveform.
+Releasing OK stops TX for both short taps and long holds. BACK stops and leaves the detail
+screen (returns to the picker, or to Sub-GHz for direct entry). Native transmission
+pulses the status LED using its configured info color and brightness.
+`tools/highboy/tests/test_subghz_send_ui.py` exercises the complete screen with real
+LVGL in both orientations and light/dark themes, including long names, unsupported
+protocols and cleanup. `tools/subghz_api/test_subghz_api.py` checks tap/hold/release,
+no queued backlog, worker errors and configured spectrum API with host fakes.
+`tools/frequency_analyzer/test_ui.py` covers the analyzer in both orientations and
+themes, pending starts, RAW handoff, errors and cleanup.
+`tools/highboy/tests/test_subghz_presets_ui.py`, included in `test_ui.command`,
+checks preset reload, independent overrides, reset, OOK/FSK behavior, wraparound,
+frequency preservation and screen re-entry
+with the real menu/LVGL at 240x320 and 320x240 using light/dark theme fixtures.
+It does not validate RF reception on hardware.
+Read now displays Listening → Receiving → Analyzing → result. Its themed graph is
+measured RSSI history (64 samples at 50 ms), replacing the decorative sine/bit
+animations. Frequency, live dBm, elapsed time, pulse count and RMT block count are
+visible while collecting; hopping pauses on the captured frequency. The graph
+uses remaining chrome/content height in portrait and landscape. Protocol/key
+identification appears only after collection. The result retains Send, Save/name,
+Capture again and Back; limits are explicitly titled “Capture limit reached”.
+Read RAW continues collecting blocks through silence until OK (finish), without a
+total pulse/block/time cap. BACK cancels, and Save remains an explicit action.
+A failed write does not expose a false saved filename. The receiver owns all
+sampling/collection/analysis and publishes snapshots; the screen only renders.
+`test_subghz_read_ui.py` checks phase transitions, real RSSI projection bounds,
+result navigation, startup errors and release in both orientations/themes.
 
-Read and Read RAW use distinct receiver modes. Their view displays checked live
-RSSI, a sampled peak and RSSI history; on capture it shows actual pulse timings
-(first 64 pulses), total count and duration, then Save / Send / Again actions.
-Saved lists the newest 128 captures; Send lists the newest 64. Both include newly
-imported files when the directory already contains over 64 captures.
-Send is explicit; capture never starts transmission. This view uses the current
-theme in both orientations. Numeric values are formatted with libc `snprintf`
-before passing text to LVGL, including builds with LVGL float formatting disabled.
 Read, Send and saved-signal replay monitor worker results: “Signal sent” requires
 RMT completion and confirmed radio IDLE, rather than an animation timer. Radio
 failures stop the scan/spectrum animation and show an error with BACK available.
 Their close hooks cancel owned operations and remove UI timers before navigation,
 with idempotent deletion callbacks as a fallback;
-“Capture again” also stops an in-flight replay. Workers retain radio/buffer
+Workers retain radio/buffer
 ownership until hardware teardown succeeds, even after the screen closes.
 
 ## Handshake capture feedback
@@ -739,10 +920,25 @@ still required; host tests cover persistence and worker cancellation.
 
 Read Tag offers all blocks for Mini, 1K and 4K. Block navigation uses the actual
 card geometry, including large 4K sectors. Progress reports actual sector,
-block and key totals. Partial reads and cancellation retain known data in a
-Flipper profile on SD; unread bytes remain unknown. Bulk result buffers are
-static PSRAM, not the worker stack. The existing screen stop hook requests
-cancellation and waits for worker cleanup before navigation.
+block and key totals. Complete, partial and cancelled reads stay in RAM until an
+explicit **Save card and dump**; this is also available through OK in the block
+viewer. The name editor cancels without writing a dump. BACK from the viewer or
+read error returns to the current card's options. BACK during reading cancels
+safely before showing those options, retaining partial data. **View read blocks**
+reopens the same result and block position; **Read blocks again** performs RF
+acquisition. A new scan or leaving the session discards unsaved data.
+
+Saving runs in a worker and reports failure without losing the RAM result;
+repeated Save does not duplicate an already saved dump. Unread bytes remain
+unknown in an explicitly saved Flipper profile. Bulk result buffers are static
+PSRAM, not the worker stack. The screen stop hook requests cancellation and
+waits for worker cleanup, including any pending storage write, before navigation.
+
+Host coverage in `tools/highboy/tests/test_nfc_read_flow_ui.py` executes the
+production state transitions and rendering with real LVGL, deferred worker
+fixtures and mocked RF/storage. It checks explicit saves, cancellation, retry,
+worker teardown and both display orientations; physical NFC/SD behavior still
+requires device validation.
 
 After identifying a Classic card, **Extract reader keys** displays capture and
 pair counts. Remove the physical card and present High Boy to the reader more
@@ -772,15 +968,17 @@ saved-state row and footer. The original theme/orientation were restored.
 ## Battery, vibration and media presentation
 
 Battery status remains visible with an unqualified fuel-gauge model. The main
-reading then displays voltage, while source, net current and blocked reason
-remain independent. The charge action only queues the guarded service request.
+reading then displays the filtered voltage estimate, marked with `~`, while
+measured voltage, source, net current and blocked reason remain independent. The charge action only queues the guarded service request.
 Portrait and landscape use content bounds; USB has its own header symbol.
 
-Vibration settings control system notifications and a persistent intensity,
-with a bounded 200 ms test. The input router requests short vibration on button
-press/repeat, including custom menus; release does not repeat it and locked
-input is silent. Read/write and related completion cues also use the
-LED notification worker. See the canonical AW8623 and LED contracts.
+Vibration is limited to accepted LEFT/RIGHT navigation in the main coverflow:
+one 70 ms request after the animation guard, respecting enable and intensity.
+The close hook cancels pending playback. Other screens and operation results do
+not trigger the motor. Vibration settings retain enable and intensity only,
+without a test pulse or polling timer. Result cues still use sound and the LED
+notification worker. Shared board-service polling remains active for its other
+controls. See the canonical AW8623 and LED contracts.
 
 The MP3 player lays out the cover above controls in portrait and beside them in
 landscape. It accepts embedded JPEG/PNG covers, stores bulk metadata and PCM in
@@ -789,27 +987,7 @@ atomic. Failed audio writes stop playback instead of automatically cycling into
 repeated errors; the screen reports the failure. Missing/failed cover allocation
 uses the placeholder. Library rows show MP3/WAV, not invented durations.
 
-## UX follow-up: recent apps and capture names (2026-11-18)
-
-Home UP, or BACK held for 900 ms and released before the existing 5 s shutdown,
-opens Recent Apps: up to five actual screen previews held in checked PSRAM.
-LEFT/RIGHT chooses a card, OK returns/resumes, DOWN opens Apps and short BACK
-closes the overview. Closing consumes the initiating gesture so it cannot type
-into an underlying editor. The current screen stays live; games pause while the
-overview is open. Switching applications runs the normal resource close hooks.
-
-Resume reconstructs the supported view: Files retains folder, selected entry,
-list/grid mode and text scroll; IR Saved retains protocol/file/action level;
-MQTT retains the edited field; safe RFID views and completed NFC identification
-retain their data. Standard supported menus retain selection. Snake/Breakout
-retain their board/score with unchanged orientation; a geometry change reopens
-the app instead. Keyboard drafts in MQTT, IR Saved, RFID and completed NFC include
-text, cursor, page, selected key and the original callback. Password previews mask
-the temporary last character and discarded drafts are wiped. Unsupported edits
-must be saved or cancelled before leaving through Recent Apps. Other operation
-screens explicitly show Reopen and return to their app entry; operations are not
-silently restarted or transmitted. These session states do not survive reboot.
-A normal fresh app launch starts its ordinary entry and discards its old task card.
+## Capture workflows
 
 NFC Read uses the approach/return loop derived from the supplied video while the actual NFC manager
 searches. The native GIF is 160x148, 12 fps, 48 palette entries, 171,553 bytes; only empty
@@ -824,19 +1002,62 @@ fallback. All GIF timers stop on success, error and exit, before block transacti
 on the shared display/NFC SPI bus. A real card-found event alone shows a green
 identification check for 700 ms, then the card information for 1,400 ms and actions.
 This confirms identification, not that every protected block has been read.
-Retry/timeout never produces success. Restoring a completed card does not rescan.
+Retry/timeout never produces success. Opening NFC Read starts a new scan.
 The GIF and its notice are added to the assets LittleFS partition through a guarded
 update that verifies the installed local image and preserves every existing file;
 an application-only flash cannot install this asset.
 
 IR capture Save and Sub-GHz capture Save now open the shared filename editor,
 with a suggested stem and an explicit extension hint. BACK cancels the name;
-Sub-GHz's existing automatic capture file remains on SD until a successful rename.
+Sub-GHz retains pending Read data in PSRAM and Read RAW data in a hidden temporary
+SD file until an explicit successful Save.
 Name conflicts are reported without replacing an existing destination. Missing
 Sub-GHz capture files no longer produce a false Saved confirmation. RFID read and
 manual-entry saves also request a name; this library still lasts only until reboot.
-NFC identification already uses the contextual name editor and retains its own
-storage semantics. No folder chooser is introduced.
+NFC identification uses the contextual name editor. Successful NFC/IR saves update
+the result card's title to the chosen name. Saved NFC cards open explicit actions
+without a timed transition; the emulation picker retains their identity and name.
+Opening Emulate directly from the NFC menu also uses the refreshed library names.
+Multiple saved aliases for one card remain named, selectable entries; the file
+name stays underneath, while the card title and active emulation overlay retain
+the selected saved name. Matching still requires the complete UID and protocol
+family; an unlinked dump falls back to its file stem.
+Deleting a saved NFC card also deletes its associated dumps and Classic companions
+on SD, with confirmation, worker progress and checked completion. NFC Files uses
+the same action-panel appearance for Open details / Rename / Save a copy / Delete
+card + data. Rename retains file contents and synchronizes an unambiguous library
+name. BACK during mutation waits for the result before leaving; close hooks release
+the owned worker and timers. See the NFC document for SD/error and identity limits.
+IR Browse Signals opens named captures directly, with protocol subtitles and
+Send/Rename/Delete actions. The shared capture-result panel uses live screen
+metrics, scrolls its actions when necessary in landscape, and scrolls long titles.
+See [NFC naming and dump selection](../nfc/README.md) and
+[IR captured signals](../ir/README.md#captured-signals-and-names) for persistence
+and missing-data behavior. No folder chooser is introduced.
+
+Sub-GHz Send displays the codec's own protocol description, including hexadecimal
+Key, reversed-bit Yek, serial/button interpretation, TE and guard multiplier when
+provided by that protocol. The description refers to the loaded capture; it does
+not imply persistent rolling-counter updates. UP/DOWN scrolls the details while
+the filename, transmit status and OK press/hold controls remain available. Long
+individual lines scroll horizontally. RAW keeps its waveform summary, and a codec
+without a usable description falls back to the file's protocol/key summary.
+
+Sub-GHz Read result cards show `Protocol / N bits`, a compact hexadecimal Key,
+and frequency/pulse count on three separate full-width lines. Only zero padding
+beyond the declared bit width is removed from the displayed key; stored data is
+unchanged. Long keys and metadata scroll horizontally within their own line,
+so they cannot wrap over the other fields. The standard action list remains
+vertically navigable in both orientations.
+
+Sub-GHz Read results remain in PSRAM until Save. Read RAW streams continuously
+to a hidden temporary SD file, without a total pulse/block/time cap; OK finishes
+and Save names it. Send retains an unsaved file across navigation and streams it
+with bounded memory. Back/Discard and Capture again release it; the last owner
+removes an unsaved temporary file. SD/overflow failures produce an RX error instead
+of a successful truncated result. The Radio Config dial
+uses one full-height gradient in portrait and landscape. See the
+[Sub-GHz receiver flow](../SubGhz/README.md#receiver-subghz_receiver).
 
 Diagnostics uses two columns in landscape and a bounded body above the footer;
 its timer now has a central close hook and a guarded DELETE fallback. Chip labels
@@ -854,11 +1075,12 @@ examples and demos. No first-party application or app-runtime export uses the
 removed widgets/examples. Kconfig updates go through the pinned IDF configuration
 server; flash partitions, radio configuration and charging limits are unchanged.
 
-Run `test_app_switcher_ui.py` and `test_nfc_guidance_ui.py` with the same host
-build directory to exercise real LVGL snapshots, draft restoration, GIF decoding
-and event-gated success ordering. The host card event is a fixture, not a physical
-RF reading. Device acceptance separately checks visible animation, task navigation
-and retained state. Console `uistate` includes the top layer so modal cards and
+Run `test_home_ui.py` and `test_nfc_guidance_ui.py` with the same host
+build directory to exercise Home layout/navigation/lifecycle, Settings as the
+default shortcut, manual pins across pages, themes, GIF decoding and event-gated
+success ordering. The host card event is a fixture, not a physical
+RF reading. Device acceptance separately checks visible animation and physical
+input navigation. Console `uistate` includes the top layer so modal cards and
 status overlays are inspectable as well as the active root.
 
 
@@ -868,18 +1090,43 @@ After resolving the pinned P4 dependencies with `bash tools/build.sh p4`, instal
 `tools/highboy/tests/requirements-ui.txt` and run
 `bash tools/highboy/test_ui.command /tmp/highboy-ui-host`. This builds the native
 LVGL fixture once, then checks the keyboard, capture naming and Diagnostics,
-Recent Apps and draft restoration, and transparent NFC guidance. The P4 CI build
+Home layout/navigation/lifecycle and transparent NFC guidance. The P4 CI build
 runs the same sequence. Host card events and graphics are fixtures; physical RF
 acceptance remains a separate device check.
 
 `bash tools/highboy/test.command` also runs the prototype battery/LED, radio,
-NFC, storage and screen-lifecycle regressions. These host tests do not open
+NFC, storage and screen-lifecycle regressions. `test_saved_capture_flows.py` checks
+IR file round trips and failed writes, full NFC identity and alias selection, and
+native LVGL saved-signal actions/layout in both orientations and light/dark themes.
+These host tests do not open
 serial devices or transmit over radios.
 
-### Laboratory switch and active tag reads
+## Ethernet hotspot screen
 
-The `lab/rf` full firmware exposes manual RF1–RF4 control and explicit NFC/LF
-searches in a shared bench menu. The RF switch page shows actual readback;
-identity pages show progress, stop, timeout and checked results. BACK waits for
-RF cleanup before returning. See [controls and scope](../rf_chamber/passive.md).
-The production `dev` menus remain separate from this laboratory profile.
+`SCREEN_WIFI_ETHERNET` owns a refresh timer and the Ethernet-sharing session.
+Its screen-close hook requests stop before navigation; deletion is an idempotent
+fallback. Theme-based labels use chrome content bounds and wrap in either
+orientation. See [state and lifecycle contract](../ethernet_share/README.md).
+
+## Internal RAM placement
+
+Persistent menu widget handles and selector state live in external BSS (PSRAM),
+not internal SRAM. They are only accessed by task-context UI code, never by
+cache-disabled interrupt handlers. LoRa contact/trace lists and Wi-Fi channel
+plot points follow this placement. These small persistent structures stay
+reserved in PSRAM; this is placement, not dynamic deallocation.
+
+The Motion/IMU vertex projection arrays allocate explicitly in PSRAM when its
+screen opens, alongside the canvas/depth/model buffers, and are freed on screen
+deletion or any partial initialization failure. All five allocation failure
+paths are covered by `tools/highboy/test_imu_motion_ui.py`, including repeated
+entry/exit and both orientations. DMA display buffers remain internal.
+
+Local P4 linker validation of this memory change reduced DIRAM reservations
+from 468,934 to 310,470 bytes (158,464 bytes / 154.75 KiB), including
+the follow-up CPU-buffer and optional DOOM sound-table placement. This includes code,
+data and BSS; it is not a measurement of free heap after boot. The audio driver's
+idle resource release provides a separate runtime benefit. The 32 KiB USB MSC
+transfer buffer, display DMA buffers, ISR storage and task synchronization
+objects retain their required internal placement. Hardware Home stability and
+heap recovery still require validation after flashing.

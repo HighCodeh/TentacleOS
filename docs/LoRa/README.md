@@ -92,27 +92,6 @@ esp_err_t    lora_session_app_connect(void);
 - `lora_session_tx_status` copies pending/processing state, completion count and the latest backend error. It is not a peer delivery receipt. Native message metadata does not change the signed-app wire ABI.
 - `lora_session_app_connected` maps to the active stack's **`_is_subscribed()`** predicate (linked, not merely connected). `lora_session_app_connect` maps to `_phone_bridge_ble_start()`.
 
-## Native two-board bench console
-
-`mesh start mt|mc HZ DBM SF BW_KHZ CR ARMED` owns the native stack exclusively.
-The volatile PHY override accepts 863–928 MHz, -9..14 dBm, SF7..12, BW125/250/500
-and CR codes 1..4. It does not change NVS. MeshCore bench sessions use the standard Public channel
-in RAM, so different saved channel keys cannot invalidate the paired RF test.
-The next ordinary start reloads saved channels. Stop with `mesh stop`
-before using the normal UI or another RF owner. This is a native mesh session,
-not the timed `rfbench` carrier generator; the host must stop it after the test.
-
-- `mesh send TEXT_HEX`: queue a UTF-8 broadcast, 1..159 bytes, without embedded NUL.
-- `mesh advert`: queue native NodeInfo / a throttled MeshCore advertisement.
-- `mesh dm PEER_HEX TEXT_HEX`: queue native direct text. Meshtastic uses an eight-digit
-  node ID; MeshCore uses the 64-digit public key reported by `mesh peers`.
-- `mesh messages`: copied ring entries, direction and text encoded as hex.
-- `mesh status`: stack ownership and available internal heap.
-- `mesh peers`: known identities; Meshtastic also reports the last stored RSSI/SNR.
-
-Queued/backend acceptance is distinct from RF completion, remote text reception
-and a correlated ACK. Tests must record those separately. The console never exports
-private identity keys or channel secrets. Packet metadata logs are local diagnostics.
 The native poll task performs queued transmissions, including direct messages.
 The MeshCore PhoneAPI is reusable across starts; a checked bridge stop resets
 the disconnected session after transport callbacks are drained. Startup and live
@@ -133,48 +112,6 @@ and 16 at SF9..12, following its current RadioLib wrapper. Reference sources:
 [RadioLib](https://github.com/jgromes/RadioLib/blob/master/src/modules/SX126x/SX126x_config.cpp),
 [MeshCore](https://github.com/meshcore-dev/MeshCore/blob/main/src/helpers/radiolib/RadioLibWrappers.h).
 These settings alone do not establish complete interoperability.
-
-### Two-board measurements, 16 November 2026
-
-Units 0201891B (A) and 02018913 (B) ran the same `db27945a...` ELF for
-an SX1262 packet sweep: 868.1/915 MHz, every integer TX setting -9..22 dBm,
-both directions, SF7/BW250/CR4/5, 32 known bytes. The 128 combinations
-completed 248 TX and 242 validated RX. Losses were confined to B→A at
--9/-8 dBm. A second, interleaved high-power run delivered 98/98 packets.
-No TX timeouts or SX device-error flags occurred. These are small-sample,
-uncalibrated tabletop measurements, not radiated-power or range certification.
-The large directional RSSI difference remains unexplained; two endpoints alone
-cannot separate weak B TX from weak A RX. Maximum configured power did not
-consistently produce maximum received RSSI.
-
-Native Meshtastic short text at 915 MHz/SF11/-9 dBm worked in both directions.
-The short 868 MHz native test was confounded by airtime deferral and background
-NodeInfo, so queued text must not be counted as an RF transmission. The native
-Meshtastic TX path still contains a 500-tick wait and needs a separate long-frame review.
-MeshCore baseline channel 0 keys differed between units; its initial group-text
-failure does not establish a radio failure. A repeated-start PhoneAPI error was
-also reproduced and addressed by the reusable lifecycle above.
-With a common volatile channel, four group texts total (two per direction) were received
-before an advertisement triggered stack protection in `sx1262_irq` while verifying
-Ed25519. This led to the worker RX and completion-based TX changes described above;
-their paired-device acceptance is recorded separately from the RF power sweep.
-On the subsequent `52c8e5e0a...` ELF, all 12 group messages across
-915/SF7/BW250, 868.1/SF7/BW250 and 915/SF10/BW250 arrived. Four direct
-messages in 915/SF7/BW250 arrived with matching expected ACKs. A fourth session,
-915/SF11/BW125, delivered two 90-byte texts (117-byte RF frames), taking
-2595–2600 ms from TX start to completion. All four sessions used +14 dBm and
-stopped/reopened without reboot. After advertisements and direct messages,
-minimum free stack was 7396–7412 bytes in `mc_poll` and 2476–2500 bytes in
-`sx1262_irq`. No panic, brownout or reset was seen in these acceptance logs.
-Redundant STDBY_RC-to-STDBY_RC transition warnings still occur around CAD;
-these sessions do not qualify every radio-state transition or external peer.
-A final Meshtastic SF7/BW250/+14 dBm round delivered one group text per
-direction in both 868.1 and 915 MHz (4/4 total), resolving the earlier
-868 MHz short-window ambiguity for that faster profile. Automatic traffic
-in 868 MHz also logged immediate ESP_ERR_TIMEOUT refusals after previous TX,
-consistent with airtime pacing; neither queue acceptance nor that traffic is
-included in the four confirmed text deliveries. Meshtastic direct ACKs and
-long-frame acceptance remain outside these measurements.
 
 ## Meshtastic Stack (`meshtastic/`)
 
@@ -260,6 +197,16 @@ bool      meshtastic_phone_bridge_is_subscribed(void);  // ble_subscribed || tcp
 - **NimBLE arbitration:** the P4 never owns NimBLE. `_ble_start()` sends a BLE-init request to the C5 over the SPI bridge; a notify task reconciles desired vs actual C5 state (re-arming BLE after a C5 reboot) and polls status. Because only one LoRa stack runs at a time, only one bridge ever issues BLE-init; cross-app BLE arbitration (mesh vs host-link vs HID) lives on the C5, which avoids tearing NimBLE out from under an active app.
 - **Pairing PIN:** for Meshtastic the passkey is generated randomly on the C5 per pairing (display-only IO capability, MITM + bonding) and logged there. It is **not** shown on the P4 chat screen.
 - **Linked-on-subscribe gating:** `_is_connected()` is true at the raw BLE link; `_is_subscribed()` is true only after the phone subscribes (CCCD notify enabled on the FromNum characteristic, after encryption). Fromradio data is only pushed to the phone while a BLE client is connected or a TCP client is present.
+
+The C5 Meshtastic TCP worker uses a PSRAM stack and an internal TCB. Startup
+checks task creation and removes its mDNS service if creation fails. Stop waits
+up to three seconds for the worker to close both sockets before deleting the
+task; timeout retains ownership and rejects reinitialization. A recursive send
+mutex serializes socket use/close, including transport callbacks. Nonblocking
+socket setup is checked so an unsuccessful `fcntl` cannot leave stop waiting
+on a blocking receive. The mutex/completion semaphore persist across sessions.
+Host lifecycle tests cover allocation failure, timeout/retry and socket cleanup;
+real TCP/BLE coexistence still requires hardware validation.
 
 Other module surfaces (used by the UI/config screens): `meshtastic_mqtt` (`_init/_publish/_is_connected/_get_snapshot/_stop`; see [MQTT](../mqtt/README.md)), `meshtastic_wifi`, region/preset/role selection (`mt_region_*`, `mt_preset_*`, `mt_role_*` with `MT_ROLE_ROUTER` / `MT_ROLE_CLIENT`).
 
@@ -353,7 +300,7 @@ const rnode_radio_cfg_t *rnode_get_radio_cfg(void);
 const rnode_stats_t     *rnode_get_stats(void);
 ```
 
-Defaults: 915 MHz, BW 125 kHz, SF8, CR 4/5, +17 dBm. The legacy-named `lora_rnode_ui` screen opens RF Lab, with timed CC1101/SX1262 RX, TX and CW controls; see [RF chamber](../rf_chamber/README.md).
+Defaults: 915 MHz, BW 125 kHz, SF8, CR 4/5, +17 dBm. The legacy-named `lora_rnode_ui` screen currently runs the receive-only radio lab.
 
 ## Native radio laboratory
 
@@ -384,12 +331,13 @@ GPIO43/44, which are **P4 SDMMC CLK/CMD**, and cannot be activated safely here.
 accessing UART, and `rnode_init()` rejects before touching the SX1262. The native
 USB companion interface is already framed/authenticated and cannot simply be
 reassigned to raw KISS. No alternate pins are guessed. Other target behavior is
-preserved. The RF Lab screen now controls bounded RX, TX and CW tests independently of RNode. This resolves the immediate transport choice; enabling a usable P4 RNode
+preserved. The radio-lab screen remains receive-only, with corrected tutorial
+text. This resolves the immediate transport choice; enabling a usable P4 RNode
 endpoint remains pending implementation and hardware acceptance.
 
 The decision requested by #145 is to keep the inherited UART RNode endpoint
 disabled on High Boy P4. GPIO43/44 belong to SDMMC, so enabling that endpoint
-would conflict with storage. The RF Lab menu controls timed radio tests;
+would conflict with storage. The existing menu remains a receive-only radio lab;
 it does not advertise KISS/Reticulum support. Adding a future usable endpoint
 requires a separate board-safe USB or other transport design and validation.
 The current issue scope does not imply that such an endpoint is already usable.
@@ -531,3 +479,9 @@ MeshCore key agreement rejects invalid peer points, clears failed output and
 propagates failure to senders; receive matching skips invalid contacts. The host
 regression checks shared-secret agreement and invalid/null input handling using
 real libsodium.
+
+## CPU buffer memory placement
+
+The bounded P4 Meshtastic packet-history and phone-log rings and MeshCore
+deduplication table use external BSS (PSRAM). Existing locks, capacities and
+packet ordering are unchanged; no ISR or SPI DMA storage is relocated.

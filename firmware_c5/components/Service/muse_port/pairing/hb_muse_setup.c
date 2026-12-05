@@ -67,7 +67,7 @@ static hb_muse_setup_config_t s_ops;
 static hb_muse_setup_status_t s_status;
 static char s_node[128], s_device[128], s_mac[18], s_version[64];
 static char s_token[HB_MUSE_SETUP_TOKEN_CAP];
-static event_t s_events[HB_MUSE_SETUP_RX_SLOTS];
+static event_t *s_events;
 static uint8_t s_head, s_count;
 static atomic_bool s_initialized;
 /* Fields below are protected by s_lock, including asynchronous GAP facts. */
@@ -100,7 +100,8 @@ static bool copy(char *out, size_t cap, const char *text) {
   return true;
 }
 static void clear_events_locked(void) {
-  wipe(s_events, sizeof(s_events));
+  if (s_events)
+    wipe(s_events, HB_MUSE_SETUP_RX_SLOTS * sizeof(*s_events));
   s_head = s_count = 0;
 }
 static bool time_locked(uint64_t now) {
@@ -550,6 +551,18 @@ bool hb_muse_setup_init(const hb_muse_setup_config_t *config) {
       !copy(s_mac, sizeof(s_mac), config->mac) ||
       !copy(s_version, sizeof(s_version), config->firmware_version))
     return false;
+#ifdef HB_MUSE_SETUP_HOST_TEST
+  s_events = calloc(HB_MUSE_SETUP_RX_SLOTS, sizeof(*s_events));
+#else
+  s_events = heap_caps_calloc(
+      HB_MUSE_SETUP_RX_SLOTS, sizeof(*s_events), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+  if (!s_events) {
+#ifndef HB_MUSE_SETUP_HOST_TEST
+    ESP_LOGE("MUSE_SETUP", "Cannot allocate setup events in PSRAM");
+#endif
+    return false;
+  }
   s_ops = *config;
   s_status.phase = HB_MUSE_SETUP_OFF;
 #ifndef HB_MUSE_SETUP_HOST_TEST
@@ -560,8 +573,11 @@ bool hb_muse_setup_init(const hb_muse_setup_config_t *config) {
                                       SYS_PRIO_SERVICE_LO,
                                       NULL,
                                       SYS_CORE_MAIN,
-                                      MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS)
+                                      MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
+    free(s_events);
+    s_events = NULL;
     return false;
+  }
 #endif
   atomic_store(&s_initialized, true);
   return true;

@@ -36,6 +36,8 @@
 #include "subghz_protocol_registry.h"
 #include "subghz_analyzer.h"
 #include "subghz_storage.h"
+#include "subghz_raw_file.h"
+#include "subghz_protocol_serializer.h"
 #include "subghz_transmitter.h"
 #include "resource_mgr.h"
 
@@ -44,41 +46,67 @@ static const char *TAG = "SUBGHZ_RX";
 // Only the worker releases this grant, after RMT and DMA have stopped.
 static res_handle_t s_rx_res = RES_HANDLE_NONE;
 
-#define RMT_RESOLUTION_HZ     1000000
-#define RX_BUFFER_SIZE        1024
-#define DECODE_BUFFER_FACTOR  2
-#define MIN_PULSE_NS          1000
-#define SOFTWARE_FILTER_US    15
-#define MAX_PULSE_NS          30000000
-#define RMT_MEM_BLOCK_SYMBOLS 256
-#define RMT_DMA_ALIGNMENT     64
-#define RX_QUEUE_DEPTH        1
-#define RX_QUEUE_TIMEOUT_MS   100
-#define HOP_INTERVAL_MS       5000
-#define RX_TASK_STACK_SIZE    8192
-#define RX_TASK_PRIORITY      SYS_PRIO_SERVICE_HI
-#define RX_TASK_CORE          SYS_CORE_RADIO
-#define FILENAME_BUF_SIZE     32
-#define HEX_BUF_SIZE          65
-#define MAX_HEX_BYTES         32
-#define RAW_PREVIEW_COUNT     20
-#define DEFAULT_FREQ          433920000
-#define CLEANUP_RETRY_MS      100
-#define RSSI_SAMPLE_MS        100
-#define STATUS_READ_FLAG      0x40U
+#define RMT_RESOLUTION_HZ      1000000
+#define RX_BUFFER_SIZE         1024
+#define RAW_RX_BUFFER_SIZE     4096
+#define DECODE_BUFFER_FACTOR   2
+#define MIN_PULSE_NS           1000
+#define SOFTWARE_FILTER_US     15
+#define MAX_PULSE_NS           30000000
+#define RMT_DMA_ALIGNMENT      64
+#define RX_QUEUE_DEPTH         1
+#define RAW_RING_BLOCKS        16
+#define RAW_FINISH_WAIT_MS     100
+#define RX_QUEUE_TIMEOUT_MS    25
+#define HOP_INTERVAL_MS        100
+#define HOP_SIGNAL_HOLD_MS     1000
+#define HOP_RSSI_THRESHOLD_DBM (-90)
+#define CAPTURE_TEXT_SIZE      65536
+#define RX_TASK_STACK_SIZE     8192
+#define RX_TASK_PRIORITY       SYS_PRIO_SERVICE_HI
+#define RX_TASK_CORE           SYS_CORE_RADIO
+#define FILENAME_BUF_SIZE      32
+#define HEX_BUF_SIZE           65
+#define MAX_HEX_BYTES          32
+#define RAW_PREVIEW_COUNT      20
+#define DEFAULT_FREQ           433920000
+#define CLEANUP_RETRY_MS       100
+#define BURST_MAX_PULSES       8192
+#define BURST_MAX_FRAMES       128
+#define BURST_MAX_CANDIDATES   32
+#define BURST_MIN_PULSES       8
+#define BURST_QUIET_MS         350
+#define BURST_MAX_MS           10000
+#define RSSI_POLL_MS           50
+#define RSSI_NOISE_MARGIN_DB   8
+#define RSSI_NOISE_WEIGHT      8
+#define RSSI_FLOOR_DBM         (-130)
+#define UNKNOWN_MIN_PULSE_US   80U
+#define UNKNOWN_MAX_PULSE_US   4000U
+#define UNKNOWN_MAX_RATIO      8U
+#define UNKNOWN_MIN_RUN        16U
+#define CC1101_STATUS_READ     0x40U
 
-static const uint32_t HOP_FREQUENCIES[] = {433920000,
-                                           868350000,
-                                           315000000,
-                                           300000000,
-                                           390000000,
-                                           418000000,
-                                           915000000,
-                                           302750000,
-                                           303870000,
-                                           304250000,
-                                           310000000,
-                                           318000000};
+typedef struct {
+  subghz_data_t data;
+  char name[32];
+  uint32_t matches;
+} subghz_rx_candidate_t;
+
+typedef struct {
+  int32_t pulses[BURST_MAX_PULSES];
+  size_t ends[BURST_MAX_FRAMES];
+  size_t count;
+  size_t frames;
+  TickType_t started;
+  TickType_t last_activity;
+  bool is_limited;
+  uint32_t rejected_bursts;
+  subghz_rx_candidate_t candidates[BURST_MAX_CANDIDATES];
+} subghz_rx_burst_t;
+
+static const uint32_t HOP_FREQUENCIES[] = {
+    315000000, 390000000, 430500000, 433920000, 434420000, 868350000};
 #define HOP_FREQUENCIES_COUNT (sizeof(HOP_FREQUENCIES) / sizeof(HOP_FREQUENCIES[0]))
 
 typedef enum {
@@ -89,12 +117,30 @@ typedef enum {
 
 static atomic_uint s_state;
 static atomic_int s_error;
+static atomic_bool s_finish_requested;
 static subghz_mode_t s_rx_mode = SUBGHZ_MODE_SCAN;
 static cc1101_preset_t s_rx_preset = CC1101_PRESET_OOK_800KHZ;
+static cc1101_radio_config_t s_rx_radio;
 static uint32_t s_rx_freq = DEFAULT_FREQ;
 static bool s_is_hopping_active = false;
 static int s_hop_idx = 0;
-static uint32_t s_capture_count = 0;
+static char *s_capture_text;
+static size_t s_capture_length;
+static bool s_discard_capture;
+
+typedef struct {
+  rmt_symbol_word_t *symbols;
+  rmt_symbol_word_t *dma;
+  size_t dma_size;
+  size_t counts[RAW_RING_BLOCKS];
+  atomic_uint head;
+  atomic_uint tail;
+  atomic_int error;
+  atomic_bool stopping;
+  rmt_receive_config_t config;
+} subghz_raw_rx_t;
+static subghz_raw_rx_t s_raw_rx;
+static subghz_raw_file_t *s_raw_capture;
 
 static rmt_channel_handle_t s_rx_channel = NULL;
 static QueueHandle_t s_rx_queue = NULL;
@@ -102,34 +148,72 @@ static QueueHandle_t s_rx_queue = NULL;
 #define RESULT_LOCK_TIMEOUT_MS 20
 static _Atomic(SemaphoreHandle_t) s_result_mutex;
 static subghz_rx_result_t s_latest;
-static subghz_rx_monitor_t s_monitor;
 static uint32_t s_result_seq = 0;
+static subghz_rx_progress_t s_progress;
+
+static void update_progress(const subghz_rx_burst_t *burst,
+                            subghz_rx_phase_t phase,
+                            TickType_t now,
+                            bool has_rssi,
+                            int16_t rssi) {
+  if (xSemaphoreTake(s_result_mutex, pdMS_TO_TICKS(RESULT_LOCK_TIMEOUT_MS)) != pdTRUE)
+    return;
+  s_progress.phase = phase;
+  s_progress.frequency_hz = s_rx_freq;
+  s_progress.elapsed_ms = burst->count ? (now - burst->started) * portTICK_PERIOD_MS : 0;
+  s_progress.pulse_count = burst->count;
+  s_progress.frame_count = burst->frames;
+  s_progress.is_limited = burst->is_limited;
+  s_progress.rejected_bursts = burst->rejected_bursts;
+  if (has_rssi) {
+    if (s_progress.rssi_count == SUBGHZ_RX_RSSI_SAMPLES) {
+      memmove(s_progress.rssi_dbm,
+              s_progress.rssi_dbm + 1,
+              (SUBGHZ_RX_RSSI_SAMPLES - 1) * sizeof(s_progress.rssi_dbm[0]));
+    } else {
+      ++s_progress.rssi_count;
+    }
+    s_progress.rssi_dbm[s_progress.rssi_count - 1] = rssi;
+    ++s_progress.rssi_sequence;
+  }
+  xSemaphoreGive(s_result_mutex);
+}
+
+bool subghz_receiver_get_progress(subghz_rx_progress_t *out_progress) {
+  if (out_progress == NULL || s_result_mutex == NULL ||
+      xSemaphoreTake(s_result_mutex, pdMS_TO_TICKS(RESULT_LOCK_TIMEOUT_MS)) != pdTRUE)
+    return false;
+  *out_progress = s_progress;
+  xSemaphoreGive(s_result_mutex);
+  return true;
+}
+
+static void record_failure(esp_err_t error);
 
 static void publish_rx_result(bool decoded,
                               const subghz_data_t *data,
                               const subghz_analyzer_result_t *analysis,
                               const char *save_name,
-                              const int32_t *pulses,
-                              size_t pulse_count) {
+                              uint32_t matching_frames) {
   if (s_result_mutex == NULL)
     return;
   if (xSemaphoreTake(s_result_mutex, pdMS_TO_TICKS(RESULT_LOCK_TIMEOUT_MS)) != pdTRUE)
     return;
 
+  if (s_discard_capture) {
+    xSemaphoreGive(s_result_mutex);
+    return;
+  }
   s_result_seq++;
   if (s_result_seq == 0)
     ++s_result_seq;
   s_latest.seq = s_result_seq;
   s_latest.decoded = decoded;
   s_latest.freq = s_rx_freq;
-  s_latest.pulse_count = pulse_count;
-  s_latest.preview_count =
-      pulse_count < SUBGHZ_RX_PREVIEW_PULSES ? pulse_count : SUBGHZ_RX_PREVIEW_PULSES;
-  memcpy(s_latest.preview, pulses, s_latest.preview_count * sizeof(*pulses));
-  uint64_t duration = 0;
-  for (size_t i = 0; i < pulse_count; i++)
-    duration += pulses[i] < 0 ? -(int64_t)pulses[i] : pulses[i];
-  s_latest.duration_us = duration > UINT32_MAX ? UINT32_MAX : (uint32_t)duration;
+  s_latest.is_limited = s_progress.is_limited;
+  s_latest.pulse_count = s_progress.pulse_count;
+  s_latest.frame_count = s_progress.frame_count;
+  s_latest.matching_frames = matching_frames;
   if (save_name != NULL)
     strlcpy(s_latest.save_name, save_name, sizeof(s_latest.save_name));
   else
@@ -155,21 +239,67 @@ static void publish_rx_result(bool decoded,
   xSemaphoreGive(s_result_mutex);
 }
 
-static bool get_dynamic_filename(char *out_name, size_t out_size, const char *prefix) {
-  char probe[2];
-  for (unsigned attempt = 0; attempt < 10000; attempt++) {
-    s_capture_count++;
-    snprintf(out_name, out_size, "%s_%03lu", prefix, (unsigned long)s_capture_count);
-    if (subghz_storage_read(out_name, probe, sizeof(probe)) < 0)
-      return true;
+static bool
+retain_capture(const int32_t *pulses, size_t count, const subghz_data_t *data, uint32_t te) {
+  char *text = heap_caps_malloc(CAPTURE_TEXT_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (text == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate pending capture");
+    record_failure(ESP_ERR_NO_MEM);
+    return false;
   }
-  out_name[0] = '\0';
-  return false;
+  size_t length =
+      data != NULL
+          ? subghz_protocol_serialize_decoded(data, s_rx_freq, te, text, CAPTURE_TEXT_SIZE)
+          : subghz_protocol_serialize_raw(pulses, count, s_rx_freq, text, CAPTURE_TEXT_SIZE);
+  if (length == 0 || length >= CAPTURE_TEXT_SIZE) {
+    free(text);
+    record_failure(ESP_ERR_INVALID_SIZE);
+    return false;
+  }
+  text[length] = '\0';
+  if (xSemaphoreTake(s_result_mutex, pdMS_TO_TICKS(RESULT_LOCK_TIMEOUT_MS)) != pdTRUE) {
+    free(text);
+    record_failure(ESP_ERR_TIMEOUT);
+    return false;
+  }
+  bool is_retained = !s_discard_capture;
+  if (is_retained) {
+    free(s_capture_text);
+    s_capture_text = text;
+    s_capture_length = length;
+  } else {
+    free(text);
+  }
+  xSemaphoreGive(s_result_mutex);
+  return is_retained;
 }
 
 static bool subghz_rx_done_callback(rmt_channel_handle_t channel,
                                     const rmt_rx_done_event_data_t *edata,
                                     void *user_data) {
+  if (s_rx_mode == SUBGHZ_MODE_RAW) {
+    unsigned head = atomic_load(&s_raw_rx.head);
+    unsigned tail = atomic_load(&s_raw_rx.tail);
+    if (edata->num_symbols) {
+      if (head - tail == RAW_RING_BLOCKS || edata->num_symbols > RAW_RX_BUFFER_SIZE) {
+        atomic_store(&s_raw_rx.error, ESP_ERR_NO_MEM);
+        atomic_store(&s_raw_rx.stopping, true);
+        return false;
+      }
+      size_t slot = head % RAW_RING_BLOCKS;
+      memcpy(s_raw_rx.symbols + slot * RAW_RX_BUFFER_SIZE,
+             edata->received_symbols,
+             edata->num_symbols * sizeof(rmt_symbol_word_t));
+      s_raw_rx.counts[slot] = edata->num_symbols;
+      atomic_store(&s_raw_rx.head, head + 1);
+    }
+    if (edata->flags.is_last && !atomic_load(&s_raw_rx.stopping) && s_state == SUBGHZ_RX_RUNNING) {
+      esp_err_t error = rmt_receive(channel, s_raw_rx.dma, s_raw_rx.dma_size, &s_raw_rx.config);
+      if (error != ESP_OK)
+        atomic_store(&s_raw_rx.error, error);
+    }
+    return false;
+  }
   BaseType_t high_task_wakeup = pdFALSE;
   QueueHandle_t queue = (QueueHandle_t)user_data;
   xQueueSendFromISR(queue, edata, &high_task_wakeup);
@@ -199,18 +329,6 @@ static size_t decode_rmt_symbols(const rmt_symbol_word_t *symbols,
   return idx;
 }
 
-static void handle_raw_mode(const int32_t *decode_buffer, size_t decode_idx) {
-  char filename[FILENAME_BUF_SIZE];
-  ESP_LOGD(TAG, "RAW: received %d pulses", (int)decode_idx);
-  esp_err_t error = get_dynamic_filename(filename, sizeof(filename), "RAW")
-                        ? subghz_storage_save_raw(filename, decode_buffer, decode_idx, s_rx_freq)
-                        : ESP_FAIL;
-  subghz_analyzer_result_t analysis = {0};
-  subghz_analyzer_process(decode_buffer, decode_idx, &analysis);
-  publish_rx_result(
-      false, NULL, &analysis, error == ESP_OK ? filename : NULL, decode_buffer, decode_idx);
-}
-
 static void log_recovered_bitstream(const subghz_analyzer_result_t *analysis) {
   if (analysis->bitstream_len == 0) {
     return;
@@ -236,11 +354,104 @@ static void log_recovered_bitstream(const subghz_analyzer_result_t *analysis) {
   ESP_LOGI(TAG, "Recovered Bitstream (Hex): %s...", hex_buf);
 }
 
-static void handle_scan_mode(const int32_t *decode_buffer, size_t decode_idx) {
-  char filename[FILENAME_BUF_SIZE];
+static bool decode_burst(subghz_rx_burst_t *burst, subghz_data_t *out, uint32_t *out_matches) {
+  size_t candidates = 0;
+  size_t start = 0;
+  memset(burst->candidates, 0, sizeof(burst->candidates));
+  for (size_t frame = 0; frame < burst->frames; ++frame) {
+    if (s_state != SUBGHZ_RX_RUNNING)
+      return false;
+    subghz_data_t data = {0};
+    size_t end = burst->ends[frame];
+    bool decoded = subghz_protocol_registry_decode_all(burst->pulses + start, end - start, &data);
+    start = end;
+    if (!decoded || data.protocol_name == NULL)
+      continue;
+    size_t candidate = 0;
+    for (; candidate < candidates; ++candidate) {
+      subghz_rx_candidate_t *entry = &burst->candidates[candidate];
+      if (entry->data.raw_value == data.raw_value && entry->data.bit_count == data.bit_count &&
+          entry->data.serial == data.serial && entry->data.btn == data.btn &&
+          strcmp(entry->data.key_text, data.key_text) == 0 &&
+          strcmp(entry->name, data.protocol_name) == 0)
+        break;
+    }
+    if (candidate == candidates) {
+      if (candidates == BURST_MAX_CANDIDATES)
+        continue;
+      subghz_rx_candidate_t *entry = &burst->candidates[candidates++];
+      entry->data = data;
+      strlcpy(entry->name, data.protocol_name, sizeof(entry->name));
+      entry->data.protocol_name = entry->name;
+    }
+    ++burst->candidates[candidate].matches;
+  }
+  size_t best = 0;
+  bool is_tie = false;
+  for (size_t i = 1; i < candidates; ++i) {
+    if (burst->candidates[i].matches > burst->candidates[best].matches) {
+      best = i;
+      is_tie = false;
+    } else if (burst->candidates[i].matches == burst->candidates[best].matches) {
+      is_tie = true;
+    }
+  }
+  if (candidates && !is_tie) {
+    *out = burst->candidates[best].data;
+    *out_matches = burst->candidates[best].matches;
+    return true;
+  }
+  // Whole-buffer fallback can recover a frame split across RMT blocks, but not a conflicting vote.
+  if (!candidates && subghz_protocol_registry_decode_all(burst->pulses, burst->count, out)) {
+    *out_matches = 1;
+    return true;
+  }
+  return false;
+}
+
+static bool has_signal_timing(const int32_t *pulses, size_t count) {
+  size_t run = 0;
+  uint64_t previous = 0;
+  bool was_high = false;
+  for (size_t i = 0; i < count; ++i) {
+    int64_t pulse = pulses[i];
+    uint64_t duration = pulse < 0 ? (uint64_t)-pulse : (uint64_t)pulse;
+    bool is_high = pulse > 0;
+    if (duration < UNKNOWN_MIN_PULSE_US || duration > UNKNOWN_MAX_PULSE_US) {
+      run = 0;
+      continue;
+    }
+    if (run && is_high != was_high && duration <= previous * UNKNOWN_MAX_RATIO &&
+        previous <= duration * UNKNOWN_MAX_RATIO) {
+      ++run;
+    } else {
+      run = 1;
+    }
+    if (run >= UNKNOWN_MIN_RUN)
+      return true;
+    previous = duration;
+    was_high = is_high;
+  }
+  return false;
+}
+
+static void reset_noise_burst(subghz_rx_burst_t *burst) {
+  burst->count = 0;
+  burst->frames = 0;
+  burst->started = 0;
+  burst->last_activity = 0;
+  burst->is_limited = false;
+  if (burst->rejected_bursts < UINT32_MAX)
+    ++burst->rejected_bursts;
+}
+
+static bool handle_scan_mode(subghz_rx_burst_t *burst) {
+  const int32_t *decode_buffer = burst->pulses;
+  size_t decode_idx = burst->count;
+  uint32_t matches = 0;
   subghz_data_t decoded = {0};
 
-  if (subghz_protocol_registry_decode_all(decode_buffer, decode_idx, &decoded)) {
+  if (decode_burst(burst, &decoded, &matches)) {
     ESP_LOGI(TAG,
              "DECODED: Protocol: %s | Serial: 0x%lX | Btn: 0x%X | Bits: %d | Freq: %lu",
              decoded.protocol_name,
@@ -251,30 +462,32 @@ static void handle_scan_mode(const int32_t *decode_buffer, size_t decode_idx) {
 
     subghz_analyzer_result_t analysis = {0};
     subghz_analyzer_process(decode_buffer, decode_idx, &analysis);
-    esp_err_t error =
-        get_dynamic_filename(filename, sizeof(filename), "DEC")
-            ? subghz_storage_save_decoded(filename, &decoded, s_rx_freq, analysis.estimated_te)
-            : ESP_FAIL;
-    publish_rx_result(
-        true, &decoded, &analysis, error == ESP_OK ? filename : NULL, decode_buffer, decode_idx);
-    led_signal_info(); // decoded a known protocol
-    return;
+    if (s_state != SUBGHZ_RX_RUNNING)
+      return true;
+    if (retain_capture(decode_buffer, decode_idx, &decoded, analysis.estimated_te)) {
+      publish_rx_result(true, &decoded, &analysis, "Signal", matches);
+      led_signal_info();
+    }
+    return true;
+  }
+
+  if (!s_finish_requested && !has_signal_timing(decode_buffer, decode_idx)) {
+    ESP_LOGD(TAG, "Discarded noise burst: %u pulses; continuing RX", (unsigned)decode_idx);
+    return false;
   }
 
   subghz_analyzer_result_t analysis = {0};
-  if (subghz_analyzer_process(decode_buffer, decode_idx, &analysis)) {
+  subghz_analyzer_process(decode_buffer, decode_idx, &analysis);
+  if (s_state == SUBGHZ_RX_RUNNING) {
     ESP_LOGW(TAG,
              "Unknown Signal: TE ~%luus | Peaks: %s | Count: %d | Freq: %lu",
              (unsigned long)analysis.estimated_te,
-             analysis.modulation_hint,
+             analysis.modulation_hint != NULL ? analysis.modulation_hint : "Unknown",
              (int)decode_idx,
              (unsigned long)s_rx_freq);
 
-    esp_err_t error = get_dynamic_filename(filename, sizeof(filename), "UNK")
-                          ? subghz_storage_save_raw(filename, decode_buffer, decode_idx, s_rx_freq)
-                          : ESP_FAIL;
-    publish_rx_result(
-        false, NULL, &analysis, error == ESP_OK ? filename : NULL, decode_buffer, decode_idx);
+    if (retain_capture(decode_buffer, decode_idx, NULL, 0))
+      publish_rx_result(false, NULL, &analysis, "RAW", 0);
     log_recovered_bitstream(&analysis);
     led_signal_warning(); // captured RF but no known protocol matched
   }
@@ -284,6 +497,7 @@ static void handle_scan_mode(const int32_t *decode_buffer, size_t decode_idx) {
   for (size_t k = 0; k < preview; k++) {
     ESP_LOGD(TAG, "  [%d] %ld", (int)k, (long)decode_buffer[k]);
   }
+  return true;
 }
 
 static esp_err_t handle_frequency_hopping(TickType_t *last_hop_time) {
@@ -317,15 +531,21 @@ static void subghz_rx_task(void *pvParameters) {
            (unsigned long)s_rx_freq);
 
   rmt_symbol_word_t *raw_symbols = NULL;
+  subghz_rx_burst_t *burst = NULL;
   int32_t *decode_buffer = NULL;
   esp_err_t err = ESP_OK;
   bool is_channel_enabled = false;
   bool has_radio_config = false;
+  subghz_raw_file_t *raw_file = NULL;
+  bool raw_finished = false;
+
+  size_t raw_symbol_capacity = s_rx_mode == SUBGHZ_MODE_RAW ? RAW_RX_BUFFER_SIZE : RX_BUFFER_SIZE;
+  size_t raw_symbols_size = sizeof(rmt_symbol_word_t) * raw_symbol_capacity;
 
   rmt_rx_channel_config_t rx_channel_cfg = {
       .clk_src = RMT_CLK_SRC_DEFAULT,
       .resolution_hz = RMT_RESOLUTION_HZ,
-      .mem_block_symbols = RMT_MEM_BLOCK_SYMBOLS,
+      .mem_block_symbols = raw_symbol_capacity,
       .gpio_num = GPIO_CC1101_GDO0_PIN,
       .flags.invert_in = false,
       .flags.with_dma = true,
@@ -358,30 +578,46 @@ static void subghz_rx_task(void *pvParameters) {
 
   rmt_rx_done_event_data_t rx_data;
 
-  size_t raw_symbols_size = sizeof(rmt_symbol_word_t) * RX_BUFFER_SIZE;
+  // IDF 6.1 RMT RX supports external DMA buffers and invalidates their cache before callbacks.
   raw_symbols = heap_caps_aligned_alloc(
-      RMT_DMA_ALIGNMENT, raw_symbols_size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+      RMT_DMA_ALIGNMENT, raw_symbols_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (raw_symbols == NULL) {
     ESP_LOGE(TAG, "Failed to allocate RMT RX buffer");
     err = ESP_ERR_NO_MEM;
     goto cleanup;
   }
 
-  decode_buffer = heap_caps_malloc(RX_BUFFER_SIZE * DECODE_BUFFER_FACTOR * sizeof(int32_t),
-                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (decode_buffer == NULL) {
+  burst = heap_caps_malloc(sizeof(*burst), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (burst == NULL) {
     ESP_LOGE(TAG, "Failed to allocate decode buffer");
     err = ESP_ERR_NO_MEM;
     goto cleanup;
   }
 
+  memset(burst, 0, sizeof(*burst));
+  decode_buffer = burst->pulses;
+  if (s_rx_mode == SUBGHZ_MODE_RAW) {
+    memset(&s_raw_rx, 0, sizeof(s_raw_rx));
+    s_raw_rx.symbols =
+        heap_caps_malloc(RAW_RING_BLOCKS * RAW_RX_BUFFER_SIZE * sizeof(rmt_symbol_word_t),
+                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_raw_rx.symbols == NULL) {
+      ESP_LOGE(TAG, "Cannot allocate RAW SD ring");
+      err = ESP_ERR_NO_MEM;
+      goto cleanup;
+    }
+    receive_config.flags.en_partial_rx = true;
+    s_raw_rx.dma = raw_symbols;
+    s_raw_rx.dma_size = raw_symbols_size;
+    s_raw_rx.config = receive_config;
+  }
   if (s_state != SUBGHZ_RX_RUNNING)
     goto cleanup;
   err = cc1101_init();
   if (err != ESP_OK)
     goto cleanup;
   has_radio_config = true;
-  err = cc1101_set_preset(s_rx_preset, s_rx_freq);
+  err = cc1101_set_radio_config(&s_rx_radio, s_rx_freq);
   if (err != ESP_OK)
     goto cleanup;
   err = rmt_enable(s_rx_channel);
@@ -398,36 +634,150 @@ static void subghz_rx_task(void *pvParameters) {
 
   TickType_t last_hop_time = xTaskGetTickCount();
   const TickType_t hop_interval = pdMS_TO_TICKS(HOP_INTERVAL_MS);
+  TickType_t last_rssi = xTaskGetTickCount() - pdMS_TO_TICKS(RSSI_POLL_MS);
+  int16_t noise_floor = RSSI_FLOOR_DBM;
+  bool has_noise_floor = false;
+  bool is_signal_hold = false;
+  TickType_t hold_started = last_hop_time;
 
-  TickType_t last_rssi_time = last_hop_time - pdMS_TO_TICKS(RSSI_SAMPLE_MS);
   while (s_state == SUBGHZ_RX_RUNNING) {
     TickType_t now = xTaskGetTickCount();
-    if (now - last_rssi_time >= pdMS_TO_TICKS(RSSI_SAMPLE_MS)) {
-      uint8_t raw_rssi = 0;
-      err = cc1101_get_register(CC1101_RSSI | STATUS_READ_FLAG, &raw_rssi);
-      if (xSemaphoreTake(s_result_mutex, pdMS_TO_TICKS(RESULT_LOCK_TIMEOUT_MS)) == pdTRUE) {
-        bool had_sample = s_monitor.rssi_valid;
-        s_monitor.rssi_valid = err == ESP_OK;
-        if (err == ESP_OK) {
-          s_monitor.rssi_dbm = cc1101_convert_rssi(raw_rssi);
-          if (!had_sample || s_monitor.rssi_dbm > s_monitor.peak_dbm)
-            s_monitor.peak_dbm = s_monitor.rssi_dbm;
-          s_monitor.frequency_hz = s_rx_freq;
-          s_monitor.sample_seq++;
+    if (s_rx_mode == SUBGHZ_MODE_RAW) {
+      err = atomic_load(&s_raw_rx.error);
+      if (err != ESP_OK) {
+        ESP_LOGE(TAG, "RAW stream overflow or DMA failure; capture discarded");
+        break;
+      }
+      if (s_finish_requested && !raw_finished) {
+        atomic_store(&s_raw_rx.stopping, true);
+        // Allow a quiet-boundary callback to deliver the DMA tail before stopping.
+        vTaskDelay(pdMS_TO_TICKS(RAW_FINISH_WAIT_MS));
+        err = rmt_disable(s_rx_channel);
+        if (err != ESP_OK)
+          break;
+        is_channel_enabled = false;
+        raw_finished = true;
+      }
+      unsigned tail = atomic_load(&s_raw_rx.tail);
+      if (tail != atomic_load(&s_raw_rx.head)) {
+        size_t slot = tail % RAW_RING_BLOCKS;
+        size_t count = decode_rmt_symbols(s_raw_rx.symbols + slot * RAW_RX_BUFFER_SIZE,
+                                          s_raw_rx.counts[slot],
+                                          decode_buffer,
+                                          BURST_MAX_PULSES);
+        if (count && !raw_file)
+          err = subghz_raw_file_create(s_rx_freq, &s_rx_radio, &raw_file);
+        if (err == ESP_OK && count)
+          err = subghz_raw_file_append(raw_file, decode_buffer, count);
+        atomic_store(&s_raw_rx.tail, tail + 1);
+        if (err != ESP_OK)
+          break;
+        if (!burst->count && count)
+          burst->started = now;
+        burst->count += count > UINT32_MAX - burst->count ? UINT32_MAX - burst->count : count;
+        if (burst->frames < UINT32_MAX)
+          ++burst->frames;
+        update_progress(burst, SUBGHZ_RX_PHASE_CAPTURING, now, false, 0);
+        continue;
+      }
+      if (raw_finished) {
+        err = atomic_load(&s_raw_rx.error);
+        if (err == ESP_OK)
+          err = subghz_raw_file_finish(raw_file);
+        if (err != ESP_OK)
+          break;
+        xSemaphoreTake(s_result_mutex, portMAX_DELAY);
+        if (!s_discard_capture) {
+          s_raw_capture = raw_file;
+          raw_file = NULL;
         }
         xSemaphoreGive(s_result_mutex);
+        update_progress(burst, SUBGHZ_RX_PHASE_COMPLETE, now, false, 0);
+        if (!raw_file) {
+          publish_rx_result(false, NULL, NULL, "RAW", 0);
+          ESP_LOGI(TAG, "RAW capture ready for Save");
+          led_signal_info();
+        }
+        break;
       }
+    }
+    if (now - last_rssi >= pdMS_TO_TICKS(RSSI_POLL_MS)) {
+      uint8_t raw_rssi;
+      err = cc1101_get_register(CC1101_RSSI | CC1101_STATUS_READ, &raw_rssi);
       if (err != ESP_OK)
         break;
-      last_rssi_time = now;
+      int16_t rssi = (int16_t)cc1101_convert_rssi(raw_rssi);
+      if (s_is_hopping_active && !burst->count && !is_signal_hold &&
+          rssi > HOP_RSSI_THRESHOLD_DBM) {
+        is_signal_hold = true;
+        hold_started = now;
+      }
+      if (!has_noise_floor) {
+        noise_floor = rssi;
+        has_noise_floor = true;
+      } else if (burst->count == 0) {
+        noise_floor = (noise_floor * (RSSI_NOISE_WEIGHT - 1) + rssi) / RSSI_NOISE_WEIGHT;
+      }
+      if (burst->count && rssi > noise_floor + RSSI_NOISE_MARGIN_DB)
+        burst->last_activity = now;
+      update_progress(burst,
+                      burst->count ? SUBGHZ_RX_PHASE_CAPTURING : SUBGHZ_RX_PHASE_WAITING,
+                      now,
+                      true,
+                      rssi);
+      last_rssi = now;
     }
-    if (s_is_hopping_active && xTaskGetTickCount() - last_hop_time > hop_interval) {
+    if (s_rx_mode == SUBGHZ_MODE_SCAN && burst->count &&
+        (s_finish_requested || burst->is_limited ||
+         now - burst->started >= pdMS_TO_TICKS(BURST_MAX_MS) ||
+         (s_rx_mode == SUBGHZ_MODE_SCAN &&
+          now - burst->last_activity >= pdMS_TO_TICKS(BURST_QUIET_MS)))) {
+      burst->is_limited |= now - burst->started >= pdMS_TO_TICKS(BURST_MAX_MS);
+      err = rmt_disable(s_rx_channel);
+      if (err != ESP_OK)
+        break;
+      is_channel_enabled = false;
+      update_progress(burst, SUBGHZ_RX_PHASE_ANALYZING, now, false, 0);
+      if (s_state == SUBGHZ_RX_RUNNING && !handle_scan_mode(burst)) {
+        while (xQueueReceive(s_rx_queue, &rx_data, 0) == pdPASS) {}
+        reset_noise_burst(burst);
+        is_signal_hold = false;
+        has_noise_floor = false;
+        last_hop_time = now;
+        update_progress(burst, SUBGHZ_RX_PHASE_WAITING, now, false, 0);
+        if (s_state != SUBGHZ_RX_RUNNING)
+          break;
+        err = rmt_enable(s_rx_channel);
+        if (err != ESP_OK)
+          break;
+        is_channel_enabled = true;
+        err = rmt_receive(s_rx_channel, raw_symbols, raw_symbols_size, &receive_config);
+        if (err != ESP_OK)
+          break;
+        vTaskDelay(1);
+        continue;
+      }
+      update_progress(burst, SUBGHZ_RX_PHASE_COMPLETE, now, false, 0);
+      break;
+    }
+    if (!burst->count && s_is_hopping_active && uxQueueMessagesWaiting(s_rx_queue) == 0 &&
+        (s_rx_mode != SUBGHZ_MODE_RAW ||
+         atomic_load(&s_raw_rx.head) == atomic_load(&s_raw_rx.tail)) &&
+        now - last_hop_time >= hop_interval &&
+        (!is_signal_hold || now - hold_started >= pdMS_TO_TICKS(HOP_SIGNAL_HOLD_MS))) {
+      atomic_store(&s_raw_rx.stopping, true);
       err = rmt_disable(s_rx_channel);
       if (err != ESP_OK)
         break;
       is_channel_enabled = false;
       while (xQueueReceive(s_rx_queue, &rx_data, 0) == pdPASS) {}
-      err = handle_frequency_hopping(&last_hop_time);
+      bool has_raw_data = s_rx_mode == SUBGHZ_MODE_RAW &&
+                          atomic_load(&s_raw_rx.tail) != atomic_load(&s_raw_rx.head);
+      if (!has_raw_data)
+        err = handle_frequency_hopping(&last_hop_time);
+      has_noise_floor = false;
+      is_signal_hold = false;
+      last_rssi = xTaskGetTickCount();
       if (err != ESP_OK)
         break;
       if (s_state != SUBGHZ_RX_RUNNING)
@@ -436,11 +786,16 @@ static void subghz_rx_task(void *pvParameters) {
       if (err != ESP_OK)
         break;
       is_channel_enabled = true;
+      atomic_store(&s_raw_rx.stopping, false);
       err = rmt_receive(s_rx_channel, raw_symbols, raw_symbols_size, &receive_config);
       if (err != ESP_OK)
         break;
     }
 
+    if (s_rx_mode == SUBGHZ_MODE_RAW) {
+      vTaskDelay(1);
+      continue;
+    }
     if (xQueueReceive(s_rx_queue, &rx_data, pdMS_TO_TICKS(RX_QUEUE_TIMEOUT_MS)) != pdPASS) {
       continue;
     }
@@ -457,29 +812,40 @@ static void subghz_rx_task(void *pvParameters) {
       continue;
     }
 
+    if (rx_data.num_symbols > raw_symbol_capacity) {
+      err = ESP_ERR_INVALID_SIZE;
+      break;
+    }
+    size_t offset = burst->count;
     size_t decode_idx = decode_rmt_symbols(rx_data.received_symbols,
                                            rx_data.num_symbols,
-                                           decode_buffer,
-                                           RX_BUFFER_SIZE * DECODE_BUFFER_FACTOR);
+                                           decode_buffer + offset,
+                                           BURST_MAX_PULSES - offset);
+    if (decode_idx &&
+        (s_rx_mode == SUBGHZ_MODE_RAW || burst->count || decode_idx >= BURST_MIN_PULSES)) {
+      now = xTaskGetTickCount();
+      if (!burst->count)
+        burst->started = now;
+      burst->count += decode_idx;
+      burst->ends[burst->frames++] = burst->count;
+      burst->last_activity = now;
+      // A full DMA block can end mid-frame; keep collecting subsequent repetitions.
+      burst->is_limited = burst->count == BURST_MAX_PULSES || burst->frames == BURST_MAX_FRAMES;
+      update_progress(burst, SUBGHZ_RX_PHASE_CAPTURING, now, false, 0);
+      if (burst->is_limited)
+        continue;
+    }
 
-    /* Decode data is copied; rearm DMA before analysis and optional SD writes. */
     if (s_state == SUBGHZ_RX_RUNNING &&
         (err = rmt_receive(s_rx_channel, raw_symbols, raw_symbols_size, &receive_config)) !=
             ESP_OK) {
       ESP_LOGE(TAG, "rmt_receive failed; stopping RX");
       break;
     }
-
-    if (decode_idx > 0) {
-      if (s_rx_mode == SUBGHZ_MODE_RAW) {
-        handle_raw_mode(decode_buffer, decode_idx);
-      } else {
-        handle_scan_mode(decode_buffer, decode_idx);
-      }
-    }
   }
 
 cleanup:
+  atomic_store(&s_raw_rx.stopping, true);
   s_state = SUBGHZ_RX_STOPPING;
   record_failure(err);
   while (s_rx_channel != NULL) {
@@ -500,11 +866,14 @@ cleanup:
     record_failure(err);
     vTaskDelay(pdMS_TO_TICKS(CLEANUP_RETRY_MS));
   }
+  free(s_raw_rx.symbols);
+  s_raw_rx.symbols = NULL;
+  subghz_raw_file_release(raw_file);
   if (raw_symbols != NULL) {
     free(raw_symbols);
   }
-  if (decode_buffer != NULL) {
-    free(decode_buffer);
+  if (burst != NULL) {
+    free(burst);
   }
   if (s_rx_queue != NULL) {
     vQueueDelete(s_rx_queue);
@@ -517,6 +886,17 @@ cleanup:
 }
 
 esp_err_t subghz_receiver_start(subghz_mode_t mode, cc1101_preset_t preset, uint32_t freq) {
+  cc1101_radio_config_t config;
+  esp_err_t error = cc1101_config_from_preset(preset, &config);
+  return error == ESP_OK ? subghz_receiver_start_configured(mode, &config, freq) : error;
+}
+
+esp_err_t subghz_receiver_start_configured(subghz_mode_t mode,
+                                           const cc1101_radio_config_t *config,
+                                           uint32_t freq) {
+  if (cc1101_config_validate(config) != ESP_OK)
+    return ESP_ERR_INVALID_ARG;
+  cc1101_preset_t preset = config->preset;
   if (mode < SUBGHZ_MODE_SCAN || mode >= SUBGHZ_MODE_COUNT || preset <= CC1101_PRESET_IDLE ||
       preset >= CC1101_PRESET_COUNT ||
       (freq != 0 && cc1101_rf_path_for_frequency(freq) == CC1101_RF_PATH_NONE))
@@ -540,8 +920,10 @@ esp_err_t subghz_receiver_start(subghz_mode_t mode, cc1101_preset_t preset, uint
     return ESP_ERR_INVALID_STATE;
   }
 
+  s_finish_requested = false;
   s_rx_mode = mode;
   s_rx_preset = preset;
+  s_rx_radio = *config;
 
   if (s_result_mutex == NULL)
     s_result_mutex = xSemaphoreCreateMutex();
@@ -558,8 +940,14 @@ esp_err_t subghz_receiver_start(subghz_mode_t mode, cc1101_preset_t preset, uint
     s_state = SUBGHZ_RX_IDLE;
     return ESP_ERR_TIMEOUT;
   }
+  subghz_raw_file_release(s_raw_capture);
+  s_raw_capture = NULL;
+  free(s_capture_text);
+  s_capture_text = NULL;
+  s_capture_length = 0;
+  s_discard_capture = false;
   memset(&s_latest, 0, sizeof(s_latest));
-  memset(&s_monitor, 0, sizeof(s_monitor));
+  memset(&s_progress, 0, sizeof(s_progress));
   xSemaphoreGive(s_result_mutex);
 
   if (freq == 0) {
@@ -582,6 +970,13 @@ esp_err_t subghz_receiver_start(subghz_mode_t mode, cc1101_preset_t preset, uint
   }
 
   return ESP_OK;
+}
+
+void subghz_receiver_finish(void) {
+  subghz_rx_progress_t progress;
+  if (subghz_receiver_get_progress(&progress) && progress.pulse_count &&
+      s_state == SUBGHZ_RX_RUNNING)
+    s_finish_requested = true;
 }
 
 void subghz_receiver_stop(void) {
@@ -612,10 +1007,64 @@ bool subghz_receiver_get_result(subghz_rx_result_t *out) {
   return has;
 }
 
-bool subghz_receiver_get_monitor(subghz_rx_monitor_t *out) {
-  if (out == NULL || s_result_mutex == NULL || xSemaphoreTake(s_result_mutex, 0) != pdTRUE)
-    return false;
-  *out = s_monitor;
+void subghz_receiver_discard(void) {
+  if (s_result_mutex == NULL)
+    return;
+  xSemaphoreTake(s_result_mutex, portMAX_DELAY);
+  s_discard_capture = true;
+  subghz_raw_file_release(s_raw_capture);
+  s_raw_capture = NULL;
+  free(s_capture_text);
+  s_capture_text = NULL;
+  s_capture_length = 0;
+  s_latest.seq = 0;
   xSemaphoreGive(s_result_mutex);
-  return true;
+}
+
+esp_err_t subghz_receiver_copy_capture(uint32_t sequence, char **out_text) {
+  if (out_text == NULL || s_result_mutex == NULL)
+    return ESP_ERR_INVALID_ARG;
+  *out_text = NULL;
+  xSemaphoreTake(s_result_mutex, portMAX_DELAY);
+  esp_err_t error = ESP_ERR_INVALID_STATE;
+  if (sequence != 0 && sequence == s_latest.seq && s_capture_text != NULL) {
+    *out_text = heap_caps_malloc(s_capture_length + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (*out_text != NULL) {
+      memcpy(*out_text, s_capture_text, s_capture_length + 1);
+      error = ESP_OK;
+    } else {
+      ESP_LOGE(TAG, "Cannot copy pending capture");
+      error = ESP_ERR_NO_MEM;
+    }
+  }
+  xSemaphoreGive(s_result_mutex);
+  return error;
+}
+
+esp_err_t subghz_receiver_save(uint32_t sequence, const char *name) {
+  subghz_raw_file_t *raw_file = NULL;
+  if (subghz_receiver_acquire_raw(sequence, &raw_file) == ESP_OK) {
+    esp_err_t error = subghz_raw_file_save(raw_file, name);
+    subghz_raw_file_release(raw_file);
+    return error;
+  }
+  char *text = NULL;
+  esp_err_t error = subghz_receiver_copy_capture(sequence, &text);
+  if (error == ESP_OK)
+    error = subghz_storage_save_capture(name, text);
+  free(text);
+  return error;
+}
+
+esp_err_t subghz_receiver_acquire_raw(uint32_t sequence, subghz_raw_file_t **out_file) {
+  if (!out_file || !s_result_mutex)
+    return ESP_ERR_INVALID_ARG;
+  *out_file = NULL;
+  xSemaphoreTake(s_result_mutex, portMAX_DELAY);
+  if (sequence && sequence == s_latest.seq && s_raw_capture) {
+    subghz_raw_file_acquire(s_raw_capture);
+    *out_file = s_raw_capture;
+  }
+  xSemaphoreGive(s_result_mutex);
+  return *out_file ? ESP_OK : ESP_ERR_NOT_FOUND;
 }

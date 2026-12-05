@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "sound_settings_ui.h"
+#include "esp_attr.h"
 
 #include "esp_log.h"
 
@@ -25,7 +26,6 @@
 #include "tos_storage_paths.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
-#include "app_switcher_ui.h"
 #include "ui_theme.h"
 #include "ui_metrics.h"
 
@@ -58,7 +58,7 @@ static int vol_pct_from_level(int lvl) {
 static bool s_vol_changed = false;
 
 static lv_obj_t *s_screen = NULL;
-static menu_component_t s_menu;
+EXT_RAM_BSS_ATTR static menu_component_t s_menu;
 static bool s_changed = false;
 
 static void sound_settings_input(const input_event_t *ev, void *ctx) {
@@ -144,10 +144,8 @@ void ui_sound_settings_open(void) {
     s_screen = NULL;
   }
 
-  if (!ui_tasks_is_resuming())
-    s_changed = false;
-  if (!ui_tasks_is_resuming())
-    s_vol_changed = false;
+  s_changed = false;
+  s_vol_changed = false;
 
   s_screen = lv_obj_create(NULL);
   lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);

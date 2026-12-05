@@ -31,6 +31,7 @@
 #define INPUT_BTN_DOWN 4
 #define INPUT_BTN_LEFT 5
 #define INPUT_BTN_RIGHT 6
+#define SCREEN_SUBGHZ_WATERFALL 200
 #define SCREEN_SUBGHZ_MENU 102
 #define SCREEN_SUBGHZ_READ 103
 #define UI_FB_NAV 0
@@ -55,6 +56,8 @@ esp_err_t frequency_analyzer_configure(frequency_analyzer_mode_t mode, int16_t t
 void frequency_analyzer_pause(bool paused) {
   fake.phase = paused ? FREQUENCY_ANALYZER_PAUSED : FREQUENCY_ANALYZER_SEARCHING;
 }
+subghz_settings_t subghz_settings_get(void) { return (subghz_settings_t){.freq=433920000}; }
+void ui_subghz_waterfall_set_center(uint32_t frequency) { read_frequency = frequency; }
 void subghz_settings_set_freq(uint32_t frequency) { read_frequency = frequency; }
 void ui_subghz_read_set_raw(bool is_raw) { raw = is_raw; }
 static void ui_feedback(int feedback) {}
@@ -90,7 +93,8 @@ static void capture(const char*name){
  for(unsigned y=0;y<b->header.h;y++)for(unsigned x=0;x<b->header.w;x++){
   const uint8_t*p=b->data+y*b->header.stride+x*2;uint16_t c=p[0]|p[1]<<8;
   uint8_t rgb[]={(uint8_t)(((c>>11)&31)*255/31),(uint8_t)(((c>>5)&63)*255/63),(uint8_t)((c&31)*255/31)};fwrite(rgb,1,3,f);
- }fclose(f);lv_draw_buf_destroy(b);
+ }
+ fclose(f);lv_draw_buf_destroy(b);
 }
 
 
@@ -122,6 +126,16 @@ int main(int argc, char **argv) {
     bounds(s_scan); bounds(s_rssi); if (s_history) bounds(s_history);
     for (unsigned i=0;i<32;i++) bounds(s_bars[i]);
     char path[1024]; snprintf(path,sizeof(path),"%s/%u-%u-search.ppm",argv[1],wide,light); capture(path);
+    press(INPUT_BTN_RIGHT); assert(fake.mode==FREQUENCY_ANALYZER_CARRIER_FIRST);
+    for (unsigned i=1;i<FREQUENCY_CATALOG_CARRIER_COUNT;++i) {
+      press(INPUT_BTN_RIGHT);
+      assert(frequency_analyzer_plan_frequency(fake.mode,0)==frequency_catalog_get(NULL)[i]);
+      if (frequency_catalog_get(NULL)[i] == 315000000) {
+        update(NULL); lv_obj_update_layout(s_screen);
+        assert(strstr(lv_label_get_text(s_frequency), "315.000"));
+        snprintf(path,sizeof(path),"%s/%u-%u-selected.ppm",argv[1],wide,light); capture(path);
+      }
+    }
     press(INPUT_BTN_RIGHT); assert(fake.mode==FREQUENCY_ANALYZER_315);
     press(INPUT_BTN_DOWN); assert(fake.threshold_dbm==-94);
     fake.frequency_hz=433920000; fake.phase=FREQUENCY_ANALYZER_FOUND;

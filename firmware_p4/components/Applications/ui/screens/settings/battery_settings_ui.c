@@ -17,7 +17,6 @@
 
 #include "esp_log.h"
 #include "battery_service.h"
-#include "power_profile.h"
 #include "led_control.h"
 #include "ui_chrome.h"
 #include "ui_manager.h"
@@ -72,7 +71,7 @@ static void refresh_cb(lv_timer_t *timer) {
     }
   }
   if (known)
-    lv_label_set_text_fmt(s_pct, "%d%%", battery.soc);
+    lv_label_set_text_fmt(s_pct, "%s%d%%", battery.is_soc_estimated ? "~" : "", battery.soc);
   else if (present)
     lv_label_set_text_fmt(s_pct,
                           "%u.%02u V",
@@ -81,16 +80,18 @@ static void refresh_cb(lv_timer_t *timer) {
   else
     lv_label_set_text(s_pct, "--");
   lv_label_set_text(s_caption,
-                    !present ? "Battery unavailable"
-                    : known  ? "State of charge"
-                             : "Percentage unavailable");
+                    !present                   ? "Battery unavailable"
+                    : !known                   ? "Percentage unavailable"
+                    : battery.is_soc_estimated ? "Estimated from voltage"
+                                               : "State of charge");
   if (!valid)
     lv_label_set_text(s_source, "Unavailable");
   else if (battery.vbus_present && charge_valid)
     lv_label_set_text_fmt(s_source,
-                          "USB %u.%02u V",
+                          "USB %u.%02u V\n%u mA limit",
                           charge.charger.vbus_mv / BATTERY_MV_PER_V,
-                          charge.charger.vbus_mv % BATTERY_MV_PER_V / BATTERY_MV_PER_CENTIVOLT);
+                          charge.charger.vbus_mv % BATTERY_MV_PER_V / BATTERY_MV_PER_CENTIVOLT,
+                          charge.charger.input_current_limit_ma);
   else
     lv_label_set_text(s_source, battery.vbus_present ? "USB" : "Battery");
   lv_label_set_text(s_state, state);
@@ -100,9 +101,6 @@ static void refresh_cb(lv_timer_t *timer) {
   else
     lv_label_set_text(s_current, "Unavailable");
   const char *reason = charge_valid && charge.status ? charge.status : "Battery data unavailable";
-  if (charge_valid && charge.charger.vbat_mv > 2304 && charge.charger.vbat_mv < 3200 &&
-      charge.charger.power_good)
-    reason = "Battery too low for safe recovery";
   if (present && (battery.charging || battery.chg == CHARGE_STATUS_CHARGE_DONE ||
                   !battery.vbus_present || (charge_valid && !charge.requested))) {
     if (known)
@@ -114,7 +112,8 @@ static void refresh_cb(lv_timer_t *timer) {
       lv_label_set_text(s_reason, "Percentage needs calibration");
   } else
     lv_label_set_text(s_reason, reason);
-  lv_label_set_text_fmt(s_note, "%u mAh nominal", POWER_PROFILE_CAPACITY_MAH);
+  const battery_service_profile_t *profile = battery_service_profile_get();
+  lv_label_set_text_fmt(s_note, "%s  %u mAh", profile->name, profile->capacity_mah);
   ui_chrome_footer_set_text(s_footer,
                             !charge_valid      ? "BACK Exit"
                             : charge.requested ? "OK Pause charge   BACK"

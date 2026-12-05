@@ -15,34 +15,42 @@
 
 #include "ble_companion_ui.h"
 
-#include <stdio.h>
-
 #include "esp_log.h"
 #include "lvgl.h"
 #include "st7789.h"
 
 #include "host_link_ble.h"
 #include "host_link_sec.h"
+#include "led_control.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
-#include "waves_ui.h"
+#include "psk_qr_ui.h"
 
 static const char *TAG = "BLE_COMPANION_UI";
 
-#define CONN_POLL_MS   500
-#define COMPANION_ICON "/assets/icons/app_shortcut.bin"
+#define CONN_POLL_MS         500
+#define COMPANION_ICON       "/assets/icons/app_shortcut.bin"
+#define SUCCESS_SEAL_SIZE    36
+#define SUCCESS_GAP          8
+#define SUCCESS_LABEL_HEIGHT 18
+#define SUCCESS_BADGE_HEIGHT 66
+#define SUCCESS_BADGE_WIDTH  200
+#define SUCCESS_PADDING      10
+#define SUCCESS_RADIUS       14
+#define SUCCESS_GLOW         18
+#define SUCCESS_POP_SIZE     30
+#define SUCCESS_POP_MS       360
 
 static lv_obj_t *s_screen = NULL;
 static lv_obj_t *s_body = NULL;
 static lv_obj_t *s_footer = NULL;
 static lv_timer_t *s_phase_timer = NULL;
 static bool s_is_linked = false;
-static uint32_t s_pairing_token;
-static bool s_has_expired;
+static bool s_started_ble;
 
 static void companion_input(const input_event_t *ev, void *ctx);
 static void phase_timer_cb(lv_timer_t *timer);
@@ -105,58 +113,9 @@ static lv_obj_t *make_body(lv_obj_t *parent) {
 }
 
 static void build_pairing(void) {
-  waves_create(s_body, LV_ALIGN_CENTER, 0, -34, LV_SYMBOL_BLUETOOTH, NULL);
-
-  lv_obj_t *status = lv_label_create(s_body);
-  lv_label_set_text(status, "Waiting for app...");
-  lv_obj_set_style_text_color(status, current_theme.text_main, 0);
-  lv_obj_set_style_text_font(status, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_align(status, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(status, LV_ALIGN_CENTER, 0, 50);
-
-  lv_obj_t *caption = lv_label_create(s_body);
-  lv_label_set_text(caption, "Pairing key (PSK):");
-  lv_obj_set_style_text_color(caption, current_theme.text_secondary, 0);
-  lv_obj_set_style_text_font(caption, &lv_font_montserrat_12, 0);
-  lv_obj_align(caption, LV_ALIGN_CENTER, 0, 78);
-
-  lv_obj_t *card = lit_panel(s_body, 224, 56, 13, 16);
-  lv_obj_set_style_pad_all(card, 6, 0);
-  lv_obj_align(card, LV_ALIGN_CENTER, 0, 116);
-
-  lv_obj_t *code = lv_label_create(card);
   char psk[HOST_LINK_PSK_HEX_SIZE];
-  if (host_link_sec_get_psk_hex(psk, sizeof(psk)) == ESP_OK)
-    lv_label_set_text(code, psk);
-  else
-    lv_label_set_text(code, "PSK unavailable");
-  lv_label_set_long_mode(code, LV_LABEL_LONG_WRAP);
-  lv_obj_set_width(code, 224 - 12);
-  lv_obj_set_style_text_color(code, current_theme.border_accent, 0);
-  lv_obj_set_style_text_font(code, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_align(code, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(code);
-
-  fade_in(status, UI_CONTENT_FADE_MS);
-  fade_in(card, UI_CONTENT_FADE_MS);
-}
-
-static void show_confirmation(const host_link_pairing_t *pairing) {
-  lv_obj_clean(s_body);
-  lv_obj_t *label = lv_label_create(s_body);
-  char text[128];
-  snprintf(text,
-           sizeof(text),
-           "Confirm companion\n\n%06lu\n\nCompare this code with the app.\nOK Allow   BACK Reject",
-           (unsigned long)pairing->code);
-  lv_label_set_text(label, text);
-  lv_obj_set_style_text_color(label, current_theme.text_main, 0);
-  lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_width(label, lv_pct(100));
-  lv_obj_center(label);
-  s_pairing_token = pairing->token;
-  ui_chrome_footer_set_text(s_footer, "OK Allow   BACK Reject");
+  bool has_psk = host_link_sec_get_psk_hex(psk, sizeof(psk)) == ESP_OK;
+  psk_qr_ui_create(s_body, has_psk ? psk : NULL, "Waiting for app...");
 }
 
 static void show_success(void) {
@@ -164,15 +123,17 @@ static void show_success(void) {
     host_link_ble_stop();
   lv_obj_clean(s_body);
 
-  waves_create(s_body, LV_ALIGN_CENTER, 0, -34, LV_SYMBOL_OK, NULL);
+  int32_t group_height =
+      SUCCESS_SEAL_SIZE + SUCCESS_LABEL_HEIGHT + SUCCESS_BADGE_HEIGHT + SUCCESS_GAP * 2;
+  int32_t top = (ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H - group_height) / 2;
 
   lv_obj_t *seal_slot = lv_obj_create(s_body);
   lv_obj_remove_flag(seal_slot, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(seal_slot, 36, 36);
+  lv_obj_set_size(seal_slot, SUCCESS_SEAL_SIZE, SUCCESS_SEAL_SIZE);
   lv_obj_set_style_bg_opa(seal_slot, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(seal_slot, 0, 0);
   lv_obj_set_style_pad_all(seal_slot, 0, 0);
-  lv_obj_align(seal_slot, LV_ALIGN_CENTER, 0, -34);
+  lv_obj_align(seal_slot, LV_ALIGN_TOP_MID, 0, top);
 
   lv_obj_t *seal = lv_obj_create(seal_slot);
   lv_obj_remove_flag(seal, LV_OBJ_FLAG_SCROLLABLE);
@@ -195,11 +156,16 @@ static void show_success(void) {
   lv_obj_set_style_text_color(status, lv_color_hex(UI_COL_SUCCESS), 0);
   lv_obj_set_style_text_font(status, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_align(status, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(status, LV_ALIGN_CENTER, 0, 42);
+  lv_obj_align(status, LV_ALIGN_TOP_MID, 0, top + SUCCESS_SEAL_SIZE + SUCCESS_GAP);
 
-  lv_obj_t *badge = lit_panel(s_body, 200, 66, 14, 18);
-  lv_obj_align(badge, LV_ALIGN_CENTER, 0, 92);
-  lv_obj_set_style_pad_all(badge, 10, 0);
+  lv_obj_t *badge = lit_panel(s_body,
+                              LV_MIN(ui_screen_w() - SUCCESS_PADDING * 2, SUCCESS_BADGE_WIDTH),
+                              SUCCESS_BADGE_HEIGHT,
+                              SUCCESS_RADIUS,
+                              SUCCESS_GLOW);
+  lv_obj_align(
+      badge, LV_ALIGN_TOP_MID, 0, top + SUCCESS_SEAL_SIZE + SUCCESS_LABEL_HEIGHT + SUCCESS_GAP * 2);
+  lv_obj_set_style_pad_all(badge, SUCCESS_PADDING, 0);
   lv_obj_set_flex_flow(badge, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(badge, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_row(badge, 4, 0);
@@ -214,7 +180,7 @@ static void show_success(void) {
   lv_obj_set_style_text_color(ver, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(ver, &lv_font_montserrat_12, 0);
 
-  pop_in(seal, 30, 360);
+  pop_in(seal, SUCCESS_POP_SIZE, SUCCESS_POP_MS);
   fade_in(status, UI_CONTENT_FADE_MS);
   fade_in(badge, UI_CONTENT_FADE_MS);
 
@@ -223,13 +189,7 @@ static void show_success(void) {
 }
 
 void ui_companion_pairing_open(void) {
-  if (s_phase_timer != NULL) {
-    lv_timer_delete(s_phase_timer);
-    s_phase_timer = NULL;
-  }
-  s_pairing_token = 0;
-  s_has_expired = false;
-  host_link_sec_pairing_window(true);
+  ui_companion_pairing_stop();
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
@@ -238,7 +198,7 @@ void ui_companion_pairing_open(void) {
   s_screen = ui_chrome_screen_create();
 
   ui_chrome_header(s_screen, "COMPANION", COMPANION_ICON);
-  s_footer = ui_chrome_footer(s_screen, "BACK  Cancel");
+  s_footer = ui_chrome_footer(s_screen, "OK QR / key    BACK Exit");
 
   s_body = make_body(s_screen);
   s_is_linked = false;
@@ -246,49 +206,42 @@ void ui_companion_pairing_open(void) {
 
   ui_input_set_screen_handler(companion_input, NULL);
 
-  if (host_link_ble_init() == ESP_OK)
-    host_link_ble_start();
-  else
-    ESP_LOGW(TAG, "host_link_ble_init failed; USB companion still works");
-
   s_phase_timer = lv_timer_create(phase_timer_cb, CONN_POLL_MS, NULL);
+  s_started_ble = false;
+  if (s_phase_timer == NULL) {
+    ESP_LOGE(TAG, "Cannot create companion status timer");
+    led_signal_error();
+    ui_chrome_footer_set_text(s_footer, "Status unavailable   BACK Exit");
+  } else {
+    s_started_ble = !host_link_ble_is_active();
+    if (s_started_ble && (host_link_ble_init() != ESP_OK || host_link_ble_start() != ESP_OK)) {
+      ESP_LOGW(TAG, "BLE unavailable; USB companion still works");
+      led_signal_warning();
+      ui_chrome_footer_set_text(s_footer, "BLE unavailable   BACK Exit");
+    }
+  }
 
   ui_screen_load_owned(&s_screen, s_screen);
 }
 
+void ui_companion_pairing_stop(void) {
+  if (s_phase_timer != NULL) {
+    lv_timer_delete(s_phase_timer);
+    s_phase_timer = NULL;
+  }
+  if (s_started_ble && !host_link_sec_is_authenticated())
+    host_link_ble_stop();
+  s_started_ble = false;
+  if (s_screen != NULL)
+    lv_obj_clean(s_body);
+}
+
 static void phase_timer_cb(lv_timer_t *timer) {
   if (lv_screen_active() != s_screen) {
-    host_link_sec_pairing_window(false);
-    if (!s_is_linked)
-      host_link_reset_rx();
-    lv_timer_delete(timer);
-    if (s_phase_timer == timer)
-      s_phase_timer = NULL;
+    ui_companion_pairing_stop();
     return;
   }
-  host_link_pairing_t pairing;
-  bool has_pending = host_link_sec_pairing_get(&pairing);
-  if (has_pending && pairing.token != s_pairing_token) {
-    show_confirmation(&pairing);
-  } else if (!has_pending && s_pairing_token != 0 && !host_link_sec_is_authenticated()) {
-    s_pairing_token = 0;
-    lv_obj_clean(s_body);
-    build_pairing();
-    ui_chrome_footer_set_text(s_footer, "BACK Cancel");
-  }
-  if (!pairing.can_pair && !s_has_expired && !host_link_sec_is_authenticated()) {
-    s_has_expired = true;
-    lv_obj_clean(s_body);
-    lv_obj_t *label = lv_label_create(s_body);
-    lv_label_set_text(label, "Pairing unavailable or expired.\nReopen Companion to retry.");
-    lv_obj_set_style_text_color(label, current_theme.text_main, 0);
-    lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_center(label);
-    ui_chrome_footer_set_text(s_footer, "BACK Exit");
-  }
   if (!s_is_linked && host_link_sec_is_authenticated()) {
-    host_link_sec_pairing_window(false);
     s_is_linked = true;
     lv_timer_delete(timer);
     s_phase_timer = NULL;
@@ -298,31 +251,10 @@ static void phase_timer_cb(lv_timer_t *timer) {
 
 static void companion_input(const input_event_t *ev, void *ctx) {
   (void)ctx;
-  const bool press = (ev->action == INPUT_ACTION_PRESS);
-
-  switch (ev->button) {
-    case INPUT_BTN_OK:
-      if (press && s_pairing_token != 0 &&
-          host_link_sec_pairing_confirm(s_pairing_token, true) == ESP_OK)
-        ui_chrome_footer_set_text(s_footer, "Waiting for app confirmation");
-      break;
-    case INPUT_BTN_BACK:
-      if (press) {
-        if (s_pairing_token != 0)
-          host_link_sec_pairing_confirm(s_pairing_token, false);
-        host_link_sec_pairing_window(false);
-        if (s_phase_timer != NULL) {
-          lv_timer_delete(s_phase_timer);
-          s_phase_timer = NULL;
-        }
-        if (!s_is_linked) {
-          host_link_reset_rx();
-          host_link_ble_stop();
-        }
-        ui_switch_screen(SCREEN_BLE_MENU);
-      }
-      break;
-    default:
-      break;
-  }
+  if (ev->action != INPUT_ACTION_PRESS)
+    return;
+  if (ev->button == INPUT_BTN_BACK)
+    ui_switch_screen(SCREEN_BLE_MENU);
+  else if (ev->button == INPUT_BTN_OK && !s_is_linked)
+    psk_qr_ui_toggle_key(lv_obj_get_child(s_body, 0));
 }

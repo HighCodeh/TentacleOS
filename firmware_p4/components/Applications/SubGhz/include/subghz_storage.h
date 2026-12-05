@@ -45,6 +45,8 @@ typedef struct {
  *
  * @return esp_err_t ESP_OK on success, or an error code on failure.
  */
+esp_err_t subghz_storage_save_capture(const char *name, const char *text);
+
 esp_err_t subghz_storage_init(void);
 
 /**

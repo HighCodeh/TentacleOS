@@ -14,15 +14,16 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "cc1101.h"
+#include "cc1101_config.h"
 #include "cc1101_rf_path.h"
 #include "cc1101_lease.h"
 
+#include <stdatomic.h>
 #include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <stdbool.h>
 #include <string.h>
-#include <stdatomic.h>
 
 #include <driver/gpio.h>
 #include <esp_heap_caps.h>
@@ -34,6 +35,8 @@
 
 #include "pin_def.h"
 #include "spi.h"
+
+#define CC1101_SCAN_SETTLE_MS 2
 
 #define CC1101_SPI_CLOCK_HZ             (1 * 1000 * 1000)
 #define CC1101_SPI_QUEUE_SIZE           7
@@ -111,88 +114,8 @@
 #define CC1101_RSSI_SIGN_RANGE     256
 #define CC1101_RSSI_DB_PER_STEP    0.5f
 
-typedef struct {
-  uint8_t modem[5]; // MDMCFG4 through MDMCFG0.
-  uint8_t modulation;
-  uint8_t deviation;
-  uint8_t fifo_threshold;
-  uint8_t packet_control;
-  uint8_t foc;
-  uint8_t agc_target;
-  uint8_t agc_control;
-  uint8_t frontend;
-  uint8_t bit_sync;
-} cc1101_async_profile_t;
-
-/* Modem/AGC settings: official Flipper a8a24de3, lib/subghz/devices/cc1101_configs.c.
- * PA, RF switches and synthesizer calibration remain board-specific. */
-static const cc1101_async_profile_t ASYNC_PROFILES[CC1101_PRESET_COUNT] = {
-    [CC1101_PRESET_OOK_270KHZ] = {.modem = {0x67, 0x32, 0x30, 0x00, 0x00},
-                                  .modulation = CC1101_MOD_ASK,
-                                  .deviation = 0x47,
-                                  .fifo_threshold = 0x47,
-                                  .packet_control = 0x00,
-                                  .foc = 0x18,
-                                  .agc_target = 0x03,
-                                  .agc_control = 0x40,
-                                  .frontend = 0xB6,
-                                  .bit_sync = 0x6C},
-    [CC1101_PRESET_OOK_650KHZ] = {.modem = {0x17, 0x32, 0x30, 0x00, 0x00},
-                                  .modulation = CC1101_MOD_ASK,
-                                  .deviation = 0x47,
-                                  .fifo_threshold = 0x07,
-                                  .packet_control = 0x00,
-                                  .foc = 0x18,
-                                  .agc_target = 0x07,
-                                  .agc_control = 0x91,
-                                  .frontend = 0xB6,
-                                  .bit_sync = 0x6C},
-    [CC1101_PRESET_2FSK_2KHZ] = {.modem = {0x67, 0x83, 0x04, 0x02, 0x00},
-                                 .modulation = CC1101_MOD_2FSK,
-                                 .deviation = 0x04,
-                                 .fifo_threshold = 0x07,
-                                 .packet_control = 0x04,
-                                 .foc = 0x16,
-                                 .agc_target = 0x07,
-                                 .agc_control = 0x91,
-                                 .frontend = 0x56,
-                                 .bit_sync = 0x6C},
-    [CC1101_PRESET_2FSK_47KHZ] = {.modem = {0x67, 0x83, 0x04, 0x02, 0x00},
-                                  .modulation = CC1101_MOD_2FSK,
-                                  .deviation = 0x47,
-                                  .fifo_threshold = 0x07,
-                                  .packet_control = 0x04,
-                                  .foc = 0x16,
-                                  .agc_target = 0x07,
-                                  .agc_control = 0x91,
-                                  .frontend = 0x56,
-                                  .bit_sync = 0x6C},
-    /* Existing High Boy extensions, not Flipper standard presets. */
-    [CC1101_PRESET_2FSK_95KHZ] = {.modem = {0x27, 0x83, 0x00, 0x02, 0xF8},
-                                  .modulation = CC1101_MOD_2FSK,
-                                  .deviation = 0x57,
-                                  .fifo_threshold = 0x07,
-                                  .packet_control = 0x00,
-                                  .foc = 0x16,
-                                  .agc_target = 0xC7,
-                                  .agc_control = 0x91,
-                                  .frontend = 0x56,
-                                  .bit_sync = 0x1C},
-    [CC1101_PRESET_OOK_800KHZ] = {.modem = {0x07, 0x83, 0x30, 0x02, 0xF8},
-                                  .modulation = CC1101_MOD_ASK,
-                                  .deviation = 0x47,
-                                  .fifo_threshold = 0x07,
-                                  .packet_control = 0x00,
-                                  .foc = 0x14,
-                                  .agc_target = 0x07,
-                                  .agc_control = 0x91,
-                                  .frontend = 0xB6,
-                                  .bit_sync = 0x1C},
-};
-
 static const char *TAG = "CC1101_DRIVER";
 static spi_device_handle_t s_cc1101_spi = NULL;
-static _Atomic(TaskHandle_t) s_scan_bus_owner;
 
 static uint32_t s_current_freq_hz = CC1101_DEFAULT_FREQ_HZ;
 static bool s_is_tuned;
@@ -206,9 +129,9 @@ static const uint8_t PA_TABLE_315[CC1101_PA_TABLE_SIZE] = {
 static const uint8_t PA_TABLE_433[CC1101_PA_TABLE_SIZE] = {
     0x12, 0x0E, 0x1D, 0x34, 0x60, 0x84, 0xC8, 0xC0}; // 387 - 464 MHz
 static const uint8_t PA_TABLE_868[CC1101_PA_TABLE_SIZE] = {
-    0x03, 0x17, 0x1D, 0x26, 0x50, 0x86, 0xCD, 0xC5}; // -30/-20/-15/-10/0/5/7/10 dBm
+    0x03, 0x17, 0x1D, 0x26, 0x50, 0x86, 0xCD, 0xC5}; // 779 - 899 MHz
 static const uint8_t PA_TABLE_915[CC1101_PA_TABLE_SIZE] = {
-    0x03, 0x0E, 0x1E, 0x27, 0x8E, 0x84, 0xCC, 0xC3}; // TI SWRS061I table 37
+    0x03, 0x0E, 0x1E, 0x27, 0x8E, 0x84, 0xCC, 0xC3}; // 900 - 928 MHz
 
 static esp_err_t write_burst_impl(uint8_t reg, const uint8_t *buf, uint8_t len);
 static esp_err_t write_reg_impl(uint8_t reg, uint8_t val);
@@ -236,7 +159,11 @@ static bool is_initialized_impl(void);
 static esp_err_t recover_impl(void);
 static esp_err_t enable_async_mode_impl(uint32_t freq_hz);
 static esp_err_t enable_fsk_mode_impl(uint32_t freq_hz);
+static _Atomic(TaskHandle_t) s_scan_bus_owner;
+
 static esp_err_t set_preset_impl(cc1101_preset_t preset, uint32_t freq_hz);
+static esp_err_t set_radio_config_impl(const cc1101_radio_config_t *config, uint32_t freq_hz);
+static esp_err_t get_radio_config_impl(cc1101_radio_config_t *out_config);
 static uint8_t get_active_preset_id_impl(void);
 static esp_err_t enter_tx_mode_impl(void);
 static esp_err_t enter_rx_mode_impl(void);
@@ -470,6 +397,24 @@ esp_err_t cc1101_set_preset(cc1101_preset_t preset, uint32_t freq_hz) {
   return error;
 }
 
+esp_err_t cc1101_set_radio_config(const cc1101_radio_config_t *config, uint32_t freq_hz) {
+  if (!cc1101_lease_enter())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = set_radio_config_impl(config, freq_hz);
+  cc1101_lease_record_error(error);
+  cc1101_lease_leave();
+  return error;
+}
+
+esp_err_t cc1101_get_radio_config(cc1101_radio_config_t *out_config) {
+  if (!cc1101_lease_enter())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = get_radio_config_impl(out_config);
+  cc1101_lease_record_error(error);
+  cc1101_lease_leave();
+  return error;
+}
+
 uint8_t cc1101_get_active_preset_id(void) {
   if (!cc1101_lease_enter())
     return 0;
@@ -497,6 +442,35 @@ esp_err_t cc1101_enter_rx_mode(void) {
 }
 
 static esp_err_t read_register(uint8_t reg, uint8_t *out_value);
+
+esp_err_t cc1101_scan_rssi(uint32_t freq_hz, float *out_dbm) {
+  if (out_dbm == NULL || cc1101_rf_path_for_frequency(freq_hz) == CC1101_RF_PATH_NONE)
+    return ESP_ERR_INVALID_ARG;
+  if (!cc1101_lease_enter())
+    return ESP_ERR_INVALID_STATE;
+  if (!spi_bus_lock_take(CC1101_BUS_LOCK_TIMEOUT_MS)) {
+    cc1101_lease_record_error(ESP_ERR_TIMEOUT);
+    cc1101_lease_leave();
+    return ESP_ERR_TIMEOUT;
+  }
+  // Batch tuning so display DMA cannot interleave at every register.
+  atomic_store(&s_scan_bus_owner, xTaskGetCurrentTaskHandle());
+  esp_err_t error = set_frequency_impl(freq_hz);
+  if (error == ESP_OK)
+    error = enter_rx_mode_impl();
+  uint8_t raw = 0;
+  if (error == ESP_OK) {
+    vTaskDelay(pdMS_TO_TICKS(CC1101_SCAN_SETTLE_MS));
+    error = get_register_impl(CC1101_RSSI | CC1101_STATUS_READ, &raw);
+  }
+  atomic_store(&s_scan_bus_owner, NULL);
+  spi_bus_lock_give();
+  if (error == ESP_OK)
+    *out_dbm = cc1101_convert_rssi(raw);
+  cc1101_lease_record_error(error);
+  cc1101_lease_leave();
+  return error;
+}
 
 static esp_err_t wait_for_state(uint8_t state) {
   int64_t deadline = esp_timer_get_time() + CC1101_STATE_TIMEOUT_US;
@@ -533,8 +507,6 @@ static esp_err_t configure_sniffer(uint32_t freq_hz, const cc1101_async_profile_
       {CC1101_PKTLEN, 0x00},
       {CC1101_CHANNR, 0x00},
       {CC1101_MCSM0, 0x18},
-      {CC1101_AGCCTRL1, 0x00},
-      {CC1101_WORCTRL, 0xFB},
       {CC1101_FSCAL3, 0xE9},
       {CC1101_FSCAL2, 0x2A},
       {CC1101_FSCAL1, 0x00},
@@ -545,19 +517,8 @@ static esp_err_t configure_sniffer(uint32_t freq_hz, const cc1101_async_profile_
   };
   for (size_t i = 0; i < sizeof(ASYNC_REGISTERS) / sizeof(ASYNC_REGISTERS[0]); ++i)
     CC1101_RETURN_ON_ERROR(write_reg_impl(ASYNC_REGISTERS[i][0], ASYNC_REGISTERS[i][1]));
-  CC1101_RETURN_ON_ERROR(write_burst_impl(CC1101_MDMCFG4, profile->modem, sizeof(profile->modem)));
-  const uint8_t registers[][2] = {
-      {CC1101_DEVIATN, profile->deviation},
-      {CC1101_FIFOTHR, profile->fifo_threshold},
-      {CC1101_PKTCTRL1, profile->packet_control},
-      {CC1101_FOCCFG, profile->foc},
-      {CC1101_AGCCTRL2, profile->agc_target},
-      {CC1101_AGCCTRL0, profile->agc_control},
-      {CC1101_FREND1, profile->frontend},
-      {CC1101_BSCFG, profile->bit_sync},
-  };
-  for (size_t i = 0; i < sizeof(registers) / sizeof(registers[0]); ++i)
-    CC1101_RETURN_ON_ERROR(write_reg_impl(registers[i][0], registers[i][1]));
+  for (size_t i = 0; i < CC1101_PROFILE_REGISTER_COUNT; ++i)
+    CC1101_RETURN_ON_ERROR(write_reg_impl(CC1101_PROFILE_REGISTERS[i], profile->values[i]));
   CC1101_RETURN_ON_ERROR(set_modulation_impl(profile->modulation));
   CC1101_RETURN_ON_ERROR(set_frequency_impl(freq_hz));
   esp_err_t error = enter_rx_mode_impl();
@@ -613,36 +574,6 @@ static esp_err_t cc1101_txn(spi_transaction_t *t) {
     ESP_LOGE(TAG, "SPI transaction failed: %s", esp_err_to_name(err));
   cc1101_lease_record_error(err);
   return err;
-}
-
-esp_err_t cc1101_scan_rssi(uint32_t freq_hz, float *out_dbm) {
-  if (out_dbm == NULL || cc1101_rf_path_for_frequency(freq_hz) == CC1101_RF_PATH_NONE)
-    return ESP_ERR_INVALID_ARG;
-  if (!cc1101_lease_enter())
-    return ESP_ERR_INVALID_STATE;
-  if (!spi_bus_lock_take(CC1101_BUS_LOCK_TIMEOUT_MS)) {
-    cc1101_lease_record_error(ESP_ERR_TIMEOUT);
-    cc1101_lease_leave();
-    return ESP_ERR_TIMEOUT;
-  }
-  // One bounded bus reservation per point. Display DMA cannot interleave between
-  // every register transaction; other tasks still wait on the normal bus lock.
-  atomic_store(&s_scan_bus_owner, xTaskGetCurrentTaskHandle());
-  esp_err_t error = set_frequency_impl(freq_hz);
-  if (error == ESP_OK)
-    error = enter_rx_mode_impl();
-  uint8_t raw = 0;
-  if (error == ESP_OK) {
-    vTaskDelay(pdMS_TO_TICKS(2));
-    error = get_register_impl(CC1101_RSSI | CC1101_STATUS_READ, &raw);
-  }
-  atomic_store(&s_scan_bus_owner, NULL);
-  spi_bus_lock_give();
-  if (error == ESP_OK)
-    *out_dbm = cc1101_convert_rssi(raw);
-  cc1101_lease_record_error(error);
-  cc1101_lease_leave();
-  return error;
 }
 
 static esp_err_t write_burst_impl(uint8_t reg, const uint8_t *buf, uint8_t len) {
@@ -1162,14 +1093,11 @@ static esp_err_t recover_impl(void) {
 }
 
 static esp_err_t enable_async_mode_impl(uint32_t freq_hz) {
-  return configure_sniffer(freq_hz, &ASYNC_PROFILES[CC1101_PRESET_OOK_800KHZ]);
+  return configure_sniffer(freq_hz, cc1101_config_get_profile(CC1101_PRESET_OOK_800KHZ));
 }
 
 static esp_err_t enable_fsk_mode_impl(uint32_t freq_hz) {
-  cc1101_async_profile_t profile = ASYNC_PROFILES[CC1101_PRESET_2FSK_95KHZ];
-  profile.modem[0] = ASYNC_PROFILES[CC1101_PRESET_OOK_800KHZ].modem[0];
-  profile.deviation = ASYNC_PROFILES[CC1101_PRESET_2FSK_47KHZ].deviation;
-  return configure_sniffer(freq_hz, &profile);
+  return configure_sniffer(freq_hz, cc1101_config_get_profile(CC1101_PRESET_IDLE));
 }
 
 static esp_err_t set_preset_impl(cc1101_preset_t preset, uint32_t freq_hz) {
@@ -1180,14 +1108,40 @@ static esp_err_t set_preset_impl(cc1101_preset_t preset, uint32_t freq_hz) {
     s_active_preset_id = CC1101_PRESET_IDLE;
     return ESP_OK;
   }
-  esp_err_t error = configure_sniffer(freq_hz, &ASYNC_PROFILES[preset]);
-  CC1101_RETURN_ON_ERROR(error);
+  CC1101_RETURN_ON_ERROR(configure_sniffer(freq_hz, cc1101_config_get_profile(preset)));
   s_active_preset_id = (uint8_t)preset;
   return ESP_OK;
 }
 
 static uint8_t get_active_preset_id_impl(void) {
   return s_active_preset_id;
+}
+
+static esp_err_t set_radio_config_impl(const cc1101_radio_config_t *config, uint32_t freq_hz) {
+  CC1101_RETURN_ON_ERROR(cc1101_config_validate(config));
+  cc1101_async_profile_t profile = *cc1101_config_get_profile(config->preset);
+  profile.values[CC1101_PROFILE_MDMCFG4] = config->mdmcfg4;
+  profile.values[CC1101_PROFILE_MDMCFG3] = config->mdmcfg3;
+  profile.values[CC1101_PROFILE_DEVIATN] = config->deviatn;
+  profile.values[CC1101_PROFILE_AGCCTRL2] = config->agcctrl2;
+  CC1101_RETURN_ON_ERROR(configure_sniffer(freq_hz, &profile));
+  s_active_preset_id = config->preset;
+  return ESP_OK;
+}
+
+static esp_err_t get_radio_config_impl(cc1101_radio_config_t *out_config) {
+  if (out_config == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (!s_is_tuned || s_active_preset_id == CC1101_PRESET_IDLE)
+    return ESP_ERR_INVALID_STATE;
+  cc1101_radio_config_t config = {.preset = s_active_preset_id};
+  CC1101_RETURN_ON_ERROR(read_register(CC1101_MDMCFG4, &config.mdmcfg4));
+  CC1101_RETURN_ON_ERROR(read_register(CC1101_MDMCFG3, &config.mdmcfg3));
+  CC1101_RETURN_ON_ERROR(read_register(CC1101_DEVIATN, &config.deviatn));
+  CC1101_RETURN_ON_ERROR(read_register(CC1101_AGCCTRL2, &config.agcctrl2));
+  CC1101_RETURN_ON_ERROR(cc1101_config_validate(&config));
+  *out_config = config;
+  return ESP_OK;
 }
 
 static esp_err_t enter_mode(uint8_t command, uint8_t state) {

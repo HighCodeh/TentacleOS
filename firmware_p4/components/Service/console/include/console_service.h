@@ -30,7 +30,7 @@ extern "C" {
 esp_err_t console_service_init(void);
 
 /**
- * @brief Start the console REPL task.
+ * @brief Release the first prompt after boot/OTA checks; safe before console init.
  */
 void console_service_start(void);
 
@@ -116,8 +116,6 @@ void register_sd_commands(void);
 
 /** Register LF RFID, NFC, CC1101 and LoRa engineering commands. */
 void register_rf_commands(void);
-void register_rf_chamber_commands(void);
-void register_mesh_commands(void);
 void register_gps_commands(void);
 void register_wardrive_commands(void);
 

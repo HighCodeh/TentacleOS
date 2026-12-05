@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "subghz_raw_file.h"
 
 #include "cc1101.h"
 #include "subghz_analyzer.h"
@@ -39,18 +40,31 @@ typedef enum {
   SUBGHZ_MODE_COUNT     /**< @brief Number of receiver modes (sentinel). */
 } subghz_mode_t;
 
-#define SUBGHZ_RX_PREVIEW_PULSES 64
+#define SUBGHZ_RX_RSSI_SAMPLES 64
+
+typedef enum {
+  SUBGHZ_RX_PHASE_WAITING,
+  SUBGHZ_RX_PHASE_CAPTURING,
+  SUBGHZ_RX_PHASE_ANALYZING,
+  SUBGHZ_RX_PHASE_COMPLETE,
+  SUBGHZ_RX_PHASE_COUNT
+} subghz_rx_phase_t;
 
 typedef struct {
-  bool rssi_valid;
-  uint32_t sample_seq;
+  subghz_rx_phase_t phase;
   uint32_t frequency_hz;
-  float rssi_dbm;
-  float peak_dbm;
-} subghz_rx_monitor_t;
+  uint32_t elapsed_ms;
+  uint32_t pulse_count;
+  uint32_t frame_count;
+  bool is_limited;
+  uint32_t rejected_bursts;
+  uint32_t rssi_sequence;
+  uint32_t rssi_count;
+  int16_t rssi_dbm[SUBGHZ_RX_RSSI_SAMPLES];
+} subghz_rx_progress_t;
 
-/** Latest worker-owned RSSI sample. Does not access SPI from the UI thread. */
-bool subghz_receiver_get_monitor(subghz_rx_monitor_t *out);
+/* Chronological RSSI samples and acquisition state; never touches the radio. */
+bool subghz_receiver_get_progress(subghz_rx_progress_t *out_progress);
 
 /**
  * @brief Latest capture published by the receiver task for UI consumers.
@@ -60,12 +74,12 @@ typedef struct {
   bool decoded;       /**< @brief true if a known protocol was decoded. */
   subghz_data_t data; /**< @brief Decoded fields; protocol_name points to name_buf. */
   char name_buf[32];  /**< @brief Backing storage for data.protocol_name. */
-  char save_name[40]; /**< @brief File name the capture was auto-saved under. */
-  uint32_t freq;      /**< @brief Frequency in Hz at the moment of capture. */
+  char save_name[40]; /**< @brief Suggested name; no file exists until explicit save. */
+  bool is_limited;    /**< Capture ended at a bounded time/buffer limit. */
   uint32_t pulse_count;
-  uint32_t duration_us;
-  uint16_t preview_count;
-  int32_t preview[SUBGHZ_RX_PREVIEW_PULSES];
+  uint32_t frame_count;
+  uint32_t matching_frames;
+  uint32_t freq;                     /**< @brief Frequency in Hz at the moment of capture. */
   subghz_analyzer_result_t analysis; /**< @brief Timing/modulation analysis of the capture. */
 } subghz_rx_result_t;
 
@@ -77,6 +91,13 @@ typedef struct {
  */
 bool subghz_receiver_get_result(subghz_rx_result_t *out);
 
+/* Pending capture is bounded PSRAM, retained until discard or the next start.
+ * The caller owns copy_capture output and must free it. Sequence rejects stale results. */
+esp_err_t subghz_receiver_copy_capture(uint32_t sequence, char **out_text);
+esp_err_t subghz_receiver_save(uint32_t sequence, const char *name);
+void subghz_receiver_discard(void);
+esp_err_t subghz_receiver_acquire_raw(uint32_t sequence, subghz_raw_file_t **out_file);
+
 /**
  * @brief Start the Sub-GHz receiver.
  *
@@ -86,11 +107,18 @@ bool subghz_receiver_get_result(subghz_rx_result_t *out);
  * @return esp_err_t ESP_OK on success, or an error code on failure.
  */
 esp_err_t subghz_receiver_start(subghz_mode_t mode, cc1101_preset_t preset, uint32_t freq);
+/* Copies the configuration before creating the RX worker. */
+esp_err_t subghz_receiver_start_configured(subghz_mode_t mode,
+                                           const cc1101_radio_config_t *config,
+                                           uint32_t freq);
 
 /**
  * @brief Request receiver shutdown; its worker retains the radio until RMT cleanup succeeds.
  */
 void subghz_receiver_stop(void);
+
+/* Finalize collected pulses without discarding them; no SD write. */
+void subghz_receiver_finish(void);
 
 /**
  * @brief Check whether the receiver is currently running.

@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "lora_chat_ui.h"
+#include "esp_attr.h"
 
 #include <stdint.h>
 #include <stdatomic.h>
@@ -38,7 +39,6 @@
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
-#include "lora_rnode_ui.h"
 #include "ui_metrics.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
@@ -131,7 +131,7 @@ typedef enum {
 } view_t;
 
 static lv_obj_t *s_screen = NULL;
-static menu_component_t s_menu;
+EXT_RAM_BSS_ATTR static menu_component_t s_menu;
 static lv_obj_t *s_chat_list = NULL;
 static lv_obj_t *s_status_label = NULL;
 static lv_obj_t *s_hint = NULL;
@@ -308,7 +308,6 @@ static void build_proto_view(void) {
   for (int i = 0; i < PROTO_COUNT; i++) {
     menu_component_add_item(&s_menu, PROTO_ICONS[i], PROTOS[i]);
   }
-  menu_component_add_item(&s_menu, "/assets/icons/tune.bin", "RF Lab");
   menu_component_select(&s_menu, s_proto);
   menu_component_set_hint(&s_menu, LV_SYMBOL_UP LV_SYMBOL_DOWN "  choose   OK enter   BACK exit");
 }
@@ -1216,11 +1215,6 @@ static void lora_chat_input(const input_event_t *ev, void *ctx) {
           break;
         case INPUT_BTN_OK:
           if (press) {
-            if (menu_component_get_selected(&s_menu) == PROTO_COUNT) {
-              ui_rf_lab_from_subghz(false);
-              ui_switch_screen(SCREEN_LORA_RNODE);
-              return;
-            }
             s_proto = menu_component_get_selected(&s_menu);
             ui_feedback(UI_FB_SELECT);
             lora_proto_t want = proto_for_sel(s_proto);

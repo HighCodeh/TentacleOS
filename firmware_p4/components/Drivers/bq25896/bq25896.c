@@ -19,6 +19,7 @@
 // (at your option) any later version.
 
 #include "bq25896.h"
+#include "husb320.h"
 
 #include <string.h>
 
@@ -32,16 +33,23 @@
 #include "i2c_init.h"
 #include "pin_def.h"
 #include "power_profile.h"
-#include "bq27220_bench.h"
 
-#define I2C_TIMEOUT_MS      100
-#define DRIVER_LOCK_MS      300
-#define I2C_FAIL_RECOVER    3
-#define BATTERY_MIN_MV      3200
-#define BATTERY_MAX_MV      4200
-#define BQ25896_EXPECTED_PN 0
-#define ADC_POLL_MS         20
-#define ADC_DEADLINE_US     1200000
+#define I2C_TIMEOUT_MS          100
+#define DRIVER_LOCK_MS          300
+#define POWER_OFF_LOCK_MS       5000
+#define I2C_FAIL_RECOVER        3
+#define BATTERY_MIN_MV          3200
+#define BATTERY_MAX_MV          4200
+#define BQ25896_EXPECTED_PN     0
+#define ADC_POLL_MS             20
+#define ADC_DEADLINE_US         1200000
+#define BATTERY_ADC_BASE_MV     2304U
+#define BATTERY_ADC_STEP_MV     20U
+#define BATTERY_ADC_MASK        0x7F
+#define USB_INPUT_TIMEOUT_MS    15
+#define USB_INPUT_BASE_MA       100
+#define USB_INPUT_STEP_MA       50
+#define USB_INPUT_FALLBACK_CODE ((BQ25896_USB_FALLBACK_MA - USB_INPUT_BASE_MA) / USB_INPUT_STEP_MA)
 
 enum {
   REG00_INPUT = 0x00,
@@ -118,7 +126,13 @@ static const uint16_t s_boost_current_ma[8] = {500, 750, 1200, 1400, 1650, 1875,
 
 static i2c_master_dev_handle_t s_dev = NULL;
 static SemaphoreHandle_t s_lock = NULL;
+#ifdef CONFIG_HIGHBOY_BOARD_V203
+static SemaphoreHandle_t s_input_lock;
+static bool s_is_input_isolated;
+static bool s_has_external_input_hiz;
+#endif
 static bool s_present = false;
+static bool s_is_recovery_required; // guarded by s_lock; reinitialization does not clear it
 static uint32_t s_i2c_fail_streak = 0;
 static uint32_t s_i2c_error_count = 0;
 static uint8_t s_otg_voltage_code = OTG_DEFAULT_VOLTAGE_CODE;
@@ -367,6 +381,13 @@ esp_err_t bq25896_init(void) {
   }
 
 #ifdef CONFIG_HIGHBOY_BOARD_V203
+  if (s_input_lock == NULL)
+    s_input_lock = xSemaphoreCreateMutex();
+  if (s_input_lock == NULL) {
+    ESP_LOGE(TAG, "USB input lock allocation failed");
+    unlock_driver();
+    return ESP_ERR_NO_MEM;
+  }
   ret = pack_boot_unlocked();
   s_present = ret == ESP_OK;
   unlock_driver();
@@ -458,7 +479,6 @@ esp_err_t bq25896_dump_registers(uint8_t regs[BQ25896_REGISTER_COUNT]) {
 
 #define PACK_604858_CURRENT_CODE 6U
 #define PACK_604858_VOLTAGE_CODE 21U
-#define PACK_604858_MIN_MV       3200U
 #define PACK_604858_MAX_MV       4200U
 #define PACK_604858_TS_MIN       50000U
 #define PACK_604858_TS_MAX       65000U
@@ -466,7 +486,7 @@ esp_err_t bq25896_dump_registers(uint8_t regs[BQ25896_REGISTER_COUNT]) {
 #define REG07_EN_TERM            0x80
 #define REG07_EN_TIMER           0x08
 
-/* Narrow bench-only writer: generic charge/boost setters remain gated. */
+/* Checked masked writes for dedicated charge and shutdown operations. */
 static esp_err_t pack_write_unlocked(uint8_t reg, uint8_t mask, uint8_t value) {
   uint8_t current = 0, checked = 0;
   esp_err_t result = read_reg_unlocked(reg, &current);
@@ -527,17 +547,22 @@ static esp_err_t pack_limits_unlocked(const uint8_t *regs) {
   return result;
 }
 
-esp_err_t bq25896_limit_confirmed_604858(void) {
+static esp_err_t limit_charge_profile(power_profile_charge_t profile) {
 #ifndef CONFIG_HIGHBOY_BOARD_V203
+  (void)profile;
   return ESP_ERR_NOT_SUPPORTED;
 #else
+  uint16_t minimum_mv = power_profile_charge_min_mv(profile);
+  if (minimum_mv == 0)
+    return ESP_ERR_INVALID_ARG;
   bq25896_telem_t telemetry;
   esp_err_t result = bq25896_read_telemetry(&telemetry);
   if (result != ESP_OK)
     return result;
   if (!telemetry.adc_valid || !telemetry.power_good || telemetry.fault_live ||
-      telemetry.vbat_mv < PACK_604858_MIN_MV || telemetry.vbat_mv > PACK_604858_MAX_MV ||
-      telemetry.ts_milli_pct < PACK_604858_TS_MIN || telemetry.ts_milli_pct > PACK_604858_TS_MAX)
+      telemetry.is_recovery_required || telemetry.vbat_mv < minimum_mv ||
+      telemetry.vbat_mv > PACK_604858_MAX_MV || telemetry.ts_milli_pct < PACK_604858_TS_MIN ||
+      telemetry.ts_milli_pct > PACK_604858_TS_MAX)
     return ESP_ERR_INVALID_STATE;
   result = lock_driver();
   if (result != ESP_OK)
@@ -548,14 +573,84 @@ esp_err_t bq25896_limit_confirmed_604858(void) {
     result = pack_limits_unlocked(regs);
   unlock_driver();
   ESP_LOGW(TAG,
-           "604858 bench limits: <=384mA, <=4176mV, termination64mA; board TS is not cell "
+           "604858 charge limits: <=384mA, <=4176mV, termination64mA; board TS is not cell "
            "temperature: %s",
            esp_err_to_name(result));
   return result;
 #endif
 }
 
-esp_err_t bq25896_bench_stop_charge(void) {
+esp_err_t bq25896_limit_confirmed_604858(void) {
+  return limit_charge_profile(POWER_PROFILE_CHARGE_604858);
+}
+
+#define PACK_RESTORE_SYS_MIN_3500 0x0AU
+#define PACK_RESTORE_PRE_TERM     0x10U
+#define PACK_RESTORE_VBATLOWV     0x02U
+#define PACK_RESTORE_TIMER        0x8DU
+#define PACK_RESTORE_VINDPM_4500  0x93U
+#define PACK_RESTORE_BYTE_MASK    0xFFU
+
+esp_err_t bq25896_restore_confirmed_604858(void) {
+#ifndef CONFIG_HIGHBOY_BOARD_V203
+  return ESP_ERR_NOT_SUPPORTED;
+#else
+  bq25896_telem_t sample;
+  esp_err_t result = bq25896_read_telemetry(&sample);
+  if (result != ESP_OK)
+    return result;
+  if (!sample.adc_valid || !sample.power_good || sample.fault_live ||
+      sample.part_number != BQ25896_EXPECTED_PN || sample.otg_enabled ||
+      sample.is_recovery_required || sample.vbat_mv <= POWER_PROFILE_CUTOFF_MV ||
+      sample.vbat_mv > PACK_604858_MAX_MV || sample.ts_milli_pct < PACK_604858_TS_MIN ||
+      sample.ts_milli_pct > PACK_604858_TS_MAX)
+    return ESP_ERR_INVALID_STATE;
+  result = lock_driver();
+  if (result != ESP_OK)
+    return result;
+  uint8_t power = 0;
+  result = read_reg_unlocked(REG03_POWER_CONTROL, &power);
+  if (result == ESP_OK && (power & REG03_OTG_CONFIG))
+    result = ESP_ERR_INVALID_STATE;
+  if (result == ESP_OK)
+    result = pack_write_unlocked(REG03_POWER_CONTROL, REG03_CHG_CONFIG, 0);
+  if (result == ESP_OK)
+    result = pack_write_unlocked(REG07_TIMER_CONTROL, REG07_WATCHDOG_MASK, 0);
+  /* No REG_RST: factory defaults could enable charging before limits are restored. */
+  const uint8_t settings[][3] = {
+      {REG04_CHARGE_CURRENT, REG04_ICHG_MASK, PACK_604858_CURRENT_CODE},
+      {REG05_PRE_TERM_CURRENT, PACK_RESTORE_BYTE_MASK, PACK_RESTORE_PRE_TERM},
+      {REG06_CHARGE_VOLTAGE,
+       PACK_RESTORE_BYTE_MASK,
+       (PACK_604858_VOLTAGE_CODE << 2) | PACK_RESTORE_VBATLOWV},
+      {REG07_TIMER_CONTROL, PACK_RESTORE_BYTE_MASK, PACK_RESTORE_TIMER},
+      {REG03_POWER_CONTROL, REG03_SYS_MIN_MASK, PACK_RESTORE_SYS_MIN_3500},
+      {REG0D_VINDPM, PACK_RESTORE_BYTE_MASK, PACK_RESTORE_VINDPM_4500},
+  };
+  for (size_t i = 0; result == ESP_OK && i < sizeof(settings) / sizeof(settings[0]); ++i)
+    result = pack_write_unlocked(settings[i][0], settings[i][1], settings[i][2]);
+  if (result != ESP_OK) {
+    esp_err_t stopped = pack_write_unlocked(REG03_POWER_CONTROL, REG03_CHG_CONFIG, 0);
+    if (stopped != ESP_OK)
+      ESP_LOGE(
+          TAG, "Profile restore failed; charge stop unconfirmed: %s", esp_err_to_name(stopped));
+  }
+  unlock_driver();
+  if (result == ESP_OK) {
+    result = bq25896_read_telemetry(&sample);
+    if (result == ESP_OK &&
+        (!sample.adc_valid || !sample.power_good || sample.fault_live || sample.charge_enabled ||
+         sample.otg_enabled || sample.is_recovery_required ||
+         sample.vbat_mv <= POWER_PROFILE_CUTOFF_MV || sample.vbat_mv > PACK_604858_MAX_MV ||
+         sample.ts_milli_pct < PACK_604858_TS_MIN || sample.ts_milli_pct > PACK_604858_TS_MAX ||
+         sample.charge_current_limit_ma != 384 || sample.charge_voltage_limit_mv != 4176))
+      result = ESP_ERR_INVALID_STATE;
+  }
+  return result;
+#endif
+}
+
+esp_err_t bq25896_stop_charge(void) {
   esp_err_t result = lock_driver();
   if (result != ESP_OK)
     return result;
@@ -575,8 +670,10 @@ static esp_err_t pack_boot_unlocked(void) {
     result = read_all_unlocked(regs, &latched);
   if (result == ESP_OK)
     result = pack_limits_unlocked(regs);
-  /* Recover USB power if the MCU reset during the bounded discharge bench. */
-  esp_err_t restored = pack_write_unlocked(REG00_INPUT, REG00_EN_HIZ, 0);
+  /* Keep USB input available when the guarded charge service starts. */
+  esp_err_t restored = pack_write_unlocked(REG00_INPUT,
+                                           REG00_EN_HIZ | REG00_EN_ILIM | REG00_IINLIM_MASK,
+                                           REG00_EN_ILIM | USB_INPUT_FALLBACK_CODE);
   if (result == ESP_OK)
     result = restored;
   if (result != ESP_OK)
@@ -584,142 +681,14 @@ static esp_err_t pack_boot_unlocked(void) {
   return result;
 }
 
-#define DISCHARGE_BENCH_US    20000000LL
-#define DISCHARGE_POLL_MS     1100
-#define DISCHARGE_START_MV    3400
-#define DISCHARGE_STOP_MV     3250
-#define DISCHARGE_MAX_MA      900
-#define DISCHARGE_SETTLE_US   3000000LL
-#define DISCHARGE_DETECT_MA   10
-#define GAUGE_BATTERY_PRESENT 0x0008
-
-esp_err_t bq25896_bench_discharge(void) {
-#ifndef CONFIG_HIGHBOY_BOARD_V203
-  return ESP_ERR_NOT_SUPPORTED;
-#else
-  esp_err_t result = bq25896_bench_stop_charge();
-  if (result != ESP_OK)
-    return result;
-  result = lock_driver();
-  if (result != ESP_OK)
-    return result;
-  uint8_t input = 0, power = 0, status = 0;
-  bool is_restore_required = false;
-  bq27220_sample_t sample;
-  result = read_reg_unlocked(REG00_INPUT, &input);
-  if (result == ESP_OK)
-    result = read_reg_unlocked(REG03_POWER_CONTROL, &power);
-  if (result == ESP_OK)
-    result = read_reg_unlocked(REG0B_STATUS, &status);
-  if (result == ESP_OK)
-    result = bq27220_read_sample(&sample);
-  if (result != ESP_OK)
-    goto cleanup;
-  if ((input & REG00_EN_HIZ) || (power & (REG03_OTG_CONFIG | REG03_CHG_CONFIG)) ||
-      !(status & REG0B_POWER_GOOD) || !(sample.battery_status & GAUGE_BATTERY_PRESENT) ||
-      sample.voltage_mv < DISCHARGE_START_MV || sample.voltage_mv > PACK_604858_MAX_MV) {
-    result = ESP_ERR_INVALID_STATE;
-    goto cleanup;
-  }
-  /* Set before transmission: a lost ACK can follow a successful hardware write. */
-  is_restore_required = true;
-  result = pack_write_unlocked(REG00_INPUT, REG00_EN_HIZ, REG00_EN_HIZ);
-  const int64_t start_us = esp_timer_get_time();
-  while (result == ESP_OK && esp_timer_get_time() - start_us < DISCHARGE_BENCH_US) {
-    vTaskDelay(pdMS_TO_TICKS(DISCHARGE_POLL_MS));
-    result = bq27220_read_sample(&sample);
-    if (result != ESP_OK)
-      break;
-    const int64_t elapsed_us = esp_timer_get_time() - start_us;
-    ESP_LOGI(TAG,
-             "DISCHARGE ms=%lld VBAT=%u I=%d AVG=%d remaining=%u SOC_raw=%u status=%04x "
-             "temp_internal_dK=%u",
-             elapsed_us / 1000,
-             sample.voltage_mv,
-             sample.current_ma,
-             sample.average_current_ma,
-             sample.remaining_mah,
-             sample.soc_pct,
-             sample.battery_status,
-             sample.internal_temperature_dk);
-    if (sample.voltage_mv < DISCHARGE_STOP_MV || sample.voltage_mv > PACK_604858_MAX_MV ||
-        sample.current_ma < -DISCHARGE_MAX_MA || sample.current_ma > DISCHARGE_MAX_MA ||
-        !(sample.battery_status & GAUGE_BATTERY_PRESENT) ||
-        (elapsed_us > DISCHARGE_SETTLE_US && sample.current_ma > -DISCHARGE_DETECT_MA))
-      result = ESP_ERR_INVALID_STATE;
-  }
-cleanup:
-  if (is_restore_required) {
-    esp_err_t restored = pack_write_unlocked(REG00_INPUT, REG00_EN_HIZ, input & REG00_EN_HIZ);
-    if (restored != ESP_OK)
-      restored = pack_write_unlocked(REG00_INPUT, REG00_EN_HIZ, input & REG00_EN_HIZ);
-    ESP_LOGW(TAG, "Discharge USB restore=%s; charging remains OFF", esp_err_to_name(restored));
-    if (restored != ESP_OK)
-      result = restored;
-  }
-  unlock_driver();
-  return result;
-#endif
-}
-
-#define PACK_BENCH_SECONDS     60U
-#define PACK_BENCH_INTERVAL_MS 1000U
-static bool pack_sample_usable(const bq25896_telem_t *sample) {
+static bool pack_sample_usable(const bq25896_telem_t *sample, power_profile_charge_t profile) {
+  uint16_t minimum_mv = power_profile_charge_min_mv(profile);
   return sample->adc_valid && sample->power_good && !sample->fault_live &&
-         sample->vbat_mv >= PACK_604858_MIN_MV && sample->vbat_mv <= PACK_604858_MAX_MV &&
-         sample->ts_milli_pct >= PACK_604858_TS_MIN && sample->ts_milli_pct <= PACK_604858_TS_MAX &&
-         sample->charge_current_limit_ma <= 384 && sample->charge_voltage_limit_mv <= 4176 &&
-         sample->ichg_ma <= 500 && !sample->otg_enabled;
+         !sample->is_recovery_required && minimum_mv != 0 && sample->vbat_mv >= minimum_mv &&
+         sample->vbat_mv <= PACK_604858_MAX_MV && sample->ts_milli_pct >= PACK_604858_TS_MIN &&
+         sample->ts_milli_pct <= PACK_604858_TS_MAX && sample->charge_current_limit_ma <= 384 &&
+         sample->charge_voltage_limit_mv <= 4176 && sample->ichg_ma <= 500 && !sample->otg_enabled;
 }
-esp_err_t bq25896_bench_charge_test(void) {
-#ifndef CONFIG_HIGHBOY_BOARD_V203
-  return ESP_ERR_NOT_SUPPORTED;
-#else
-  esp_err_t result = bq25896_limit_confirmed_604858();
-  if (result != ESP_OK) {
-    (void)bq25896_bench_stop_charge();
-    return result;
-  }
-  bq25896_telem_t sample;
-  result = bq25896_read_telemetry(&sample);
-  if (result == ESP_OK && !pack_sample_usable(&sample))
-    result = ESP_ERR_INVALID_STATE;
-  if (result == ESP_OK)
-    result = lock_driver();
-  if (result == ESP_OK) {
-    result = pack_write_unlocked(REG03_POWER_CONTROL, REG03_CHG_CONFIG, REG03_CHG_CONFIG);
-    unlock_driver();
-  }
-  int64_t deadline = esp_timer_get_time() + PACK_BENCH_SECONDS * 1000000LL;
-  while (result == ESP_OK && esp_timer_get_time() < deadline) {
-    vTaskDelay(pdMS_TO_TICKS(PACK_BENCH_INTERVAL_MS));
-    result = bq25896_read_telemetry(&sample);
-    if (result != ESP_OK)
-      break;
-    ESP_LOGI(
-        TAG,
-        "CHARGE_BENCH VBAT=%u VSYS=%u VBUS=%u ICHG=%u TS_milli_pct=%lu status=%u live_fault=%02x",
-        sample.vbat_mv,
-        sample.vsys_mv,
-        sample.vbus_mv,
-        sample.ichg_ma,
-        (unsigned long)sample.ts_milli_pct,
-        sample.chg,
-        sample.fault_live);
-    if (!pack_sample_usable(&sample))
-      result = ESP_ERR_INVALID_STATE;
-    if (!sample.charge_enabled)
-      result = ESP_ERR_INVALID_STATE;
-  }
-  esp_err_t stopped = bq25896_bench_stop_charge();
-  ESP_LOGW(TAG,
-           "60s charge bench finished=%s stop=%s; no full-charge or cell-temperature qualification",
-           esp_err_to_name(result),
-           esp_err_to_name(stopped));
-  return result == ESP_OK ? stopped : result;
-#endif
-}
-
 esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
   if (out == NULL) {
     return ESP_ERR_INVALID_ARG;
@@ -728,6 +697,7 @@ esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
   memset(out, 0, sizeof(*out));
   uint8_t regs[BQ25896_REGISTER_COUNT] = {0};
   uint8_t fault_latched = 0;
+  bool is_recovery_required = false;
   esp_err_t ret = lock_driver();
   if (ret == ESP_OK) {
 #ifdef CONFIG_HIGHBOY_BOARD_V203
@@ -735,6 +705,16 @@ esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
 #endif
     if (ret == ESP_OK)
       ret = read_all_unlocked(regs, &fault_latched);
+#ifdef CONFIG_HIGHBOY_BOARD_V203
+    if (ret == ESP_OK && !(regs[REG0C_FAULT] & FAULT_WATCHDOG)) {
+      uint16_t voltage_mv =
+          BATTERY_ADC_BASE_MV + (regs[REG0E_BATTERY_ADC] & BATTERY_ADC_MASK) * BATTERY_ADC_STEP_MV;
+      /* A voltage rebound cannot stand in for the unsupported 20 mA recovery. */
+      if (voltage_mv > BATTERY_ADC_BASE_MV && voltage_mv <= POWER_PROFILE_CUTOFF_MV)
+        s_is_recovery_required = true;
+    }
+    is_recovery_required = s_is_recovery_required;
+#endif
     unlock_driver();
   }
   if (ret != ESP_OK) {
@@ -748,7 +728,9 @@ esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
   const uint8_t vbus_code = (status & REG0B_VBUS_STAT_MASK) >> 5;
   const uint8_t charge_code = (status & REG0B_CHARGE_STAT_MASK) >> 3;
 
-  out->vbat_mv = 2304 + (uint16_t)(regs[REG0E_BATTERY_ADC] & 0x7F) * 20;
+  out->vbat_mv = BATTERY_ADC_BASE_MV +
+                 (uint16_t)(regs[REG0E_BATTERY_ADC] & BATTERY_ADC_MASK) * BATTERY_ADC_STEP_MV;
+  out->is_recovery_required = is_recovery_required;
   out->vsys_mv = 2304 + (uint16_t)(regs[REG0F_SYSTEM_ADC] & 0x7F) * 20;
   out->vbus_good = (regs[REG11_VBUS_ADC] & REG11_VBUS_GOOD) != 0;
   out->vbus_mv = out->vbus_good ? 2600 + (uint16_t)(regs[REG11_VBUS_ADC] & 0x7F) * 100 : 0;
@@ -884,30 +866,89 @@ bool bq25896_get_charge_enable(void) {
 }
 
 esp_err_t bq25896_set_charge_enable(bool enable) {
+  return bq25896_set_charge_enable_for_profile(enable, POWER_PROFILE_CHARGE_GUARDED);
+}
+
+esp_err_t bq25896_set_charge_enable_for_profile(bool enable, power_profile_charge_t profile) {
+  if (power_profile_charge_min_mv(profile) == 0) {
+    (void)bq25896_stop_charge();
+    return ESP_ERR_INVALID_ARG;
+  }
 #ifdef CONFIG_HIGHBOY_BOARD_V203
   if (!enable)
-    return bq25896_bench_stop_charge();
-  esp_err_t result = bq25896_limit_confirmed_604858();
+    return bq25896_stop_charge();
+  esp_err_t result = limit_charge_profile(profile);
   bq25896_telem_t sample;
   if (result == ESP_OK)
     result = bq25896_read_telemetry(&sample);
-  if (result == ESP_OK && !pack_sample_usable(&sample))
+  if (result == ESP_OK && !pack_sample_usable(&sample, profile))
     result = ESP_ERR_INVALID_STATE;
   if (result == ESP_OK)
     result = lock_driver();
   if (result == ESP_OK) {
-    result = pack_write_unlocked(REG03_POWER_CONTROL, REG03_CHG_CONFIG, REG03_CHG_CONFIG);
+    uint8_t power = 0;
+    result = read_reg_unlocked(REG03_POWER_CONTROL, &power);
+    if (result == ESP_OK)
+      result = (s_is_recovery_required || (power & REG03_OTG_CONFIG) || husb320_host_mode())
+                   ? ESP_ERR_INVALID_STATE
+                   : pack_write_unlocked(REG03_POWER_CONTROL, REG03_CHG_CONFIG, REG03_CHG_CONFIG);
     unlock_driver();
   }
   if (result != ESP_OK)
-    (void)bq25896_bench_stop_charge();
+    (void)bq25896_stop_charge();
   return result;
 #else
+  if (profile != POWER_PROFILE_CHARGE_GUARDED)
+    return ESP_ERR_NOT_SUPPORTED;
   esp_err_t ret = lock_driver();
   if (ret == ESP_OK) {
     ret = update_reg_unlocked(REG03_POWER_CONTROL, REG03_CHG_CONFIG, enable ? REG03_CHG_CONFIG : 0);
     unlock_driver();
   }
+  return ret;
+#endif
+}
+
+esp_err_t bq25896_set_usb_input_limit(uint16_t requested_ma, uint16_t *out_applied_ma) {
+  if (out_applied_ma == NULL)
+    return ESP_ERR_INVALID_ARG;
+  *out_applied_ma = 0;
+  if (requested_ma != BQ25896_USB_FALLBACK_MA && requested_ma != BQ25896_USB_BOARD_MAX_MA)
+    return ESP_ERR_INVALID_ARG;
+#ifndef CONFIG_HIGHBOY_BOARD_V203
+  return ESP_ERR_NOT_SUPPORTED;
+#else
+  if (!s_present || s_dev == NULL || s_input_lock == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_input_lock, pdMS_TO_TICKS(USB_INPUT_TIMEOUT_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  // REG00 has its own runtime owner so ADC conversions cannot delay a USB downgrade.
+  uint8_t reg = REG00_INPUT, current = 0, check = 0;
+  esp_err_t ret = i2c_master_transmit_receive(s_dev, &reg, 1, &current, 1, USB_INPUT_TIMEOUT_MS);
+  if (ret == ESP_OK)
+    s_has_external_input_hiz = (current & REG00_EN_HIZ) && !s_is_input_isolated;
+  bool has_external_hiz = s_has_external_input_hiz;
+  uint8_t target = REG00_EN_ILIM | ((requested_ma - USB_INPUT_BASE_MA) / USB_INPUT_STEP_MA);
+  if (has_external_hiz)
+    target |= REG00_EN_HIZ;
+  const uint8_t packet[] = {REG00_INPUT, target};
+  if (ret == ESP_OK && current != target)
+    ret = i2c_master_transmit(s_dev, packet, sizeof(packet), USB_INPUT_TIMEOUT_MS);
+  if (ret == ESP_OK)
+    ret = i2c_master_transmit_receive(s_dev, &reg, 1, &check, 1, USB_INPUT_TIMEOUT_MS);
+  if (ret == ESP_OK && check != target)
+    ret = ESP_ERR_INVALID_RESPONSE;
+  if (ret == ESP_OK) {
+    s_is_input_isolated = false;
+    if (!(check & REG00_EN_HIZ))
+      *out_applied_ma = requested_ma;
+  } else {
+    const uint8_t isolate[] = {REG00_INPUT, REG00_EN_HIZ | REG00_EN_ILIM | USB_INPUT_FALLBACK_CODE};
+    // Even an unacknowledged write can reach silicon. Restore only our own HIZ on retry.
+    s_is_input_isolated = !has_external_hiz;
+    (void)i2c_master_transmit(s_dev, isolate, sizeof(isolate), USB_INPUT_TIMEOUT_MS);
+  }
+  xSemaphoreGive(s_input_lock);
   return ret;
 #endif
 }
@@ -1063,6 +1104,131 @@ esp_err_t bq25896_set_otg_enable(bool enable) {
   return ret;
 }
 
+#define USB_HOST_MIN_BATTERY_MV     3500
+#define USB_HOST_MAX_CURRENT_MA     1500
+#define USB_HOST_DEFAULT_CURRENT_MA 500
+#define USB_HOST_BOOST_VOLTAGE_CODE 7
+#define USB_HOST_BOOST_START_MS     35
+
+static esp_err_t host_current_code(uint16_t current_ma, uint8_t *out_code) {
+  if (current_ma < USB_HOST_DEFAULT_CURRENT_MA || current_ma > USB_HOST_MAX_CURRENT_MA)
+    return ESP_ERR_INVALID_ARG;
+  *out_code = 0;
+  for (uint8_t code = 1; code <= REG0A_BOOST_LIM_MASK; ++code) {
+    if (s_boost_current_ma[code] > current_ma)
+      break;
+    *out_code = code;
+  }
+  return ESP_OK;
+}
+
+esp_err_t bq25896_host_set_current_limit(uint16_t current_ma) {
+  uint8_t code = 0;
+  esp_err_t ret = host_current_code(current_ma, &code);
+  if (ret != ESP_OK)
+    return ret;
+  if (!husb320_host_mode())
+    return ESP_ERR_INVALID_STATE;
+  ret = lock_driver();
+  if (ret != ESP_OK)
+    return ret;
+  uint8_t control = 0;
+  ret = read_reg_unlocked(REG03_POWER_CONTROL, &control);
+  if (ret == ESP_OK && !(control & REG03_OTG_CONFIG))
+    ret = ESP_ERR_INVALID_STATE;
+  if (ret == ESP_OK)
+    ret = pack_write_unlocked(REG0A_BOOST_CONTROL, REG0A_BOOST_LIM_MASK, code);
+  unlock_driver();
+  return ret;
+}
+
+esp_err_t bq25896_host_power(bool enabled) {
+  return bq25896_host_power_with_limit(enabled, USB_HOST_DEFAULT_CURRENT_MA);
+}
+
+esp_err_t bq25896_host_power_with_limit(bool enabled, uint16_t current_ma) {
+  bool attached = false;
+  esp_err_t ret = ESP_OK;
+  uint8_t current_code = 0;
+  if (enabled) {
+    ret = host_current_code(current_ma, &current_code);
+    if (ret != ESP_OK)
+      return ret;
+    ret = husb320_host_attached(&attached);
+    if (ret != ESP_OK || !attached) {
+      ESP_LOGW(TAG,
+               "Host power attachment rejected: attached=%d error=%s",
+               attached,
+               esp_err_to_name(ret));
+      return ret != ESP_OK ? ret : ESP_ERR_INVALID_STATE;
+    }
+    bq25896_telem_t telemetry;
+    ret = bq25896_read_telemetry(&telemetry);
+    if (ret != ESP_OK)
+      return ret;
+    if (!telemetry.adc_valid || telemetry.vbat_mv < USB_HOST_MIN_BATTERY_MV ||
+        telemetry.fault_live || telemetry.is_recovery_required || telemetry.vbus_good) {
+      ESP_LOGW(TAG,
+               "Host power guard: adc=%d battery=%u mV fault=0x%02X recovery=%d vbus=%d",
+               telemetry.adc_valid,
+               (unsigned)telemetry.vbat_mv,
+               telemetry.fault_live,
+               telemetry.is_recovery_required,
+               telemetry.vbus_good);
+      return ESP_ERR_INVALID_STATE;
+    }
+  }
+  ret = lock_driver();
+  if (ret != ESP_OK)
+    return ret;
+  if (!enabled) {
+    ret = pack_write_unlocked(REG03_POWER_CONTROL, REG03_OTG_CONFIG, 0);
+    esp_err_t pin = gpio_set_level(GPIO_CHARGER_OTG_PIN, 0);
+    if (ret == ESP_OK)
+      ret = pin;
+  } else {
+    uint8_t vbus = 0;
+    ret = read_reg_unlocked(REG11_VBUS_ADC, &vbus);
+    if (ret == ESP_OK && (vbus & REG11_VBUS_GOOD)) {
+      ESP_LOGW(TAG, "Host power refused: external VBUS detected, REG11=0x%02X", vbus);
+      ret = ESP_ERR_INVALID_STATE;
+    }
+    // Source current is bounded by the board ceiling before enabling boost.
+    if (ret == ESP_OK)
+      ret = pack_write_unlocked(REG03_POWER_CONTROL, REG03_CHG_CONFIG, 0);
+    if (ret == ESP_OK)
+      ret = pack_write_unlocked(REG0A_BOOST_CONTROL,
+                                REG0A_BOOSTV_MASK | REG0A_BOOST_LIM_MASK,
+                                (USB_HOST_BOOST_VOLTAGE_CODE << 4) | current_code);
+    if (ret == ESP_OK)
+      ret = gpio_set_level(GPIO_CHARGER_OTG_PIN, 1);
+    if (ret == ESP_OK)
+      ret = pack_write_unlocked(REG03_POWER_CONTROL, REG03_OTG_CONFIG, REG03_OTG_CONFIG);
+    if (ret == ESP_OK) {
+      vTaskDelay(pdMS_TO_TICKS(USB_HOST_BOOST_START_MS));
+      uint8_t status = 0, fault = 0;
+      ret = read_reg_unlocked(REG0B_STATUS, &status);
+      if (ret == ESP_OK)
+        ret = read_reg_unlocked(REG0C_FAULT, &fault);
+      if (ret == ESP_OK &&
+          (((status & REG0B_VBUS_STAT_MASK) >> 5) != VBUS_STATUS_OTG || (fault & FAULT_BOOST))) {
+        ESP_LOGW(TAG,
+                 "Host boost startup failed: status=0x%02X fault=0x%02X OTG_pin=%d",
+                 status,
+                 fault,
+                 gpio_get_level(GPIO_CHARGER_OTG_PIN));
+        ret = ESP_ERR_INVALID_STATE;
+      }
+    }
+    if (ret != ESP_OK) {
+      (void)pack_write_unlocked(REG03_POWER_CONTROL, REG03_OTG_CONFIG, 0);
+      (void)gpio_set_level(GPIO_CHARGER_OTG_PIN, 0);
+    }
+  }
+  unlock_driver();
+  return ret;
+}
+
 bool bq25896_get_otg_enable(void) {
   uint8_t value = 0;
   return bq25896_read_register(REG03_POWER_CONTROL, &value) == ESP_OK &&
@@ -1070,15 +1236,27 @@ bool bq25896_get_otg_enable(void) {
 }
 
 esp_err_t bq25896_power_off(void) {
-  esp_err_t ret = lock_driver();
-  if (ret != ESP_OK) {
+  esp_err_t ret = ensure_lock();
+  if (ret != ESP_OK)
     return ret;
+  // A one-shot telemetry transaction can outlast the ordinary driver lock timeout.
+  if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(POWER_OFF_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+
+  ret = pack_write_unlocked(REG03_POWER_CONTROL, REG03_OTG_CONFIG, 0);
+  if (ret == ESP_OK)
+    ret = gpio_set_level(GPIO_CHARGER_OTG_PIN, 0);
+  uint8_t control = 0;
+  if (ret == ESP_OK)
+    ret = read_reg_unlocked(REG09_MISC_CONTROL, &control);
+  if (ret == ESP_OK) {
+    // TI 9.2.10 / REG09: the delayed cut is the final command, after checked preparation.
+    const uint8_t mask = REG09_BATFET_DIS | REG09_BATFET_DLY | REG09_BATFET_RST_EN;
+    uint8_t packet[] = {REG09_MISC_CONTROL,
+                        (control & (uint8_t)~mask) | REG09_BATFET_DIS | REG09_BATFET_DLY};
+    ret = i2c_master_transmit(s_dev, packet, sizeof(packet), I2C_TIMEOUT_MS);
+    note_i2c_result(ret);
   }
-  (void)update_reg_unlocked(REG03_POWER_CONTROL, REG03_OTG_CONFIG, 0);
-  (void)gpio_set_level(GPIO_CHARGER_OTG_PIN, 0);
-  ret = update_reg_unlocked(REG09_MISC_CONTROL,
-                            REG09_BATFET_DIS | REG09_BATFET_DLY | REG09_BATFET_RST_EN,
-                            REG09_BATFET_DIS | REG09_BATFET_DLY);
   unlock_driver();
   if (ret == ESP_OK) {
     ESP_LOGW(TAG, "ship mode requested; power falls when external VBUS is removed");
