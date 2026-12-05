@@ -98,7 +98,7 @@ def main():
             path.write_text(NOTICE + content)
         (work / "test.c").write_text(fixture)
         command = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra",
-                   "-Werror", "-Wno-unused-function", "-fsanitize=address,undefined",
+                   "-Werror", "-Wno-unused-function", f"-fsanitize={os.environ.get('HIGHBOY_SANITIZERS', 'address,undefined')}",
                    "-fno-sanitize-recover=all", "-I" + str(work), "-I" + str(DRIVER),
                    "-I" + str(DRIVER / "include"), str(work / "test.c"), "-o", str(work / "test")]
         for board in (["-DCONFIG_HIGHBOY_BOARD_V203=1"], []):

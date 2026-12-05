@@ -36,6 +36,8 @@ typedef struct {
 
 /* Raw gauge estimates, not qualified SoC. Output is unchanged on failure. */
 esp_err_t bq27220_read_sample(bq27220_sample_t *out_sample);
+/* Voltage/current remain available when the capacity model is invalid. */
+esp_err_t bq27220_read_electrical(bq27220_sample_t *out_sample);
 #ifdef __cplusplus
 }
 #endif

@@ -28,6 +28,7 @@
 #include "sys_prio.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
 
 static const char *TAG = "BATTERY_SVC";
 
@@ -43,10 +44,13 @@ static const char *TAG = "BATTERY_SVC";
 #define SOC_EMA_DEN      4  // EMA: ema = (ema*3 + raw)/4 (rejects load sag)
 #define LOW_ENTER_PCT    15 // latch "low" at/below this SoC
 #define LOW_EXIT_PCT     20 // release "low" at/above this SoC (hysteresis)
-#define LOW_ENTER_MV     3300
-#define LOW_EXIT_MV      3500
-#define PACK_NOMINAL_MV  3700
-#define PACK_604858_RECOVERY_MA 20
+#define LOW_ENTER_MV     3500
+#define LOW_EXIT_MV      3600
+#define BATTERY_SAMPLE_MAX_AGE_US 5000000LL
+#define BATTERY_VOLTAGE_FLOOR_MV  2304U
+#define BATTERY_VOLTAGE_MAX_MV    4250U
+#define PACK_NOMINAL_MV           3700
+#define PACK_604858_RECOVERY_MA   20
 
 typedef struct {
   int soc;
@@ -63,6 +67,8 @@ typedef struct {
 static battery_snapshot_t s_snap; // guarded by s_mtx once the task is running
 static SemaphoreHandle_t s_mtx = NULL;
 static bool s_started = false;
+static int64_t s_sampled_at_us;
+static uint32_t s_sample_id;
 static battery_charge_snapshot_t s_charge;
 static bool s_charge_requested = true;
 static SemaphoreHandle_t s_charge_control;
@@ -126,6 +132,12 @@ bool battery_service_get_charge(battery_charge_snapshot_t *out) {
   if (out == NULL || s_mtx == NULL || xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) != pdTRUE)
     return false;
   *out = s_charge;
+  if (esp_timer_get_time() - s_sampled_at_us > BATTERY_SAMPLE_MAX_AGE_US) {
+    out->valid = false;
+    out->current_valid = false;
+    out->voltage_valid = false;
+    out->status = "Battery data stale";
+  }
   xSemaphoreGive(s_mtx);
   return out->valid;
 }
@@ -235,14 +247,18 @@ static void battery_pack_task(void *arg) {
         next.status = "Charging";
       else
         next.status = "Charge enabled - waiting";
-      bq27220_sample_t gauge;
-      if (bq27220_read_sample(&gauge) == ESP_OK && gauge.voltage_mv > 2304 &&
-          gauge.voltage_mv <= 4250) {
+      bq27220_sample_t gauge = {0};
+      bool model_read = bq27220_read_sample(&gauge) == ESP_OK;
+      bool electrical_read = model_read || bq27220_read_electrical(&gauge) == ESP_OK;
+      if (electrical_read && gauge.voltage_mv > BATTERY_VOLTAGE_FLOOR_MV &&
+          gauge.voltage_mv <= BATTERY_VOLTAGE_MAX_MV) {
+        next.voltage_from_gauge = true;
+        next.battery_voltage_mv = gauge.voltage_mv;
         next.current_valid = true;
         next.battery_current_ma = gauge.current_ma;
-        if (POWER_PROFILE_GAUGE_QUALIFIED && gauge.soc_pct <= 100 && gauge.voltage_mv >= 3000 &&
-            gauge.design_mah == battery_service_capacity_mah() && gauge.full_mah > 0 &&
-            gauge.remaining_mah <= gauge.full_mah) {
+        if (model_read && POWER_PROFILE_GAUGE_QUALIFIED && gauge.soc_pct <= 100 &&
+            gauge.voltage_mv >= 3000 && gauge.design_mah == battery_service_capacity_mah() &&
+            gauge.full_mah > 0 && gauge.remaining_mah <= gauge.full_mah) {
           next.gauge_valid = true;
           next.soc = gauge.soc_pct;
         }
@@ -250,30 +266,42 @@ static void battery_pack_task(void *arg) {
     } else {
       (void)bq25896_stop_charge();
     }
-    bool voltage_valid = next.valid && next.charger.adc_valid && next.charger.vbat_mv > 2304;
+    if (!next.voltage_from_gauge)
+      next.battery_voltage_mv = next.charger.vbat_mv;
+    bool voltage_valid = next.valid && (next.voltage_from_gauge || next.charger.adc_valid) &&
+                         next.battery_voltage_mv > BATTERY_VOLTAGE_FLOOR_MV &&
+                         next.battery_voltage_mv <= BATTERY_VOLTAGE_MAX_MV;
+    next.voltage_valid = voltage_valid;
     if (!voltage_valid) {
       next.soc = -1;
       if (next.valid && next.charger.adc_valid)
         voltage_filter = (battery_service_filter_t){0};
     } else if (!next.gauge_valid) {
-      next.soc = filter_soc(&voltage_filter, &next.charger);
+      bq25896_telem_t display_sample = next.charger;
+      display_sample.vbat_mv = next.battery_voltage_mv;
+      display_sample.soc = bq25896_get_battery_percentage(display_sample.vbat_mv);
+      next.soc = filter_soc(&voltage_filter, &display_sample);
     }
     if (!voltage_valid || next.charger.power_good)
       low = false;
-    else if (next.gauge_valid ? next.soc <= LOW_ENTER_PCT : next.charger.vbat_mv <= LOW_ENTER_MV)
+    else if (next.gauge_valid ? next.soc <= LOW_ENTER_PCT : next.battery_voltage_mv <= LOW_ENTER_MV)
       low = true;
-    else if (next.gauge_valid ? next.soc >= LOW_EXIT_PCT : next.charger.vbat_mv >= LOW_EXIT_MV)
+    else if (next.gauge_valid ? next.soc >= LOW_EXIT_PCT : next.battery_voltage_mv >= LOW_EXIT_MV)
       low = false;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
+    s_sampled_at_us = esp_timer_get_time();
+    next.sampled_at_us = s_sampled_at_us;
     s_charge = next;
-    s_snap = (battery_snapshot_t){.soc = next.soc,
+    s_snap = (battery_snapshot_t){.sample_id = ++s_sample_id,
+                                  .voltage_from_gauge = next.voltage_from_gauge,
+                                  .soc = next.soc,
                                   .is_soc_estimated = voltage_valid && !next.gauge_valid,
-                                  .vbat_mv = next.charger.vbat_mv,
+                                  .vbat_mv = next.battery_voltage_mv,
                                   .present = voltage_valid,
                                   .charging = next.valid && next.charger.charging,
                                   .vbus_present = next.valid && next.charger.power_good,
                                   .low = low,
-                                  .valid = next.valid && next.charger.adc_valid,
+                                  .valid = next.valid && (next.charger.adc_valid || voltage_valid),
                                   .chg = next.charger.chg};
     xSemaphoreGive(s_mtx);
     xSemaphoreGive(s_charge_control);
@@ -445,6 +473,8 @@ static void battery_task(void *arg) {
     }
 
     if (xSemaphoreTake(s_mtx, portMAX_DELAY) == pdTRUE) {
+      s_sampled_at_us = esp_timer_get_time();
+      s_snap.sample_id = ++s_sample_id;
       s_snap.soc = soc;
       s_snap.is_soc_estimated = true;
       s_snap.vbat_mv = t.vbat_mv;
@@ -534,7 +564,12 @@ bool battery_service_get(battery_snapshot_t *out) {
   bool valid = false;
   if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
     *out = s_snap;
-    valid = s_snap.valid;
+    if (esp_timer_get_time() - s_sampled_at_us > BATTERY_SAMPLE_MAX_AGE_US) {
+      out->valid = false;
+      out->soc = -1;
+      out->charging = false;
+    }
+    valid = out->valid;
     xSemaphoreGive(s_mtx);
   }
   return valid;

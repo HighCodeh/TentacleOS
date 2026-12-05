@@ -21,6 +21,7 @@
 #include "console_service.h"
 
 #include <stdio.h>
+#include <inttypes.h>
 #include <string.h>
 
 #include "esp_console.h"
@@ -163,7 +164,36 @@ static int print_registers(void) {
   return 0;
 }
 
+static int sample_command(void) {
+  battery_charge_snapshot_t sample = {0};
+  bool valid = battery_service_get_charge(&sample);
+  ESP_LOGI(TAG,
+           "BAT_SAMPLE schema=1 t_ms=%" PRId64 " valid=%d vbat_mv=%u source=%s "
+           "charger_mv=%u current_valid=%d net_ma=%d soc=%d qualified=%d "
+           "usb=%d charging=%d ts_millipct=%" PRIu32 " board_temp_valid=%d "
+           "board_decic=%d fault=%u profile=%s",
+           sample.sampled_at_us / 1000,
+           valid,
+           sample.battery_voltage_mv,
+           sample.voltage_from_gauge ? "gauge" : "charger",
+           sample.charger.vbat_mv,
+           valid && sample.current_valid,
+           sample.battery_current_ma,
+           valid ? sample.soc : -1,
+           sample.gauge_valid,
+           sample.charger.power_good,
+           valid && sample.charger.charging,
+           sample.charger.ts_milli_pct,
+           valid && sample.charger.temperature_valid,
+           sample.charger.temperature_decic,
+           sample.charger.fault_live,
+           battery_service_profile_get()->id);
+  return valid ? 0 : 1;
+}
+
 static int cmd_battery(int argc, char **argv) {
+  if (argc == 2 && strcmp(argv[1], "sample") == 0)
+    return sample_command();
   if (argc == 2 && strcmp(argv[1], "repair") == 0) {
     esp_err_t error = battery_service_restore_profile();
     if (error == ESP_OK) {
@@ -188,7 +218,7 @@ static int cmd_battery(int argc, char **argv) {
     return error == ESP_OK ? 0 : 1;
   }
   if (argc != 1 && !(argc == 2 && strcmp(argv[1], "regs") == 0)) {
-    ESP_LOGW(TAG, "Usage: battery [regs|profiles|profile [ID]|repair|charge on|charge off]");
+    ESP_LOGW(TAG, "Usage: battery [sample|regs|profiles|profile [ID]|repair|charge on|charge off]");
     led_signal_warning();
     return 1;
   }
@@ -294,7 +324,12 @@ static int cmd_battery(int argc, char **argv) {
   printf("  VBAT     : %u mV\n", t.vbat_mv);
   printf("  VSYS     : %u mV%s\n", t.vsys_mv, t.vsys_regulation ? " (VSYSMIN regulation)" : "");
 #ifdef CONFIG_HIGHBOY_BOARD_V203
-  printf("  Temp     : not calibrated; TS ratio above; hardware NTC=%s\n", ntc_name(t.ntc_state));
+  if (t.temperature_valid)
+    printf("  Board NTC: %.1f C estimated; NOT cell temperature; hardware NTC=%s\n",
+           t.temperature_decic / 10.0,
+           ntc_name(t.ntc_state));
+  else
+    printf("  Board NTC: unavailable; hardware NTC=%s\n", ntc_name(t.ntc_state));
 #else
   printf("  Temp     : %s%d.%d C (NTC estimate, %s)\n",
          t.temperature_decic < 0 ? "-" : "",

@@ -44,8 +44,8 @@
 #define DISPLAY_MIN_DIM_PCT  5
 #define DISPLAY_DIM_DIVISOR  5
 
-#define BATT_CRIT_MV          3200
-#define BATT_SHUTDOWN_MV      3000
+#define BATT_CRIT_MV          3400
+#define BATT_SHUTDOWN_MV      3300
 #define BATT_CRIT_PCT         5
 #define BATT_SHUTDOWN_PCT     2
 #define BATT_SHUTDOWN_SAMPLES 3
@@ -56,6 +56,7 @@ static lv_timer_t *s_timer = NULL;
 static bool s_low_last = false;
 static bool s_crit_last = false;
 static int s_shutdown_count = 0;
+static uint32_t s_battery_sample_id;
 static uint32_t s_batt_accum_ms = 0;
 
 static bool s_back_tracking = false;
@@ -320,8 +321,13 @@ void power_policy_show_shutdown_dialog(void) {
 
 static void check_battery(void) {
   battery_snapshot_t snapshot;
-  if (!battery_service_get(&snapshot))
+  if (!battery_service_get(&snapshot)) {
+    s_shutdown_count = 0;
     return;
+  }
+  if (snapshot.sample_id == s_battery_sample_id)
+    return;
+  s_battery_sample_id = snapshot.sample_id;
 
   power_manager_set_external_power(snapshot.vbus_present);
   bool on_battery = snapshot.present && !snapshot.charging && !snapshot.vbus_present;
@@ -336,14 +342,14 @@ static void check_battery(void) {
 #ifdef CONFIG_HIGHBOY_BOARD_V203
   has_soc = has_soc && !snapshot.is_soc_estimated;
 #endif
-  bool critical =
-      on_battery && (has_soc ? snapshot.soc <= BATT_CRIT_PCT : snapshot.vbat_mv <= BATT_CRIT_MV);
+  bool critical = on_battery &&
+                  (snapshot.vbat_mv <= BATT_CRIT_MV || (has_soc && snapshot.soc <= BATT_CRIT_PCT));
   if (critical && !s_crit_last)
     notify(NOTIFY_WARNING, "Battery critical - charge now");
   s_crit_last = critical;
 
   if (on_battery &&
-      (has_soc ? snapshot.soc <= BATT_SHUTDOWN_PCT : snapshot.vbat_mv <= BATT_SHUTDOWN_MV)) {
+      (snapshot.vbat_mv <= BATT_SHUTDOWN_MV || (has_soc && snapshot.soc <= BATT_SHUTDOWN_PCT))) {
     if (++s_shutdown_count >= BATT_SHUTDOWN_SAMPLES) {
       s_shutdown_count = 0;
       begin_shutdown("Bateria esgotada");

@@ -39,8 +39,9 @@ extern "C" {
 #define BQ25896_USB_FALLBACK_MA  500
 #define BQ25896_USB_BOARD_MAX_MA 900
 
-// V2.03 REG00 owner, independent of slow ADC sampling. Only the USB service calls this.
-// Failure attempts input isolation; out_applied_ma stays zero until verified.
+// V2.03 REG00 owner; bounded locks serialize input changes against OTG and ADC.
+// Host/OTG rejection never isolates input; sink transfer failures attempt isolation.
+// Only the USB service calls this; out_applied_ma stays zero until verified.
 esp_err_t bq25896_set_usb_input_limit(uint16_t requested_ma, uint16_t *out_applied_ma);
 
 /** Battery charge state reported by REG0B.CHRG_STAT. */
@@ -83,7 +84,8 @@ typedef struct {
   uint16_t ichg_ma;
   uint32_t ts_milli_pct;     ///< TS voltage as 1/1000 percent of REGN (e.g. 50000 =
                              ///< 50%).
-  int16_t temperature_decic; ///< Board NTC estimate in 0.1 C (about +/-5 C).
+  int16_t temperature_decic; ///< Board NTC estimate in 0.1 C; not calibrated cell temperature.
+  bool temperature_valid;
 
   /* Programmed/effective limits. */
   uint16_t input_current_limit_ma;
@@ -101,6 +103,9 @@ typedef struct {
   uint8_t part_number;
   uint8_t device_revision;
   uint8_t raw_status;
+  uint8_t raw_adc_control;
+  uint8_t raw_power_control;
+  uint8_t raw_boost_control;
   uint8_t fault_latched; ///< First REG0C read: pre-existing/latched fault.
   uint8_t fault_live;    ///< Immediate second REG0C read: current fault.
   uint8_t fault;         ///< Compatibility alias: fault_latched | fault_live.
@@ -132,6 +137,48 @@ typedef struct {
   bool boost_fault;
   bool battery_ovp;
 } bq25896_telem_t;
+
+typedef enum {
+  BQ25896_HOST_STAGE_NONE = 0,
+  BQ25896_HOST_STAGE_CURRENT_LIMIT,
+  BQ25896_HOST_STAGE_ATTACHMENT,
+  BQ25896_HOST_STAGE_TELEMETRY,
+  BQ25896_HOST_STAGE_ADC_INVALID,
+  BQ25896_HOST_STAGE_LOW_BATTERY,
+  BQ25896_HOST_STAGE_FAULT,
+  BQ25896_HOST_STAGE_RECOVERY,
+  BQ25896_HOST_STAGE_EXTERNAL_VBUS,
+  BQ25896_HOST_STAGE_DRIVER_LOCK,
+  BQ25896_HOST_STAGE_VBUS_RECHECK,
+  BQ25896_HOST_STAGE_CHARGE_DISABLE,
+  BQ25896_HOST_STAGE_BOOST_LIMIT,
+  BQ25896_HOST_STAGE_OTG_PIN,
+  BQ25896_HOST_STAGE_OTG_ENABLE,
+  BQ25896_HOST_STAGE_STARTUP_STATUS,
+  BQ25896_HOST_STAGE_STARTUP_FAULT,
+  BQ25896_HOST_STAGE_STARTUP_VERIFY,
+  BQ25896_HOST_STAGE_READY,
+  BQ25896_HOST_STAGE_COUNT
+} bq25896_host_stage_t;
+
+typedef struct {
+  uint32_t sequence;
+  int64_t attempted_at_us;
+  esp_err_t error;
+  bq25896_host_stage_t stage;
+  uint16_t current_limit_ma, minimum_mv, battery_mv;
+  bool attached, has_telemetry, adc_valid, voltage_valid, voltage_from_gauge;
+  bool is_recovery_required, vbus_good;
+  bool has_reg11, has_startup_status, has_startup_fault_latched, has_startup_fault,
+      has_startup_reg03;
+  uint8_t reg11, status, fault_latched, fault_live, startup_fault_latched, startup_fault,
+      startup_reg03;
+  int8_t otg_command; ///< Accepted GPIO output command before rollback; not a pad measurement.
+} bq25896_host_diagnostic_t;
+
+/* Last enable attempt, including pending/result state; disable cleanup never overwrites it. */
+esp_err_t bq25896_host_diagnostic_get(bq25896_host_diagnostic_t *out_diagnostic);
+const char *bq25896_host_stage_name(bq25896_host_stage_t stage);
 
 /** Initialize and place the BQ25896 in a deterministic, hardware-safe state. */
 esp_err_t bq25896_init(void);
@@ -189,6 +236,10 @@ esp_err_t bq25896_set_otg_enable(bool enable);
 esp_err_t bq25896_host_power(bool enabled);
 // Requests 500..1500 mA, rounded down to a supported boost step.
 esp_err_t bq25896_host_power_with_limit(bool enabled, uint16_t current_ma);
+#define BQ25896_LOW_POWER_START_MV 3400U
+#define BQ25896_LOW_POWER_STOP_MV  3350U
+/** Low-load accessory policy: 500 mA ceiling; caller monitors STOP_MV while active. */
+esp_err_t bq25896_host_power_low_load(bool enabled);
 esp_err_t bq25896_host_set_current_limit(uint16_t current_ma);
 bool bq25896_get_otg_enable(void);
 

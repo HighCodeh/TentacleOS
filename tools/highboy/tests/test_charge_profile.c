@@ -26,14 +26,23 @@ static unsigned s_adc_reads, s_conversions, s_drop_on_conversion;
 static int64_t s_now_us;
 
 const char *esp_err_to_name(int error) { (void)error; return "fixture"; }
+esp_err_t bq27220_read_electrical(bq27220_sample_t *sample) {
+  (void)sample;return ESP_ERR_NOT_FOUND;
+}
 static bool s_input_locked;
 static bool s_bad_input_readback;
+static bool s_host_on_driver_lock, s_otg_on_driver_lock, s_try_boost_during_input;
+static unsigned s_reg_reads[BQ25896_REGISTER_COUNT], s_reg_writes[BQ25896_REGISTER_COUNT];
+static uint32_t s_driver_lock_ticks, s_input_lock_ticks;
+static esp_err_t s_nested_boost_result;
 void *xSemaphoreCreateMutex(void) { return (void *)2; }
 int xSemaphoreTake(void *handle, uint32_t ticks) {
-  (void)ticks;
-  if (handle==(void *)2) { if(s_input_locked) return 0; s_input_locked=true;return pdTRUE; }
-  assert(handle && !s_locked);
-  if (s_fail_lock) return 0;
+  if (handle==(void *)2) { s_input_lock_ticks=ticks; if(s_input_locked) return 0; s_input_locked=true;return pdTRUE; }
+  assert(handle);
+  s_driver_lock_ticks=ticks;
+  if (s_fail_lock || s_locked) return 0;
+  if (s_host_on_driver_lock) { test_host_mode=true;s_host_on_driver_lock=false; }
+  if (s_otg_on_driver_lock) { s_regs[REG03_POWER_CONTROL]|=REG03_OTG_CONFIG;s_otg_on_driver_lock=false; }
   s_locked=true; return pdTRUE;
 }
 void xSemaphoreGive(void *handle) { if(handle==(void *)2) {assert(s_input_locked);s_input_locked=false;return;} assert(handle && s_locked);s_locked=false; }
@@ -48,7 +57,9 @@ int i2c_master_bus_add_device(void *bus,const i2c_device_config_t *cfg,void **ou
   (void)bus;(void)cfg;*out=(void *)1;return ESP_OK;
 }
 int i2c_master_transmit(void *device,const uint8_t *data,size_t length,int timeout) {
-  assert(device==s_dev && (s_locked || (s_input_locked && data[0]==REG00_INPUT)) && length==2 && timeout>0);
+  assert(device==s_dev && s_locked && length==2 && timeout>0);
+  if(s_input_locked) assert(timeout==USB_INPUT_TIMEOUT_MS);
+  s_reg_writes[data[0]]++;
   if (data[0]==s_fail_write) return ESP_FAIL;
   s_regs[data[0]]=data[1];
   if (data[0]==REG03_POWER_CONTROL && (data[1]&REG03_OTG_CONFIG)) s_regs[REG0B_STATUS]=VBUS_STATUS_OTG<<5;
@@ -60,7 +71,15 @@ int i2c_master_transmit(void *device,const uint8_t *data,size_t length,int timeo
 }
 int i2c_master_transmit_receive(void *device,const uint8_t *reg,size_t count,
                                 uint8_t *out,size_t length,int timeout) {
-  assert(device==s_dev && (s_locked || (s_input_locked && *reg==REG00_INPUT)) && count==1 && length==1 && timeout>0);
+  assert(device==s_dev && s_locked && count==1 && length==1 && timeout>0);
+  if(s_input_locked) assert(timeout==USB_INPUT_TIMEOUT_MS);
+  s_reg_reads[*reg]++;
+  if(s_try_boost_during_input && *reg==REG00_INPUT) {
+    s_try_boost_during_input=false;
+    test_host_mode=test_host_attached=true;
+    s_nested_boost_result=bq25896_host_power(true);
+    assert(s_locked && s_input_locked && !(s_regs[REG03_POWER_CONTROL]&REG03_OTG_CONFIG));
+  }
   if (*reg==s_fail_read) return ESP_FAIL;
   if (*reg==REG02_ADC_CONTROL && (s_regs[*reg]&REG02_CONV_START) &&
       ++s_adc_reads>=2 && !s_stall_adc) s_regs[*reg]&=(uint8_t)~REG02_CONV_START;
@@ -69,6 +88,9 @@ int i2c_master_transmit_receive(void *device,const uint8_t *reg,size_t count,
 static void reset(void) {
   test_host_mode=test_host_attached=false;
   s_input_locked=s_bad_input_readback=false;s_input_lock=(void *)2;s_is_input_isolated=false;s_has_external_input_hiz=false;s_present=false;
+  s_host_on_driver_lock=s_otg_on_driver_lock=s_try_boost_during_input=false;
+  s_driver_lock_ticks=s_input_lock_ticks=0;s_nested_boost_result=ESP_OK;
+  memset(s_reg_reads,0,sizeof(s_reg_reads));memset(s_reg_writes,0,sizeof(s_reg_writes));
   memset(s_regs,0,sizeof(s_regs));
   s_regs[REG03_POWER_CONTROL]=0x0a; // SYS_MIN 3500 mV, charge and OTG off
   s_regs[REG04_CHARGE_CURRENT]=6;
@@ -91,7 +113,46 @@ static void expect_blocked(void) {
   assert(bq25896_set_charge_enable_for_profile(true,POWER_PROFILE_CHARGE_604858)!=ESP_OK);
   assert(!enabled() && !s_locked);
 }
+static void test_input_host_exclusion(void) {
+  uint16_t applied;
+  for(unsigned condition=0;condition<5;condition++) {
+    reset();s_present=true;s_regs[REG00_INPUT]=0x50;
+    if(condition==0) test_host_mode=true;
+    if(condition==1) s_regs[REG03_POWER_CONTROL]|=REG03_OTG_CONFIG;
+    if(condition==2) s_host_on_driver_lock=true;
+    if(condition==3) s_otg_on_driver_lock=true;
+    if(condition==4) s_fail_read=REG03_POWER_CONTROL;
+    applied=123;
+    esp_err_t expected=condition==4 ? ESP_FAIL : ESP_ERR_INVALID_STATE;
+    assert(bq25896_set_usb_input_limit(500,&applied)==expected && applied==0);
+    assert(!s_locked && !s_input_locked && s_regs[REG00_INPUT]==0x50);
+    assert(s_reg_reads[REG00_INPUT]==0 && s_reg_writes[REG00_INPUT]==0);
+    assert(!s_is_input_isolated && !s_has_external_input_hiz);
+    assert(s_driver_lock_ticks==USB_INPUT_TIMEOUT_MS && s_input_lock_ticks==USB_INPUT_TIMEOUT_MS);
+    assert(bq25896_set_input_current_limit(500,&applied)==expected);
+    assert(s_reg_reads[REG00_INPUT]==0 && s_reg_writes[REG00_INPUT]==0 && !s_locked);
+  }
+  reset();s_present=true;s_regs[REG00_INPUT]=0x50;s_locked=true;
+  applied=123;
+  assert(bq25896_set_usb_input_limit(500,&applied)==ESP_ERR_TIMEOUT && applied==0);
+  assert(s_locked && !s_input_locked && s_regs[REG00_INPUT]==0x50);
+  assert(s_driver_lock_ticks==USB_INPUT_TIMEOUT_MS && s_reg_reads[REG03_POWER_CONTROL]==0);
+  s_locked=false;
+  assert(bq25896_set_usb_input_limit(500,&applied)==ESP_OK && applied==500);
+  assert(s_regs[REG00_INPUT]==0x48 && !s_locked && !s_input_locked);
+
+  reset();s_present=true;s_regs[REG00_INPUT]=0x50;s_regs[REG11_VBUS_ADC]=0;
+  s_regs[REG0E_BATTERY_ADC]=65;s_try_boost_during_input=true;
+  assert(bq25896_set_usb_input_limit(500,&applied)==ESP_OK && applied==500);
+  assert(s_nested_boost_result==ESP_ERR_TIMEOUT && !s_locked && !s_input_locked);
+  assert(bq25896_host_power(true)==ESP_OK);
+  unsigned input_writes=s_reg_writes[REG00_INPUT];
+  assert(bq25896_set_usb_input_limit(900,&applied)==ESP_ERR_INVALID_STATE && applied==0);
+  assert(s_reg_writes[REG00_INPUT]==input_writes && s_regs[REG00_INPUT]==0x48);
+  assert(bq25896_host_power(false)==ESP_OK);
+}
 int main(void) {
+  test_input_host_exclusion();
   reset();
   assert(bq25896_set_charge_enable(true)==ESP_ERR_INVALID_STATE && !enabled());
   assert(bq25896_set_charge_enable_for_profile(true,POWER_PROFILE_CHARGE_604858)==ESP_OK);
@@ -135,6 +196,10 @@ int main(void) {
   reset();s_regs[REG07_TIMER_CONTROL]&=(uint8_t)~REG07_EN_TIMER;expect_blocked();
   reset();s_regs[REG12_CHARGE_ADC]=11;expect_blocked();
   reset();s_stall_adc=true;expect_blocked();
+  bq25896_telem_t digital;
+  assert(bq25896_read_telemetry(&digital)==ESP_OK && !digital.adc_valid && !digital.temperature_valid);
+  assert(!digital.charge_enabled);
+
   reset();s_fail_lock=true;expect_blocked();
   reset();s_fail_read=REG0E_BATTERY_ADC;expect_blocked();
   reset();s_regs[REG04_CHARGE_CURRENT]=7;s_fail_write=REG04_CHARGE_CURRENT;expect_blocked();
@@ -147,12 +212,10 @@ int main(void) {
   assert(bq25896_init()==ESP_OK && s_regs[REG00_INPUT]==0x48); // boot clamps retained input
   uint16_t applied=0;
   uint8_t before[BQ25896_REGISTER_COUNT];memcpy(before,s_regs,sizeof(before));
-  s_locked=true; // ADC owner remains busy: the input path must still work.
-  assert(bq25896_set_usb_input_limit(900,&applied)==ESP_OK && applied==900 && s_locked);
+  assert(bq25896_set_usb_input_limit(900,&applied)==ESP_OK && applied==900 && !s_locked);
   assert(s_regs[REG00_INPUT]==0x50 && !s_input_locked);
   assert(!memcmp(before+1,s_regs+1,sizeof(before)-1)); // cell charge and all other registers untouched
   assert(bq25896_set_usb_input_limit(500,&applied)==ESP_OK && applied==500 && s_regs[0]==0x48);
-  s_locked=false;
   assert(bq25896_set_usb_input_limit(1000,&applied)==ESP_ERR_INVALID_ARG && applied==0);
   assert(bq25896_set_usb_input_limit(900,NULL)==ESP_ERR_INVALID_ARG);
   s_input_locked=true;assert(bq25896_set_usb_input_limit(500,&applied)==ESP_ERR_TIMEOUT);s_input_locked=false;
@@ -213,5 +276,5 @@ int main(void) {
   s_fail_write=REG0A_BOOST_CONTROL;
   assert(bq25896_host_power(true)!=ESP_OK);
   assert(!(s_regs[REG03_POWER_CONTROL]&REG03_OTG_CONFIG));
-  puts("PASS: actual charger profile at 3024 mV, generic floor, boundaries, latched low-cell recovery, fresh ADC, faults and I2C failure stops");
+  puts("PASS: actual charger profile, USB input/boost exclusion, bounded lock retry, sink isolation, recovery, ADC and fault guards");
 }

@@ -274,6 +274,16 @@ retry, client balance, concurrent USB/client transitions and the disabled no-op
 contract. Actual sleep/wake, USB/UART behavior and current draw remain #135 bench
 acceptance.
 
+## Battery operating floor
+
+The UI requests shutdown after three distinct battery acquisitions at or below
+3300 mV without external power; critical warning is 3400 mV. It rejects stale or
+repeated samples and keeps voltage protection independent of estimated percentage.
+This avoids intentionally running below the generic normal-charge boundary of
+3200 mV. Physical cutoff/wake and pack protection still require validation.
+See the [circuit review](../bq25896/HARDWARE_REVIEW.md) and
+[charger telemetry contract](../bq25896/README.md#telemetry-and-presentation).
+
 ## V2.03 shutdown and C5 recovery
 
 The UI power-off path acquires the bridge maintenance guard before arming the

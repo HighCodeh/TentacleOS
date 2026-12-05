@@ -92,8 +92,21 @@ The [USB power service](../power_manager/README.md#usb-input-budget-on-v203)
 automatically selects a 500 or 900 mA input ceiling from confirmed Type-C
 advertisement, with register readback and fallback on failures. Boot restores
 500 mA with EN_ILIM enabled before the service starts. R11's 390-ohm hardware
-ILIM limit is retained. Dedicated REG00 ownership avoids waiting behind the ADC
-conversion mutex; cell-current, temperature and low-voltage policy are unchanged.
+ILIM limit is retained. The REG00 owner takes its input mutex, then the charger
+mutex, with a 15 ms timeout for each acquisition. Under the charger mutex it
+rejects host mode or REG03.OTG_CONFIG before any input write, including the error
+isolation path. The digital REG03 guard read also has a 15 ms timeout. A guard
+read or lock failure leaves REG00 unchanged; an authorized sink transaction
+retains the existing readback and HIZ fallback on transfer failure. Holding the
+charger mutex until completion serializes input updates against boost startup.
+An ADC acquisition can now postpone an input update until the service retries;
+the input call does not wait through the 1.2-second ADC window. Cell-current,
+temperature and low-voltage policy are unchanged. The compatibility input setter
+also checks host/OTG under its existing charger mutex. Register-level host tests
+cover source takeover before locking, OTG without a host flag, failed guard reads,
+busy-lock retry, exclusion of a boost start during an input write, and retained
+sink isolation behavior. This closes a reachable concurrency gap; it does not
+establish that the gap caused the A7 reader's observed boost fault.
 The console separates CC advertisement from the BQ's PSEL-derived source code.
 
 ### Charging and protection
@@ -198,12 +211,20 @@ cutoff and wake-up remain device checks.
 `bq25896_read_telemetry()` starts a fresh one-shot ADC conversion, observes
 start/completion and reads live/latched faults. It is bounded to 1.2 seconds plus
 I2C transfers. The charger mutex covers the transaction while the shared bus
-is released between polls. Invalid samples must not be consumed.
+is released between polls. Invalid ADC samples must not be consumed. If the conversion
+times out or never starts but subsequent digital-register reads succeed, telemetry
+returns those source/fault/control bits with `adc_valid=false`; no ADC-derived
+voltage or temperature may enable charge. This permits battery-only operation
+below SYS_MIN to use the independent gauge voltage without hiding I2C errors.
 
 `battery_service_get()` publishes a mutex-protected snapshot with these rules:
 
-- `valid`: fresh charger telemetry, independent of a calibrated percentage.
-- `present`: a valid voltage above the charger's 2304 mV ADC floor.
+- `valid`: fresh digital charger state and a usable ADC or independent gauge voltage.
+  Snapshots expire after five seconds; stale percentage/charge indicators are invalidated.
+- `present`: a usable voltage above 2304 mV and at most 4250 mV. Prefer the
+  independent BQ27220 electrical reading; fall back to a completed BQ25896 ADC.
+  `voltage_from_gauge` identifies the source; it does not qualify the capacity model.
+- `sample_id`: completed acquisition sequence; repeated reads cannot advance shutdown debounce.
 - `soc`: qualified gauge value or filtered voltage estimate, 0–100; -1 when
   no valid battery reading is available. Gauge values still require explicit
   model qualification, a design capacity matching the selected nominal capacity and plausible
@@ -212,12 +233,28 @@ is released between polls. Invalid samples must not be consumed.
   does not mark an estimate as calibrated.
 - `charging` and `vbus_present`: actual charger state. USB alone is not charge.
 - `low`: on battery only, hysteresis at 15/20% if a qualified gauge is present;
-  otherwise 3300/3500 mV. Unknown percentage is never treated as negative charge.
+  otherwise 3500/3600 mV. Unknown percentage is never treated as negative charge.
 
 `battery_service_get_charge()` also returns the request, reason, full charger
 telemetry, and independently valid raw gauge current. An unqualified
 model may supply a voltage/current reading but not a claimed calibrated percent.
-No voltage-to-percent substitution is disguised as calibration.
+No voltage-to-percent substitution is disguised as calibration. `bq27220_read_electrical()`
+reads voltage/current without requiring a valid remaining/full capacity or SoC. It still
+requires INITCOMP, BATTPRES and no CFGUPDATE. Failed reads leave output unchanged.
+These status checks do not qualify the shunt calibration or detect every disconnected-pack case.
+
+`battery sample` emits a cached `BAT_SAMPLE schema=1` record with monotonic acquisition
+time, selected/raw voltage, voltage source, signed net current, SoC qualification,
+USB/charge state, TS ratio, estimated board temperature and live faults. It causes no
+extra ADC cycle, register writes or gauge configuration. Duplicate timestamps must
+not be counted as new measurements. Current is positive toward the battery.
+
+The V2.03 board-temperature estimate in telemetry now inverts R9=4.7k and
+R17=27k in parallel with the R16 10k/B3380 NTC, rather than using Flipper's
+linear approximation. It is an uncalibrated board estimate, explicitly not cell
+temperature. The existing TS 50–65% charging guard remains unchanged.
+See the [hardware and firmware review](HARDWARE_REVIEW.md) for the circuit,
+source revisions, differences from Flipper/Meshtastic and calibration acceptance.
 
 Battery and Power both consume the service snapshot. Power no longer starts
 ADC conversions or initializes the charger on the UI thread; its charge toggle
@@ -248,10 +285,14 @@ LVGL owns the animation on its image object and deletes it with the object;
 rebinding a new header cancels the old animation. Static overlays keep a static
 snapshot. Animation does not add I2C or SPI polling.
 
-V2.03 low-cell decisions remain based on voltage when the percentage is estimated:
-shutdown at 3000 mV, critical warning at 3200 mV, and low hysteresis at 3300/3500 mV.
-The filtered estimate cannot delay these thresholds or cause an early shutdown.
-Existing sample count/debounce and USB exemption are preserved.
+Low-cell decisions use an absolute voltage floor even if a gauge later becomes qualified.
+Warn at 3400 mV and request shutdown after three distinct samples at or below 3300 mV;
+low-state hysteresis is 3500/3600 mV. This leaves nominal headroom above the generic
+3200 mV normal-charge boundary. Invalid/stale observations reset the count. USB
+input suppresses battery-only shutdown. A qualified low SoC can also request shutdown;
+the voltage estimate cannot. These are software operating thresholds, not a guarantee
+against all transient sag, an unresponsive UI/MCU, or self-discharge in storage.
+The battery pack still needs independent hardware undervoltage protection.
 
 The normal charging LED stays off while the backlight is on. With the screen
 dark, it pulses red for 200 ms every 10 seconds. Entering charge-done permits
@@ -334,5 +375,48 @@ external VBUS, missing attachment, write failure and charge/source exclusion.
 
 Host-power failures log the rejected attachment, pre-enable telemetry guard,
 external VBUS detection, or boost-start status/fault registers before rollback.
-These diagnostics retain the existing voltage, fault and external-power guards;
-the Ethernet sharing service supplies the user-visible error and LED signal.
+`bq25896_host_diagnostic_get()` also copies a bounded, synchronized record of the
+latest enable attempt: sequence/time, precise stage, result, fresh telemetry,
+voltage source/validity, attachment, recovery/VBUS flags, register validity,
+REG11, startup status, retained/current startup faults and the accepted OTG GPIO
+output command before rollback. The command value is not a measured pad level. A pending attempt
+reports `ESP_ERR_NOT_FINISHED`; an earlier concurrent completion cannot replace a
+newer attempt. Disable/cleanup calls preserve the last enable record, including
+when disabling itself fails. No extra conversion or hardware write is performed
+for diagnostics, and electrical guards and startup timing remain unchanged.
+Startup verification failure additionally captures REG03 before rollback when
+the read succeeds, exposing whether hardware cleared OTG_CONFIG. A failed
+diagnostic read never changes the original error or delays rollback for an ADC
+conversion. The retained REG11 value is from the pre-enable guard, not a
+post-startup output-voltage measurement.
+
+UHFView uses this actual failure record in its short status detail; `uhf status`
+prints the complete retained record as `USB_POWER` lines after reconnection.
+Cached battery-service voltage is not substituted for the startup sample.
+`tools/highboy/tests/test_usb_gps_power.py` exercises every rejection/write/read
+stage, retained-versus-current startup faults, failed second fault reads, startup
+verification, successful enable, disable preservation and ordering while retaining the existing GPS/default-voltage and rollback assertions.
+
+Startup reads REG0C twice consecutively under the same driver mutex, as required
+by [TI BQ25896 §9.2.9.3](https://www.ti.com/lit/ds/symlink/bq25896.pdf#page=25).
+The first value is retained fault history; the second is current state. The
+35 ms startup wait and configured current ceiling are unchanged. A current
+BOOST_FAULT, failed read or non-OTG status still disables boost and returns an
+error; a retained BOOST_FAULT alone does not assert that the fault persists.
+Both values remain available after rollback, with separate validity flags.
+
+The OTG GPIO is configured as output-only. Espressif documents that
+[`gpio_get_level()` returns zero when input is disabled](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32p4/api-reference/peripherals/gpio.html#_CPPv414gpio_get_level10gpio_num_t).
+The host-start diagnostic therefore reports `otg_command`, the accepted output
+command, instead of presenting that invalid input read as a pad voltage. GPIO
+mode and electrical checks are unchanged.
+
+## Low-load USB GPS policy
+
+The USB GPS wardrive service uses `bq25896_host_power_low_load()` with 3400 mV
+startup, 3350 mV runtime cutoff and a 500 mA boost ceiling. A fresh BQ27220
+electrical reading can qualify voltage when the charger ADC cannot convert on
+battery below SYS_MIN; no SoC/model qualification is inferred. Charger faults,
+recovery state, Type-C attachment and external VBUS guards still apply. The
+default USB power API retains its 3500 mV startup threshold. See [GPS](../gps/README.md)
+for lifecycle and validation.
