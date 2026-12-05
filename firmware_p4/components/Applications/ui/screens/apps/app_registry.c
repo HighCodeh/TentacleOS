@@ -58,6 +58,7 @@ static void caps_str(uint32_t caps, char *out, size_t cap) {
       {TOS_CAP_HOSTLINK, "hostlink"},
       {TOS_CAP_CONSOLE, "console"},
       {TOS_CAP_HEADER, "header-spi/gpio"},
+      {TOS_CAP_USB_HOST, "usb-host"},
   };
   out[0] = '\0';
   bool any = false;
@@ -159,6 +160,8 @@ static void peek_entry(app_reg_entry_t *e) {
 }
 
 int app_registry_scan(app_reg_entry_t *out, int max) {
+  if (out == NULL || max <= 0)
+    return 0;
   int n = 0;
   DIR *d = opendir(APPS_DIR);
   if (d == NULL)
@@ -167,10 +170,11 @@ int app_registry_scan(app_reg_entry_t *out, int max) {
   while ((ent = readdir(d)) != NULL && n < max) {
     const char *name = ent->d_name;
     size_t l = strlen(name);
-    if (l > 3 && strcmp(name + l - 3, ".hb") == 0) {
+    if (name[0] != '.' && l > 3 && l - 3 < sizeof(out[0].file) &&
+        strcmp(name + l - 3, ".hb") == 0) {
       app_reg_entry_t *e = &out[n];
       memset(e, 0, sizeof(*e));
-      strlcpy(e->file, name, sizeof(e->file));
+      memcpy(e->file, name, l - 3);
       e->file[l - 3] = '\0'; // strip ".hb"
       peek_entry(e);
       n++;

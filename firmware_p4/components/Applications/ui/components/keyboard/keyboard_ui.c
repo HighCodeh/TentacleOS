@@ -24,6 +24,7 @@
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "control_skin_ui.h"
 
 #define DEFAULT_LIMIT         64
 #define KEY_COUNT             32
@@ -35,7 +36,7 @@
 #define FIELD_Y               34
 #define FIELD_H               36
 #define KEYS_Y                96
-#define FOOTER_H              24
+#define FOOTER_H              CONTROL_SKIN_FOOTER_H
 
 static const char *TAG = "KEYBOARD_UI";
 static lv_obj_t *s_screen, *s_keys, *s_text, *s_count, *s_title;
@@ -265,9 +266,11 @@ void keyboard_open_config(const keyboard_config_t *config,
   lv_obj_set_style_text_color(s_keys, current_theme.screen_base, selected);
   lv_obj_set_style_bg_color(s_keys, current_theme.border_accent, LV_PART_ITEMS | LV_STATE_PRESSED);
   lv_obj_set_style_text_color(s_keys, current_theme.screen_base, LV_PART_ITEMS | LV_STATE_PRESSED);
+  control_skin_keyboard(s_keys);
+  lv_obj_add_state(s_keys, LV_STATE_FOCUS_KEY);
   set_map();
   lv_obj_add_event_cb(s_keys, key_event, LV_EVENT_VALUE_CHANGED, NULL);
-  label("OK type   " LV_SYMBOL_OK " confirm   BACK cancel", ui_screen_h() - FOOTER_H + 5);
+  control_skin_hint_create(s_screen, "OK Type   BACK Cancel");
   if (main_group != NULL) {
     lv_group_remove_all_objs(main_group);
     lv_group_add_obj(main_group, s_keys);

@@ -21,6 +21,7 @@ extern "C" {
 #endif
 
 #include "lvgl.h"
+#include "ui_chrome.h"
 
 #include "toggle_ui.h"
 #include "intensity_bar_ui.h"
@@ -29,7 +30,7 @@ extern "C" {
 #define MENU_COMP_MAX_ITEMS 20
 
 /** @brief Height in px of the persistent action/hint footer drawn at the bottom of every menu. */
-#define MENU_COMP_FOOTER_H 22
+#define MENU_COMP_FOOTER_H UI_CHROME_FOOTER_H
 
 /**
  * @brief State and widget handles for a full menu screen.
@@ -43,7 +44,7 @@ typedef struct {
   lv_obj_t *scroll_track;
   lv_obj_t *scroll_bar;
   lv_obj_t *footer;     ///< persistent action/hint bar at the bottom
-  lv_obj_t *hint_label; ///< centered text inside the footer
+  lv_obj_t *hint_label; ///< hidden original hint; update through menu_component_set_hint
   lv_obj_t *sel_dots[MENU_COMP_MAX_ITEMS];
   lv_obj_t *val_labels[MENU_COMP_MAX_ITEMS];
   toggle_ui_t toggles[MENU_COMP_MAX_ITEMS];
@@ -55,6 +56,9 @@ typedef struct {
   int item_count;
   int selected;
 } menu_component_t;
+
+/** True only for the active, responsive full-menu component. */
+bool menu_component_supports_rotation(void);
 
 /** Attach the menu track/thumb to a custom content panel. State lives with the screen. */
 void menu_component_attach_scroll(menu_component_t *menu, lv_obj_t *parent, lv_obj_t *content);

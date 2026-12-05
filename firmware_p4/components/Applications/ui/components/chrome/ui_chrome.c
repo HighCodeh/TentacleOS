@@ -28,6 +28,7 @@
 #include "header_ui.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "control_skin_ui.h"
 
 // Keep this shared setup out of individual screen builders: many routes use
 // the same root style, and repeating it wastes scarce OTA application space.
@@ -132,43 +133,36 @@ lv_obj_t *ui_chrome_header_overlay(lv_obj_t *parent, const char *title, const ch
 }
 
 lv_obj_t *ui_chrome_footer(lv_obj_t *parent, const char *hint) {
-  lv_obj_t *ft = lv_obj_create(parent);
-  lv_obj_set_size(ft, lv_pct(100), UI_CHROME_FOOTER_H);
-  lv_obj_align(ft, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-  lv_obj_remove_flag(ft, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(ft, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_style_bg_color(ft, current_theme.bg_primary, 0);
-  lv_obj_set_style_bg_opa(ft, LV_OPA_COVER, 0);
-  lv_obj_set_style_radius(ft, 0, 0);
-  lv_obj_set_style_pad_all(ft, 0, 0);
-  lv_obj_set_style_border_width(ft, 1, 0);
-  lv_obj_set_style_border_color(ft, current_theme.border_interface, 0);
-  lv_obj_set_style_border_side(ft, LV_BORDER_SIDE_TOP, 0);
-
-  lv_obj_t *lbl = lv_label_create(ft);
-  lv_obj_set_width(lbl, ui_screen_w() - 12);
-  lv_label_set_long_mode(lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
-  lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-  lv_label_set_text(lbl, hint ? hint : "");
-  lv_obj_set_style_text_color(lbl, current_theme.text_main, 0);
-  lv_obj_set_style_text_opa(lbl, LV_OPA_90, 0);
-  lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
-  lv_obj_center(lbl);
-
-  return ft;
+  lv_obj_t *footer = lv_obj_create(parent);
+  lv_obj_set_size(footer, lv_pct(100), UI_CHROME_FOOTER_H);
+  lv_obj_align(footer, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+  lv_obj_remove_flag(footer, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_style_bg_color(footer, current_theme.screen_base, 0);
+  lv_obj_set_style_bg_opa(footer, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(footer, 0, 0);
+  lv_obj_set_style_pad_all(footer, 0, 0);
+  lv_obj_set_style_border_width(footer, 0, 0);
+  // Keep the original hint for change detection and accessibility, not display.
+  lv_obj_t *source = lv_label_create(footer);
+  lv_obj_add_flag(source, LV_OBJ_FLAG_HIDDEN);
+  lv_label_set_text(source, "");
+  ui_chrome_footer_set_text(footer, hint);
+  return footer;
 }
 
 void ui_chrome_footer_set_text(lv_obj_t *footer, const char *hint) {
-  if (!footer)
+  if (footer == NULL)
     return;
-  uint32_t n = lv_obj_get_child_count(footer);
-  for (uint32_t i = 0; i < n; i++) {
-    lv_obj_t *c = lv_obj_get_child(footer, i);
-    if (lv_obj_check_type(c, &lv_label_class)) {
-      lv_label_set_text(c, hint ? hint : "");
-      return;
-    }
-  }
+  lv_obj_t *source = lv_obj_get_child(footer, 0);
+  const char *text = hint != NULL ? hint : "";
+  if (source == NULL || !lv_obj_check_type(source, &lv_label_class) ||
+      strcmp(lv_label_get_text(source), text) == 0)
+    return;
+  // Build before replacing the source label: callers may pass its current text.
+  if (lv_obj_get_child_count(footer) > 1)
+    lv_obj_delete(lv_obj_get_child(footer, 1));
+  control_skin_hint_create(footer, text);
+  lv_label_set_text(source, text);
 }
 
 #define GRADIENT_TILE_W 32

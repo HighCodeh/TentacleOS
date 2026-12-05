@@ -255,6 +255,41 @@ void menu_component_attach_scroll(menu_component_t *m, lv_obj_t *parent, lv_obj_
   update_scroll_state(m);
 }
 
+static menu_component_t *s_rotation_menu;
+
+bool menu_component_supports_rotation(void) {
+  return s_rotation_menu != NULL && s_rotation_menu->screen != NULL &&
+         lv_obj_get_screen(s_rotation_menu->screen) == lv_screen_active();
+}
+
+static void menu_rotation_event(lv_event_t *event) {
+  menu_component_t *m = lv_event_get_user_data(event);
+  if (lv_event_get_code(event) == LV_EVENT_DELETE) {
+    if (s_rotation_menu == m)
+      s_rotation_menu = NULL;
+    return;
+  }
+  int width = lv_obj_get_width(m->screen);
+  int height = lv_obj_get_height(m->screen);
+  int items_h = height - ITEMS_Y - FOOTER_H - 4;
+  if (items_h < ITEM_H)
+    items_h = ITEM_H;
+  lv_obj_set_size(m->items_cont, width - LEFT_MARGIN - RIGHT_GUTTER, items_h);
+  m->track_y_start = ITEMS_Y + 8;
+  m->track_h = items_h - 16;
+  int track_x = width - OUTER_BORDER - 9;
+  lv_obj_set_size(m->scroll_track, 2, m->track_h);
+  lv_obj_set_pos(m->scroll_track, track_x, m->track_y_start);
+  lv_obj_set_x(m->scroll_bar, track_x - THUMB_WIDTH / 2);
+  for (int i = 0; i < m->item_count; ++i)
+    if (m->val_labels[i] != NULL)
+      lv_obj_set_style_max_width(m->val_labels[i], (width - 70) / 2, 0);
+  update_scroll_state(m);
+  if (m->selected >= 0 && m->selected < m->item_count)
+    lv_obj_scroll_to_view(m->items[m->selected], LV_ANIM_OFF);
+  update_scroll_bar(m);
+}
+
 menu_component_t
 menu_component_create(lv_obj_t *parent, const char *title, const char *title_icon_path) {
   menu_component_t m = {0};
@@ -358,6 +393,13 @@ static lv_obj_t *item_finish(menu_component_t *menu, lv_obj_t *item, const char 
   lv_obj_align(ptr, LV_ALIGN_RIGHT_MID, -6, 0);
 
   int idx = menu->item_count;
+  // Bind only after create() has returned its value to the caller's persistent
+  // menu state. Never retain the address of create()'s stack-local temporary.
+  if (idx == 0 && menu->title_bar != NULL) {
+    lv_obj_add_event_cb(menu->screen, menu_rotation_event, LV_EVENT_SIZE_CHANGED, menu);
+    lv_obj_add_event_cb(menu->screen, menu_rotation_event, LV_EVENT_DELETE, menu);
+    s_rotation_menu = menu;
+  }
   menu->items[idx] = item;
   menu->sel_dots[idx] = ptr;
   menu->val_labels[idx] = NULL;
@@ -548,9 +590,9 @@ void menu_component_set_item_label_color(menu_component_t *menu, int index, lv_c
 }
 
 void menu_component_set_hint(menu_component_t *menu, const char *text) {
-  if (!menu || !menu->hint_label)
+  if (!menu || !menu->footer)
     return;
-  lv_label_set_text(menu->hint_label, text ? text : "");
+  ui_chrome_footer_set_text(menu->footer, text);
 }
 
 void menu_component_add_section(menu_component_t *menu, const char *title) {

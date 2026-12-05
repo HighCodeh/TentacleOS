@@ -108,6 +108,7 @@ static const struct {
     {"Saved", "/assets/icons/folder.bin", false},
     {"Send", "/assets/icons/sensors.bin", false},
     {"Radio Config", "/assets/icons/tune.bin", false},
+    {"RF Audio", "/assets/icons/waves.bin", false},
 };
 #define ITEM_COUNT ((int)(sizeof(ITEMS) / sizeof(ITEMS[0])))
 
@@ -117,6 +118,7 @@ static const struct {
 #define IDX_SAVED    4
 #define IDX_SEND     5
 #define IDX_CONFIG   6
+#define IDX_RF_AUDIO 7
 
 #define SAVED_MAX 64
 EXT_RAM_BSS_ATTR static subghz_storage_entry_t s_saved[SAVED_MAX];
@@ -632,6 +634,9 @@ static void subghz_menu_input(const input_event_t *ev, void *ctx) {
               ui_switch_screen(SCREEN_SUBGHZ_SEND);
             } else if (sel == IDX_CONFIG) {
               ui_switch_screen(SCREEN_SUBGHZ_CONFIG);
+            } else if (sel == IDX_RF_AUDIO) {
+              ui_switch_screen(SCREEN_RF_AUDIO);
+
             } else if (sel >= 0 && sel < ITEM_COUNT && ITEMS[sel].capture) {
               ui_subghz_read_set_raw(sel == IDX_READ_RAW);
               ui_switch_screen(SCREEN_SUBGHZ_READ);
