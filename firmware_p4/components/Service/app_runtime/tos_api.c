@@ -74,19 +74,25 @@ static int api_resource_lost(void) {
 static esp_err_t api_host_link_register(const host_link_handler_t *h) {
   if (!tos_app_cap_check(TOS_CAP_HOSTLINK))
     return ESP_ERR_NOT_SUPPORTED;
+  tos_app_ctx_t *ctx = tos_app_ctx_current();
+  if (ctx != NULL && (ctx->regs == NULL || ctx->regs->count >= TOS_MAX_APP_REGS))
+    return ESP_ERR_NO_MEM;
   esp_err_t e = host_link_register(h);
-  if (e == ESP_OK && h != NULL) {
-    tos_app_ctx_t *ctx = tos_app_ctx_current();
-    if (ctx != NULL)
-      tos_app_regs_record_hostlink(ctx->regs, h->category, h->op_min);
-  }
+  if (e == ESP_OK && ctx != NULL)
+    tos_app_regs_record_hostlink(ctx->regs, h->category, h->op_min);
   return e;
 }
 
 static esp_err_t api_host_link_unregister(uint8_t category, uint8_t op_min) {
   if (!tos_app_cap_check(TOS_CAP_HOSTLINK))
     return ESP_ERR_NOT_SUPPORTED;
-  return host_link_unregister(category, op_min);
+  tos_app_ctx_t *ctx = tos_app_ctx_current();
+  if (ctx != NULL && !tos_app_regs_has_hostlink(ctx->regs, category, op_min))
+    return ESP_ERR_NOT_FOUND;
+  esp_err_t err = host_link_unregister(category, op_min);
+  if (err == ESP_OK && ctx != NULL)
+    tos_app_regs_forget_hostlink(ctx->regs, category, op_min);
+  return err;
 }
 
 static esp_err_t
@@ -127,6 +133,10 @@ extern const tos_ir_api_t tos_ir_api_impl;
 extern const tos_subghz_api_t tos_subghz_api_impl;
 extern const tos_lora_api_t tos_lora_api_impl;
 extern const tos_header_api_t tos_header_api_impl;
+extern const tos_sdr_api_t tos_sdr_api_impl;
+extern const tos_wardrive_api_t tos_wardrive_api_impl;
+extern const tos_thermal_api_t tos_thermal_api_impl;
+extern const tos_uhf_api_t tos_uhf_api_impl;
 
 static const tos_api_t s_api = {
     .abi_major = TOS_ABI_VERSION_MAJOR,
@@ -153,6 +163,10 @@ static const tos_api_t s_api = {
     .subghz = &tos_subghz_api_impl,
     .lora = &tos_lora_api_impl,
     .header = &tos_header_api_impl,
+    .sdr = &tos_sdr_api_impl,
+    .wardrive = &tos_wardrive_api_impl,
+    .thermal = &tos_thermal_api_impl,
+    .uhf = &tos_uhf_api_impl,
 };
 
 const tos_api_t *tos_api_get(void) {

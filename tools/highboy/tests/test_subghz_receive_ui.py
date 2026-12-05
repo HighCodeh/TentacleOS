@@ -184,7 +184,7 @@ embedded = WORK / "listening.S"
 embedded.write_text(NOTICE + section + "\n.globl _binary_subghz_listening_gif_start\n"
                     "_binary_subghz_listening_gif_start:\n.incbin " + json.dumps(str(asset)) +
                     "\n.globl _binary_subghz_listening_gif_end\n_binary_subghz_listening_gif_end:\n")
-code += f'\n#include "{UI / "screens/subghz/subghz_receive_ui.c"}"\n' 
+code += f'\n#include "{UI / "screens/subghz/subghz_receive_ui.c"}"\n'
 code += r'''
 static void flush(lv_display_t *display,const lv_area_t *area,uint8_t *buffer) { lv_display_flush_ready(display); }
 static void press(int button) { input(&(input_event_t){.button=button,.action=INPUT_ACTION_PRESS},NULL); }

@@ -17,4 +17,4 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # RF audio
 
-See the [canonical RF audio documentation](../../../../../docs/rf_audio/README.md).
+See the [canonical RF audio documentation](../../../../docs/rf_audio/README.md).

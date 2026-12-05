@@ -35,6 +35,12 @@ below; in-tree READMEs point to it.
 
 | Component | Documentation |
 | --- | --- |
+| `rtl_sdr` | [README.md](rtl_sdr/README.md) - RTL2832 USB receiver |
+| `sdr` | [README.md](sdr/README.md) - SDR acquisition, DSP and SD app |
+| `usb_thermal` | [README.md](usb_thermal/README.md) - inspected CH340 thermal USB transport |
+| `thermal` | [README.md](thermal/README.md) - thermal acquisition, power lifecycle and SD app |
+| `usb_uhf` | [README.md](usb_uhf/README.md) - qualified A7 composite HID transport |
+| `uhf` | [README.md](uhf/README.md) - native UHF EPC inventory, guarded power and SD app |
 | `header_spi` | [README.md](header_spi/README.md) - app-owned external SPI/GPIO |
 | `audio_i2s` | [README.md](audio_i2s/README.md) - I2S audio output driver |
 | `aw8623` | [README.md](aw8623/README.md) - haptic playback and diagnostics |
@@ -63,7 +69,7 @@ below; in-tree READMEs point to it.
 | `firmware_crypto` | [README.md](crypto/README.md) - shared public PSA cryptography |
 | `gameboy` | [README.md](gameboy/README.md) - Game Boy emulator application |
 | `gatt` | [README.md](gatt/README.md) - remote BLE service discovery and characteristic reads |
-| `gps` | [README.md](gps/README.md) - external UART GPS wiring and console diagnostics |
+| `gps` | [README.md](gps/README.md) - USB GPS wardriving, UART wiring and console diagnostics |
 | `hle` | [README.md](hle/README.md) - host simulator compatibility and SPI CRC regression tests |
 | `host_link` | [app-guide.md](host_link/app-guide.md) [protocol.md](host_link/protocol.md) [README.md](host_link/README.md)  |
 | `http_server` | [README.md](http_server/README.md)  |
@@ -71,6 +77,7 @@ below; in-tree READMEs point to it.
 | `i2c_init` | [README.md](i2c_init/README.md) - shared I2C bus initialization driver |
 | `imu` | [README.md](imu/README.md) - motion acquisition, calibration and snapshots |
 | `input_manager` | [README.md](input_manager/README.md)  |
+| `subghz_capture` | [README.md](subghz_capture/README.md) - copied RMT capture queue and continuity contract |
 | `ir` | [README.md](ir/README.md) - infrared transmit/receive service |
 | `led` | [README.md](led/README.md) - status/RGB LED driver |
 | `LoRa` | [README.md](LoRa/README.md) - LoRa messaging application |
@@ -86,6 +93,7 @@ below; in-tree READMEs point to it.
 | `qmi8658a` | [README.md](qmi8658a/README.md) - synchronized six-axis SPI driver |
 | `recovery` | [README.md](recovery/README.md)  |
 | `rf_frontend` | [README.md](rf_frontend/README.md) - shared NFC/LF antenna and native RFID ownership |
+| `screenview` | [README.md](screenview/README.md) - selected Mac window over authenticated BLE to an SD app |
 | `sd_card` | [README.md](sd_card/README.md)  |
 | `security` | [README.md](security/README.md) - isolated paired security configuration and provisioning boundary |
 | `spi` | [README.md](spi/README.md)  |
@@ -104,3 +112,5 @@ below; in-tree READMEs point to it.
 | `ui` | [README.md](ui/README.md) [input-migration.md](ui/input-migration.md)  |
 | `wifi` | [README.md](wifi/README.md)  |
 | `ys_rfid2` | [README.md](ys_rfid2/README.md) - YS-RFID2 125 kHz RFID reader driver |
+| [Wallpaper](wallpaper/README.md) | Home SD media, preview and playback lifecycle |
+| [RF audio](rf_audio/README.md) | CC1101 audio packet and live audio workflows |

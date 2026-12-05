@@ -26,8 +26,9 @@ firmware: at entry it receives one pointer, `const tos_api_t *api`, and reaches
 every device function through it. It runs from PSRAM in its own supervised task,
 with only the capabilities the user approved.
 
-Tooling lives in [`tools/app_sdk/`](../../tools/app_sdk). The published ABI is
-`Service/app_runtime/include/tos_api.h`; the companion wire operations are in
+Tooling lives in [`tools/app_sdk/`](../../tools/app_sdk). The current published ABI
+is **1.30**, defined in `Service/app_runtime/include/tos_api.h`; the companion wire
+operations are in
 [`host_link/app-commands.md`](../host_link/app-commands.md).
 
 ---
@@ -67,6 +68,36 @@ the capability prompt. Apps live only on the SD card (`/sdcard/apps/*.hb`); the
 firmware ships no built-in apps.
 
 ---
+
+### External UHF inventory (ABI 1.29)
+
+`api->uhf` owns an A7 USB HID reader session. `start/get/pause/clear/stop` require
+`USB_HOST | RADIO_RX`; `save` additionally requires `FS_WRITE`. Capabilities do not
+expose arbitrary USB output, tag writing, locking or killing. The native worker
+checks the device descriptors and a CRC-valid reader identity before inventory.
+
+`get` copies at most 64 unique IDs, read counts and session-relative first/last
+observation times. A full table reports discarded new IDs without overwriting
+existing entries. `pause` stops inventory; `clear` resets the visible inventory
+and counts without modifying tags. `stop` is asynchronous: poll `running` until
+native USB cleanup finishes. App exit requests the same native cleanup and never
+leaves callbacks referencing unloaded app memory.
+
+`save(snapshot, path, capacity)` requires at least 160 path bytes and writes the
+provided table to `/sdcard/uhf/inventory-*.csv`, checking flush, sync and close;
+failed output is removed. IDs are quoted and spreadsheet formula prefixes are
+escaped for export. The source tag strings remain unchanged in memory.
+See [UHF service](../uhf/README.md) and [UHFView](../../tools/app_sdk/uhfview/README.md).
+
+### USB thermal camera (ABI 1.28)
+
+`api->thermal` exposes a task-owned LSM164X CH340 USB camera session. Start requires
+`usb-host`; get copies a 32x24 temperature frame and status; stop requests asynchronous
+cleanup. Poll `running` until false before closing the screen. App teardown also drains
+the session. `save` additionally requires `fs-write` and writes the supplied displayed
+frame as a checked CSV under `/sdcard/thermal`, including its sequence and temperature
+interpretation. It never substitutes a newer camera frame. `ui->get_theme` returns
+a copied RGB888 palette for canvas apps. See [ThermalView](../../tools/app_sdk/thermalview/README.md).
 
 ## 3. Writing the app
 
@@ -133,7 +164,7 @@ while (!api->should_stop() && !api->resource_lost()) {
 
 ## 4. The host API (`tos_api_t`)
 
-The full contract is `Service/app_runtime/include/tos_api.h`. ABI version 1.21.
+The full contract is `Service/app_runtime/include/tos_api.h`. ABI version 1.30.
 
 | Call | Capability | Notes |
 |------|-----------|-------|
@@ -143,12 +174,37 @@ The full contract is `Service/app_runtime/include/tos_api.h`. ABI version 1.21.
 | `yield()` | — | cooperative yield (also feeds the watchdog) |
 | `should_stop()` | — | nonzero once `appstop` was called |
 | `resource_lost()` | — | nonzero once a radio the app held was preempted by the UI/companion |
-| `host_link_register(h)` / `host_link_unregister(cat, op)` | `hostlink` | add a companion command; auto-removed on exit |
+| `host_link_register(h)` / `host_link_unregister(cat, op)` | `hostlink` | add a companion command; ABI 1.30 drains in-flight callbacks before successful unregister returns; auto-removed on exit |
 | `console_register(cmd, help, func)` / `console_unregister(cmd)` | `console` | add a shell command; auto-removed on exit |
 | `led_set(r, g, b)` | `ui` | RGB status LED |
 
 The surface grows additively (minor ABI bumps); an app built against 1.x keeps
 running on any firmware with the same major and a >= minor.
+
+### Host Link callback lifetime (ABI 1.30)
+
+ABI 1.30 changes the lifetime guarantee without changing the API table layout.
+Successful `host_link_unregister` first stops new dispatches and waits for every
+already claimed callback to return. Only then may the app free handler data or
+finish unloading. Runtime teardown uses the same draining path. Apps that depend
+on this guarantee must require minor 30 in their signed bundle; older apps remain
+compatible with the newer runtime.
+
+Callbacks execute on the Host Link worker, outside the app task and its task-local
+capability context. Keep them short: validate and copy bounded data, then let the
+app task render or perform app API operations. A callback must never wait for the
+app task that is unregistering it. Self/ancestor removal through the native
+dispatcher returns `ESP_ERR_INVALID_STATE` without removing the handler; unregister
+through the app API belongs in the app task. Do not free callback state after a
+failed unregister.
+
+Registration rejects overlapping ranges, a full registry or cleanup ledger, and
+response capacities above the shared 3072-byte scratch buffer. Each invocation
+also bounds the response by the actual buffer supplied. The app wrapper permits
+unregister only for that app's recorded handlers and forgets a record only after
+successful unregister, so later teardown cannot remove another app's replacement
+handler. See the [Host Link lifetime contract](../host_link/README.md) and
+`tools/host_link/test_dispatch_lifetime.py` for the concurrent teardown checks.
 
 ### Subsystems (`api->wifi`, …)
 
@@ -306,6 +362,17 @@ Apps live only in `/sdcard/apps/*.hb` — the firmware ships none.
   `APP_INSTALL <name>` to verify the signature (see
   [`host_link/app-commands.md`](../host_link/app-commands.md)).
 
+[NRFView](../header_spi/README.md#nrfview-reception-analyzer) is a standalone
+ABI 1.24 example with channel activity, waterfall and configured nRF24 packet
+reception, installed entirely through the SD card.
+
+[ScreenView](../screenview/README.md) requires ABI 1.30 and `UI | HOSTLINK` (`0x60`).
+Its Mac sender authenticates through **Bluetooth → Companion**, checks that the
+installed app is already authorized, and starts it using `APP_START`. Starting the
+SD app alone does not start BLE advertising, and the sender does not grant itself
+permissions. Follow the ScreenView guide for macOS capture permissions, window
+selection and reconnect behavior.
+
 ### Run
 
 - **Console:** `apprun <name>`. First run needs consent: `apprun <name> grant`
@@ -384,6 +451,7 @@ In [`tools/app_sdk/`](../../tools/app_sdk), each is one `app.c` you can copy:
 | `spin` | a misbehaving app (ignores stop) — exercises force-kill |
 | `wifiscan` | the WiFi subsystem: `api->wifi->scan()` + typed results |
 | `rfread` | ABI 1.10 NFC discovery and native LF RFID capture, with receive permission |
+| `screenview` | ABI 1.30 bounded RGB332 window streaming, authenticated Host Link handlers, safe callback teardown and landscape canvas |
 
 ## Scripts and native apps
 
@@ -499,11 +567,25 @@ the normal ABI error. No production signing identity is provisioned by this API.
 
 Check `api->abi_minor >= 13` and the function pointer before calling the newly
 appended `api->subghz->receive(&signal, frequency_hz, preset, timeout_ms)`.
-It requires `TOS_CAP_RADIO_RX` and captures once, with a 1–1000 ms RMT wait.
-The result uses `tos_subghz_signal_t`; an unrecognized nonempty capture has
-`decoded=false`, empty protocol and the selected frequency. No capture/pulses
-returns `ESP_ERR_NOT_FOUND`; a receive wait expiry returns `ESP_ERR_TIMEOUT`.
-Errors leave the output record zeroed. There is no raw-timing output yet.
+It requires `TOS_CAP_RADIO_RX`. The 1–1000 ms acquisition budget starts after
+RMT is armed. Partial callbacks feed the same copied queue and independent
+1024-pulse decoder windows used by owned RX. An unknown window does not end
+acquisition early: the first recognized result returns, or the latest nonempty
+unknown result is selected after the acquisition deadline. No delivered pulses
+returns `ESP_ERR_TIMEOUT`.
+
+At that deadline RMT is disabled before submitting any remaining pulses already
+delivered by callbacks. The call allows up to 3000 ms separately for pending
+decoder jobs, then uses the existing checked cleanup wait. The acquisition budget
+is therefore not a wall-clock bound on the whole API call. An unreported DMA tail
+is not synthesized. Cancellation, decoding/finalization failures and cleanup
+failures leave the output zeroed and the previous global RAW unchanged. Successful
+results retain the exact associated RAW (at most 1024 pulses) for `get_raw`.
+The app context stop hook and owner teardown cancel an in-flight call; unrelated
+owners cannot cancel it. The native `Bounded RX armed` log is the acquisition
+barrier for a controlled transmitter. The `subghz_capture` sample fixes OOK800;
+`tos.call("subghz.receive", ...)` accepts arbitrary valid presets through this
+same bounded path. These implementation corrections do not change the ABI layout.
 
 `api->subghz->tx_raw(timings, count, frequency_hz)` requires `TOS_CAP_RADIO_TX`.
 It copies 1–512 signed pulse durations: +mark/-space, 1–32767 microseconds each,
@@ -663,8 +745,9 @@ pointers remain NULL and need their own lifecycle implementation.
 
 ## Sub-GHz raw snapshot (ABI 1.18)
 
-`subghz.get_raw(out, max)` copies the last **successful bounded `receive`**
-capture, including undecoded frames. It requires radio-rx, accepts max 1..1024,
+`subghz.get_raw(out, max)` copies the last successful bounded `receive` capture
+or the exact RAW input paired with the latest successful owned `rx_poll`,
+including undecoded windows. It requires radio-rx, accepts max 1..1024,
 returns zero before the first capture, a positive timing count on success, or
 `-esp_err_t`. A short output buffer fails with `-ESP_ERR_INVALID_SIZE` without
 copying a prefix. This is one global snapshot, serialized by the RF kill gate,
@@ -691,11 +774,13 @@ field retain preset defaults. Malformed custom configuration fails before radio
 acquisition. This extends native file handling without changing the public ABI;
 see the [serializer format](../SubGhz/README.md#protocol-serializer-subghz_protocol_serializer).
 
-The complete pulse train must fit 512 timings, each 1..32767 us in magnitude and
-at most 2 seconds total. Frequency must fit a CC1101 supported band and preset
+Decoded `Repeat` values are honored contiguously: 1..100, defaulting to 10 for
+Princeton and 5 for other decoded protocols. RAW captures play once. The complete
+expanded pulse train must fit 512 timings, each 1..32767 us in magnitude and
+at most 2 seconds total. Count and duration limits are checked before hardware
+acquisition; excessive repetition is rejected without transmitting a prefix. Frequency must fit a CC1101 supported band and preset
 must be non-idle and within the native enum. Oversize, malformed or unsupported
-input fails before acquiring radio hardware. No prefix transmission or hidden
-repeats are performed. The persistent worker owns the lease, TX completion and
+input fails before acquiring radio hardware. The persistent worker owns the lease, TX completion and
 retained RMT cleanup exactly as for `tx_raw`; no app session survives the call.
 File parsing and hardware failures propagate. Return zero means native transmit
 completion, not reception by a remote device. No TE-based rescaling is applied;
@@ -725,28 +810,46 @@ Startup/stop/raw PHY entries remain optional and NULL in this implementation.
 
 | Entry | Contract |
 | --- | --- |
-| `rx_start(freq, preset, &id)` | RX approval; same band/preset bounds as receive; one owned windowed RX session |
-| `rx_poll(&signal)` | One complete latest signal (1), none (0), or negative error; native UI observation fallback when caller has no session |
+| `rx_start(freq, preset, &id)` | RX approval; same band/preset bounds as receive; one owned persistent RX session |
+| `rx_poll(&signal)` | Next owned decoded/unknown window (1), none (0), or negative error; native UI observation fallback when caller has no session |
 | `set_frequency(freq)` | RX approval; only the owning running RX task; next window uses the frequency and old pending result is discarded |
 | `spectrum_start(center, span, &id)` | RX approval; same full-band/span validation as spectrum_capture |
 | `spectrum_poll(&start, &step, dbm, max)` | Only owning spectrum task; max at least 80; complete frame (80), none (0), or negative error; no partial copy |
 | `session_stop(id)` | RX approval and same task/id; may be called while should_stop is set; zero after teardown, timeout while cleanup remains pending |
 
-One global session is available. Startup returns only after the first completed
-window/sweep or setup failure; failed startup leaves id zero and firmware-owned
-cleanup continues if necessary. RX uses repeated 100 ms windows and yields
-between them; spectrum publishes complete 80-bin sweeps. Hardware setup, recovery
-and teardown add time. This is not a gap-free capture or a full-call deadline.
-Both startup/stop use a 3000 ms observation wait; a timeout retains ownership.
+One global session is available. Startup returns after the first RX queue wait
+or complete sweep, or setup failure; failed startup leaves id zero and
+firmware-owned cleanup continues if necessary. Owned RX preserves its armed RMT
+channel, DMA buffer, CC1101 lease and power hold across empty 100 ms queue waits.
+Those waits do not abort an in-progress burst. Normal owned RX enables partial
+DMA delivery. Its ISR copies symbols into a bounded 16-block PSRAM ring before
+DMA reuse; control metadata stays in internal memory. The RF worker drains
+that ring without decoding. A separate firmware task decodes immutable windows
+of at most 1024 filtered pulses with 512-pulse overlap. The original 15 us
+software filter remains. New arms, LAST markers and sequence discontinuities
+reset overlap; no missing gap is synthesized. The 30 ms EOF threshold remains,
+and EOF is rearmed directly from the callback. These changes avoid a decode
+pause in reception; hardware EOF/rearm and overload can still lose edges.
 
-Polls coalesce to the latest complete result. Empty windows preserve an unread
-previous frame. Errors are negative (including generic ESP_FAIL); discard output
-on error. Spectrum outputs stay untouched on empty/error/insufficient capacity.
-`rx_poll` clears its output first. The list of raw timings remains the global
-last successful bounded/background capture, independent of a consumed poll.
+Up to 64 windows, including decoded results awaiting `rx_poll`, are retained.
+Ring or window saturation is an explicit terminal error, never a silent
+overwrite. A fatal error invalidates pending result publication. Retune and
+stop cancel publication immediately and retain storage until RMT callbacks and
+an in-flight decoder have quiesced. Both startup/stop retain their 3000 ms
+observation limits. DIAG modes 0 and 1 retain their original acquisition paths
+for comparison. Spectrum continues to coalesce complete 80-bin sweeps.
+
+RX and spectrum polls try the local RF lifetime gate without waiting; a busy
+worker returns zero without consuming a result. Owned RX consumes queued windows
+in order and updates global `get_raw` to the exact input of that returned
+signal. The RAW remains at most 1024 pulses; another call can replace the global
+snapshot. Errors are negative, including generic ESP_FAIL; discard output on
+error. `rx_poll` clears its output first. Spectrum outputs stay untouched on
+empty/error/insufficient capacity.
 Calls to bounded app receive/TX/file replay/sweep are rejected while any app
-session is starting/running/draining. Other native radio services may take the
-physical radio between windows; the app then receives an error/resource_lost.
+session is starting/running/draining. Owned RX retains its physical radio
+reservation between queue waits; native radio operations cannot adopt it.
+Terminal hardware failures still report an error/resource_lost.
 
 Task binding teardown/rebind cancels the session without waiting on hardware.
 All requests, callbacks and buffers belong to firmware, so app unload does not
@@ -822,3 +925,52 @@ for the native lifecycle and validation boundary.
 ## External SPI/GPIO (ABI 1.24)
 
 `api->header` requires `TOS_CAP_HEADER` (0x100). See the [header SPI contract and NRF24 example](../header_spi/README.md).
+
+## RTL-SDR receiver (ABI 1.25)
+
+`api->sdr` requires USB_HOST (0x200) and RADIO_RX (0x08). Start reserves a
+single task-owned receiver; configure submits copied settings, get returns a
+copied snapshot, stop waits for native cleanup. App unbind also stops and drains.
+Other tasks cannot adopt its session. No app pointer is retained by USB or audio.
+See [SDR service](../sdr/README.md) for state values, controls and limitations.
+
+### USB GPS wardriving (ABI 1.26)
+
+`tos_api_t.wardrive` adds a task-owned USB GPS Wi-Fi survey. See
+[GPS service and Wardrive.hb](../gps/README.md) for permissions, lifecycle,
+portrait UI controls and receiver compatibility. All earlier entries are unchanged.
+
+## Sub-GHz diagnostic FIFO (ABI 1.27)
+
+Check minor >= 27 and all four DIAG pointers before accessing the appended
+entries. Older Sub-GHz table entries and the top-level API layout are preserved.
+Only `radio-rx` is needed for `diag_start/read/status/close`; the optional console
+export app also requests `console` (combined mask `0x84`). No transmit or file
+permission is implied.
+
+Pass `tos_subghz_diag_config_t` with a supported frequency, preset 1..6,
+`duration_ms` 100..30000, `slots` 8..256, `mode` 0 (normal EOF+decode) or 1
+(partial RAW, no decode), optional `rf_path` 0 (auto) or 1..4, and zero reserved
+bytes. The native deadline begins at the first RMT arm attempt. It continues
+independently of app polling and is checked between worker operations; the current
+callback wait/decode and checked cleanup can extend the observed wall duration. Start may return an error with a nonzero session:
+retain that ID to inspect/drain/close after checked cleanup.
+
+`diag_status(id, &status)` copies counters and readbacks without accessing SPI.
+`diag_read(id, &record, raw, max)` returns 1, 0 (empty), or a negative error; max
+is 1..1024. A short buffer does not consume a record. `-ESP_ERR_TIMEOUT` is the
+zero-wait RF-lock miss, never EOF. Record and pulse array are copied together;
+there is no dependence on the legacy global `get_raw` snapshot. All calls are
+owner-only; a retained dataset blocks a new owned radio session until close.
+
+Stop with `session_stop(id)`, check phase IDLE and cleanup errors, drain until
+read returns zero and status queued is zero, then call `diag_close(id)`. Retry
+busy reads with a bounded delay; report incomplete export on exhaustion or other
+errors. `diag_close` stops/quiesces before reclaiming storage and can be retried
+on cleanup failure. App exit/force-stop uses the existing cancellation path;
+the bounded read copy shares the app manager's RF-lock deletion barrier.
+
+The [native diagnostic contract](../SubGhz/README.md#bounded-diagnostic-capture-abi-127)
+defines acquisition modes, loss/tail flags, timestamps, readbacks and the limited
+meaning of RSSI/callback counts. This API is a lab observation surface; mode 1
+must not be treated as an improvement to normal decoding without RF validation.

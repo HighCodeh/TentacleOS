@@ -17,6 +17,33 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # ui_manager
 
+The dev-based RF/wallpaper integration retains shared purple button hints, Read
+capture history, RAW settings and the solid RSSI chart. Empty Read shows the
+bottom-aligned listening GIF without a footer covering the character. Home and
+Settings → Display → Wallpaper use [SD media](../wallpaper/README.md). Battery
+screens and charging policy follow upstream dev. LoRa retains its node diagram
+and opt-in alerts without taking focus from the active screen.
+
+Wi-Fi → **Signal Locator** uses live AP discovery, then follows one AP or
+observed client using real RSSI samples. Its target view emphasizes median dBm and a
+filled time-binned history plot with gaps, explicit waiting/stale/error states and consistent
+button hints. Portrait and landscape use the current theme. The manager calls
+`ui_wifi_signal_locator_stop` before navigation; screen deletion is an idempotent
+cleanup fallback. See [Signal Locator](../wifi/README.md#signal-locator) for
+measurement ownership and the limits of camera-search use.
+The large reading uses the native 48 px `ui_rssi_digits_48` digit subset, rather
+than scaling a small bitmap font. Regenerate it with
+`python3 tools/highboy/make_rssi_font.py`; the generator verifies the existing
+Inter source hash, and its font data retains SIL OFL 1.1 in
+`ui/components/chrome/fonts/OFL.txt`. The filled trace uses two triangles per
+segment, with at most 16 bins of 200 ms, avoiding a drawing command per display column.
+LEFT captures/clears a stable reference; the delta is in dB, never meters.
+RIGHT enables independent locator cues (master volume still applies); OK opens
+AP clients. Target changes and exit cancel pending tones. A 50 ms timer schedules
+cues while redraw/filter snapshots remain at 200 ms. The shared service owns
+median and history calculations; the screen contains no radio or blocking audio I/O.
+
+
 The integrated High Boy build uses `-Os` for theme loading and the Home, Menu,
 Connect Wi-Fi, NFC presentation and Settings screens to fit the existing P4
 application slots. This changes compiler sizing only: no screen or feature is
@@ -488,6 +515,13 @@ list's actual animated scroll destination, clamped to the track ends, rather
 than the selected item number. Custom content uses the same bounded pixel mapping. Apps descriptions are bounded above the footer in both orientations.
 The Apps close hook detaches and releases cover/registry images before leaving;
 a delayed DELETE from an earlier screen cannot release a new screen's registry.
+
+Both the main APPS carousel and DEV → Apps scan `/sdcard/apps` for up to 20
+visible `.hb` bundles. Hidden files, including macOS AppleDouble `._*.hb`
+metadata, are skipped before counting entries. Bundle basenames must fit the
+registry's 31-character identity limit. Reopening either launcher rescans the
+card, so installing `UHFView.hb` makes `UHFView` available through the normal
+signature verification and capability-consent path.
 
 Snake and Breakout derive their playfield from the logical display size, including
 landscape. Their UI overlays use theme text/surface colors; gameplay objects keep

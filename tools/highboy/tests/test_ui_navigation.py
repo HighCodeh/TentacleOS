@@ -20,6 +20,7 @@ import os
 import subprocess
 import tempfile
 
+SANITIZERS = os.environ.get("HIGHBOY_SANITIZERS", "address,undefined")
 ROOT = Path(__file__).resolve().parents[3]
 UI = ROOT / "firmware_p4/components/Applications/ui"
 source = (UI / "ui_manager.c").read_text()
@@ -186,8 +187,8 @@ with tempfile.TemporaryDirectory(prefix="highboy-navigation-") as directory:
     test.write_text(NOTICE + "#include <stdint.h>\n" + types + fakes + functions + tests)
     binary = Path(directory) / "navigation"
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", str(test), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+                    "-fsanitize=" + SANITIZERS, str(test), "-o", str(binary)], check=True, timeout=60)
+    subprocess.run([str(binary)], check=True, timeout=60)
 
 # Exercise the other delivery path: suppression must cancel LVGL's pending click.
 source = (ROOT / "firmware_p4/components/Service/lvgl/lv_port_indev.c").read_text()
@@ -233,8 +234,8 @@ with tempfile.TemporaryDirectory(prefix="highboy-keypad-") as directory:
     test.write_text(NOTICE + keypad_fakes + function("static void keypad_read(") + keypad_tests)
     binary = Path(directory) / "keypad"
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", str(test), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+                    "-fsanitize=" + SANITIZERS, str(test), "-o", str(binary)], check=True, timeout=60)
+    subprocess.run([str(binary)], check=True, timeout=60)
 print("LVGL keypad exclusivity regressions passed")
 
 # Actual screen reconstruction code must preserve the parent subview.
@@ -264,8 +265,8 @@ static struct {int target;} LAB_ITEMS[]={{SCREEN_HAPTIC},{SCREEN_SPEAKER},{SCREE
 #define LAB_COUNT 5
 #define ESP_LOGI(...) ((void)0)
 static lv_obj_t *s_screen;
-static int s_view, s_proto, s_home_sel, s_node, s_rnode_count, s_chat_seq, from, active;
-static bool s_nodes_list, s_linked;
+static int s_view, s_proto, s_home_sel, s_chat_seq, from, active;
+static bool s_linked;
 static void *s_connect_timer, *s_chat_poll;
 static screen_id_t ui_current_screen(void) {return from;}
 static void lv_obj_del(lv_obj_t *obj) {(void)obj;}
@@ -300,8 +301,8 @@ with tempfile.TemporaryDirectory(prefix="highboy-routes-") as directory:
     test.write_text(NOTICE + route_fakes + settings_open + lora_open + slot_clear + route_tests)
     binary = Path(directory) / "routes"
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", str(test), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+                    "-fsanitize=" + SANITIZERS, str(test), "-o", str(binary)], check=True, timeout=60)
+    subprocess.run([str(binary)], check=True, timeout=60)
 print("Settings/LoRa return and stale screen deletion regressions passed")
 
 
@@ -334,8 +335,8 @@ with tempfile.TemporaryDirectory(prefix="highboy-apps-cleanup-") as directory:
     path=Path(directory); test=path/"test.c"; binary=path/"test"
     test.write_text(NOTICE+cleanup_fakes+cleanup_code+cleanup_tests)
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", str(test), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+                    "-fsanitize=" + SANITIZERS, str(test), "-o", str(binary)], check=True, timeout=60)
+    subprocess.run([str(binary)], check=True, timeout=60)
 print("Apps registry close and delayed deletion regressions passed")
 
 
@@ -400,8 +401,8 @@ int main(void) {
         path=Path(directory); test=path/"test.c"; binary=path/"test"
         test.write_text(NOTICE+fakes+tick+stop+tests)
         subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                        "-fsanitize=address,undefined", str(test), "-o", str(binary)], check=True)
-        subprocess.run([str(binary)], check=True)
+                        "-fsanitize=" + SANITIZERS, str(test), "-o", str(binary)], check=True, timeout=60)
+        subprocess.run([str(binary)], check=True, timeout=60)
 print("Snake/Breakout modal pause and idempotent timer close regressions passed")
 
 
@@ -454,8 +455,8 @@ with tempfile.TemporaryDirectory(prefix="highboy-theme-cancel-") as directory:
     path=Path(directory); test=path/"test.c"; binary=path/"test"
     test.write_text(NOTICE+fakes+callback+tests)
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", str(test), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+                    "-fsanitize=" + SANITIZERS, str(test), "-o", str(binary)], check=True, timeout=60)
+    subprocess.run([str(binary)], check=True, timeout=60)
 print("Theme cancel, save failure, confirmed apply and duplicate callback regressions passed")
 
 # An old root address can be reused as a new screen's child during a rebuild.
@@ -513,9 +514,7 @@ static void clear_current_screen(void) {}
 static void ui_chrome_set_breadcrumb_root(const char *s) {(void)s;}
 static bool ui_screen_shows_chrome(int s) {(void)s;return true;}
 static void ui_chrome_set_status_enabled(bool s) {(void)s;}
-static bool is_lora_screen(int s) {(void)s;return false;}
-static void sx1262_stop_rx(void) {}
-static int sx1262_receive_continuous(void) {return 0;}
+static void update_lora_navigation_radio(int from,int to) {(void)from;(void)to;}
 static void lv_obj_del_async(lv_obj_t *o) {assert(o==&old_root);async_deletes++;}
 static void screen_tips_hook(int s) {(void)s;}
 """
@@ -535,6 +534,6 @@ with tempfile.TemporaryDirectory(prefix="highboy-root-lifetime-") as directory:
     path=Path(directory);test=path/"test.c";binary=path/"test"
     test.write_text(NOTICE+fakes+slot_clear+transition+tests)
     subprocess.run([os.environ.get("CC","cc"),"-std=c11","-Wall","-Wextra","-Werror",
-                    "-fsanitize=undefined",str(test),"-o",str(binary)],check=True)
+                    "-fsanitize=undefined",str(test),"-o",str(binary)],check=True, timeout=60)
     subprocess.run([str(binary)],check=True,timeout=30)
 print("Rebuilt root address reuse, normal teardown and watcher failure regressions passed")

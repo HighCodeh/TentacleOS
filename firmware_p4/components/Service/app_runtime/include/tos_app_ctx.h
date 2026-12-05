@@ -78,6 +78,8 @@ void tos_app_ctx_clear_resource_lost(void);
 /** @brief Record a console/host_link command the running app registered. */
 void tos_app_regs_record_console(tos_app_regs_t *regs, const char *cmd);
 void tos_app_regs_record_hostlink(tos_app_regs_t *regs, uint8_t category, uint8_t op_min);
+bool tos_app_regs_has_hostlink(const tos_app_regs_t *regs, uint8_t category, uint8_t op_min);
+void tos_app_regs_forget_hostlink(tos_app_regs_t *regs, uint8_t category, uint8_t op_min);
 
 /** @brief Unregister everything the app registered (call on app exit). */
 void tos_app_regs_teardown(tos_app_regs_t *regs);

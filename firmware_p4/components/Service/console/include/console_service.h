@@ -103,6 +103,9 @@ void register_subghz_commands(void);
  * @brief Register the app loader commands (apprun, appstop, apps, appgrant).
  */
 void register_apprun_commands(void);
+void register_sdr_commands(void);
+void register_thermal_commands(void);
+void register_uhf_commands(void);
 
 /**
  * @brief Register the resource arbitration command (resources).

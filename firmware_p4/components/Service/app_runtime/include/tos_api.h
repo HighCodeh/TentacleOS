@@ -69,7 +69,11 @@ typedef struct host_link_handler host_link_handler_t; // opaque to apps
 // 1.8 = read-only fs subsystem. NOTE: 1.7 was briefly a (removed) IMU subsystem in
 // dev; fs took a fresh minor so a firmware built during the IMU era rejects an
 // fs app at the load gate instead of mismatching its api->fs pointer.
-#define TOS_ABI_VERSION_MINOR 24
+#define TOS_ABI_VERSION_MINOR 30
+// 1.30 = host-link unregister waits for in-flight app callbacks before unloading.
+// 1.29 = owned external USB UHF inventory and checked CSV export.
+// 1.28 = USB thermal camera and canvas theme snapshots.
+// 1.25 = owned RTL-SDR USB receiver sessions.
 // 1.24 = reserved external header SPI/GPIO sessions.
 
 /** Log levels; values match esp_log_level_t so they pass straight through. */
@@ -95,6 +99,7 @@ typedef enum {
   TOS_CAP_HID = 1u << 4,      // BadUSB / HID injection
   TOS_CAP_UI = 1u << 5,       // screen / LED / on-device UI
   TOS_CAP_HOSTLINK = 1u << 6, // register companion (host_link) commands
+  TOS_CAP_USB_HOST = 1u << 9, // powered USB host receiver
   TOS_CAP_HEADER = 1u << 8,   // raw external header SPI/GPIO access
   TOS_CAP_CONSOLE = 1u << 7,  // register console commands
 } tos_cap_t;
@@ -215,6 +220,10 @@ typedef struct {
  *  short and non-blocking: no delay/yield/should_stop, no SD/SPI I/O. */
 typedef void (*tos_ui_batch_cb)(void *user);
 
+typedef struct {
+  uint32_t background, text, muted, accent, border, selection;
+} tos_ui_theme_t;
+
 typedef struct tos_ui_api {
   // Screen lifecycle. Opt-in: nothing exists until screen_open().
   esp_err_t (*screen_open)(void); ///< create + show the full-bleed 240x320 screen
@@ -264,6 +273,7 @@ typedef struct tos_ui_api {
   // freed with the widget, so the app's bytes need not outlive the call.
   tos_ui_obj_t (*image)(
       tos_ui_obj_t parent, int32_t x, int32_t y, const void *bin, uint32_t bin_len);
+  esp_err_t (*get_theme)(tos_ui_theme_t *out); ///< minor 28+: copied RGB888 theme
 } tos_ui_api_t;
 
 /** One directory entry from tos_fs_api.list(). */
@@ -322,10 +332,106 @@ typedef struct {
  * while RAW replay and tx_raw use bounded pulse validation. Timings are microseconds, signed:
  * +mark / -space.
  */
+#define TOS_SUBGHZ_DIAG_VERSION    1U
+#define TOS_SUBGHZ_DIAG_MAX_SLOTS  256U
+#define TOS_SUBGHZ_DIAG_MAX_PULSES 1024U
+#define TOS_SUBGHZ_DIAG_REG_COUNT  47U
+#define TOS_SUBGHZ_DIAG_PA_COUNT   8U
+#define TOS_SUBGHZ_DIAG_MAX_MS     30000U
+
+/* ABI 1.27: explicit finite diagnostic RX; ordinary sessions allocate no trace. */
+typedef struct {
+  uint32_t frequency_hz;
+  uint32_t duration_ms;
+  uint16_t slots;
+  uint8_t preset;
+  uint8_t mode;    /* 0 EOF+decode, 1 diagnostic partial RAW */
+  uint8_t rf_path; /* 0 automatic, 1..4 explicit RX diagnostic path */
+  uint8_t reserved[3];
+} tos_subghz_diag_config_t;
+
+typedef struct {
+  uint32_t version;
+  uint32_t session;
+  uint32_t record_sequence;
+  uint32_t event_sequence;
+  uint32_t arm_sequence;
+  uint32_t flags;
+  uint32_t kind;
+  uint64_t callback_us;
+  uint64_t worker_begin_us;
+  uint64_t rearm_begin_us;
+  uint64_t rearm_end_us;
+  uint64_t decode_begin_us;
+  uint64_t decode_end_us;
+  uint64_t status_sample_us;
+  uint32_t raw_count;
+  uint32_t filtered_count;
+  uint32_t removed_short_count;
+  uint32_t symbol_count;
+  int32_t receive_error;
+  int32_t status_error;
+  uint8_t rssi_raw;
+  uint8_t marcstate;
+  uint8_t pktstatus;
+  uint8_t freqest;
+  tos_subghz_signal_t signal;
+} tos_subghz_diag_record_t;
+
+typedef struct {
+  uint32_t version;
+  uint32_t session;
+  uint32_t phase;
+  uint32_t mode;
+  uint32_t callbacks;
+  uint32_t callback_queue_drops;
+  uint32_t staging_drops;
+  uint32_t status_samples;
+  uint32_t terminal_inflight_discarded;
+  uint32_t ring_drops;
+  uint32_t queued;
+  uint32_t dequeued;
+  uint32_t ring_high_water;
+  uint32_t arms;
+  uint32_t arm_failures;
+  uint32_t cleanups;
+  uint32_t partial_callbacks;
+  uint32_t cleanup_failures;
+  uint32_t waits_without_event;
+  uint32_t zero_symbol_events;
+  uint32_t full_buffer_events;
+  uint32_t latest_mailbox_overwrites;
+  uint64_t start_us;
+  uint64_t deadline_us;
+  uint64_t stopped_us;
+  uint64_t now_us;
+  uint64_t initial_readback_us;
+  int32_t initial_readback_error;
+  int32_t terminal_error;
+  int32_t cleanup_error;
+  uint8_t registers[TOS_SUBGHZ_DIAG_REG_COUNT];
+  uint8_t patable[TOS_SUBGHZ_DIAG_PA_COUNT];
+  uint8_t rf_switch_v1;
+  uint8_t rf_switch_v2;
+  uint8_t requested_rf_path;
+  uint8_t restored_rf_switch_v1;
+  uint8_t restored_rf_switch_v2;
+  uint8_t path_restored;
+} tos_subghz_diag_status_t;
+
+#define TOS_SUBGHZ_DIAG_EOF            0U
+#define TOS_SUBGHZ_DIAG_PARTIAL        1U
+#define TOS_SUBGHZ_DIAG_CAPTURE        0U
+#define TOS_SUBGHZ_DIAG_STATUS         1U
+#define TOS_SUBGHZ_DIAG_LAST           1U
+#define TOS_SUBGHZ_DIAG_FULL           2U
+#define TOS_SUBGHZ_DIAG_DECODE_SKIPPED 4U
+#define TOS_SUBGHZ_DIAG_IDLE           0U
+
 typedef struct tos_subghz_api {
   esp_err_t (*rx_start)(uint32_t freq_hz,
                         uint8_t preset,
-                        uint32_t *out_session); ///< minor 21+: windowed async RX; radio-rx
+                        uint32_t *out_session); ///< minor 21+: persistent async RX; radio-rx
   int (*rx_poll)(tos_subghz_signal_t *out);     ///< 1 = new snapshot, 0 = none, <0 = -esp_err_t
   int (*get_raw)(int32_t *out,
                  int max); ///< minor 18+: last successful capture; max 1..1024, count or <0
@@ -347,6 +453,13 @@ typedef struct tos_subghz_api {
                        uint32_t timeout_ms);
   // Minor 15+: one full 80-bin sweep; span 80 Hz..20 MHz within one supported band.
   esp_err_t (*spectrum_capture)(tos_subghz_spectrum_t *out, uint32_t center_hz, uint32_t span_hz);
+  // Minor 27+: owner-only PSRAM FIFO; bounded read uses the RF lock without waiting.
+  esp_err_t (*diag_start)(const tos_subghz_diag_config_t *config, uint32_t *session);
+  // Returns 1 record, 0 empty, or negative error; -ESP_ERR_TIMEOUT is a nonblocking lock miss.
+  int (*diag_read)(uint32_t session, tos_subghz_diag_record_t *record, int32_t *raw, int max);
+  esp_err_t (*diag_status)(uint32_t session, tos_subghz_diag_status_t *status);
+  esp_err_t (*diag_close)(uint32_t session); // stop/quiesce before freeing retained records
+
 } tos_subghz_api_t;
 
 /** Infrared remote protocols (index matches the firmware decoder table). */
@@ -568,6 +681,144 @@ typedef struct {
   esp_err_t (*close)(uint32_t session);
 } tos_header_api_t;
 
+#define TOS_SDR_BINS 256U
+// Modes: 0 spectrum, 1 WFM mono, 2 NFM, 3 AM. Audio uses 240 kS/s.
+typedef struct {
+  uint32_t frequency_hz, sample_rate;
+  int16_t gain_tenth_db, ppm, squelch_dbfs;
+  uint8_t mode, volume;
+  bool automatic_gain, test_pattern;
+} tos_sdr_config_t;
+typedef struct {
+  char tuner[16];
+  uint32_t minimum_hz, maximum_hz, actual_rate;
+  int16_t gains[32];
+  uint8_t gain_count;
+} tos_sdr_identity_t;
+typedef struct {
+  uint32_t state, sequence, error, actual_rate, applied_frequency, bytes_per_second, blocks;
+  uint64_t received_bytes;
+  uint32_t pattern_errors, clipped_per_mille;
+  tos_sdr_identity_t identity;
+  int16_t bins[TOS_SDR_BINS]; // dBFS * 10, FFT-shifted, DC removed; not calibrated dBm.
+  char detail[64];
+} tos_sdr_snapshot_t;
+typedef struct {
+  esp_err_t (*start)(const tos_sdr_config_t *config);
+  esp_err_t (*configure)(const tos_sdr_config_t *config);
+  esp_err_t (*get)(tos_sdr_snapshot_t *out);
+  esp_err_t (*stop)(void);
+} tos_sdr_api_t;
+
+/* ABI 1.26: USB GPS wardriving. Firmware owns USB callbacks, scan buffers and
+ * JSONL files. start requires RADIO_RX, USB_HOST and FS_WRITE. stop requests
+ * asynchronous save/cleanup; poll running until false before leaving. */
+#define TOS_WARDRIVE_ROWS 4U
+typedef struct {
+  char ssid[33];
+  int8_t rssi;
+  uint8_t channel, auth;
+  bool located;
+} tos_wardrive_row_t;
+typedef struct {
+  bool running, stopping, paused, scanning, gps_online, has_fix, storage_ok;
+  uint8_t band, satellites, visible;
+  uint32_t elapsed_s, cycles, observations, unique, saved, located, buffered, dropped;
+  uint32_t gps_bytes, checksum_errors, scan_errors, storage_errors, usb_dropped, usb_state;
+  int32_t radio_error, storage_error, gps_error;
+  int32_t latitude_e7, longitude_e7;
+  uint16_t hdop_tenth;
+  char detail[64], path[96];
+  tos_wardrive_row_t rows[TOS_WARDRIVE_ROWS];
+} tos_wardrive_snapshot_t;
+typedef struct {
+  esp_err_t (*start)(uint8_t band); /* 0 dual band, 1 2.4 GHz, 2 5 GHz; USB GPS */
+  esp_err_t (*get)(tos_wardrive_snapshot_t *out);
+  esp_err_t (*pause)(bool paused);
+  esp_err_t (*stop)(void);
+} tos_wardrive_api_t;
+
+#define TOS_THERMAL_PIXELS       768U
+#define TOS_THERMAL_WIDTH        32U
+#define TOS_THERMAL_HEIGHT       24U
+#define TOS_THERMAL_DETAIL_BYTES 64U
+
+typedef enum {
+  TOS_THERMAL_STATE_IDLE = 0,
+  TOS_THERMAL_STATE_UNPLUG,
+  TOS_THERMAL_STATE_WAIT,
+  TOS_THERMAL_STATE_SETUP,
+  TOS_THERMAL_STATE_LIVE,
+  TOS_THERMAL_STATE_STOPPING,
+  TOS_THERMAL_STATE_ERROR,
+  TOS_THERMAL_STATE_COUNT
+} tos_thermal_state_t;
+
+typedef struct {
+  uint32_t state;
+  int32_t error;
+  uint32_t sequence, frame_age_ms, frames, bytes, dropped, bad_frames;
+  uint32_t fps_milli;
+  uint16_t usb_vid, usb_pid, width, height;
+  uint16_t min_index, max_index;
+  uint8_t connected, has_frame, running, reserved;
+  int32_t ambient_centi_c, min_centi_c, max_centi_c, center_centi_c;
+  int32_t pixels_centi_c[TOS_THERMAL_PIXELS];
+  char detail[TOS_THERMAL_DETAIL_BYTES];
+} tos_thermal_snapshot_t;
+
+typedef struct {
+  esp_err_t (*start)(void);
+  esp_err_t (*get)(tos_thermal_snapshot_t *out);
+  esp_err_t (*stop)(void);
+  esp_err_t (*save)(const tos_thermal_snapshot_t *frame, char *out_path, size_t capacity);
+} tos_thermal_api_t;
+
+#define TOS_UHF_MAX_TAGS     64U
+#define TOS_UHF_TAG_BYTES    129U
+#define TOS_UHF_DETAIL_BYTES 64U
+#define TOS_UHF_VENDOR_BYTES 64U
+
+typedef enum {
+  TOS_UHF_STATE_IDLE = 0,
+  TOS_UHF_STATE_UNPLUG,
+  TOS_UHF_STATE_WAIT,
+  TOS_UHF_STATE_SETUP,
+  TOS_UHF_STATE_LIVE,
+  TOS_UHF_STATE_STOPPING,
+  TOS_UHF_STATE_ERROR,
+  TOS_UHF_STATE_COUNT
+} tos_uhf_state_t;
+
+typedef struct {
+  uint32_t reads, first_seen_ms, last_seen_ms;
+  char text[TOS_UHF_TAG_BYTES];
+  uint8_t reserved[3];
+} tos_uhf_tag_t;
+
+typedef struct {
+  uint32_t state;
+  int32_t error;
+  uint32_t sequence, total_reads, stored_tags, dropped_tags, malformed_reports;
+  uint32_t report_count, elapsed_ms, last_read_age_ms;
+  uint16_t usb_vid, usb_pid;
+  uint8_t connected, running, paused, vendor_ready;
+  uint32_t vendor_report_count;
+  uint8_t last_vendor_len, reserved[3];
+  uint8_t last_vendor[TOS_UHF_VENDOR_BYTES];
+  char detail[TOS_UHF_DETAIL_BYTES];
+  tos_uhf_tag_t tags[TOS_UHF_MAX_TAGS];
+} tos_uhf_snapshot_t;
+
+typedef struct {
+  esp_err_t (*start)(void);
+  esp_err_t (*get)(tos_uhf_snapshot_t *out);
+  esp_err_t (*pause)(bool paused);
+  esp_err_t (*clear)(void);
+  esp_err_t (*stop)(void);
+  esp_err_t (*save)(const tos_uhf_snapshot_t *snapshot, char *out_path, size_t capacity);
+} tos_uhf_api_t;
+
 typedef struct tos_api {
   uint32_t abi_major;
   uint32_t abi_minor;
@@ -605,8 +856,12 @@ typedef struct tos_api {
   const tos_ir_api_t *ir;     ///< decoded infrared (minor 11+); receive/send capabilities
   const tos_subghz_api_t
       *subghz; ///< native observations and owned sessions (minor 21+); per-call RX/TX caps
-  const tos_lora_api_t *lora;     ///< chat/text; copied nodes (minor 20+); per-call RX/TX caps
-  const tos_header_api_t *header; ///< external header, minor 24+, TOS_CAP_HEADER
+  const tos_lora_api_t *lora;         ///< chat/text; copied nodes (minor 20+); per-call RX/TX caps
+  const tos_header_api_t *header;     ///< external header, minor 24+, TOS_CAP_HEADER
+  const tos_sdr_api_t *sdr;           ///< minor 25, USB_HOST + RADIO_RX, task-owned lifetime
+  const tos_wardrive_api_t *wardrive; ///< minor 26, task-owned USB GPS survey
+  const tos_thermal_api_t *thermal;   ///< minor 28, USB_HOST, task-owned camera
+  const tos_uhf_api_t *uhf;           ///< minor 29, USB_HOST + RADIO_RX, external UHF inventory
 } tos_api_t;
 
 /** @brief The shared, const host API table handed to every app at entry. */

@@ -27,6 +27,10 @@
 #include "tos_api_nfc_session.h"
 #include "tos_api_lora.h"
 #include "tos_api_header.h"
+#include "tos_api_sdr.h"
+#include "tos_api_wardrive.h"
+#include "tos_api_thermal.h"
+#include "tos_api_uhf.h"
 
 // One binding per running app task, plus headroom for handoffs.
 #define TOS_MAX_APP_BINDINGS 8
@@ -47,6 +51,10 @@ esp_err_t tos_app_ctx_bind(void *task, tos_app_ctx_t *ctx) {
   tos_api_nfc_session_cancel_owner(task);
   tos_api_lora_cancel_owner(task);
   tos_api_header_cancel_owner(task);
+  tos_api_sdr_cancel_owner(task);
+  tos_api_wardrive_cancel_owner(task);
+  tos_api_thermal_cancel_owner(task);
+  tos_api_uhf_cancel_owner(task);
   esp_err_t err = ESP_ERR_NO_MEM;
   portENTER_CRITICAL(&s_lock);
   int free_slot = -1;
@@ -77,6 +85,10 @@ void tos_app_ctx_unbind(void *task) {
   tos_api_nfc_session_cancel_owner(task);
   tos_api_lora_cancel_owner(task);
   tos_api_header_cancel_owner(task);
+  tos_api_sdr_cancel_owner(task);
+  tos_api_wardrive_cancel_owner(task);
+  tos_api_thermal_cancel_owner(task);
+  tos_api_uhf_cancel_owner(task);
   portENTER_CRITICAL(&s_lock);
   for (int i = 0; i < TOS_MAX_APP_BINDINGS; i++) {
     if (s_bindings[i].task == task) {
@@ -151,6 +163,34 @@ void tos_app_regs_record_hostlink(tos_app_regs_t *regs, uint8_t category, uint8_
   r->kind = 1;
   r->hl_category = category;
   r->hl_op_min = op_min;
+}
+
+bool tos_app_regs_has_hostlink(const tos_app_regs_t *regs, uint8_t category, uint8_t op_min) {
+  if (regs == NULL)
+    return false;
+  for (int i = 0; i < regs->count; i++) {
+    const tos_app_reg_t *registration = &regs->items[i];
+    if (registration->kind == 1 && registration->hl_category == category &&
+        registration->hl_op_min == op_min)
+      return true;
+  }
+  return false;
+}
+
+void tos_app_regs_forget_hostlink(tos_app_regs_t *regs, uint8_t category, uint8_t op_min) {
+  if (regs == NULL)
+    return;
+  for (int i = 0; i < regs->count; i++) {
+    tos_app_reg_t *registration = &regs->items[i];
+    if (registration->kind == 1 && registration->hl_category == category &&
+        registration->hl_op_min == op_min) {
+      memmove(
+          registration, registration + 1, (size_t)(regs->count - i - 1) * sizeof(*registration));
+      regs->count--;
+      memset(&regs->items[regs->count], 0, sizeof(*registration));
+      return;
+    }
+  }
 }
 
 void tos_app_regs_teardown(tos_app_regs_t *regs) {

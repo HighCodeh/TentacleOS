@@ -800,7 +800,7 @@ static int cmd_cc1101(int argc, char **argv) {
     uint8_t async_mdmcfg2 = cc1101_read_reg(CC1101_MDMCFG2);
     uint8_t async_pktctrl0 = cc1101_read_reg(CC1101_PKTCTRL0);
     bool async_ok = async_part == 0x00U && async_version == 0x14U && async_frend0 == 0x11U &&
-                    async_table[0] == 0x00U && async_table[1] == 0xC0U && async_mdmcfg2 == 0x30U &&
+                    async_table[0] == 0x00U && async_table[1] != 0x00U && async_mdmcfg2 == 0x30U &&
                     async_pktctrl0 == 0x32U;
     printf("CC1101 PA check stage ASYNC: id=%02X/%02X FREND0=%02X MDMCFG2=%02X "
            "PKTCTRL0=%02X PATABLE=%02X/%02X %s\n",
@@ -813,15 +813,19 @@ static int cmd_cc1101(int argc, char **argv) {
            async_table[1],
            async_ok ? "PASS" : "FAIL");
 
-    cc1101_set_pa(CC1101_TX_TEST_PA_DBM);
+    /* Exercise PATABLE without changing the persistent requested PA level.
+     * Recovery below reapplies that previous request, including after a failed
+     * diagnostic write. The initial ASYNC level need not have been +10 dBm. */
+    const uint8_t test_pa[8] = {0x00U, 0x12U};
+    esp_err_t low_write_err = cc1101_write_burst(CC1101_PATABLE, test_pa, sizeof(test_pa));
     vTaskDelay(pdMS_TO_TICKS(3));
     uint8_t low_table[8] = {0};
     cc1101_read_burst(CC1101_PATABLE, low_table, sizeof(low_table));
     uint8_t low_part = cc1101_status_reg(CC1101_PARTNUM);
     uint8_t low_version = cc1101_status_reg(CC1101_VERSION);
     uint8_t low_frend0 = cc1101_read_reg(CC1101_FREND0);
-    bool low_ok = low_part == 0x00U && low_version == 0x14U && low_frend0 == 0x11U &&
-                  low_table[0] == 0x00U && low_table[1] == 0x12U;
+    bool low_ok = low_write_err == ESP_OK && low_part == 0x00U && low_version == 0x14U &&
+                  low_frend0 == 0x11U && memcmp(low_table, test_pa, sizeof(test_pa)) == 0;
     printf("CC1101 PA check stage -30dBm: id=%02X/%02X FREND0=%02X "
            "PATABLE=%02X/%02X %s\n",
            low_part,
@@ -833,7 +837,10 @@ static int cmd_cc1101(int argc, char **argv) {
 
     esp_err_t restore_err = cc1101_recover();
     uint8_t restored_version = cc1101_status_reg(CC1101_VERSION);
-    bool restored = restore_err == ESP_OK && restored_version == 0x14U;
+    uint8_t restored_pa[8] = {0};
+    cc1101_read_burst(CC1101_PATABLE, restored_pa, sizeof(restored_pa));
+    bool restored = restore_err == ESP_OK && restored_version == 0x14U &&
+                    memcmp(restored_pa, async_table, sizeof(restored_pa)) == 0;
     printf("CC1101 PA check: %s; STX not called; RF TX=OFF; restore=%s\n",
            (async_ok && low_ok && restored) ? "PASS" : "FAIL",
            restored ? "PASS" : "FAIL");

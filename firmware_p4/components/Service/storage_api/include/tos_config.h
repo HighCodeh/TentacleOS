@@ -42,12 +42,28 @@ extern "C" {
 #define ASSETS_CONFIG_SYSTEM FLASH_CONFIG_SYSTEM
 #define ASSETS_CONFIG_LED    FLASH_CONFIG_LED
 
+#define TOS_WALLPAPER_PATH_SIZE 256
+#define TOS_WALLPAPER_THEME     0
+#define TOS_WALLPAPER_OCTOBIT   1
+#define TOS_WALLPAPER_FILE      2
+#define TOS_WALLPAPER_COVER     0
+#define TOS_WALLPAPER_CONTAIN   1
+
+typedef struct {
+  int kind;
+  char path[TOS_WALLPAPER_PATH_SIZE];
+  int fit;
+  int dim;
+  bool motion;
+} tos_wallpaper_config_t;
+
 typedef struct {
   int brightness;
   int rotation;
   char theme[32];
   int auto_lock_seconds;
   bool auto_dim;
+  tos_wallpaper_config_t wallpaper;
 } tos_config_screen_t;
 
 typedef struct {
@@ -124,6 +140,7 @@ void tos_config_load_all(void);
 /** Persist a catalog profile and apply it only after a successful write. */
 esp_err_t tos_config_set_battery_profile(const char *id);
 esp_err_t tos_config_set_power_saving(bool enabled);
+esp_err_t tos_config_set_wallpaper(const tos_wallpaper_config_t *wallpaper);
 esp_err_t tos_config_save(const char *sd_path, const char *module);
 
 #ifdef __cplusplus

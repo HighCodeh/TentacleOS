@@ -76,6 +76,9 @@ esp_err_t console_service_init(void) {
   register_audio_commands();
   register_subghz_commands();
   register_apprun_commands();
+  register_sdr_commands();
+  register_thermal_commands();
+  register_uhf_commands();
   register_resource_commands();
   register_sd_commands();
   register_rf_commands();

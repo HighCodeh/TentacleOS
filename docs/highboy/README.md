@@ -42,6 +42,11 @@ with a diagnostic instead of reporting success or bypassing formatting.
 Host tests: `python3 tools/highboy/test_formatter.py` cover resolution, version
 mismatch, repeated installation and installer failure with mocked dependencies.
 
+## Laboratory publication
+
+See the [2026-12-05 delivery review](LAB_DELIVERY_20261205.md) for the 30-commit
+series, source baseline, validation, app artifacts and unresolved hardware limits.
+
 ## Ownership and layout
 
 This is an editable source repository, not another generated `integrated_*/source`

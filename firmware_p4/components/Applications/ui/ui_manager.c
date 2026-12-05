@@ -48,6 +48,9 @@
 #include "boot_map_ui.h"
 #include "crash_report_ui.h"
 #include "home_ui.h"
+#include "wallpaper_settings_ui.h"
+#include "rf_audio_ui.h"
+#include "lora_notify_ui.h"
 #include "menu_ui.h"
 #include "wifi_ui.h"
 #include "wardrive_ui.h"
@@ -55,6 +58,7 @@
 #include "wifi_channel_ui.h"
 #include "wifi_client_ui.h"
 #include "wifi_scan_ui.h"
+#include "wifi_live_scan_ui.h"
 #include "wifi_names_ui.h"
 #include "connect_wifi_ui.h"
 #include "ui_ble_menu.h"
@@ -360,6 +364,9 @@ void ui_init(void) {
   if (ui_acquire()) {
     lv_port_indev_set_guard(keypad_dispatch_blocked);
     power_policy_init();
+    esp_err_t notify_error = lora_notify_ui_init();
+    if (notify_error != ESP_OK)
+      ESP_LOGE(TAG, "LoRa notification init failed: %s", esp_err_to_name(notify_error));
     dropdown_ui_global_init();
     lv_timer_create(render_beat_cb, RENDER_BEAT_MS, NULL);
     lv_timer_create(ui_input_pump, UI_INPUT_PUMP_MS, NULL);
@@ -422,6 +429,7 @@ static void ui_boot_task(void *pvParameter) {
 }
 
 static void clear_current_screen(void) {
+  wifi_live_scan_ui_close();
   keyboard_close();
   ui_input_set_screen_handler(NULL, NULL);
   if (main_group != NULL) {
@@ -462,6 +470,10 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
       return ui_files_close;
     case SCREEN_HOME:
       return ui_home_close;
+    case SCREEN_WALLPAPER_SETTINGS:
+      return ui_wallpaper_settings_close;
+    case SCREEN_RF_AUDIO:
+      return ui_rf_audio_close;
     case SCREEN_MENU:
       return ui_menu_close;
     case SCREEN_GAMES_MENU:
@@ -501,6 +513,8 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
       return pc_monitor_ui_stop;
     case SCREEN_WIFI_ESP_SCAN:
       return ui_wifi_esp_scan_stop;
+    case SCREEN_WIFI_SIGNAL_LOCATOR:
+      return ui_wifi_signal_locator_stop;
     case SCREEN_WIFI_HANDSHAKE:
       return ui_wifi_handshake_stop;
     case SCREEN_WIFI_ETHERNET:
@@ -585,6 +599,10 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_wifi_esp_scan_open;
     case SCREEN_HOME:
       return ui_home_open;
+    case SCREEN_WALLPAPER_SETTINGS:
+      return ui_wallpaper_settings_open;
+    case SCREEN_RF_AUDIO:
+      return ui_rf_audio_open;
     case SCREEN_MENU:
       return ui_menu_open;
     case SCREEN_WIFI_MENU:
@@ -880,7 +898,6 @@ bool ui_screen_shows_chrome(screen_id_t s) {
     case SCREEN_WIFI_PROBE_MON:
     case SCREEN_WIFI_TARGET_CLIENTS:
     case SCREEN_WIFI_DEAUTH_DETECTOR:
-    case SCREEN_WIFI_SIGNAL_LOCATOR:
     case SCREEN_WIFI_HANDSHAKE:
     case SCREEN_WIFI_HOTSPOT:
     case SCREEN_WIFI_ETHERNET:
@@ -907,9 +924,7 @@ bool ui_screen_shows_chrome(screen_id_t s) {
     case SCREEN_IR_BURST:
     case SCREEN_IR_CONTROLLER:
     case SCREEN_IR_RAW:
-    case SCREEN_SUBGHZ_WATERFALL:
     case SCREEN_SUBGHZ_SPECTRUM:
-    case SCREEN_SUBGHZ_READ:
     case SCREEN_SUBGHZ_SEND:
     case SCREEN_SUBGHZ_BRUTE:
     case SCREEN_WAV_PLAYER:
@@ -957,6 +972,16 @@ static bool is_lora_screen(screen_id_t s) {
     default:
       return false;
   }
+}
+
+static void update_lora_navigation_radio(screen_id_t from, screen_id_t to) {
+  // Mesh workers retain radio ownership while their UI is in the background.
+  if (lora_session_active() != LORA_PROTO_NONE)
+    return;
+  if (is_lora_screen(from) && !is_lora_screen(to))
+    sx1262_stop_rx();
+  else if (!is_lora_screen(from) && is_lora_screen(to))
+    (void)sx1262_receive_continuous();
 }
 
 // Display lease (RES_DISPLAY). The UI holds it while a native firmware screen is
@@ -1047,10 +1072,7 @@ void ui_switch_screen(screen_id_t new_screen) {
     ui_chrome_set_status_enabled(ui_screen_shows_chrome(new_screen));
     open_fn();
     current_screen_id = new_screen;
-    if (is_lora_screen(from) && !is_lora_screen(new_screen))
-      sx1262_stop_rx();
-    else if (!is_lora_screen(from) && is_lora_screen(new_screen))
-      (void)sx1262_receive_continuous();
+    update_lora_navigation_radio(from, new_screen);
     if (outgoing != NULL) {
       lv_obj_remove_event_dsc(outgoing, outgoing_watch);
       if (outgoing != lv_screen_active())

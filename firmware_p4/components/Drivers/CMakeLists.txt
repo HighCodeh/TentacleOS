@@ -21,6 +21,13 @@ file(GLOB_RECURSE RF_FRONTEND_SRCS "rf_frontend/*.c")
 
 
 idf_component_register(SRCS
+  "usb_gps/usb_gps.c"
+  "usb_thermal/usb_thermal.c"
+  "usb_uhf/usb_uhf.c"
+  "rtl_sdr/rtl_sdr_frontend.c"
+  "rtl_sdr/rtl_sdr_usb.c"
+  "rtl_sdr/upstream/tuner_fc0013.c"
+  "rtl_sdr/upstream/tuner_r82xx.c"
   "usb_ethernet/usb_ethernet.c"
   "usb_ethernet/usb_ethernet_ntb.c"
   "pins/board_pins.c"
@@ -32,6 +39,8 @@ idf_component_register(SRCS
   "bq25896/battery_service.c"
   "bq25896/bq27220.c"
   "cc1101/cc1101.c"
+  "cc1101/cc1101_audio.c"
+  "cc1101/cc1101_bench.c"
   "cc1101/cc1101_config.c"
   "cc1101/cc1101_lease.c"
   "st7789/st7789.c"
@@ -55,6 +64,10 @@ idf_component_register(SRCS
   ${RF_FRONTEND_SRCS}
 
   INCLUDE_DIRS
+  "usb_gps/include"
+  "usb_thermal/include"
+  "usb_uhf/include"
+  "rtl_sdr/include"
   "usb_ethernet/include"
   "sys_prio/include"
   "input_manager/include"
@@ -101,6 +114,7 @@ idf_component_register(SRCS
   esp_timer
   usb
   usb_host_cdc_acm
+  usb_host_ch34x_vcp
   esp_tinyusb
   soc
   "led_strip")
@@ -116,3 +130,7 @@ set_source_files_properties(
   "st25r3916/st25r3916_core.c" "st25r3916/highboy_nfc.c"
   "buttons_gpio/buttons_gpio.c" "input_manager/input_manager.c"
   PROPERTIES COMPILE_OPTIONS "-Os")
+
+# Upstream tuner translation units retain their own warnings and license.
+set_source_files_properties("rtl_sdr/upstream/tuner_fc0013.c" "rtl_sdr/upstream/tuner_r82xx.c"
+  PROPERTIES COMPILE_OPTIONS "-Wno-unused-variable;-Wno-unused-function;-Wno-unused-const-variable;-Wno-unused-parameter")
