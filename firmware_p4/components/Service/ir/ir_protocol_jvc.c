@@ -31,7 +31,8 @@ bool ir_protocol_jvc_decode(const rmt_symbol_word_t *symbols, size_t count, ir_d
   if (count < JVC_MIN_SYMBOLS_REPEAT)
     return false;
 
-  if (count >= JVC_MIN_SYMBOLS_FULL && ir_match(symbols[0].duration0, JVC_HEADER_MARK) &&
+  if (count == JVC_MIN_SYMBOLS_FULL && symbols[0].level0 == 1 && symbols[0].level1 == 0 &&
+      ir_match(symbols[0].duration0, JVC_HEADER_MARK) &&
       ir_match(symbols[0].duration1, JVC_HEADER_SPACE)) {
     has_header = true;
     data_offset = 1;
@@ -47,6 +48,17 @@ bool ir_protocol_jvc_decode(const rmt_symbol_word_t *symbols, size_t count, ir_d
   }
 
   if (count < data_offset + JVC_FRAME_BITS + 1)
+    return false;
+
+  for (size_t i = data_offset; i < data_offset + JVC_FRAME_BITS; i++) {
+    if (symbols[i].level0 != 1 || symbols[i].level1 != 0 ||
+        !ir_match(symbols[i].duration0, JVC_BIT_MARK) ||
+        (!ir_match(symbols[i].duration1, JVC_ONE_SPACE) &&
+         !ir_match(symbols[i].duration1, JVC_ZERO_SPACE)))
+      return false;
+  }
+  if (symbols[data_offset + JVC_FRAME_BITS].level0 != 1 ||
+      !ir_match(symbols[data_offset + JVC_FRAME_BITS].duration0, JVC_BIT_MARK))
     return false;
 
   ir_pulse_distance_cfg_t cfg = {

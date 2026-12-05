@@ -157,6 +157,32 @@ polarity on a logic analyzer, long AC frames, cancellation/reset while active,
 DC current/temperature and simultaneous Wi-Fi/BLE/SPI load. Host tests cannot
 establish RMT interrupt latency, optical range or the electrical torch limit.
 
+### Codec regressions and metadata limits
+
+`python3 tools/ir_api/test_ir_codecs.py` links the production codecs to host RMT
+fixtures. It checks NEC and SIRC waveforms built independently of the encoders,
+pinned Flipper RC5/RC5X reference captures, malformed timing/level rejection,
+JVC header polarity, and the complete 45 ms Denon inter-frame silence without
+an interior zero-duration symbol. Use `IR_TEST_SANITIZERS=undefined` where the
+host ASan runtime is unavailable; an empty value disables instrumentation.
+
+RC5 uses its field bit to distinguish command bits 0–63 from 64–127. NEC and
+Sony decoding retain their existing `extended`/`nbits` native metadata, and Sony
+encoding respects the captured 12/15/20-bit length. This does not extend the
+legacy host-link or `.hb` decoded-code layout: those adapters still omit these
+fields, so lossless replay of ambiguous variants requires the preserved RAW
+waveform. Codec tests validate software behavior, not optical power or range.
+
+A CHIGO air-conditioner remote captured during the December 2026 bench test
+produced complete 197-pulse frames that the pinned
+[IRremoteESP8266 Neoclima decoder](https://github.com/crankyoldgit/IRremoteESP8266/blob/1e2f0f3ef0a93cbf2a8ddb2e95130f8f4c584b3f/src/ir_Neoclima.cpp)
+accepts as 96-bit states with valid checksums. There is no Neoclima96 decoder
+in the native decoded-code library. Such a frame remains `ESP_ERR_NOT_FOUND`
+with RAW available; that result is not proof of receiver failure. This does not
+establish compatibility with every CHIGO model. A future AC decoder needs a
+byte-array state interface; a 96-bit AC state must not be squeezed into the
+legacy address/command fields.
+
 ## Decoded Frame (`ir_data_t`)
 
 ```c

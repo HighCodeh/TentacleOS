@@ -84,9 +84,11 @@ size_t ir_protocol_denon_encode(const ir_data_t *data, rmt_symbol_word_t *symbol
 
   if (n1 + 1 > max)
     return 0;
-  symbols[n1].duration0 = DENON_REPEAT_GAP_US / 2;
+  // Keep the 45 ms silence, without an interior zero-duration RMT terminator.
+  symbols[n1 - 1].duration1 = DENON_REPEAT_GAP_US / 3;
+  symbols[n1].duration0 = DENON_REPEAT_GAP_US / 3;
   symbols[n1].level0 = 0;
-  symbols[n1].duration1 = DENON_REPEAT_GAP_US / 2;
+  symbols[n1].duration1 = DENON_REPEAT_GAP_US - 2 * (DENON_REPEAT_GAP_US / 3);
   symbols[n1].level1 = 0;
   size_t idx = n1 + 1;
 
