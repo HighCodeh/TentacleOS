@@ -37,6 +37,7 @@
 #include "ui_metrics.h"
 #include "ui_theme.h"
 
+static bool s_return_to_continuous;
 static const char *TAG = "SUBGHZ_SEND_UI";
 
 #define ANTENNA_ICON       "/assets/icons/settings_input_antenna.bin"
@@ -447,7 +448,9 @@ static void subghz_send_input(const input_event_t *event, void *context) {
     stop_tx();
     subghz_replay_free(&s_replay);
     if (s_is_direct) {
-      ui_switch_screen(SCREEN_SUBGHZ_MENU);
+      bool return_to_continuous = s_return_to_continuous;
+      s_return_to_continuous = false;
+      ui_switch_screen(return_to_continuous ? SCREEN_SUBGHZ_READ_CONTINUOUS : SCREEN_SUBGHZ_MENU);
     } else {
       s_view = SUBGHZ_SEND_LIST;
       build_list();
@@ -478,7 +481,12 @@ void ui_subghz_send_stop(void) {
   subghz_replay_free(&s_replay);
 }
 
+void ui_subghz_send_return_to_continuous(void) {
+  s_return_to_continuous = true;
+}
+
 esp_err_t ui_subghz_send_capture(uint32_t sequence) {
+  s_return_to_continuous = false;
   char *text = NULL;
   subghz_replay_free(&s_pending_replay);
   subghz_raw_file_t *file = NULL;
@@ -498,6 +506,7 @@ esp_err_t ui_subghz_send_capture(uint32_t sequence) {
 }
 
 void ui_subghz_send_select(const char *name) {
+  s_return_to_continuous = false;
   subghz_replay_free(&s_pending_replay);
   snprintf(s_pending_name, sizeof(s_pending_name), "%s", name != NULL ? name : "");
 }

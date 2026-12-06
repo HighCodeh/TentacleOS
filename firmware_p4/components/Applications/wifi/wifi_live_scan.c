@@ -30,6 +30,7 @@
 #define LIVE_RPC_MS          1000
 #define LIVE_POLL_MS         30
 #define LIVE_STEP_TIMEOUT_US 5000000
+#define LIVE_US_PER_MS       1000
 #define LIVE_SSID_ASCII_MIN  0x20
 #define LIVE_SSID_ASCII_MAX  0x7E
 
@@ -40,12 +41,14 @@ EXT_RAM_BSS_ATTR static wifi_live_scan_observation_t s_observations[WIFI_LIVE_SC
 static wifi_live_scan_status_t s_status;
 static atomic_bool s_stop;
 static uint8_t s_band;
+static uint8_t s_next_slot;
+static bool s_has_session;
 
 static void worker(void *arg);
 static void merge_record(wifi_ap_record_t *record);
 static esp_err_t scan_step(uint8_t slot);
 
-esp_err_t wifi_live_scan_start(uint8_t band) {
+static esp_err_t start_session(uint8_t band, bool retained) {
   if (band > SPI_WIFI_BAND_5G)
     return ESP_ERR_INVALID_ARG;
   portENTER_CRITICAL(&s_lock);
@@ -53,8 +56,19 @@ esp_err_t wifi_live_scan_start(uint8_t band) {
     portEXIT_CRITICAL(&s_lock);
     return ESP_ERR_INVALID_STATE;
   }
-  s_status = (wifi_live_scan_status_t){.is_running = true, .revision = s_status.revision + 1};
-  s_band = band;
+  if (retained && !s_has_session) {
+    portEXIT_CRITICAL(&s_lock);
+    return ESP_ERR_INVALID_STATE;
+  }
+  if (!retained) {
+    s_status = (wifi_live_scan_status_t){.revision = s_status.revision + 1};
+    s_band = band;
+    s_next_slot = band == SPI_WIFI_BAND_5G ? SPI_WIFI_SCAN_2G_SLOTS : 0;
+    s_has_session = true;
+  }
+  s_status.is_running = true;
+  s_status.saved = false;
+  s_status.error = ESP_OK;
   atomic_store(&s_stop, false);
   portEXIT_CRITICAL(&s_lock);
   if (xTaskCreatePinnedToCore(
@@ -67,6 +81,29 @@ esp_err_t wifi_live_scan_start(uint8_t band) {
   s_status.error = ESP_ERR_NO_MEM;
   portEXIT_CRITICAL(&s_lock);
   return ESP_ERR_NO_MEM;
+}
+
+esp_err_t wifi_live_scan_start(uint8_t band) {
+  return start_session(band, false);
+}
+
+esp_err_t wifi_live_scan_resume(void) {
+  return start_session(SPI_WIFI_BAND_DUAL, true);
+}
+
+esp_err_t wifi_live_scan_get_entry(uint16_t index,
+                                   wifi_ap_record_t *out_record,
+                                   wifi_live_scan_observation_t *out_stats) {
+  if (out_record == NULL || out_stats == NULL)
+    return ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_lock);
+  bool found = index < s_status.count;
+  if (found) {
+    *out_record = s_records[index];
+    *out_stats = s_observations[index];
+  }
+  portEXIT_CRITICAL(&s_lock);
+  return found ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
 void wifi_live_scan_stop(void) {
@@ -108,6 +145,7 @@ static void merge_record(wifi_ap_record_t *record) {
   for (size_t i = 0; record->ssid[i] != '\0'; i++)
     if (record->ssid[i] < LIVE_SSID_ASCII_MIN || record->ssid[i] > LIVE_SSID_ASCII_MAX)
       record->ssid[i] = '?';
+  uint32_t now = (uint32_t)(esp_timer_get_time() / LIVE_US_PER_MS);
   portENTER_CRITICAL(&s_lock);
   uint16_t at = 0;
   while (at < s_status.count &&
@@ -119,7 +157,13 @@ static void merge_record(wifi_ap_record_t *record) {
       memcpy(record->ssid, s_records[at].ssid, sizeof(record->ssid));
     wifi_live_scan_observation_t *stats = &s_observations[at];
     if (at == s_status.count)
-      *stats = (wifi_live_scan_observation_t){.rssi_min = record->rssi, .rssi_max = record->rssi};
+      *stats = (wifi_live_scan_observation_t){
+          .first_seen_ms = now, .rssi_min = record->rssi, .rssi_max = record->rssi};
+    stats->last_seen_ms = now;
+    stats->recent_rssi[stats->history_head] = record->rssi;
+    stats->history_head = (stats->history_head + 1) % WIFI_LIVE_SCAN_HISTORY_COUNT;
+    if (stats->history_count < WIFI_LIVE_SCAN_HISTORY_COUNT)
+      stats->history_count++;
     if (record->rssi < stats->rssi_min)
       stats->rssi_min = record->rssi;
     if (record->rssi > stats->rssi_max)
@@ -200,24 +244,29 @@ static esp_err_t scan_step(uint8_t slot) {
 static void worker(void *arg) {
   (void)arg;
   esp_err_t err = ESP_OK;
+  bool saved;
   uint8_t first = s_band == SPI_WIFI_BAND_5G ? SPI_WIFI_SCAN_2G_SLOTS : 0;
   uint8_t end = s_band == SPI_WIFI_BAND_2G ? SPI_WIFI_SCAN_2G_SLOTS : SPI_WIFI_SCAN_SLOT_COUNT;
   while (!atomic_load(&s_stop)) {
-    for (uint8_t slot = first; slot < end && !atomic_load(&s_stop); slot++) {
-      err = scan_step(slot);
-      if (err != ESP_OK)
-        goto cleanup;
+    err = scan_step(s_next_slot);
+    if (err != ESP_OK)
+      goto cleanup;
+    if (!atomic_load(&s_stop)) {
+      if (++s_next_slot >= end) {
+        s_next_slot = first;
+        portENTER_CRITICAL(&s_lock);
+        s_status.sweeps++;
+        portEXIT_CRITICAL(&s_lock);
+      }
     }
-    portENTER_CRITICAL(&s_lock);
-    s_status.sweeps++;
-    portEXIT_CRITICAL(&s_lock);
   }
 cleanup:
-  (void)ap_scanner_save_snapshot(s_records, s_status.count);
+  saved = s_status.count > 0 && ap_scanner_save_snapshot(s_records, s_status.count);
   if (err != ESP_OK)
     ESP_LOGW(TAG, "Live scan stopped: %s", esp_err_to_name(err));
   portENTER_CRITICAL(&s_lock);
   s_status.error = err;
+  s_status.saved = saved;
   s_status.is_running = false;
   s_status.revision++;
   portEXIT_CRITICAL(&s_lock);

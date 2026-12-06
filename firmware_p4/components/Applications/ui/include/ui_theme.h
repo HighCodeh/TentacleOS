@@ -78,6 +78,20 @@ static inline lv_color_t ui_theme_get_waterfall_color(uint8_t intensity) {
                       position % UI_THEME_WATERFALL_MAX);
 }
 
+/** Fixed RAW signal intensity palette, independent of the interface accent. */
+static inline lv_color_t ui_theme_get_raw_signal_color(uint8_t intensity) {
+  static const uint32_t RAW_COLORS[] = {
+      0x02030A, 0x151047, 0x392076, 0x7438B5, 0xAF53D3, 0xE57E5A, 0xFFD45B, 0xFFF4D0};
+  const uint32_t segments = sizeof(RAW_COLORS) / sizeof(RAW_COLORS[0]) - 1;
+  uint32_t position = intensity * segments;
+  uint32_t index = position / UI_THEME_WATERFALL_MAX;
+  if (index == segments)
+    return lv_color_hex(RAW_COLORS[index]);
+  return lv_color_mix(lv_color_hex(RAW_COLORS[index + 1]),
+                      lv_color_hex(RAW_COLORS[index]),
+                      position % UI_THEME_WATERFALL_MAX);
+}
+
 /** @brief Initialize the theme system from config or fallback. */
 void ui_theme_init(void);
 

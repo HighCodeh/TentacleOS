@@ -102,6 +102,7 @@ idf_component_register(SRCS
   "ui/screens/gpio/include"
   "ui/screens/haptic/include"
   "ui/screens/home/include"
+  "ui/components/wallpaper/include"
   "ui/screens/infrared/include"
   "ui/screens/lora/include"
   "ui/screens/menu/include"
@@ -116,6 +117,7 @@ idf_component_register(SRCS
   "ui/screens/wifi/include"
   # --- ui components ---
   "ui/components/button/include"
+  "ui/components/file_icon/include"
   "ui/components/capture_result/include"
   "ui/components/chart/include"
   "ui/components/chrome/include"
@@ -171,6 +173,8 @@ idf_component_register(SRCS
   muse_port
 )
 target_link_libraries(${COMPONENT_LIB} -Wl,-zmuldefs)
+target_add_binary_data(${COMPONENT_LIB}
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/animations/subghz_listening.gif" BINARY)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE MESH_HEADLESS=0)
 # Ported screens/components use the LVGL idiom of casting a style setter to
 # lv_anim_exec_xcb_t for animations; GCC14/IDF5 flags this under

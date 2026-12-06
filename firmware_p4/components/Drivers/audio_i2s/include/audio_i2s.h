@@ -82,6 +82,23 @@ esp_err_t audio_i2s_play_song_cb(
     const audio_note_t *notes, int count, float amp, audio_song_progress_cb_t cb, void *ctx);
 
 /**
+ * @brief Request a disposable Signal Locator cue on the existing FX worker.
+ *
+ * Nonblocking, with one locator cue pending/in flight at most. The cue uses
+ * global volume, independently of UI navigation-sound preferences, and is
+ * dropped if streaming or the TX channel is busy. Accepted requests can expire
+ * or be canceled before playback; true means queued, not audibly completed.
+ * hz must be 900..2400, duration_ms 35..55 and max_age_ms 1..1000.
+ */
+bool audio_i2s_locator_cue(uint16_t hz, uint16_t duration_ms, uint32_t max_age_ms);
+
+/**
+ * @brief Invalidate pending locator cues without stopping any other audio.
+ * An already-rendering locator note (at most 55 ms) may finish. Nonblocking.
+ */
+void audio_i2s_locator_cancel(void);
+
+/**
  * @brief Play a single sine tone (blocking) at 44.1 kHz mono.
  *
  * @param freq_hz  Tone frequency in Hz.

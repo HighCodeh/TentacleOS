@@ -29,7 +29,7 @@
 
 #include "menu_component_ui.h"
 #include "msgbox_ui.h"
-#include "sd_card_init.h"
+#include "vfs_sdcard.h"
 #include "storage_mkdir.h"
 #include "storage_stream.h"
 #include "tos_loot.h"
@@ -46,14 +46,14 @@
 
 static const char *TAG = "WIFI_SURVEY_UI";
 
-#define SURVEY_MAX_APS    WIFI_LIVE_SCAN_MAX_APS
-#define RESULTS_PAGE_SIZE MENU_COMP_MAX_ITEMS
-#define HISTORY_POINTS    20
-#define TASK_STACK_SIZE   10240
-#define SURVEY_DWELL_MIN  45
-#define SURVEY_DWELL_MAX  90
+#define SURVEY_MAX_APS       WIFI_LIVE_SCAN_MAX_APS
+#define HISTORY_POINTS       20
+#define TASK_STACK_SIZE      10240
+#define SURVEY_DWELL_MIN     45
+#define SURVEY_DWELL_MAX     90
+#define SURVEY_FIELD_UNKNOWN UINT8_MAX
 
-typedef enum { SURVEY_CONFIG, SURVEY_RUNNING, SURVEY_RESULTS } survey_view_t;
+typedef enum { SURVEY_CONFIG, SURVEY_RUNNING } survey_view_t;
 typedef enum { MODE_SNAPSHOT, MODE_CONTINUOUS, MODE_30_SEC, MODE_2_MIN } survey_mode_t;
 typedef enum { FILTER_ALL, FILTER_OPEN, FILTER_SECURE } survey_filter_t;
 
@@ -88,9 +88,6 @@ static survey_filter_t s_filter;
 
 EXT_RAM_BSS_ATTR static survey_ap_t s_aps[SURVEY_MAX_APS];
 static int s_ap_count;
-static int s_filtered_idx[SURVEY_MAX_APS];
-static int s_filtered_count;
-static int s_page;
 static uint32_t s_cycles;
 static uint32_t s_elapsed_ms;
 static uint16_t s_visible_2g;
@@ -133,6 +130,8 @@ static const char *auth_name(uint8_t mode) {
 
 static const char *cipher_name(uint8_t cipher) {
   switch (cipher) {
+    case SURVEY_FIELD_UNKNOWN:
+      return "unknown";
     case WIFI_CIPHER_TYPE_NONE:
       return "NONE";
     case WIFI_CIPHER_TYPE_WEP40:
@@ -153,23 +152,6 @@ static const char *cipher_name(uint8_t cipher) {
   }
 }
 
-static const char *bandwidth_name(uint8_t bandwidth) {
-  switch ((wifi_bandwidth_t)bandwidth) {
-    case WIFI_BW20:
-      return "20MHz";
-    case WIFI_BW40:
-      return "40MHz";
-    case WIFI_BW80:
-      return "80MHz";
-    case WIFI_BW160:
-      return "160MHz";
-    case WIFI_BW80_BW80:
-      return "80+80MHz";
-    default:
-      return "?MHz";
-  }
-}
-
 static int signal_quality(int8_t rssi) {
   int q = (rssi + 100) * 2;
   if (q < 0)
@@ -181,14 +163,6 @@ static int signal_quality(int8_t rssi) {
 
 static const char *band_for_channel(uint8_t channel) {
   return channel >= 15 ? "5G" : "2.4G";
-}
-
-static bool ap_matches_filter(const survey_ap_t *ap) {
-  if (s_filter == FILTER_OPEN)
-    return ap->authmode == WIFI_AUTH_OPEN;
-  if (s_filter == FILTER_SECURE)
-    return ap->authmode != WIFI_AUTH_OPEN;
-  return true;
 }
 
 static int compare_rssi_desc(const void *a, const void *b) {
@@ -250,9 +224,10 @@ static void merge_record(const wifi_ap_record_t *rec) {
   if (ap->samples < UINT16_MAX)
     ap->samples++;
   ap->authmode = (uint8_t)rec->authmode;
-  ap->pairwise_cipher = (uint8_t)rec->pairwise_cipher;
-  ap->group_cipher = (uint8_t)rec->group_cipher;
-  ap->bandwidth = (uint8_t)rec->bandwidth;
+  // The compact scan RPC carries auth mode, but no cipher, PHY or bandwidth.
+  ap->pairwise_cipher = SURVEY_FIELD_UNKNOWN;
+  ap->group_cipher = SURVEY_FIELD_UNKNOWN;
+  ap->bandwidth = SURVEY_FIELD_UNKNOWN;
   ap->phy = (uint8_t)((rec->phy_11a ? 0x01 : 0) | (rec->phy_11b ? 0x02 : 0) |
                       (rec->phy_11g ? 0x04 : 0) | (rec->phy_11n ? 0x08 : 0) |
                       (rec->phy_11ac ? 0x10 : 0) | (rec->phy_11ax ? 0x20 : 0));
@@ -267,9 +242,9 @@ static uint32_t mode_duration_ms(void) {
   return 0;
 }
 
-static void write_text(storage_stream_t stream, const char *text) {
-  if (stream != NULL && text != NULL && text[0] != '\0')
-    storage_stream_write(stream, text, strlen(text));
+static bool write_text(storage_stream_t stream, const char *text) {
+  return stream != NULL && text != NULL &&
+         storage_stream_write(stream, text, strlen(text)) == ESP_OK;
 }
 
 static void json_escape(const char *src, char *dst, size_t dst_size) {
@@ -287,7 +262,7 @@ static bool save_survey(void) {
   s_saved = false;
   s_json_path[0] = '\0';
   s_csv_path[0] = '\0';
-  if (!sd_is_mounted() || s_ap_count == 0)
+  if (!vfs_sdcard_is_mounted() || s_ap_count == 0)
     return false;
   if (storage_mkdir_recursive(TOS_PATH_WIFI_LOOT_SURVEYS) != ESP_OK)
     return false;
@@ -310,6 +285,7 @@ static bool save_survey(void) {
     return false;
   }
 
+  bool ok = true;
   char line[384];
   snprintf(line,
            sizeof(line),
@@ -319,10 +295,10 @@ static bool save_survey(void) {
            BAND_NAMES[s_band],
            (unsigned long)s_cycles,
            (unsigned long)s_elapsed_ms);
-  write_text(json, line);
-  write_text(csv,
-             "ssid,bssid,band,channel,rssi_last,rssi_min,rssi_max,rssi_avg,quality,auth,"
-             "pairwise,group,samples,country\n");
+  ok &= write_text(json, line);
+  ok &= write_text(csv,
+                   "ssid,bssid,band,channel,rssi_last,rssi_min,rssi_max,rssi_avg,quality,auth,"
+                   "pairwise,group,samples,country\n");
 
   for (int i = 0; i < s_ap_count; i++) {
     const survey_ap_t *ap = &s_aps[i];
@@ -357,7 +333,7 @@ static bool save_survey(void) {
              ap->samples,
              ap->country[0] ? ap->country[0] : '-',
              ap->country[1] ? ap->country[1] : '-');
-    write_text(json, line);
+    ok &= write_text(json, line);
 
     // SSIDs are printable ASCII after sanitization. Replace commas to keep the
     // CSV directly importable without a heavyweight quoting path.
@@ -391,12 +367,14 @@ static bool save_survey(void) {
              ap->samples,
              ap->country[0] ? ap->country[0] : '-',
              ap->country[1] ? ap->country[1] : '-');
-    write_text(csv, line);
+    ok &= write_text(csv, line);
   }
-  write_text(json, "\n]}\n");
-  storage_stream_flush(json);
-  storage_stream_flush(csv);
-  bool ok = storage_stream_close(json) == ESP_OK && storage_stream_close(csv) == ESP_OK;
+  ok &= write_text(json, "\n]}\n");
+  ok &= storage_stream_flush(json) == ESP_OK;
+  ok &= storage_stream_flush(csv) == ESP_OK;
+  esp_err_t json_close = storage_stream_close(json);
+  esp_err_t csv_close = storage_stream_close(csv);
+  ok &= json_close == ESP_OK && csv_close == ESP_OK;
   s_saved = ok;
   return ok;
 }
@@ -423,77 +401,17 @@ static void build_config(void) {
   ui_screen_load_owned(&s_screen, s_screen);
 }
 
-static void rebuild_filtered(void) {
-  s_filtered_count = 0;
-  for (int i = 0; i < s_ap_count; i++) {
-    if (ap_matches_filter(&s_aps[i]))
-      s_filtered_idx[s_filtered_count++] = i;
-  }
-  int pages = (s_filtered_count + RESULTS_PAGE_SIZE - 1) / RESULTS_PAGE_SIZE;
-  if (pages < 1)
-    pages = 1;
-  if (s_page >= pages)
-    s_page = pages - 1;
-}
-
-static void build_results(void) {
-  rebuild_filtered();
-  reset_screen();
-  s_menu = menu_component_create(s_screen, "SURVEY RESULTS", "/assets/icons/wifi_find.bin");
-  int first = s_page * RESULTS_PAGE_SIZE;
-  int end = first + RESULTS_PAGE_SIZE;
-  if (end > s_filtered_count)
-    end = s_filtered_count;
-  if (first >= end) {
-    menu_component_add_item(&s_menu, "/assets/icons/wifi_off.bin", "No matching networks");
-  } else {
-    for (int i = first; i < end; i++) {
-      const survey_ap_t *ap = &s_aps[s_filtered_idx[i]];
-      char row[64];
-      snprintf(row,
-               sizeof(row),
-               "%s  %d  %s/%u",
-               ap->ssid,
-               ap->rssi,
-               band_for_channel(ap->channel),
-               ap->channel);
-      const char *icon = ap->rssi >= -55   ? "/assets/icons/network_wifi_3_bar.bin"
-                         : ap->rssi >= -68 ? "/assets/icons/network_wifi_2_bar.bin"
-                         : ap->rssi >= -80 ? "/assets/icons/network_wifi_1_bar.bin"
-                                           : "/assets/icons/signal_wifi_0_bar.bin";
-      menu_component_add_item(&s_menu, icon, row);
-      menu_component_set_item_label_color(&s_menu,
-                                          i - first,
-                                          ap->authmode == WIFI_AUTH_OPEN ? lv_color_hex(0xFFC107)
-                                                                         : current_theme.text_main);
-    }
-  }
-  int pages = (s_filtered_count + RESULTS_PAGE_SIZE - 1) / RESULTS_PAGE_SIZE;
-  if (pages < 1)
-    pages = 1;
-  char hint[96];
-  snprintf(hint,
-           sizeof(hint),
-           "%d/%d AP • page %d/%d • %s",
-           s_filtered_count,
-           s_ap_count,
-           s_page + 1,
-           pages,
-           s_saved ? "SD saved" : "no SD save");
-  menu_component_set_hint(&s_menu, hint);
-  s_view = SURVEY_RESULTS;
-  ui_screen_load_owned(&s_screen, s_screen);
-}
-
 static void finish_survey_cb(void *unused) {
   uint32_t generation = (uint32_t)(uintptr_t)unused;
   if (generation != s_generation)
     return;
   if (ui_current_screen() != SCREEN_WIFI_SCAN_MENU)
     return;
-  s_page = 0;
-  build_results();
-  ui_input_set_screen_handler(wifi_scan_input, NULL);
+  if (s_view != SURVEY_CONFIG)
+    return;
+  // A late SD completion updates only the status; it must never replace the live browser.
+  menu_component_set_hint(&s_menu,
+                          s_saved ? "Saved JSON + CSV on microSD" : "SD export unavailable");
   if (s_ap_count > 0)
     ui_feedback(UI_FB_READ);
 }
@@ -529,7 +447,9 @@ static void survey_collected(void *arg) {
   s_elapsed_ms = lv_tick_elaps(s_elapsed_ms);
   s_cycles = status.sweeps;
   qsort(s_aps, s_ap_count, sizeof(s_aps[0]), compare_rssi_desc);
-  finish_survey_cb(arg);
+  build_config();
+  ui_input_set_screen_handler(wifi_scan_input, NULL);
+  menu_component_set_hint(&s_menu, "Saving scan to microSD...");
   s_worker_busy = true;
   if (xTaskCreatePinnedToCore(survey_save_worker,
                               "survey_save",
@@ -562,64 +482,10 @@ static void start_survey(void) {
     build_config();
     msgbox_open(LV_SYMBOL_WIFI, "Could not start live scan", "OK", NULL, NULL);
   } else {
+    wifi_live_scan_ui_keep_results(true);
+    wifi_live_scan_ui_set_filter(s_filter);
     wifi_live_scan_ui_set_limit(mode_duration_ms(), s_mode == MODE_SNAPSHOT);
   }
-}
-
-static void show_ap_details(int visible_index) {
-  int absolute = s_page * RESULTS_PAGE_SIZE + visible_index;
-  if (absolute < 0 || absolute >= s_filtered_count)
-    return;
-  const survey_ap_t *ap = &s_aps[s_filtered_idx[absolute]];
-  int avg = ap->samples ? (int)(ap->rssi_sum / ap->samples) : ap->rssi;
-  char phy[40] = {0};
-  if (ap->phy & 0x01)
-    strcat(phy, "a/");
-  if (ap->phy & 0x02)
-    strcat(phy, "b/");
-  if (ap->phy & 0x04)
-    strcat(phy, "g/");
-  if (ap->phy & 0x08)
-    strcat(phy, "n/");
-  if (ap->phy & 0x10)
-    strcat(phy, "ac/");
-  if (ap->phy & 0x20)
-    strcat(phy, "ax/");
-  size_t phy_len = strlen(phy);
-  if (phy_len > 0)
-    phy[phy_len - 1] = '\0';
-  else
-    strcpy(phy, "unknown");
-
-  char msg[320];
-  snprintf(msg,
-           sizeof(msg),
-           "%s\n%02X:%02X:%02X:%02X:%02X:%02X\n%s  CH %u  %s\n"
-           "RSSI %d dBm  quality %d%%\navg %d  range %d..%d  n=%u\n"
-           "%s  %s/%s\n802.11 %s  CC %c%c",
-           ap->ssid,
-           ap->bssid[0],
-           ap->bssid[1],
-           ap->bssid[2],
-           ap->bssid[3],
-           ap->bssid[4],
-           ap->bssid[5],
-           band_for_channel(ap->channel),
-           ap->channel,
-           bandwidth_name(ap->bandwidth),
-           ap->rssi,
-           signal_quality(ap->rssi),
-           avg,
-           ap->rssi_min,
-           ap->rssi_max,
-           ap->samples,
-           auth_name(ap->authmode),
-           cipher_name(ap->pairwise_cipher),
-           cipher_name(ap->group_cipher),
-           phy,
-           ap->country[0] ? ap->country[0] : '-',
-           ap->country[1] ? ap->country[1] : '-');
-  msgbox_open(LV_SYMBOL_WIFI, msg, "OK", NULL, NULL);
 }
 
 static void cycle_config(int direction) {
@@ -657,23 +523,6 @@ static void wifi_scan_input(const input_event_t *ev, void *ctx) {
         start_survey();
       else
         cycle_config(1);
-    }
-  } else {
-    if (ev->button == INPUT_BTN_DOWN && nav)
-      menu_component_next(&s_menu);
-    else if (ev->button == INPUT_BTN_UP && nav)
-      menu_component_prev(&s_menu);
-    else if (ev->button == INPUT_BTN_LEFT && press && s_page > 0) {
-      s_page--;
-      build_results();
-    } else if (ev->button == INPUT_BTN_RIGHT && press &&
-               (s_page + 1) * RESULTS_PAGE_SIZE < s_filtered_count) {
-      s_page++;
-      build_results();
-    } else if (ev->button == INPUT_BTN_BACK && press) {
-      build_config();
-    } else if (ev->button == INPUT_BTN_OK && press && s_filtered_count > 0) {
-      show_ap_details(menu_component_get_selected(&s_menu));
     }
   }
 }

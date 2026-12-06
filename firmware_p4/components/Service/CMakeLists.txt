@@ -59,6 +59,13 @@ set(SCRIPT_ENGINE_SRCS
     ${SCRIPT_LUA_SRCS} ${SCRIPT_JS_SRCS})
 
 idf_component_register(SRCS
+  "subghz_capture/subghz_capture.c"
+  "wallpaper/wallpaper_codec.c"
+  "wallpaper/wallpaper_stream.c"
+  "rf_audio/rf_audio.c"
+  "rf_audio/rf_audio_live.c"
+  "wifi/wifi_ap_inspect.c"
+  "wifi/wifi_signal_tracker.c"
   "usb_app_session/usb_app_session.c"
   "sdr_spectrum/sdr_spectrum.c"
   "sdr_spectrum/sdr_fft.c"
@@ -133,6 +140,10 @@ idf_component_register(SRCS
   "ota/ota_service.c"
 
   INCLUDE_DIRS
+  "subghz_capture/include"
+  "wallpaper/include"
+  "rf_audio/include"
+  "../../../common/rf_audio"
   "usb_app_session/include"
   "sdr_spectrum/include"
   "frequency_analyzer/include"

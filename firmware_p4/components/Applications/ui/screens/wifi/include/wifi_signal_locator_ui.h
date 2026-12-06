@@ -20,11 +20,11 @@
 extern "C" {
 #endif
 
-/**
- * @brief Open the Wi-Fi signal locator screen — a hot/cold RSSI meter that
- *        drifts with a warmer/colder hint to home in on a target.
- */
+/** Open discovery, then passively track AP or observed client TX RSSI. */
 void ui_wifi_signal_locator_open(void);
+
+/** Release the timer and owned discovery/observer before navigation. */
+void ui_wifi_signal_locator_stop(void);
 
 #ifdef __cplusplus
 }

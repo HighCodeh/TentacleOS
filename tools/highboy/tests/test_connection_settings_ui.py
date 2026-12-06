@@ -76,6 +76,8 @@ static lv_image_dsc_t *assets_get(const char *path) { (void)path; return NULL; }
 static int ui_screen_w(void) { return lv_display_get_horizontal_resolution(NULL); }
 static int ui_screen_h(void) { return lv_display_get_vertical_resolution(NULL); }
 static void ui_feedback(int event) { assert(event == UI_FB_NAV); }
+#define UI_CHROME_FOOTER_H 32
+static void ui_chrome_footer_set_text(lv_obj_t *obj, const char *text) { lv_label_set_text(lv_obj_get_child(obj, 0), text); }
 static void ui_chrome_gradient(lv_obj_t *obj, lv_color_t a, lv_color_t b, int h) {
   (void)b; (void)h; lv_obj_set_style_bg_color(obj, a, 0);
 }
@@ -84,7 +86,7 @@ static lv_obj_t *ui_chrome_light_title(lv_obj_t *root, const char *title) {
 }
 static lv_obj_t *ui_chrome_footer(lv_obj_t *root, const char *text) {
   lv_obj_t *footer = lv_obj_create(root);
-  lv_obj_set_size(footer, lv_pct(100), 22);
+  lv_obj_set_size(footer, lv_pct(100), UI_CHROME_FOOTER_H);
   lv_obj_set_style_pad_all(footer, 0, 0); lv_obj_set_style_border_width(footer, 0, 0);
   lv_obj_align(footer, LV_ALIGN_BOTTOM_MID, 0, 0);
   lv_obj_t *label = lv_label_create(footer); lv_label_set_text(label, text);

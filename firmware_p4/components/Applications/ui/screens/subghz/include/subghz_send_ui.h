@@ -29,6 +29,7 @@ extern "C" {
  */
 /* Select a file before navigating to SCREEN_SUBGHZ_SEND; does not transmit. */
 esp_err_t ui_subghz_send_capture(uint32_t sequence);
+void ui_subghz_send_return_to_continuous(void);
 void ui_subghz_send_select(const char *name);
 void ui_subghz_send_open(void);
 void ui_subghz_send_stop(void);

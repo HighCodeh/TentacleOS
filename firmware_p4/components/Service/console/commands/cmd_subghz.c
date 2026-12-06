@@ -18,14 +18,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 
 #include "esp_console.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "frequency_analyzer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "cc1101.h"
+#include "led_control.h"
 #include "subghz_receiver.h"
 #include "subghz_keeloq.h"
 #include "subghz_protocol_registry.h"
@@ -35,50 +38,129 @@
 
 static const char *TAG = "SUBGHZ_CONSOLE";
 
-#define SUBGHZ_RX_DEFAULT_S   10
-#define SUBGHZ_SPEC_DEFAULT_N 5
-#define SUBGHZ_POLL_MS        50
+#define SUBGHZ_RX_DEFAULT_S      10
+#define SUBGHZ_SPEC_DEFAULT_N    5
+#define SUBGHZ_POLL_MS           50
+#define SUBGHZ_FINISH_TIMEOUT_MS 1000
+#define SUBGHZ_STOP_TIMEOUT_MS   1000
+#define SUBGHZ_US_PER_MS         1000LL
+#define SUBGHZ_MS_PER_S          1000LL
+
+static void report_rx_result(uint32_t *last_seq) {
+  subghz_rx_result_t res;
+  if (!subghz_receiver_get_result(&res) || res.seq == 0 || res.seq == *last_seq)
+    return;
+  *last_seq = res.seq;
+  if (res.decoded)
+    printf("  [%lu] %s serial=0x%lX btn=%u bits=%u raw=0x%lX\n",
+           (unsigned long)res.seq,
+           res.data.protocol_name ? res.data.protocol_name : "?",
+           (unsigned long)res.data.serial,
+           res.data.btn,
+           res.data.bit_count,
+           (unsigned long)res.data.raw_value);
+  else
+    ESP_LOGI(TAG, "[%lu] RAW captured in memory; not saved", (unsigned long)res.seq);
+}
+
+static bool parse_rx_uint(const char *text, uint32_t maximum, uint32_t *value) {
+  if (text == NULL || text[0] < '0' || text[0] > '9')
+    return false;
+  char *end = NULL;
+  unsigned long parsed = strtoul(text, &end, 0);
+  if (*end != '\0' || parsed > maximum)
+    return false;
+  *value = (uint32_t)parsed;
+  return true;
+}
 
 static int subghz_rx(int argc, char **argv) {
-  if (argc < 3) {
-    printf("usage: subghz rx <freq_hz> [seconds] [raw]\n");
+  if (argc < 3 || argc > 6) {
+    printf("usage: subghz rx <freq_hz> [seconds] [scan|read|raw] [preset1..4]\n");
     return 1;
   }
-  uint32_t freq = (uint32_t)strtoul(argv[2], NULL, 0);
-  int seconds = (argc >= 4) ? (int)strtoul(argv[3], NULL, 0) : SUBGHZ_RX_DEFAULT_S;
+  uint32_t freq = 0;
+  uint32_t seconds = SUBGHZ_RX_DEFAULT_S;
+  uint32_t preset = CC1101_PRESET_OOK_650KHZ;
+  if (!parse_rx_uint(argv[2], UINT32_MAX, &freq) ||
+      (argc >= 4 && !parse_rx_uint(argv[3], INT_MAX, &seconds)) || seconds == 0) {
+    printf("subghz: invalid frequency or positive seconds\n");
+    return 1;
+  }
   subghz_mode_t mode = SUBGHZ_MODE_SCAN;
-  if (argc >= 5 && strcmp(argv[4], "raw") == 0)
-    mode = SUBGHZ_MODE_RAW;
+  if (argc >= 5) {
+    if (strcmp(argv[4], "raw") == 0)
+      mode = SUBGHZ_MODE_RAW;
+    else if (strcmp(argv[4], "read") == 0)
+      mode = SUBGHZ_MODE_READ;
+    else if (strcmp(argv[4], "scan") != 0) {
+      printf("subghz: mode must be scan, read or raw\n");
+      return 1;
+    }
+  }
+  if (argc == 6 && (!parse_rx_uint(argv[5], 4, &preset) || preset == 0)) {
+    printf("subghz: preset must be 1..4\n");
+    return 1;
+  }
 
-  if (subghz_receiver_start(mode, CC1101_PRESET_OOK_650KHZ, freq) != ESP_OK) {
+  if (subghz_receiver_start(mode, (cc1101_preset_t)preset, freq) != ESP_OK) {
     printf("subghz: receiver start failed\n");
     return 1;
   }
-  printf("subghz: listening on %lu Hz for %d s...\n", (unsigned long)freq, seconds);
+  printf("subghz: listening on %lu Hz for %lu s...\n", (unsigned long)freq, (unsigned long)seconds);
+  printf("subghz: mode=%s preset=%lu\n",
+         mode == SUBGHZ_MODE_READ  ? "read"
+         : mode == SUBGHZ_MODE_RAW ? "raw"
+                                   : "scan",
+         (unsigned long)preset);
 
-  subghz_rx_result_t res;
   uint32_t last_seq = 0;
-  int ticks = (seconds * 1000) / SUBGHZ_POLL_MS;
-  for (int i = 0; i < ticks; i++) {
-    if (subghz_receiver_get_result(&res) && res.seq != 0 && res.seq != last_seq) {
-      last_seq = res.seq;
-      if (res.decoded)
-        printf("  [%lu] %s serial=0x%lX btn=%u bits=%u raw=0x%lX\n",
-               (unsigned long)res.seq,
-               res.data.protocol_name ? res.data.protocol_name : "?",
-               (unsigned long)res.data.serial,
-               res.data.btn,
-               res.data.bit_count,
-               (unsigned long)res.data.raw_value);
-      else
-        ESP_LOGI(TAG, "[%lu] RAW captured in memory; not saved", (unsigned long)res.seq);
-    }
-    vTaskDelay(pdMS_TO_TICKS(SUBGHZ_POLL_MS));
+  TickType_t poll_ticks = pdMS_TO_TICKS(SUBGHZ_POLL_MS);
+  if (poll_ticks == 0)
+    poll_ticks = 1;
+  int64_t deadline = esp_timer_get_time() + (int64_t)seconds * SUBGHZ_MS_PER_S * SUBGHZ_US_PER_MS;
+  while (subghz_receiver_is_running() && esp_timer_get_time() < deadline) {
+    report_rx_result(&last_seq);
+    if (subghz_receiver_get_error() != ESP_OK)
+      break;
+    vTaskDelay(poll_ticks);
   }
+
+  // Finish delivered data before cancellation; a still-pending DMA tail is not a result.
+  deadline = esp_timer_get_time() + SUBGHZ_FINISH_TIMEOUT_MS * SUBGHZ_US_PER_MS;
+  while (subghz_receiver_is_running() && esp_timer_get_time() < deadline &&
+         subghz_receiver_get_error() == ESP_OK) {
+    subghz_receiver_finish();
+    report_rx_result(&last_seq);
+    vTaskDelay(poll_ticks);
+  }
+  bool finish_timed_out = subghz_receiver_is_running() && subghz_receiver_get_error() == ESP_OK;
   subghz_receiver_stop();
+  deadline = esp_timer_get_time() + SUBGHZ_STOP_TIMEOUT_MS * SUBGHZ_US_PER_MS;
+  while (subghz_receiver_is_running() && esp_timer_get_time() < deadline) {
+    report_rx_result(&last_seq);
+    vTaskDelay(poll_ticks);
+  }
+  report_rx_result(&last_seq);
+  esp_err_t error = subghz_receiver_get_error();
+  if (subghz_receiver_is_running()) {
+    ESP_LOGE(TAG, "RX cleanup timed out; receiver still owns the radio");
+    led_signal_error();
+    return 1;
+  }
+  if (error != ESP_OK) {
+    ESP_LOGE(TAG, "RX failed: %s", esp_err_to_name(error));
+    led_signal_error();
+  } else if (finish_timed_out) {
+    ESP_LOGW(TAG, "RX finalization timed out; pending capture cancelled");
+    led_signal_warning();
+  } else if (last_seq == 0) {
+    ESP_LOGW(TAG, "RX ended without a completed capture");
+    led_signal_warning();
+  }
   subghz_receiver_discard();
   printf("subghz: stopped\n");
-  return 0;
+  return error != ESP_OK || finish_timed_out || last_seq == 0 ? 1 : 0;
 }
 
 static int subghz_spectrum(int argc, char **argv) {
@@ -161,7 +243,7 @@ static int analyzer_status(void) {
 static int cmd_subghz(int argc, char **argv) {
   if (argc < 2) {
     printf("usage: subghz <rx|spectrum|analyzer|list|replay|delete|selftest>\n");
-    printf("  rx <freq_hz> [seconds] [raw]     receive/decode for a window\n");
+    printf("  rx <freq_hz> [seconds] [scan|read|raw] [preset1..4]  finite receiver window\n");
     printf("  spectrum <center> <span> [lines] RSSI sweep, print peak per line\n");
     printf("  list                             list saved captures\n");
     printf("  replay <name>                    replay a saved capture\n");

@@ -56,19 +56,20 @@ mt_preset_t mt_preset_current(void) {
   return (mt_preset_t)value;
 }
 
-void mt_preset_set(mt_preset_t id) {
+esp_err_t mt_preset_save(mt_preset_t id) {
   const mt_preset_info_t *info = mt_preset_info(id);
-  if (info == NULL) {
-    ESP_LOGW(TAG, "Preset invalid: %d", (int)id);
-    return;
-  }
-  mt_nvs_set_u32(MT_PRESET_NVS_KEY, (uint32_t)id);
-  ESP_LOGI(TAG,
-           "Preset applied: %s (SF%u BW%lu CR4/%u)",
-           info->name,
-           info->sf,
-           (unsigned long)info->bw_hz,
-           info->cr);
+  if (info == NULL)
+    return ESP_ERR_INVALID_ARG;
+  esp_err_t err = mt_nvs_set_u32(MT_PRESET_NVS_KEY, (uint32_t)id);
+  if (err == ESP_OK)
+    ESP_LOGI(TAG, "Preset saved for restart: %s", info->name);
+  else
+    ESP_LOGE(TAG, "Preset save failed: %s", esp_err_to_name(err));
+  return err;
+}
+
+void mt_preset_set(mt_preset_t id) {
+  (void)mt_preset_save(id);
 }
 
 uint8_t mt_preset_bw_to_sx1262(uint32_t bw_hz) {

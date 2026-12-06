@@ -70,6 +70,12 @@ write('stubs/led_control.h','static void led_signal_warning(void) {}\nstatic voi
 write('stubs/ui_manager.h','static void ui_input_consume_gesture(void) {}\n')
 write('stubs/ui_metrics.h','static int ui_screen_w(void) { return lv_display_get_horizontal_resolution(NULL); }\nstatic int ui_screen_h(void) { return lv_display_get_vertical_resolution(NULL); }\n')
 write('stubs/ui_theme.h','static struct { lv_color_t screen_base, bg_secondary, border_accent, text_main, border_interface; } current_theme;\n')
+write('stubs/control_skin_ui.h', """#define CONTROL_SKIN_FOOTER_H 32
+static void control_skin_keyboard(lv_obj_t *matrix) { (void)matrix; }
+static lv_obj_t *control_skin_hint_create(lv_obj_t *parent, const char *hint) {
+  lv_obj_t *label = lv_label_create(parent); lv_label_set_text(label, hint); return label;
+}
+""")
 write('test.c',r'''#include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -77,6 +83,7 @@ write('test.c',r'''#include <assert.h>
 #include "lvgl.h"
 #include "src/widgets/buttonmatrix/lv_buttonmatrix_private.h"
 ''' + f'#include "{kb}/keyboard_ui.c"\n'+'''
+static void wifi_live_scan_ui_close(void) {}
 static void ui_input_set_screen_handler(void *a, void *b) {(void)a; (void)b;}
 '''+clear_function+r'''
 lv_group_t *main_group;

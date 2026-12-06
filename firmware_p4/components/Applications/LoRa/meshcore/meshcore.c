@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -74,13 +75,9 @@ esp_err_t meshcore_init(const meshcore_identity_t *identity, const meshcore_call
     }
   }
 
-  s_radio_prefs.freq_hz = MESHCORE_FREQ_HZ;
-  s_radio_prefs.bw_hz = MESHCORE_BW_HZ;
-  s_radio_prefs.sf = MESHCORE_SF;
-  s_radio_prefs.cr = MESHCORE_CR;
-  s_radio_prefs.tx_power_dbm = MESHCORE_TX_POWER_DBM;
-  size_t rlen = sizeof(s_radio_prefs);
-  mc_nvs_get_blob(MC_NVS_KEY_RADIO, &s_radio_prefs, &rlen);
+  esp_err_t radio_error = meshcore_load_radio_prefs(&s_radio_prefs);
+  if (radio_error != ESP_OK)
+    return radio_error;
 
   if (cbs == NULL) {
     memset(&s_cbs, 0, sizeof(s_cbs));
@@ -191,8 +188,12 @@ uint32_t meshcore_get_unix_time(void) {
   return s_time_base_unix + ((mc_now_ms() - s_time_base_tick_ms) / 1000);
 }
 
-esp_err_t meshcore_set_radio_params(
-    uint32_t freq_hz, uint32_t bw_hz, uint8_t sf, uint8_t cr, int8_t tx_power_dbm) {
+static esp_err_t build_radio_config(const meshcore_radio_prefs_t *prefs, sx1262_config_t *out) {
+  if (prefs == NULL || out == NULL)
+    return ESP_ERR_INVALID_ARG;
+  uint32_t freq_hz = prefs->freq_hz, bw_hz = prefs->bw_hz;
+  uint8_t sf = prefs->sf, cr = prefs->cr;
+  int8_t tx_power_dbm = prefs->tx_power_dbm;
   if (freq_hz < 150000000UL || freq_hz > 960000000UL)
     return ESP_ERR_INVALID_ARG;
   if (sf < 5 || sf > 12)
@@ -228,44 +229,106 @@ esp_err_t meshcore_set_radio_params(
       bw_code = BW_TABLE[i].code;
     }
   }
-  if (best_diff * 10 > bw_hz)
+  if ((uint64_t)best_diff * 10 > bw_hz)
     return ESP_ERR_INVALID_ARG;
 
-  s_radio_prefs.freq_hz = freq_hz;
-  s_radio_prefs.bw_hz = bw_hz;
-  s_radio_prefs.sf = sf;
-  s_radio_prefs.cr = cr;
-  s_radio_prefs.tx_power_dbm = tx_power_dbm;
-  mc_nvs_set_blob(MC_NVS_KEY_RADIO, &s_radio_prefs, sizeof(s_radio_prefs));
+  out->frequency_hz = freq_hz;
+  out->sf = sf;
+  out->bw = bw_code;
+  out->cr = cr - 4;
+  out->tx_power_dbm = tx_power_dbm;
+  out->preamble_len = sf <= MESHCORE_FAST_SF_MAX ? MESHCORE_FAST_PREAMBLE : MESHCORE_SLOW_PREAMBLE;
+  out->is_crc_on = true;
+  out->is_inverted_iq = false;
+  out->is_implicit_hdr = false;
+  out->is_public_network = false;
+  out->sync_word = 0;
+  out->is_rx_boosted = true;
+  return ESP_OK;
+}
 
-  sx1262_stop_rx();
-  sx1262_config_t cfg = {0};
-  cfg.frequency_hz = freq_hz;
-  cfg.sf = sf;
-  cfg.bw = bw_code;
-  cfg.cr = (cr - 4);
-  cfg.tx_power_dbm = tx_power_dbm;
-  cfg.preamble_len =
-      cfg.sf <= MESHCORE_FAST_SF_MAX ? MESHCORE_FAST_PREAMBLE : MESHCORE_SLOW_PREAMBLE;
-  cfg.is_crc_on = true;
-  cfg.is_inverted_iq = false;
-  cfg.is_implicit_hdr = false;
-  cfg.is_public_network = false;
-  esp_err_t ret = sx1262_config_lora(&cfg);
-  if (s_is_running)
-    sx1262_receive_continuous();
-  if (ret == ESP_OK) {
-    ESP_LOGI(TAG,
-             "Radio reconfigured: %luHz BW%lu SF%u CR4/%u TX%ddBm",
-             (unsigned long)freq_hz,
-             (unsigned long)bw_hz,
-             sf,
-             cr,
-             tx_power_dbm);
-  } else {
-    ESP_LOGE(TAG, "Radio reconfig failed: %s", esp_err_to_name(ret));
+esp_err_t meshcore_load_radio_prefs(meshcore_radio_prefs_t *out) {
+  if (out == NULL)
+    return ESP_ERR_INVALID_ARG;
+  esp_err_t err = mc_nvs_init();
+  if (err != ESP_OK)
+    return err;
+  meshcore_radio_prefs_t prefs = {.freq_hz = MESHCORE_FREQ_HZ,
+                                  .bw_hz = MESHCORE_BW_HZ,
+                                  .sf = MESHCORE_SF,
+                                  .cr = MESHCORE_CR,
+                                  .tx_power_dbm = MESHCORE_TX_POWER_DBM};
+  meshcore_radio_prefs_t stored = {0};
+  size_t len = sizeof(stored);
+  err = mc_nvs_get_blob(MC_NVS_KEY_RADIO, &stored, &len);
+  if (err == ESP_OK) {
+    if (len != sizeof(stored))
+      return ESP_ERR_INVALID_SIZE;
+    prefs = stored;
+  } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+    return err;
   }
-  return ret;
+  sx1262_config_t config = {0};
+  err = build_radio_config(&prefs, &config);
+  if (err == ESP_OK)
+    *out = prefs;
+  return err;
+}
+
+esp_err_t meshcore_load_radio_config(sx1262_config_t *out) {
+  if (out == NULL)
+    return ESP_ERR_INVALID_ARG;
+  meshcore_radio_prefs_t prefs;
+  esp_err_t err = meshcore_load_radio_prefs(&prefs);
+  return err == ESP_OK ? build_radio_config(&prefs, out) : err;
+}
+
+esp_err_t meshcore_save_radio_prefs(const meshcore_radio_prefs_t *prefs) {
+  sx1262_config_t config = {0};
+  esp_err_t err = build_radio_config(prefs, &config);
+  if (err == ESP_OK)
+    err = mc_nvs_set_blob(MC_NVS_KEY_RADIO, prefs, sizeof(*prefs));
+  return err;
+}
+
+esp_err_t meshcore_set_radio_params(
+    uint32_t freq_hz, uint32_t bw_hz, uint8_t sf, uint8_t cr, int8_t tx_power_dbm) {
+  meshcore_radio_prefs_t prefs = {
+      .freq_hz = freq_hz, .bw_hz = bw_hz, .sf = sf, .cr = cr, .tx_power_dbm = tx_power_dbm};
+  sx1262_config_t cfg = {0}, previous = {0};
+  esp_err_t ret = build_radio_config(&prefs, &cfg);
+  if (ret != ESP_OK)
+    return ret;
+  ret = build_radio_config(&s_radio_prefs, &previous);
+  if (ret != ESP_OK)
+    return ret;
+  sx1262_stop_rx();
+  ret = sx1262_config_lora(&cfg);
+  if (ret == ESP_OK && s_is_running)
+    ret = sx1262_receive_continuous();
+  if (ret == ESP_OK)
+    ret = meshcore_save_radio_prefs(&prefs);
+  if (ret != ESP_OK) {
+    sx1262_stop_rx();
+    esp_err_t restore = sx1262_config_lora(&previous);
+    if (restore == ESP_OK && s_is_running)
+      restore = sx1262_receive_continuous();
+    if (restore != ESP_OK) {
+      s_is_running = false;
+      ESP_LOGE(TAG, "Radio restore failed: %s", esp_err_to_name(restore));
+    }
+    ESP_LOGE(TAG, "Radio reconfig/save failed: %s", esp_err_to_name(ret));
+    return ret;
+  }
+  s_radio_prefs = prefs;
+  ESP_LOGI(TAG,
+           "Radio applied and saved: %luHz BW%lu SF%u CR4/%u TX%ddBm RX boosted",
+           (unsigned long)freq_hz,
+           (unsigned long)bw_hz,
+           sf,
+           cr,
+           tx_power_dbm);
+  return ESP_OK;
 }
 
 const meshcore_radio_prefs_t *meshcore_get_radio_prefs(void) {

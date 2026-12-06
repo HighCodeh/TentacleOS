@@ -36,7 +36,7 @@ acceptance testing. See [High Boy integration](../highboy/README.md).
 - **App location:** `components/Applications/nfc/`
 - **UI location:** `components/Applications/ui/screens/nfc/`
 - **Driver:** `components/Drivers/st25r3916/` (`highboy_nfc_*`)
-- **Target IC:** ST25R3916 / ST25R3916B (SPI mode 1, clock <= 6 MHz)
+- **Target IC:** ST25R3916B (validated IC type `0x06`; SPI mode 1, default clock 5 MHz)
 - **Card/library model:** `ui/screens/nfc/nfc_sim.c` (saved library persisted in NVS)
 
 ## Architecture
@@ -51,6 +51,24 @@ The APDU workbench provides bounded command/response history and optional SD
 traces. DESFire, NFC-V, NDEF and FeliCa screens use the shared protocol laboratory.
 Their presence in the UI is not a claim that every operation has passed physical
 acceptance tests.
+
+The protocol-service listeners for Type 4, DESFire identity, NTAG4xx identity
+and FeliCa block for one RTOS tick every 10 ms of polling. `taskYIELD()` alone
+keeps the priority-5 radio worker ready and cannot schedule the priority-1
+system monitor on the same core. The Type 2 service and generic listener already
+use periodic blocking. `python3 tools/nfc_api/test_emulation_scheduler.py`
+checks the four production loops with nonblocking yield semantics, tick wrap,
+cancellation and transport errors at three tick rates.
+
+The 2026-12-01 synthetic Type 4 bench with Proxmark3 revision `9f1423553`
+verified 36 exact APDU responses across three sessions, including the complete
+310-byte NDEF message, CC/NLEN and four negative status responses per session.
+The listener remained responsive for 12 seconds before the sessions and 35 seconds
+afterward; BACK stopped its worker and cleanup confirmed the field was off.
+An earlier 12-response transcript preceded a system-monitor watchdog reset and
+does not establish stable emulation. This bench qualifies the synthetic read-only
+profile and lifecycle; it does not qualify every Type 4 reader, writes, or the
+other three listeners' physical interoperability.
 
 ## UI Suite (`ui/screens/nfc/`)
 
@@ -266,18 +284,58 @@ not physical-card authentication by High Boy; retain the unchanged source backup
 |--------|-----------|-------|
 | Common | `common/` | APDU, crypto, RF, tag, ISO-DEP TCL layer |
 | ISO 14443-A | `iso14443a/` | anti-collision, ISO-DEP, poller, NDEF, T4T + T4T emulation |
-| ISO 14443-B | `iso14443b/` | reader + emulation |
+| ISO 14443-B | `iso14443b/` | reader / ISO-DEP; no integrated target emulation |
 | ISO 15693 (NFC-V) | `iso15693/` | reader + emulation |
 | FeliCa (NFC-F) | `felica/` | reader + emulation |
 | EMV | `emv/` | bank card / payment applications |
-| LLCP / SNEP | `llcp/` | NFC P2P link + SNEP exchange |
-| MIFARE | `mifare/` | Classic (+ emu, + writer), Ultralight, Plus, DESFire (+ emu), crypto1, nested attack (`mf_nested`), `mfkey`, key cache, key dictionary loader, known cards |
-| Topaz / Type 1 | `t1t/` | Type 1 tag |
+| LLCP / SNEP | `llcp/` | limited initiator link + SNEP exchange; no DEP chaining |
+| MIFARE | `mifare/` | Classic reader/writer/emulator, Ultralight, Plus SL3, DESFire reader/identity-only emulator, crypto1, `mfkey`, key cache/dictionaries; legacy `mf_nested` returns unsupported |
+| Topaz / Type 1 | `t1t/` | low-level reader/writer and generic `nfc_tag` path; no integrated application discovery or target emulator |
 | Type 2 | `t2t/` | Type 2 tag emulation |
 
 The supported protocol identifiers are enumerated in
 `highboy_nfc_protocol_t` (`highboy_nfc_types.h`): ISO14443-3A/-3B/-4A/-4B,
 FeliCa, ISO15693, MIFARE Classic / Ultralight / Plus / DESFire, ST25TB, and SLIX.
+
+### NFC-B activation and capability boundary
+
+The reader consumes the ordinary ATQB frame including its `50` response byte and
+CRC-B, then stores PUPI, application data and three protocol-information bytes.
+FSCI is taken from protocol byte 2 and FWI from byte 3; FSC=256 is retained.
+ATTRIB selects ISO-DEP at 106 kbit/s with parameters `00 FSDI 01 CID`, validates
+the returned CRC-B/CID, and rejects cards that do not advertise ISO-DEP. The
+ordinary ATQB parser does not accept the optional extended response layout.
+
+`python3 tools/nfc_api/test_type_b_activation.py` exercises production functions
+against independent synthetic ATQB/ATTRIB vectors, the Proxmark3 `9f1423553`
+simulator's published ATQB and CRC-B bytes, invalid lengths, CRC errors,
+CID mismatch and FSCI/FWI boundaries. Separate vectors check PICC R(ACK) with
+the current transmitted block number, distinguish `F2` WTX from DESELECT and
+reserved S-blocks, and check `N=4` plus all fifteen `n5` slot markers for 16-slot
+anticollision. This is a host protocol regression, not physical NFC-B acceptance.
+RF qualification must record the baseline firmware, reader/target firmware and
+actual over-the-air exchange separately.
+
+The 2026-12-01 post-patch synthetic Proxmark3 bench returned no NFC-B identity
+in ten scans; NFC-V likewise returned no identity in ten scans. Both frontend
+initialization logs were present, but each target exchange timed out with TXE
+set and RX FIFO empty. No received ATQB or inventory payload reached the parsers.
+The reference traces were also empty. These results leave physical interoperability
+unqualified and do not establish which device failed; the NFC-B parser corrections
+remain host-verified. A useful next test is a separately bounded PM3 passive capture
+of High Boy's REQB/inventory frames and CRC, followed by a reference target whose
+RF response has been independently demonstrated.
+
+The disconnected `iso14443b_emu.c` source is not an implemented NFC-B target:
+its `MODE=0x90` selects a target-mode combination forbidden by ST's datasheet,
+and no integrated listener calls it. The ST25R3916B provides native NFC-A and
+NFC-F passive targets. NFC-V here uses a separate transparent transport; it does
+not imply an equivalent NFC-B transport. ST25TB also has no saved-card emulator.
+
+Primary references: [ST25R3916B DS13541, tables 23–25](https://www.st.com/resource/en/datasheet/st25r3916b.pdf),
+[ST RFAL NFC-B wire layout](https://github.com/stm32duino/NFC-RFAL/blob/8926e585ae7966c8f6e9f8a784a31d0657188174/src/rfal_nfcb.h),
+[ST RFAL ISO-DEP block processing](https://github.com/stm32duino/NFC-RFAL/blob/8926e585ae7966c8f6e9f8a784a31d0657188174/src/rfal_isoDep.cpp),
+[Flipper official NFC-B activation](https://github.com/flipperdevices/flipperzero-firmware/blob/be4fb60ebd1a37e6c7217093f7038694196e1723/lib/nfc/protocols/iso14443_3b/iso14443_3b_poller_i.c).
 
 ### Classic nonce and passive transmitter fixes
 
@@ -311,14 +369,14 @@ feature parity. Full toolkit equivalence has **not** been implemented or validat
 |---|---|
 | ISO14443-3A/3B/4A/4B | Native polling and ISO-DEP exist; command and recovery coverage still needs differential testing |
 | Classic | Reader, writer and emulator exist; complete Mini/1K/4K Flipper `.nfc` import and complete Classic export implemented; nonce and RMT allocation regressions fixed; repeated target authentication/read validated on a local 1K fixture; native complete Mini/1K/4K reads checked against public fixtures, broader compatibility pending |
-| Ultralight | Reader plus Type 2 target; original Ultralight, EV1 11/21 and NTAG213/215/216 Flipper replay integrated; signature, counters, tearing flags, VCSL, NTAG ASCII mirror and AUTHLIM implemented; AES saved-file authentication/CMAC/RID and Type 2 session-copy persistence implemented; I2C target emulation and full security/physical parity remain incomplete |
+| Ultralight | Reader plus Type 2 target; original Ultralight, EV1 11/21 and NTAG213/215/216 Flipper replay integrated; signature, counters, tearing flags, VCSL, NTAG ASCII mirror and AUTHLIM implemented; AES saved-file authentication/CMAC/RID and Type 2 session-copy persistence implemented; bounded NTAG I2C saved-profile replay integrated, without external I2C host behavior; full security/physical parity remains unverified |
 | Plus | Native SL3 poller and listener, First/NonFirst authentication, MAC/encrypted multi-block reads, protected RAM writes and Flipper session-copy export integrated; administrative commands, complete access-condition parity and physical interoperability remain unverified |
 | DESFire | Structured application/file reader, typed v4 persistence, detail pages and saved identity emulation implemented; authenticated application emulation is outside the fork baseline; physical interoperability pending |
-| FeliCa | Structured Standard/Lite reads, known-key Lite authentication, typed files and saved-profile listener; physical RF validation pending |
+| FeliCa | Structured Standard/Lite reads, known-key Lite authentication, typed files and saved-profile listener; synthetic identity observed in 7/10 cold-start and 19/20 post-warm-up CLI scans; memory and listener RF validation pending |
 | ISO15693 / SLIX | Full ordinary-memory reads saved within library capacity; SLIX session/password authentication, privacy unlock, SLIX2 protection info and signature retrieval implemented; transparent IRQ/RMT ISO15693/SLIX listener and read-only saved-card/Flipper-file replay implemented; RF interoperability remains unverified |
 | ST25TB | Ordinary blocks and system/OTP block saved; confirmed ordinary-block writes with UID check and read-back implemented; OTP programming is not exposed |
 | NTAG4xx | 28/29-byte version identification, typed profiles, details and ISO-DEP identity replay; RF validation pending |
-| Type 4 | NDEF read exists; write API and target engine are not integrated as general saved-NDEF UI workflows; typed persistence remains missing |
+| Type 4 | Type 4A NDEF read, confirmed write/read-back, typed persistence and saved NDEF listener are integrated; bounded mapping 2.0 scope; synthetic read-only NDEF emulation and lifecycle checked with PM3, broader physical interoperability pending |
 | EMV | PPSE, PDOL/GPO, AFL records, metadata/counters/logs, typed fork-compatible files and paged bank-card UI; RF validation pending |
 | Texkom | Transparent RMT receive, TK13/TK15/TK17/MMBIT codecs, library persistence and passive transmit implemented; physical RF validation remains pending |
 
@@ -607,7 +665,8 @@ MIFARE key dictionaries shipped as assets and loaded by `nfc_dict_loader`:
 
 ## Driver: HighBoy NFC (`st25r3916`)
 
-`highboy_nfc.h` is the driver front end for the ST25R3916 / ST25R3916B:
+`highboy_nfc.h` is the driver front end for the ST25R3916B. The IC identity check
+requires type `0x06`; the older ST25R3916 is not accepted by this board profile:
 
 ```c
 esp_err_t highboy_nfc_init(const highboy_nfc_config_t *config);
@@ -654,6 +713,27 @@ the emulation screen and startup log. Host fault-injection coverage is in
 - Handle TX completion and combined RX/field events without discarding a frame.
 - Preserve the existing structured profiles and Lite authentication.
 - Tests: `test_readers.py`, `test_startup.py`, `test_felica_profile.py` in `tools/nfc_api/`.
+
+The 2026-12-01 synthetic PM3 Lite-S identity bench returned the exact full IDm
+and 20-byte SENSF response in 7/10 scans. Attempts 1, 2 and 10 had TXE with an
+empty RX FIFO; the first two may include simulator startup, while attempt 10
+followed seven successful polls. This is a cold-start end-to-end CLI sample,
+not a steady-state rate or qualification of FeliCa memory access or emulation.
+A separate bounded follow-up warmed up until the third scan returned the exact
+identity (2.895 seconds), then observed 19/20 exact responses in the same simulator
+instance. Scored attempt 8 timed out with TXE and FIFO zero after 23 ms from the
+FeliCa-ready log. Thus startup alone does not explain all misses. Both samples
+are retained separately; neither establishes reliability across readers or loads.
+
+At PM3 revision `9f1423553`, the Lite-S simulation banner precedes FPGA setup and
+a 100 ms delay. It also clears the trace without re-enabling tracing disabled by
+a prior simulation's shutdown, so an empty FeliCa trace does not disprove RF
+traffic. The follow-up required exact IDm and SENSF bytes before scoring twenty
+single scans without retries. The CLI still cycles A/B/F/V and switches the field
+off after each scan. Its final cleanup confirmed field OFF, no external field
+and stopped listeners; no reboot occurred.
+See the pinned [PM3 simulator and setup](https://github.com/RfidResearchGroup/proxmark3/blob/9f1423553fa595235fe57c35eee667a826dc48e6/armsrc/felica.c#L860)
+and [shutdown tracing state](https://github.com/RfidResearchGroup/proxmark3/blob/9f1423553fa595235fe57c35eee667a826dc48e6/armsrc/fpgaloader.c#L667).
 
 ## Shared antenna and failed shutdown
 

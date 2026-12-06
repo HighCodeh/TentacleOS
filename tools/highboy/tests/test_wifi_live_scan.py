@@ -16,11 +16,13 @@
 
 """Exercise production live scan with mocked SPI/FreeRTOS and sanitizers."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "firmware_p4/components/Applications/wifi"
+SANITIZERS = os.environ.get("HIGHBOY_SANITIZERS", "address,undefined")
 NOTICE = (SOURCE / "wifi_live_scan.c").read_text().split("#include")[0]
 COMMON = r"""
 #ifndef LIVE_TEST_FAKES_H
@@ -51,8 +53,9 @@ typedef int portMUX_TYPE;
 #define SYS_PRIO_SERVICE_LO 4
 #define WIFI_SCAN_LIST_SIZE 64
 typedef struct { uint8_t ssid[33], bssid[6], primary, authmode; int8_t rssi; } wifi_ap_record_t;
+static bool save_ok = true;
 static bool ap_scanner_save_snapshot(const wifi_ap_record_t *records, uint16_t count) {
- (void)records;(void)count;return true;
+ (void)records;(void)count;return save_ok;
 }
 static void (*task_fn)(void *);
 static bool allocation_fails;
@@ -121,6 +124,7 @@ static wifi_live_scan_status_t status(void) {
 static void run(void) {assert(task_fn);task_fn(NULL);assert(!status().is_running);}
 int main(void) {
  assert(sizeof(spi_wifi_scan_record_t)==42);
+ assert(wifi_live_scan_resume()==ESP_ERR_INVALID_STATE);
  assert(wifi_live_scan_start(3)==ESP_ERR_INVALID_ARG);
  reset(0,4);
  assert(wifi_live_scan_start(SPI_WIFI_BAND_2G)==ESP_OK);
@@ -132,12 +136,31 @@ int main(void) {
  assert(record.primary==1 && record.authmode==3);
  wifi_live_scan_observation_t obs;
  assert(wifi_live_scan_get_observation(0,&obs)==ESP_OK);
+ assert(obs.history_count==2 && obs.history_head==2 && obs.recent_rssi[0]==-40 && obs.recent_rssi[1]==-60);
  assert(obs.samples==2 && obs.rssi_min==-60 && obs.rssi_max==-40 && obs.rssi_sum==-100);
  assert(wifi_live_scan_get_record(1,&record)==ESP_OK && record.ssid[0]=='?');
  assert(wifi_live_scan_get_record(2,&record)==ESP_ERR_NOT_FOUND);
  assert(wifi_live_scan_get_record(0,NULL)==ESP_ERR_INVALID_ARG);
  assert(wifi_live_scan_get_observation(0,NULL)==ESP_ERR_INVALID_ARG);
  assert(wifi_live_scan_get_observation(2,&obs)==ESP_ERR_NOT_FOUND);
+ assert(status().saved && status().sweeps==0);
+ assert(wifi_live_scan_get_entry(0,&record,&obs)==ESP_OK && obs.samples==2 && record.rssi==-60);
+ assert(obs.first_seen_ms==30 && obs.last_seen_ms==60);
+ assert(wifi_live_scan_get_entry(0,NULL,&obs)==ESP_ERR_INVALID_ARG);
+ assert(wifi_live_scan_get_entry(0,&record,NULL)==ESP_ERR_INVALID_ARG);
+ assert(wifi_live_scan_get_entry(2,&record,&obs)==ESP_ERR_NOT_FOUND);
+ // Resume retains records/statistics and repeats the interrupted channel.
+ stop_after=starts+2;save_ok=false;
+ assert(wifi_live_scan_resume()==ESP_OK && status().count==2);
+ assert(wifi_live_scan_resume()==ESP_ERR_INVALID_STATE);
+ run();assert(status().count==2 && !status().saved && last_slot==4);
+ assert(wifi_live_scan_get_entry(0,&record,&obs)==ESP_OK && obs.samples==3 && obs.first_seen_ms==30 && obs.last_seen_ms>60);
+ save_ok=true;
+ // Ring wrap retains exactly the latest 16 observations, in chronological order.
+ for(int n=0;n<20;n++){record.rssi=-90+n;merge_record(&record);}
+ assert(wifi_live_scan_get_entry(0,&record,&obs)==ESP_OK && obs.history_count==16);
+ assert(obs.recent_rssi[obs.history_head]==-86);
+ assert(obs.recent_rssi[(obs.history_head+15)%16]==-71);
  // Immediate Back starts no RPC and does not retain the previous session's results.
  reset(0,0);assert(wifi_live_scan_start(0)==ESP_OK);wifi_live_scan_stop();run();
  assert(starts==0 && status().count==0);
@@ -146,7 +169,7 @@ int main(void) {
  // 5 GHz begins at its own bitmap; 2.4 GHz wraps without entering 5 GHz.
  reset(0,2);assert(wifi_live_scan_start(SPI_WIFI_BAND_5G)==ESP_OK);run();
  assert(first_slot==SPI_WIFI_SCAN_2G_SLOTS);
- reset(0,15);assert(wifi_live_scan_start(SPI_WIFI_BAND_2G)==ESP_OK);run();assert(last_slot==0);
+ reset(0,15);assert(wifi_live_scan_start(SPI_WIFI_BAND_2G)==ESP_OK);run();assert(last_slot==0 && status().sweeps==1);
  // Bounded cache retains existing entries on overflow and publishes the limit.
  reset(1,131);assert(wifi_live_scan_start(0)==ESP_OK);run();
  assert(status().count==WIFI_LIVE_SCAN_MAX_APS && status().is_full);
@@ -261,19 +284,19 @@ static inline uint16_t esp_rom_crc16_le(uint16_t crc, const uint8_t *p, uint32_t
 """)
     (path / "test.c").write_text(NOTICE + TEST)
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", "-g", "-I" + str(path),
+                    "-fsanitize=" + SANITIZERS, "-g", "-I" + str(path),
                     "-I" + str(SOURCE), "-I" + str(SOURCE / "include"),
                     "-I" + str(ROOT / "firmware_p4/components/Service/spi_bridge/include"),
-                    str(path / "test.c"), "-o", str(path / "test")], check=True)
-    subprocess.run([str(path / "test")], check=True)
+                    str(path / "test.c"), "-o", str(path / "test")], check=True, timeout=60)
+    subprocess.run([str(path / "test")], check=True, timeout=60)
 
     c5_source = (ROOT / "firmware_c5/components/Service/wifi/wifi_service.c").read_text()
     start = c5_source.index("esp_err_t wifi_service_scan_step(")
     end = c5_source.index("uint16_t wifi_service_get_ap_count", start)
     (path / "c5_test.c").write_text(NOTICE + C5_TEST.replace("/*PRODUCTION*/", c5_source[start:end]))
-    subprocess.run(["cc", "-std=c11", "-fsanitize=address,undefined", "-g",
+    subprocess.run(["cc", "-std=c11", "-fsanitize=" + SANITIZERS, "-g",
                     "-I" + str(path),
                     "-I" + str(ROOT / "firmware_c5/components/Service/spi_bridge/include"),
-                    str(path / "c5_test.c"), "-o", str(path / "c5_test")], check=True)
-    subprocess.run([str(path / "c5_test")], check=True)
+                    str(path / "c5_test.c"), "-o", str(path / "c5_test")], check=True, timeout=60)
+    subprocess.run([str(path / "c5_test")], check=True, timeout=60)
     print("C5 channel scans: all 42 channels, passive 5 GHz, no bypass bitmap, band/start failures and restore passed")

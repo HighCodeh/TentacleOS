@@ -48,6 +48,8 @@ code = r"""
 #include "subghz_replay.h"
 #include "subghz_storage.h"
 #define SCREEN_SUBGHZ_MENU 1
+#define SCREEN_SUBGHZ_READ_CONTINUOUS 2
+static int last_screen;
 #define UI_FB_NAV 1
 #define NOTIFY_WARNING 1
 #define UI_CHROME_HEADER_H 46
@@ -92,7 +94,7 @@ static void clear_slot(lv_event_t *event) {
 static void ui_screen_load_owned(lv_obj_t **slot, lv_obj_t *root) {
   *slot = root; lv_obj_add_event_cb(root, clear_slot, LV_EVENT_DELETE, slot); lv_screen_load(root);
 }
-static void ui_switch_screen(int screen) { assert(screen == SCREEN_SUBGHZ_MENU); }
+static void ui_switch_screen(int screen) { assert(screen == SCREEN_SUBGHZ_MENU || screen == SCREEN_SUBGHZ_READ_CONTINUOUS); last_screen=screen; }
 static void led_signal_error(void) { assert(fail_load); }
 static void notify(int type, const char *message) { (void)type; (void)message; assert(false); }
 static void octobit_create(lv_obj_t *root, const char *text) { (void)root; (void)text; }
@@ -195,11 +197,15 @@ int main(void) {
   }
   assert(frees == 8 && loads == 12);
   assert(ui_subghz_send_capture(1) == ESP_OK);
+  ui_subghz_send_return_to_continuous();
   unsigned prepared_loads = loads, previous_sends = sends;
   ui_subghz_send_open();
   assert(s_view == SUBGHZ_SEND_DETAIL && s_pending_replay.pulses == NULL);
   assert(s_replay.pulses != NULL && loads == prepared_loads && sends == previous_sends);
   ui_subghz_send_stop(); lv_screen_load(blank); delete_screen();
+  input_event_t back={INPUT_ACTION_PRESS, INPUT_BTN_BACK};
+  s_is_direct=true; subghz_send_input(&back,NULL);
+  assert(last_screen==SCREEN_SUBGHZ_READ_CONTINUOUS && !s_return_to_continuous);
   prepared_loads = loads; previous_sends = sends;
   assert(ui_subghz_send_capture(2) == ESP_OK && raw_refs == 1);
   ui_subghz_send_open(); check_detail();

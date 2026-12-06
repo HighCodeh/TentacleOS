@@ -57,7 +57,7 @@ static const char *TAG = "MT_APP";
 #define MT_POLL_TASK_PRIO       SYS_PRIO_BACKGROUND
 #define MT_POLL_PERIOD_MS       50
 #define MT_TICK_PERIOD_MS       1000
-#define MT_DEFAULT_TX_POWER_DBM 20
+#define MT_DEFAULT_TX_POWER_DBM 22
 #define MT_DEFAULT_PREAMBLE_LEN 16
 #define MT_PRIMARY_CHANNEL      19
 #define MT_CR_TO_SX1262(cr)     ((uint8_t)((cr) - 4))
@@ -103,7 +103,11 @@ esp_err_t meshtastic_app_start(void) {
   cfg.sf = p_info->sf;
   cfg.bw = mt_preset_bw_to_sx1262(p_info->bw_hz);
   cfg.cr = MT_CR_TO_SX1262(p_info->cr);
-  cfg.tx_power_dbm = MT_DEFAULT_TX_POWER_DBM;
+  const mt_region_info_t *region_info = mt_region_info(region);
+  cfg.tx_power_dbm = region_info && region_info->tx_pwr_max_dbm < MT_DEFAULT_TX_POWER_DBM
+                         ? region_info->tx_pwr_max_dbm
+                         : MT_DEFAULT_TX_POWER_DBM;
+  cfg.is_rx_boosted = true;
   cfg.preamble_len = MT_DEFAULT_PREAMBLE_LEN;
   cfg.is_crc_on = true;
   cfg.is_inverted_iq = false;
@@ -111,6 +115,7 @@ esp_err_t meshtastic_app_start(void) {
   cfg.is_public_network = false;
   cfg.sync_word = 0x24B4; /* Official Meshtastic 8-bit 0x2B, SX126x control bits 0x44. */
 
+  lora_session_apply_start_radio(&cfg);
   ret = sx1262_init(&cfg);
   if (ret != ESP_OK) {
     ESP_LOGE(TAG, "sx1262_init failed: %s", esp_err_to_name(ret));

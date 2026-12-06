@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
-# Uses the pinned LVGL already resolved by the P4 build; all inputs are host fixtures.
+# Host LVGL fixtures; no device is accessed.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 if [ "$#" -gt 1 ]; then
@@ -37,6 +37,7 @@ python3 "$repo/tools/highboy/tests/test_nfc_guidance_ui.py" "$ui_test_dir"
 python3 "$repo/tools/highboy/tests/test_nfc_read_flow_ui.py" "$ui_test_dir"
 python3 "$repo/tools/highboy/tests/test_subghz_presets_ui.py" "$ui_test_dir"
 python3 "$repo/tools/highboy/tests/test_subghz_send_ui.py" "$ui_test_dir"
+python3 "$repo/tools/highboy/tests/test_subghz_single_read_ui.py" "$ui_test_dir"
 python3 "$repo/tools/highboy/tests/test_subghz_read_ui.py" "$ui_test_dir"
 python3 "$repo/tools/highboy/tests/test_subghz_brute_ui.py" "$ui_test_dir"
 python3 "$repo/tools/frequency_analyzer/test_waterfall_ui.py" --host-build "$ui_test_dir" --output "$ui_test_dir/waterfall"
@@ -45,4 +46,9 @@ python3 "$repo/tools/highboy/tests/test_connection_settings_ui.py" "$ui_test_dir
 python3 "$repo/tools/highboy/tests/test_wifi_saved_ui.py" "$ui_test_dir"
 python3 "$repo/tools/highboy/tests/test_port_scanner_ui.py" "$ui_test_dir"
 python3 "$repo/tools/highboy/tests/test_psk_qr_ui.py" "$ui_test_dir"
+python3 "$repo/tools/highboy/tests/test_wifi_live_scan_ui.py" "$ui_test_dir"
+python3 "$repo/tools/highboy/tests/test_wifi_signal_locator_ui.py" "$ui_test_dir" "$ui_test_dir/locator"
+python3 "$repo/tools/highboy/tests/test_lora_nodes_ui.py" "$ui_test_dir"
+python3 "$repo/tools/highboy/tests/test_lora_configs_ui.py" "$ui_test_dir"
+python3 "$repo/tools/highboy/tests/test_lora_notifications_ui.py" "$ui_test_dir"
 printf 'UI host evidence: %s\n' "$ui_test_dir"

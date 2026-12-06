@@ -914,12 +914,21 @@ visible while collecting; hopping pauses on the captured frequency. The graph
 uses remaining chrome/content height in portrait and landscape. Protocol/key
 identification appears only after collection. The result retains Send, Save/name,
 Capture again and Back; limits are explicitly titled “Capture limit reached”.
-Read RAW continues collecting blocks through silence until OK (finish), without a
-total pulse/block/time cap. BACK cancels, and Save remains an explicit action.
+Read RAW opens a preview with frequency, preset and RSSI threshold controls.
+OK starts recording; the next OK finishes without a total pulse/block/time cap. BACK cancels, and Save remains an explicit action.
 A failed write does not expose a false saved filename. The receiver owns all
 sampling/collection/analysis and publishes snapshots; the screen only renders.
-`test_subghz_read_ui.py` checks phase transitions, real RSSI projection bounds,
-result navigation, startup errors and release in both orientations/themes.
+`test_subghz_read_ui.py` checks RAW controls, RSSI projection, result actions,
+startup errors and release in both orientations/themes. **Read continuous** is a
+separate screen with bounded capture history, duplicate counts, detail/save views
+and return from Send to the retained list. The original Read stays single-result.
+New screen IDs are appended to preserve persisted shortcut IDs.
+
+Home can render file wallpapers through the shared
+`ui/components/wallpaper` adapter; decoding runs in `Service/wallpaper`.
+Home dim/sleep closes wallpaper files, timers and workers before power management
+can sleep. Wake recreates the view beneath the chrome without saving configuration.
+See [wallpaper](../wallpaper/README.md) for formats and resource limits.
 
 Read, Send and saved-signal replay monitor worker results: “Signal sent” requires
 RMT completion and confirmed radio IDLE, rather than an animation timer. Radio

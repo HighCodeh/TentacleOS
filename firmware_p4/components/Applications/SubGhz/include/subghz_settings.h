@@ -37,6 +37,7 @@ typedef struct {
   uint32_t freq;          /**< @brief RX frequency in Hz; 0 means frequency hopping. */
   cc1101_radio_config_t radio;
   bool has_custom_radio;
+  int16_t raw_rssi_threshold_dbm;
 } subghz_settings_t;
 
 /**
@@ -53,6 +54,9 @@ void subghz_settings_set_preset(cc1101_preset_t preset);
  * @brief Set the RX frequency in Hz (0 = frequency hopping).
  */
 void subghz_settings_set_freq(uint32_t freq);
+
+/* Session setting: minimum RSSI for RAW, or SUBGHZ_RAW_RSSI_OFF. */
+esp_err_t subghz_settings_set_raw_rssi_threshold(int16_t threshold_dbm);
 
 esp_err_t subghz_settings_set_radio(const cc1101_radio_config_t *radio);
 

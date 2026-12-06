@@ -35,6 +35,7 @@ extern "C" {
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "sx1262_types.h"
 
 typedef enum {
   LORA_PROTO_NONE = 0,
@@ -68,7 +69,19 @@ typedef struct {
   char name[32];
   int16_t rssi;
   float snr;
+  uint8_t identity[32];
+  uint8_t identity_len;
+  bool has_rf;
+  bool has_seen;
+  uint32_t seen_age_s;
 } lora_node_t;
+
+#define LORA_NODE_CAPACITY 150
+#define LORA_NODE_RECENT_S (15u * 60u)
+
+/** Local RF evidence only; never call for phone/MQTT imports or outgoing packets. */
+void lora_session_note_node_rx(
+    lora_proto_t proto, const uint8_t *identity, uint8_t length, int16_t rssi, float snr);
 
 /**
  * @brief Start the selected mesh stack (idempotent for the same protocol).
@@ -86,6 +99,14 @@ esp_err_t lora_session_stop(lora_proto_t proto);
 /** Refuse adoption; out_owned is true until a newly started stack is fully stopped. */
 esp_err_t lora_session_start_owned(lora_proto_t proto, void *owner, bool *out_owned);
 esp_err_t lora_session_stop_owned(lora_proto_t proto, void *owner);
+/** Volatile lab PHY; preserves protocol framing/sync, never writes NVS. */
+esp_err_t lora_session_start_radio_owned(lora_proto_t proto,
+                                         void *owner,
+                                         const sx1262_config_t *radio,
+                                         bool *out_owned);
+/** Synchronous app_start only, under the session start guard. */
+bool lora_session_radio_is_overridden(void);
+void lora_session_apply_start_radio(sx1262_config_t *radio);
 /** Native-worker queue: peer is 4-byte big-endian MT node or 32-byte MC public key. */
 esp_err_t lora_session_send_direct(const char *text, const uint8_t *peer, uint8_t peer_len);
 esp_err_t lora_session_advertise(void);
@@ -137,6 +158,9 @@ uint16_t lora_session_msg_count(void);
  * @return Number of messages copied (call again while it returns @p max).
  */
 uint16_t lora_session_msg_since(uint32_t *io_seq, lora_msg_t *out, uint16_t max);
+
+/** Copy the current tail without consuming another reader's cursor. */
+esp_err_t lora_session_msg_cursor(uint32_t *out_seq);
 
 /** @brief Number of known nodes/contacts on the active protocol. */
 uint16_t lora_session_node_count(void);

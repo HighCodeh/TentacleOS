@@ -22,6 +22,27 @@ This checkout combines TentacleOS `dev` revision
 `ad4f84fcf97b` (P4) / `c80ba998253c` (C5). It is not the standalone PlayStation lab.
 The former sources and packaged binaries remain unchanged outside this checkout.
 
+## Selected lab integration (December 2026)
+
+The integration takes the useful changes from `lab/rf` through `3f34a237` while
+preserving this branch's generic USB Host ABI, SPI clock/Ethernet behavior,
+charge ceiling controls, display configuration and sleep policy. It does not
+import the lab's `.hb` apps or its app-specific SDR/UHF/thermal/GPS drivers.
+
+Included areas are guarded flash verification, USB role/Type-C handling, Companion
+handler lifetime and C5 MAC sizing, qualified battery telemetry, NFC/IR fixes,
+Sub-GHz copied capture/history, LoRa reception/nodes/notifications, Wi-Fi
+scan/inspection/locator and shared UI controls/wallpapers. The original single
+**Read** remains available; **Read continuous** is a separate menu entry.
+Wallpaper processing closes on Home dim/sleep and restarts on wake; it does not
+write configuration or refresh inactivity timers. Presentation lives under
+`Applications/ui`, bulk capture/decoding under `Service`, peripheral access under
+`Drivers`. See the subsystem documents for exact contracts and hardware limits.
+
+The listening animation is embedded in the P4 application. Other pre-existing
+icons/fonts still use the normal assets deployment; app-only flash does not
+install missing filesystem assets. No new partition or build profile is needed.
+
 ## Developer setup
 
 Run `./tools/setup.sh` after cloning (Python 3 with venv/pip and network access
@@ -531,6 +552,18 @@ the IDF boot descriptor compile timestamp is ignored), with rollback enabled in
 both generated configurations; otherwise use full mode to establish that contract.
 An unconfirmed, corrupt, or exhausted OTA selection is rejected. No assets
 filesystem is read or rewritten in application mode.
+
+When the exact installed image is already available locally, application mode
+accepts `--current-app /absolute/path/installed.bin`. The updater still reads the
+device header and every segment length to establish the current image size, then
+requires the local file's exact length and header to match. It validates the
+image checksum, SHA256 and chip ID, snapshots the file once into a read-only
+temporary copy, and verifies that copy against the active slot before any write,
+including under `--check`. Any mismatch aborts without falling back to a payload
+read. Later pre-write and post-write verification remain enabled. This avoids
+transferring the current image payload over serial; it does not skip device
+identity, security, partition, bootloader or OTA selection checks. Full mode
+rejects this option.
 
 The new application is written to the inactive OTA slot and verified first.
 Only then is a higher-sequence NEW entry written to the other OTA selection

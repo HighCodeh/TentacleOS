@@ -148,7 +148,9 @@ extern "C" {
 #define SX1262_LORA_SYNC_WORD_PRIVATE 0x1424 /* Private/Meshtastic network  */
 
 /* ── Rx Gain Register ────────────────────────────────────────────── */
-#define SX1262_REG_RX_GAIN 0x08AC /* RX gain boost control       */
+#define SX1262_REG_RX_GAIN     0x08AC /* RX gain boost control       */
+#define SX1262_RX_GAIN_BOOSTED 0x96
+#define SX1262_RX_GAIN_NORMAL  0x94
 
 /* ── Workaround Registers (DS Section 15) ────────────────────────── */
 #define SX1262_REG_TX_MODULATION   0x0889 /* W1: BW500 sensitivity fix — bit 2         */
@@ -254,6 +256,13 @@ static inline uint32_t sx1262_bw_to_hz(uint8_t bw) {
  */
 static inline bool sx1262_bw_is_valid(uint8_t bw) {
   return sx1262_bw_to_hz(bw) != 0;
+}
+
+/* LDRO is required when a symbol exceeds 16 ms, including narrow bandwidths. */
+static inline bool sx1262_lora_needs_ldro(uint8_t sf, uint8_t bw) {
+  uint32_t bandwidth = sx1262_bw_to_hz(bw);
+  return sf >= SX1262_LORA_SF5 && sf <= SX1262_LORA_SF12 && bandwidth != 0 &&
+         ((uint64_t)1 << sf) * 1000 > (uint64_t)bandwidth * 16;
 }
 
 #ifdef __cplusplus

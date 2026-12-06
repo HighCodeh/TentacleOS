@@ -39,6 +39,10 @@ tos_config_screen_t g_config_screen = {
     .theme = "default",
     .auto_lock_seconds = 120,
     .auto_dim = true,
+    .wallpaper = {.kind = TOS_WALLPAPER_THEME,
+                  .fit = TOS_WALLPAPER_COVER,
+                  .dim = 30,
+                  .motion = true},
 };
 
 tos_config_wifi_t g_config_wifi = {
@@ -192,6 +196,21 @@ static void parse_screen(cJSON *root) {
       json_get_int(root, "auto_lock_seconds", g_config_screen.auto_lock_seconds);
   g_config_screen.auto_dim = json_get_bool(root, "auto_dim", g_config_screen.auto_dim);
   json_get_str(root, "theme", g_config_screen.theme, sizeof(g_config_screen.theme));
+  cJSON *wallpaper = cJSON_GetObjectItemCaseSensitive(root, "wallpaper");
+  if (cJSON_IsObject(wallpaper)) {
+    tos_wallpaper_config_t *value = &g_config_screen.wallpaper;
+    value->kind = json_get_int(wallpaper, "kind", TOS_WALLPAPER_THEME);
+    value->fit = json_get_int(wallpaper, "fit", TOS_WALLPAPER_COVER);
+    value->dim = json_get_int(wallpaper, "dim", 30);
+    value->motion = json_get_bool(wallpaper, "motion", true);
+    json_get_str(wallpaper, "path", value->path, sizeof(value->path));
+    if (value->kind < TOS_WALLPAPER_THEME || value->kind > TOS_WALLPAPER_FILE)
+      value->kind = TOS_WALLPAPER_THEME;
+    if (value->fit != TOS_WALLPAPER_CONTAIN)
+      value->fit = TOS_WALLPAPER_COVER;
+    if (value->dim < 0 || value->dim > 80)
+      value->dim = 30;
+  }
 }
 
 static void parse_wifi(cJSON *root) {
@@ -304,12 +323,26 @@ static cJSON *serialize_led(void) {
 
 static cJSON *serialize_screen(void) {
   cJSON *root = cJSON_CreateObject();
-  cJSON_AddNumberToObject(root, "brightness", g_config_screen.brightness);
-  cJSON_AddNumberToObject(root, "rotation", g_config_screen.rotation);
-  cJSON_AddStringToObject(root, "theme", g_config_screen.theme);
-  cJSON_AddNumberToObject(root, "auto_lock_seconds", g_config_screen.auto_lock_seconds);
-  cJSON_AddBoolToObject(root, "auto_dim", g_config_screen.auto_dim);
+  if (root == NULL ||
+      cJSON_AddNumberToObject(root, "brightness", g_config_screen.brightness) == NULL ||
+      cJSON_AddNumberToObject(root, "rotation", g_config_screen.rotation) == NULL ||
+      cJSON_AddStringToObject(root, "theme", g_config_screen.theme) == NULL ||
+      cJSON_AddNumberToObject(root, "auto_lock_seconds", g_config_screen.auto_lock_seconds) ==
+          NULL ||
+      cJSON_AddBoolToObject(root, "auto_dim", g_config_screen.auto_dim) == NULL)
+    goto cleanup;
+  cJSON *wallpaper = cJSON_AddObjectToObject(root, "wallpaper");
+  if (wallpaper == NULL ||
+      cJSON_AddNumberToObject(wallpaper, "kind", g_config_screen.wallpaper.kind) == NULL ||
+      cJSON_AddStringToObject(wallpaper, "path", g_config_screen.wallpaper.path) == NULL ||
+      cJSON_AddNumberToObject(wallpaper, "fit", g_config_screen.wallpaper.fit) == NULL ||
+      cJSON_AddNumberToObject(wallpaper, "dim", g_config_screen.wallpaper.dim) == NULL ||
+      cJSON_AddBoolToObject(wallpaper, "motion", g_config_screen.wallpaper.motion) == NULL)
+    goto cleanup;
   return root;
+cleanup:
+  cJSON_Delete(root);
+  return NULL;
 }
 
 static cJSON *serialize_wifi(void) {
@@ -533,5 +566,19 @@ esp_err_t tos_config_set_battery_profile(const char *id) {
     result = battery_service_set_profile(profile->id);
   }
   atomic_flag_clear_explicit(&s_system_write_busy, memory_order_release);
+  return result;
+}
+
+esp_err_t tos_config_set_wallpaper(const tos_wallpaper_config_t *wallpaper) {
+  if (wallpaper == NULL || wallpaper->kind < TOS_WALLPAPER_THEME ||
+      wallpaper->kind > TOS_WALLPAPER_FILE || wallpaper->dim < 0 || wallpaper->dim > 80 ||
+      wallpaper->fit < TOS_WALLPAPER_COVER || wallpaper->fit > TOS_WALLPAPER_CONTAIN ||
+      memchr(wallpaper->path, '\0', sizeof(wallpaper->path)) == NULL)
+    return ESP_ERR_INVALID_ARG;
+  tos_wallpaper_config_t previous = g_config_screen.wallpaper;
+  g_config_screen.wallpaper = *wallpaper;
+  esp_err_t result = tos_config_save(TOS_PATH_CONFIG_SCREEN, "screen");
+  if (result != ESP_OK)
+    g_config_screen.wallpaper = previous;
   return result;
 }

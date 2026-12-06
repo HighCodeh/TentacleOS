@@ -27,7 +27,9 @@ NFC = ROOT / 'firmware_p4/components/Applications/nfc'
 def main():
     from test_emu_tx import extract
     service = (NFC/'nfc_protocol_service.c').read_text()
-    source = '\n'.join(extract(service, signature) for signature in
+    scheduler = re.search(r'^#define PROTOCOL_LISTENER_YIELD_MS\s+.+$', service, re.M).group(0) + '\n'
+    scheduler += extract(service, 'static void emulation_yield(')
+    source = scheduler + '\n' + '\n'.join(extract(service, signature) for signature in
                        ('static hb_nfc_err_t read_felica(', 'static esp_err_t load_felica(', 'static esp_err_t emulate_felica('))
     fixture = Path(__file__).with_suffix('.c').read_text().replace('/* PRODUCTION */', source)
     with tempfile.TemporaryDirectory(prefix='capture-workflow-') as tmp:

@@ -15,6 +15,7 @@
 
 // Host-only hardware fakes; the receiver implementation itself is included unchanged.
 #include "rx_fakes.h"
+#include "fixtures/subghz_fsk_partial_433.h"
 
 static size_t copy_string(char *out, const char *text, size_t size) {
   size_t length = strlen(text);
@@ -50,12 +51,62 @@ static void (*s_worker)(void *);
 static unsigned int s_disable_failures, s_delete_failures, s_retries;
 static unsigned int s_tx_stops, s_receive_calls, s_queue_events;
 static bool s_has_resource, s_has_channel, s_has_queue, s_is_enabled;
+static bool s_transaction_active;
 static bool s_inject_stop, s_expect_dma, s_test_hopping;
 static unsigned s_clock_calls, s_stale_events, s_idle_failures;
 static bool s_fail_capture;
 static unsigned s_hop_case, s_hops, s_first_hop;
 static unsigned s_burst_case, s_burst_blocks, s_decodes, s_saves;
 static TickType_t s_now;
+static size_t s_stream_cursor;
+static bool s_decode_injected;
+static FILE *s_stream_windows;
+
+static void deliver_rx(rmt_rx_done_event_data_t *event) {
+  if (event->flags.is_last)
+    s_transaction_active = false;
+  subghz_rx_done_callback(s_rx_channel, event, s_rx_queue);
+}
+
+static void deliver_stream_block(void) {
+  rmt_symbol_word_t *symbols = s_dma;
+  uint32_t duration = 0;
+  for (size_t i = 0; i < 256; ++i) {
+    int32_t first = SUBGHZ_FSK_PARTIAL_433[(s_stream_cursor + i * 2) % SUBGHZ_FSK_PARTIAL_433_COUNT];
+    int32_t second = SUBGHZ_FSK_PARTIAL_433[(s_stream_cursor + i * 2 + 1) % SUBGHZ_FSK_PARTIAL_433_COUNT];
+    symbols[i] = (rmt_symbol_word_t){.duration0 = abs(first), .level0 = first > 0,
+                                    .duration1 = abs(second), .level1 = second > 0};
+    duration += abs(first) + abs(second);
+  }
+  s_now += (duration + 999) / 1000;
+  if (s_burst_case == 26 && s_stream_cursor == 512)
+    atomic_fetch_add(&s_read_rx.event_sequence, 1);
+  if (s_burst_case == 27)
+    atomic_fetch_add(&s_read_rx.arm_sequence, 1);
+  rmt_rx_done_event_data_t event = {.received_symbols=symbols, .num_symbols=256,
+                                    .flags.is_last=s_burst_case == 23 || s_burst_case == 28};
+  if (s_burst_case == 28)
+    s_failure = FAIL_RECEIVE;
+  if (s_burst_case == 29)
+    event.num_symbols = RX_BUFFER_SIZE + 1;
+  deliver_rx(&event);
+  if (s_burst_case == 28)
+    s_failure = FAIL_NONE;
+  memset(symbols, 0, 256 * sizeof(*symbols));
+  s_stream_cursor += 512;
+  ++s_burst_blocks;
+}
+
+static void inject_commit_failure(void) {
+  if (s_decode_injected)
+    return;
+  s_decode_injected = true;
+  if (s_burst_case & 1U)
+    subghz_receiver_stop();
+  else
+    for (unsigned i = 0; i <= READ_RING_BLOCKS; ++i)
+      deliver_stream_block();
+}
 
 static void *allocate_memory(size_t size) {
   if (s_failure == FAIL_DECODE)
@@ -81,7 +132,11 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t mutex, TickType_t timeout) {
   assert(mutex != NULL);
   return pdTRUE;
 }
-void xSemaphoreGive(SemaphoreHandle_t mutex) { assert(mutex != NULL); }
+void xSemaphoreGive(SemaphoreHandle_t mutex) {
+  assert(mutex != NULL);
+  if ((s_burst_case == 36 || s_burst_case == 37) && s_capture_text != NULL)
+    inject_commit_failure();
+}
 QueueHandle_t xQueueCreate(unsigned int count, size_t size) {
   s_has_queue = s_failure != FAIL_QUEUE;
   return s_has_queue ? (void *)2 : NULL;
@@ -98,17 +153,31 @@ BaseType_t xQueueSendFromISR(QueueHandle_t queue, const void *event, BaseType_t 
 unsigned uxQueueMessagesWaiting(QueueHandle_t queue) { return 0; }
 BaseType_t xQueueReceive(QueueHandle_t queue, void *out, TickType_t timeout) {
   assert(s_has_queue && s_has_resource);
+  if (s_stale_events != 0) {
+    --s_stale_events;
+    memset(out, 0, sizeof(rmt_rx_done_event_data_t));
+    return pdTRUE;
+  }
   if (timeout == 0) {
-    if (s_stale_events != 0) {
-      --s_stale_events;
-      memset(out, 0, sizeof(rmt_rx_done_event_data_t));
-      return pdTRUE;
-    }
     return pdFALSE;
   }
   if (s_hop_case) {
     s_now += RX_QUEUE_TIMEOUT_MS;
     if (s_now >= 1300) subghz_receiver_stop();
+    return pdFALSE;
+  }
+  if (s_burst_case >= 20) {
+    s_now += RX_QUEUE_TIMEOUT_MS;
+    if (s_burst_case == 30 || (s_burst_case == 31 && s_stream_cursor >= 512)) {
+      subghz_receiver_finish();
+      return pdFALSE;
+    }
+    if (s_latest.decoded || (s_stream_cursor >= SUBGHZ_FSK_PARTIAL_433_COUNT && s_now > 5000)) {
+      subghz_receiver_stop();
+      return pdFALSE;
+    }
+    if (s_stream_cursor < SUBGHZ_FSK_PARTIAL_433_COUNT)
+      deliver_stream_block();
     return pdFALSE;
   }
   if (s_burst_case >= 10) {
@@ -126,8 +195,10 @@ BaseType_t xQueueReceive(QueueHandle_t queue, void *out, TickType_t timeout) {
       symbols[i] = (rmt_symbol_word_t){.duration0 = s_burst_blocks ? 350 : 33,
                                       .duration1 = s_burst_blocks ? 700 : 3000,
                                       .level0 = true};
-    *(rmt_rx_done_event_data_t *)out = (rmt_rx_done_event_data_t){
-        .received_symbols = symbols, .num_symbols = 16};
+    rmt_rx_done_event_data_t event = {.received_symbols = symbols, .num_symbols = 16,
+                                      .flags.is_last = true};
+    deliver_rx(&event);
+    memset(symbols, 0, 16 * sizeof(*symbols));
     ++s_burst_blocks;
     return pdTRUE;
   }
@@ -152,7 +223,10 @@ BaseType_t xQueueReceive(QueueHandle_t queue, void *out, TickType_t timeout) {
       for (unsigned i = 0; i < symbols_count; ++i)
         symbols[i] = (rmt_symbol_word_t){.duration0 = s_burst_blocks ? 350 : 700,
                                         .duration1 = 350, .level0 = true};
-      *(rmt_rx_done_event_data_t *)out = (rmt_rx_done_event_data_t){.received_symbols=symbols, .num_symbols=symbols_count};
+      rmt_rx_done_event_data_t event = {.received_symbols=symbols, .num_symbols=symbols_count,
+                                        .flags.is_last=true};
+      deliver_rx(&event);
+      memset(symbols, 0, symbols_count * sizeof(*symbols));
       ++s_burst_blocks;
       return pdTRUE;
     }
@@ -192,10 +266,10 @@ void vTaskDelay(TickType_t ticks) {
       symbols[i] = (rmt_symbol_word_t){.duration0=350, .duration1=700, .level0=true};
     rmt_rx_done_event_data_t event = {.received_symbols=symbols, .num_symbols=RAW_RX_BUFFER_SIZE,
                                       .flags.is_last=(s_burst_blocks & 1) == 0};
-    subghz_rx_done_callback(s_rx_channel, &event, s_rx_queue);
+    deliver_rx(&event);
     if (s_burst_case == 7)
       for (unsigned i=0; i<RAW_RING_BLOCKS; ++i)
-        subghz_rx_done_callback(s_rx_channel, &event, s_rx_queue);
+        deliver_rx(&event);
     memset(symbols, 0, RAW_RX_BUFFER_SIZE * sizeof(*symbols));
     ++s_burst_blocks;
     return;
@@ -216,6 +290,7 @@ void vTaskDelay(TickType_t ticks) {
   ++s_retries;
 }
 TickType_t xTaskGetTickCount(void) { if (s_burst_case || s_hop_case) return s_now; return s_test_hopping ? s_clock_calls++ * (HOP_INTERVAL_MS + 1) : 0; }
+int64_t esp_timer_get_time(void) { return (int64_t)s_now * 1000; }
 static size_t s_dma_capacity;
 esp_err_t rmt_new_rx_channel(const rmt_rx_channel_config_t *config, rmt_channel_handle_t *out) {
   assert(config->flags.with_dma);
@@ -245,6 +320,7 @@ esp_err_t rmt_disable(rmt_channel_handle_t channel) {
     return ESP_FAIL;
   }
   s_is_enabled = false;
+  s_transaction_active = false;
   return ESP_OK;
 }
 esp_err_t rmt_del_channel(rmt_channel_handle_t channel) {
@@ -261,9 +337,13 @@ esp_err_t rmt_receive(rmt_channel_handle_t channel, void *data, size_t size,
   assert(s_is_enabled && s_dma == data && s_decode != NULL);
   assert(size <= s_dma_capacity && size % RMT_DMA_ALIGNMENT == 0);
   assert((uintptr_t)data % RMT_DMA_ALIGNMENT == 0);
+  assert(config->flags.en_partial_rx && !s_transaction_active);
   ++s_receive_calls;
   if (s_burst_case == 12 && s_progress.rejected_bursts) return ESP_FAIL;
-  return s_failure == FAIL_RECEIVE ? ESP_FAIL : ESP_OK;
+  if (s_failure == FAIL_RECEIVE)
+    return ESP_FAIL;
+  s_transaction_active = true;
+  return ESP_OK;
 }
 void *heap_caps_aligned_alloc(size_t alignment, size_t size, unsigned int caps) {
   assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -279,6 +359,10 @@ void *heap_caps_malloc(size_t size, unsigned caps) {
   if (size == CAPTURE_TEXT_SIZE && s_fail_capture) return NULL;
   if (size != sizeof(subghz_rx_burst_t)) return malloc(size);
   return allocate_memory(size);
+}
+void *heap_caps_calloc(size_t count, size_t size, unsigned caps) {
+  assert(caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  return calloc(count, size);
 }
 esp_err_t cc1101_init(void) { assert(s_has_resource); return s_failure == FAIL_RADIO_INIT ? ESP_FAIL : ESP_OK; }
 esp_err_t cc1101_enter_rx_mode(void) { assert(s_has_resource); return s_failure == FAIL_RX_ENTRY ? ESP_FAIL : ESP_OK; }
@@ -328,26 +412,73 @@ void led_signal_info(void) {}
 void led_signal_warning(void) {}
 bool subghz_protocol_registry_decode_all(const int32_t *pulses, size_t count, subghz_data_t *out) {
   if (!s_burst_case) return false;
-  assert(!s_is_enabled && s_progress.phase == SUBGHZ_RX_PHASE_ANALYZING);
+  assert(s_is_enabled && s_transaction_active && s_progress.phase == SUBGHZ_RX_PHASE_ANALYZING);
   ++s_decodes;
+  if (s_burst_case >= 32) {
+    *out = (subghz_data_t){.protocol_name="Princeton", .raw_value=42, .bit_count=24};
+    return true;
+  }
+  if (s_burst_case >= 20) {
+    if (s_burst_case == 20 && s_stream_windows != NULL) {
+      uint32_t length = (uint32_t)count;
+      assert(fwrite(&length, sizeof(length), 1, s_stream_windows) == 1);
+      assert(fwrite(pulses, sizeof(*pulses), count, s_stream_windows) == count);
+    }
+    if (!s_decode_injected && (s_burst_case == 21 || s_burst_case == 22 || s_burst_case == 24)) {
+      s_decode_injected = true;
+      unsigned queued = s_burst_case == 22 ? READ_RING_BLOCKS + 1 : READ_RING_BLOCKS / 2;
+      for (unsigned i = 0; i < queued; ++i)
+        deliver_stream_block();
+      if (s_burst_case == 24)
+        subghz_receiver_stop();
+    }
+    // Structural oracle: this exact measured 1024-pulse slice is independently replayed
+    // through the production codec by test_subghz.py; no match can fit in the first8192.
+    for (size_t i = 0; i + SUBGHZ_FSK_PARTIAL_433_MATCH_COUNT <= count; ++i) {
+      if (memcmp(pulses + i, SUBGHZ_FSK_PARTIAL_433 + SUBGHZ_FSK_PARTIAL_433_MATCH_OFFSET,
+                 SUBGHZ_FSK_PARTIAL_433_MATCH_COUNT * sizeof(*pulses)) == 0) {
+        *out = (subghz_data_t){.protocol_name="Princeton", .raw_value=42, .bit_count=24};
+        return true;
+      }
+    }
+    return false;
+  }
   if (s_burst_case >= 10 && pulses[0] == 33) return false;
   if (s_burst_case == 8 && pulses[0] != 350) return false;
   *out = (subghz_data_t){.protocol_name="CAME", .raw_value=pulses[0] == 350 ? 42 : 99,
                         .bit_count=12};
   return true;
 }
-bool subghz_analyzer_process(const int32_t *pulses, size_t count, subghz_analyzer_result_t *out) { return false; }
+bool subghz_analyzer_process(const int32_t *pulses, size_t count, subghz_analyzer_result_t *out) {
+  if (s_burst_case == 32 || s_burst_case == 33)
+    inject_commit_failure();
+  return false;
+}
 int subghz_storage_read(const char *name, char *out, size_t capacity) { return -1; }
 size_t subghz_protocol_serialize_raw(const int32_t *pulses, size_t count, uint32_t frequency, char *out, size_t size) {
   strcpy(out, "RAW capture"); return strlen(out);
 }
 size_t subghz_protocol_serialize_decoded(const subghz_data_t *data, uint32_t frequency, uint32_t te, char *out, size_t size) {
-  assert(!s_is_enabled && s_decodes >= 3 && data->raw_value == 42);
+  assert(s_is_enabled && s_decodes >= 3 && data->raw_value == 42);
+  if (s_burst_case == 34 || s_burst_case == 35)
+    inject_commit_failure();
   strcpy(out, "decoded capture"); return strlen(out);
 }
 esp_err_t subghz_storage_save_capture(const char *name, const char *text) {
   assert(!s_has_resource && (strcmp(text, "decoded capture") == 0 || strcmp(text, "RAW capture") == 0));
   ++s_saves; return ESP_OK;
+}
+
+static void publish_test_result(const subghz_data_t *data) {
+  assert(s_read_rx.capture == NULL);
+  assert(subghz_capture_create(1, 1, &s_read_rx.capture) == ESP_OK);
+  atomic_store(&s_read_rx.error, ESP_OK);
+  s_rx_mode = SUBGHZ_MODE_SCAN;
+  s_state = SUBGHZ_RX_RUNNING;
+  publish_rx_result(true, data, NULL, NULL, 0);
+  s_state = SUBGHZ_RX_IDLE;
+  subghz_capture_destroy(s_read_rx.capture);
+  s_read_rx.capture = NULL;
 }
 
 static void run(failure_t failure, bool is_cancelled, bool has_cleanup_failure) {
@@ -388,12 +519,17 @@ static void run(failure_t failure, bool is_cancelled, bool has_cleanup_failure) 
       assert(s_receive_calls == 1 && s_stale_events == 0 && s_rx_freq == HOP_FREQUENCIES[0]);
   }
   if (has_cleanup_failure)
-    assert(s_retries == 4 && s_queue_events == 2);
+    assert(s_retries == 4 && s_queue_events == 0); // Stop closes the ISR producer before teardown retries.
   subghz_receiver_stop();
   assert(!subghz_receiver_is_running());
 }
 
 int main(void) {
+  const char *window_path = getenv("SUBGHZ_GUI_REPLAY_FILE");
+  if (window_path != NULL) {
+    s_stream_windows = fopen(window_path, "wb");
+    assert(s_stream_windows != NULL);
+  }
   subghz_receiver_stop();
   assert(!subghz_receiver_is_running());
   assert(subghz_receiver_start(SUBGHZ_MODE_COUNT, 3, DEFAULT_FREQ) == ESP_ERR_INVALID_ARG);
@@ -405,12 +541,12 @@ int main(void) {
   run(FAIL_RECEIVE, false, true);
   run(FAIL_NONE, false, false);
   subghz_data_t data={.protocol_name="CAME",.raw_value=42};
-  publish_rx_result(true,&data,NULL,NULL,0);
+  publish_test_result(&data);
   subghz_rx_result_t first, second;
   assert(subghz_receiver_get_result(&first));
   run(FAIL_NONE,false,false);
   assert(!subghz_receiver_get_result(&second));
-  publish_rx_result(true,&data,NULL,NULL,0);
+  publish_test_result(&data);
   assert(subghz_receiver_get_result(&second) && first.seq!=second.seq);
   assert(second.data.protocol_name==second.name_buf && strcmp(second.name_buf,"CAME")==0);
   for (s_burst_case = 1; s_burst_case <= 4; ++s_burst_case) {
@@ -508,10 +644,55 @@ int main(void) {
     assert(s_saves == 0);
     subghz_receiver_discard();
   }
+  const unsigned stream_cases[] = {20,21,22,23,24,26,27,28,29,32,33,34,35,36,37};
+  for (size_t case_index = 0; case_index < sizeof(stream_cases)/sizeof(stream_cases[0]); ++case_index) {
+    unsigned stream_case = stream_cases[case_index];
+    s_burst_case = stream_case;
+    s_failure = FAIL_NONE; s_fail_capture = false;
+    s_now = s_burst_blocks = s_decodes = s_saves = s_receive_calls = 0;
+    s_stream_cursor = 0; s_decode_injected = false;
+    assert(subghz_receiver_start(SUBGHZ_MODE_READ, 3, DEFAULT_FREQ) == ESP_OK);
+    s_worker(NULL);
+    subghz_rx_history_status_t history;
+    assert(subghz_receiver_history_status(&history));
+    if (stream_case == 20 || stream_case == 21) {
+      assert(s_latest.decoded && s_latest.data.bit_count == 24);
+      assert(s_receive_calls == 1); // Partial callbacks never rearm an active transaction.
+      if (stream_case == 21) assert(atomic_load(&s_read_rx.high_water) >= READ_RING_BLOCKS / 2);
+    } else {
+      assert(!s_latest.decoded);
+      if (stream_case == 22) assert(subghz_receiver_get_error() == ESP_ERR_NO_MEM && history.count == 0);
+      if (stream_case == 23) assert(s_receive_calls == s_burst_blocks + 1);
+      if (stream_case == 24) assert(history.count == 0);
+      if (stream_case == 26) assert(subghz_receiver_get_error() == ESP_ERR_INVALID_RESPONSE && history.count == 0);
+      if (stream_case == 28) assert(subghz_receiver_get_error() == ESP_FAIL && history.count == 0);
+      if (stream_case == 29) assert(subghz_receiver_get_error() == ESP_ERR_INVALID_SIZE && history.count == 0);
+      if (stream_case >= 32) {
+        assert(history.count == 0 && s_capture_text == NULL && s_latest.seq == 0);
+        assert(subghz_receiver_get_error() == ((stream_case & 1U) ? ESP_OK : ESP_ERR_NO_MEM));
+      }
+    }
+    assert(!s_has_channel && !s_has_resource && s_read_rx.capture == NULL);
+    printf("Read partial case%u: callback blocks=%u, ring peak=%u/%u, simulated decode stall=%llu us\n",
+           stream_case, s_burst_blocks, atomic_load(&s_read_rx.high_water), READ_RING_BLOCKS,
+           (unsigned long long)s_read_rx.max_decode_us);
+    subghz_receiver_discard();
+  }
+  for (s_burst_case = 30; s_burst_case <= 31; ++s_burst_case) {
+    s_failure = FAIL_NONE; s_now = s_stream_cursor = s_decodes = 0;
+    assert(subghz_receiver_start(SUBGHZ_MODE_READ, 3, DEFAULT_FREQ) == ESP_OK);
+    s_worker(NULL);
+    assert(!subghz_receiver_is_running() && subghz_receiver_get_error() == ESP_OK);
+    subghz_rx_history_status_t history; assert(subghz_receiver_history_status(&history));
+    assert(history.count == (s_burst_case == 30 ? 0U : 1U));
+    subghz_receiver_discard();
+  }
   puts("Noise RX: rejected burst followed by valid signal, cancellation and rearm failure passed");
   puts("RAW streaming: >1.3 million pulses, >10s, DMA reuse, manual finish, overflow, SD errors and discard passed");
   puts("Burst RX: no early decode, majority match, silence, limits, live RSSI and cancellation passed");
   puts("Sub-GHz RX lifecycle: radio failures, channel flush, cancellation, contention, allocation and retained DMA/IDLE cleanup passed");
+  if (s_stream_windows != NULL)
+    assert(fclose(s_stream_windows) == 0);
   return 0;
 }
 

@@ -462,17 +462,27 @@ void subghz_protocol_decoder_princeton_feed(void* context, bool level, uint32_t 
 
             instance->te += duration;
 
-            if((DURATION_DIFF(instance->decoder.te_last, subghz_protocol_princeton_const.te_short) <
-                subghz_protocol_princeton_const.te_delta) &&
-               (DURATION_DIFF(duration, subghz_protocol_princeton_const.te_long) <
-                subghz_protocol_princeton_const.te_delta * 3)) {
-                subghz_protocol_blocks_add_bit(&instance->decoder, 0);
-                instance->decoder.parser_step = PrincetonDecoderStepSaveDuration;
-            } else if(
+            bool zero_match =
+                (DURATION_DIFF(instance->decoder.te_last, subghz_protocol_princeton_const.te_short) <
+                 subghz_protocol_princeton_const.te_delta) &&
+                (DURATION_DIFF(duration, subghz_protocol_princeton_const.te_long) <
+                 subghz_protocol_princeton_const.te_delta * 3);
+            bool one_match =
                 (DURATION_DIFF(instance->decoder.te_last, subghz_protocol_princeton_const.te_long) <
                  subghz_protocol_princeton_const.te_delta * 3) &&
                 (DURATION_DIFF(duration, subghz_protocol_princeton_const.te_short) <
-                 subghz_protocol_princeton_const.te_delta)) {
+                 subghz_protocol_princeton_const.te_delta);
+            if(zero_match && one_match) {
+                /* Highboy local adaptation: overlapping windows must not always select zero.
+                 * Keep both original timing bounds and require at least 3:2 pulse contrast;
+                 * near-equal pulses remain ambiguous and reset the frame. */
+                zero_match = (uint64_t)duration * 2 >= (uint64_t)instance->decoder.te_last * 3;
+                one_match = (uint64_t)instance->decoder.te_last * 2 >= (uint64_t)duration * 3;
+            }
+            if(zero_match) {
+                subghz_protocol_blocks_add_bit(&instance->decoder, 0);
+                instance->decoder.parser_step = PrincetonDecoderStepSaveDuration;
+            } else if(one_match) {
                 subghz_protocol_blocks_add_bit(&instance->decoder, 1);
                 instance->decoder.parser_step = PrincetonDecoderStepSaveDuration;
             } else {

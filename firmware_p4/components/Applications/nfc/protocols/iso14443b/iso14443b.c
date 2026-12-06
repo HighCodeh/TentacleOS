@@ -44,11 +44,20 @@ static uint8_t s_tcl_pcd_block_num;
 
 #define ISO14443B_CMD_REQB       0x05U
 #define ISO14443B_CMD_ATTRIB     0x1DU
-#define ISO14443B_PARAM_N16      0x08U
+#define ISO14443B_PARAM_N16      0x04U
+#define ISO14443B_SLOT_SHIFT     4U
 #define ISO14443B_AM_MOD_PERCENT 10U
 #define ISO14443B_TIMEOUT_MS     30
 #define ISO14443B_FSDI_DEFAULT   8U
-#define ISO14443B_ATQB_MIN_LEN   11
+#define ISO14443B_ATQB_LEN       12U
+#define ISO14443B_ATQB_RESPONSE  0x50U
+#define ISO14443B_ATQB_PUPI_POS  1U
+#define ISO14443B_ATQB_APP_POS   5U
+#define ISO14443B_ATQB_PROTO_POS 9U
+#define ISO14443B_PROTO_FSCI_POS 1U
+#define ISO14443B_PROTO_FWI_POS  2U
+#define ISO14443B_PROTO_ISO_DEP  0x01U
+#define ISO14443B_CID_MAX        14U
 #define ISO14443B_ATTRIB_MIN_LEN 9
 
 #define ISO14443B_CRC_LEN       2U
@@ -58,7 +67,6 @@ static uint8_t s_tcl_pcd_block_num;
 #define ISO14443B_FSCI_MAX      8U
 #define ISO14443B_FWT_MIN_MS    5
 #define ISO14443B_GET_RESP_MAX  8
-#define ISO14443B_FSC_MAX       255U
 
 static bool pupi_equal(const nfc_iso14443b_data_t *a, const nfc_iso14443b_data_t *b);
 static bool iso14443b_parse_atqb(const uint8_t *rx, int len, nfc_iso14443b_data_t *out);
@@ -102,11 +110,12 @@ static bool pupi_equal(const nfc_iso14443b_data_t *a, const nfc_iso14443b_data_t
 }
 
 static bool iso14443b_parse_atqb(const uint8_t *rx, int len, nfc_iso14443b_data_t *out) {
-  if (rx == NULL || out == NULL || len < ISO14443B_ATQB_MIN_LEN)
+  if (rx == NULL || out == NULL || len != ISO14443B_ATQB_LEN + ISO14443B_CRC_LEN ||
+      rx[0] != ISO14443B_ATQB_RESPONSE || !iso14443b_check_crc(rx, (size_t)len))
     return false;
-  memcpy(out->pupi, &rx[0], 4);
-  memcpy(out->app_data, &rx[4], 4);
-  memcpy(out->prot_info, &rx[8], 3);
+  memcpy(out->pupi, &rx[ISO14443B_ATQB_PUPI_POS], sizeof(out->pupi));
+  memcpy(out->app_data, &rx[ISO14443B_ATQB_APP_POS], sizeof(out->app_data));
+  memcpy(out->prot_info, &rx[ISO14443B_ATQB_PROTO_POS], sizeof(out->prot_info));
   return true;
 }
 
@@ -130,10 +139,6 @@ static bool iso14443b_parse_atqb(const uint8_t *rx, int len, nfc_iso14443b_data_
 #define ISO_DEP_PCB_R_BLOCK_ID 0x80U
 /** PCB value for S-block after masking. */
 #define ISO_DEP_PCB_S_BLOCK_ID 0xC0U
-/** S-block sub-type mask for WTX detection. */
-#define ISO_DEP_PCB_S_TYPE_MASK 0x0FU
-/** S-block WTX sub-type value. */
-#define ISO_DEP_PCB_S_WTX_TYPE 0x02U
 
 /** Nibble mask for FSCI / FWI extraction. */
 #define ISO14443_NIBBLE_MASK 0x0FU
@@ -192,7 +197,7 @@ iso14443b_tcl_request_retransmit(uint8_t block_num, uint8_t *rx, size_t rx_max, 
 static size_t iso_dep_fsc_from_fsci(uint8_t fsci) {
   static const uint16_t tbl[] = {16, 24, 32, 40, 48, 64, 96, 128, 256};
   if (fsci > ISO14443B_FSCI_MAX)
-    fsci = ISO14443B_FSCI_MAX;
+    return 0;
   return tbl[fsci];
 }
 
@@ -207,20 +212,14 @@ static int iso_dep_fwt_ms(uint8_t fwi) {
 static size_t iso14443b_fsc_from_atqb(const nfc_iso14443b_data_t *card) {
   if (card == NULL)
     return ISO14443B_FSC_DEFAULT;
-  uint8_t fsci = (uint8_t)((card->prot_info[0] >> 4) & ISO14443_NIBBLE_MASK);
-  size_t fsc = iso_dep_fsc_from_fsci(fsci);
-  if (fsc > ISO14443B_FSC_MAX)
-    fsc = ISO14443B_FSC_MAX;
-  return (fsc != 0) ? fsc : ISO14443B_FSC_DEFAULT;
+  uint8_t fsci = (uint8_t)((card->prot_info[ISO14443B_PROTO_FSCI_POS] >> 4) & ISO14443_NIBBLE_MASK);
+  return iso_dep_fsc_from_fsci(fsci);
 }
 
 static uint8_t iso14443b_fwi_from_atqb(const nfc_iso14443b_data_t *card) {
   if (card == NULL)
     return ISO14443B_FWI_DEFAULT;
-  uint8_t fwi = (uint8_t)((card->prot_info[1] >> 4) & ISO14443_NIBBLE_MASK);
-  if (fwi == 0)
-    fwi = ISO14443B_FWI_DEFAULT;
-  return fwi;
+  return (uint8_t)((card->prot_info[ISO14443B_PROTO_FWI_POS] >> 4) & ISO14443_NIBBLE_MASK);
 }
 
 static bool iso_dep_is_i_block(uint8_t pcb) {
@@ -233,7 +232,7 @@ static bool iso_dep_is_s_block(uint8_t pcb) {
   return (pcb & ISO_DEP_PCB_BLOCK_MASK) == ISO_DEP_PCB_S_BLOCK_ID;
 }
 static bool iso_dep_is_wtx(uint8_t pcb) {
-  return iso_dep_is_s_block(pcb) && ((pcb & ISO_DEP_PCB_S_TYPE_MASK) == ISO_DEP_PCB_S_WTX_TYPE);
+  return iso_dep_is_s_block(pcb) && pcb == ISO_DEP_PCB_S_WTX;
 }
 
 int iso14443b_tcl_transceive(const nfc_iso14443b_data_t *card,
@@ -278,7 +277,7 @@ int iso14443b_tcl_transceive(const nfc_iso14443b_data_t *card,
     }
 
     if (chaining) {
-      if (rlen != 1 || rbuf[0] != (ISO_DEP_PCB_R_ACK | (block_num ^ 1U))) {
+      if (rlen != 1 || rbuf[0] != (ISO_DEP_PCB_R_ACK | block_num)) {
         ESP_LOGW(TAG, "Expected R-block, got 0x%02X", rbuf[0]);
         return 0;
       }
@@ -646,11 +645,8 @@ hb_nfc_err_t iso14443b_reqb(uint8_t afi, uint8_t param, nfc_iso14443b_data_t *ou
   uint8_t cmd[3] = {ISO14443B_CMD_REQB, afi, param};
   uint8_t rx[32] = {0};
   int len = nfc_poller_transceive(cmd, sizeof(cmd), true, rx, sizeof(rx), 1, ISO14443B_TIMEOUT_MS);
-  if (len < ISO14443B_ATQB_MIN_LEN) {
-    if (len > 0)
-      nfc_log_hex("ATQB partial:", rx, (size_t)len);
+  if (len <= 0)
     return HB_NFC_ERR_NO_CARD;
-  }
 
   if (!iso14443b_parse_atqb(rx, len, out))
     return HB_NFC_ERR_PROTOCOL;
@@ -661,20 +657,23 @@ hb_nfc_err_t iso14443b_reqb(uint8_t afi, uint8_t param, nfc_iso14443b_data_t *ou
 }
 
 hb_nfc_err_t iso14443b_attrib(const nfc_iso14443b_data_t *card, uint8_t fsdi, uint8_t cid) {
-  if (card == NULL)
+  if (card == NULL || fsdi > ISO14443B_FSCI_MAX || cid > ISO14443B_CID_MAX)
     return HB_NFC_ERR_PARAM;
+  if (!(card->prot_info[ISO14443B_PROTO_FSCI_POS] & ISO14443B_PROTO_ISO_DEP))
+    return HB_NFC_ERR_PROTOCOL;
 
   uint8_t cmd[1 + 4 + 4] = {0};
   cmd[0] = ISO14443B_CMD_ATTRIB;
   memcpy(&cmd[1], card->pupi, 4);
-  cmd[5] = (uint8_t)((fsdi & ISO14443_NIBBLE_MASK) << 4);
-  cmd[6] = 0x00U;
-  cmd[7] = 0x00U;
+  cmd[5] = 0x00U;
+  cmd[6] = fsdi;
+  cmd[7] = ISO14443B_PROTO_ISO_DEP;
   cmd[8] = (uint8_t)(cid & ISO14443_NIBBLE_MASK);
 
   uint8_t rx[8] = {0};
   int len = nfc_poller_transceive(cmd, sizeof(cmd), true, rx, sizeof(rx), 1, ISO14443B_TIMEOUT_MS);
-  if (len < 1)
+  len = iso14443b_strip_crc(rx, len);
+  if (len != 1 || (rx[0] & ISO14443_NIBBLE_MASK) != cid)
     return HB_NFC_ERR_PROTOCOL;
 
   ESP_LOGI(TAG, "ATTRIB OK");
@@ -726,7 +725,7 @@ int iso14443b_anticoll(uint8_t afi,
 
   int count = 0;
   int len = nfc_poller_transceive(cmd, sizeof(cmd), true, rx, sizeof(rx), 1, ISO14443B_TIMEOUT_MS);
-  if (len >= ISO14443B_ATQB_MIN_LEN) {
+  if (len >= (int)(ISO14443B_ATQB_LEN + ISO14443B_CRC_LEN)) {
     iso14443b_anticoll_entry_t ent = {0};
     if (iso14443b_parse_atqb(rx, len, &ent.card)) {
       ent.slot = 0;
@@ -738,10 +737,10 @@ int iso14443b_anticoll(uint8_t afi,
 
   if (use_slots == 16) {
     for (uint8_t slot = 1; slot < 16; slot++) {
-      uint8_t sm = (uint8_t)(slot & ISO14443_NIBBLE_MASK);
+      uint8_t sm = (uint8_t)((slot << ISO14443B_SLOT_SHIFT) | ISO14443B_CMD_REQB);
       memset(rx, 0, sizeof(rx));
       len = nfc_poller_transceive(&sm, 1, true, rx, sizeof(rx), 1, ISO14443B_TIMEOUT_MS);
-      if (len < ISO14443B_ATQB_MIN_LEN)
+      if (len < (int)(ISO14443B_ATQB_LEN + ISO14443B_CRC_LEN))
         continue;
 
       iso14443b_anticoll_entry_t ent = {0};

@@ -13,8 +13,9 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
-#include "lora_chat_ui.h"
 #include "esp_attr.h"
+#include "lora_chat_ui.h"
+#include "lora_nodes_ui.h"
 
 #include <stdint.h>
 #include <stdatomic.h>
@@ -29,16 +30,20 @@
 #include "keyboard_ui.h"
 #include "lora_session.h"
 #include "meshcore_phoneapi.h"
+#include "meshcore.h"
+#include "led_control.h"
 #include "menu_component_ui.h"
 #include "meshtastic_presets.h"
 #include "meshtastic_regions.h"
 #include "meshtastic_roles.h"
 #include "notify_ui.h"
+#include "lora_notify_ui.h"
 #include "st7789.h"
 #include "sys_prio.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
+#include "lora_rnode_ui.h"
 #include "ui_metrics.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
@@ -65,61 +70,13 @@ static const char *TAG = "LORA_MESH";
 #define CHAT_STATUS_H  24
 #define CHAT_COMPOSE_H 40
 
-#define LORA_AMBER     0xF5B13D
-#define MAP_CENTER_X   120
-#define MAP_CENTER_Y   150
-#define YOU_PIN_SZ     32
-#define MESH_CAP_Y     46
-#define MESH_INFO_W    210
-#define MESH_INFO_H    36
-#define MESH_INFO_BOT  26
-#define MESH_GLOW_W    16
-#define SNR_RSSI_FLOOR -100
-#define SNR_RSSI_SPAN  70
-#define RSSI_STRONG    -55
-#define RSSI_GOOD      -70
-
-#define LIST_ROW_H       44
-#define LIST_ROW_RADIUS  10
-#define LIST_ROW_PAD_H   10
-#define LIST_ROW_COL_GAP 10
-#define LIST_PAD_SIDE    8
-#define LIST_ROW_GAP     6
-#define LIST_SB_W        4
-#define LIST_SB_RADIUS   2
-#define LIST_ROW_GLOW_W  14
-#define LIST_SLOT_W      28
-#define LIST_DOT_SIZE    12
-#define LIST_DOT_GLOW_W  8
-
 static const char *PROTOS[] = {"MeshCore", "Meshtastic"};
 #define PROTO_COUNT ((int)(sizeof(PROTOS) / sizeof(PROTOS[0])))
 
 static const char *PROTO_ICONS[] = {"/assets/icons/hub.bin", "/assets/icons/lan.bin"};
 
-#define NODE_COUNT 5
-
-typedef struct {
-  char name[32];
-  int rssi;
-  bool strong;
-} node_row_t;
-
-static node_row_t s_nodes[NODE_COUNT];
-static int s_rnode_count = 0;
-
-static const struct {
-  int x;
-  int y;
-} NODE_POS[NODE_COUNT] = {
-    {62, 90},
-    {178, 94},
-    {56, 206},
-    {186, 198},
-    {120, 234},
-};
-
-enum { CFG_REGION = 0, CFG_PRESET, CFG_ROUTER, CFG_COUNT };
+enum { CFG_REGION = 0, CFG_PRESET, CFG_ROUTER, CFG_RANGE, CFG_ALERTS, CFG_COUNT };
+#define MC_CFG_ALERTS 2
 
 typedef enum {
   VIEW_PROTO = 0,
@@ -140,11 +97,34 @@ static lv_timer_t *s_chat_poll = NULL;
 static view_t s_view = VIEW_PROTO;
 static int s_proto = 0;
 static int s_home_sel = 0;
-static int s_node = 0;
 static bool s_linked = false;
 static atomic_bool s_starting;
 static atomic_int s_start_error;
 static int s_cfg_region = 0, s_cfg_preset = 0;
+static meshcore_radio_prefs_t s_mc_prefs;
+static bool s_mc_prefs_valid;
+#define MC_UI_POWER_MIN   -9
+#define MC_UI_POWER_MAX   22
+#define MC_UI_RANGE_SF    12
+#define MC_UI_RANGE_BW_HZ 125000UL
+#define MC_UI_RANGE_CR    8
+
+static void radio_save_feedback(esp_err_t error) {
+  if (error == ESP_OK) {
+    ESP_LOGI(TAG, "Radio settings saved for restart");
+    led_signal_info();
+    notify(NOTIFY_LORA, "Saved. Restart to apply");
+  } else {
+    ESP_LOGE(TAG, "Radio save failed: %s", esp_err_to_name(error));
+    led_signal_error();
+    notify(NOTIFY_LORA, "Save failed. Kept previous");
+  }
+}
+
+static bool mc_range_selected(void) {
+  return s_mc_prefs.sf == MC_UI_RANGE_SF && s_mc_prefs.bw_hz == MC_UI_RANGE_BW_HZ &&
+         s_mc_prefs.cr == MC_UI_RANGE_CR;
+}
 static uint32_t s_chat_seq = 0;
 static lv_obj_t *s_chat_empty;
 static lv_obj_t *s_chat_state;
@@ -154,26 +134,12 @@ static bool s_chat_follow = true;
 static view_t s_chat_return = VIEW_HOME;
 static char s_chat_draft[640];
 
-static lv_obj_t *s_node_pins[NODE_COUNT];
-static lv_obj_t *s_node_names[NODE_COUNT];
-static lv_obj_t *s_info_name = NULL;
-static lv_obj_t *s_info_meta = NULL;
-static lv_obj_t *s_info_bar = NULL;
-static lv_point_precise_t s_link_pts[NODE_COUNT][2];
-
-static lv_obj_t *s_node_rows[NODE_COUNT];
-static lv_obj_t *s_list_name[NODE_COUNT];
-static lv_obj_t *s_list_val[NODE_COUNT];
-static lv_obj_t *s_node_list = NULL;
-static bool s_nodes_list = false;
-static bool s_nodes_ok_fired = false;
-static bool s_nodes_ok_active = false;
-
 static void lora_chat_input(const input_event_t *ev, void *ctx);
 static void build_screen(void);
 static void add_bubble(const lora_msg_t *message);
 
 static void stop_timers(void) {
+  lora_nodes_ui_close();
   if (s_connect_timer != NULL) {
     lv_timer_delete(s_connect_timer);
     s_connect_timer = NULL;
@@ -218,31 +184,6 @@ static void start_active_proto(lora_proto_t proto) {
     s_start_error = ESP_ERR_NO_MEM;
     ESP_LOGE(TAG, "failed to spawn start task");
   }
-}
-
-static void refresh_nodes(void) {
-  uint16_t total = lora_session_node_count();
-  int n = 0;
-  for (uint16_t i = 0; i < total && n < NODE_COUNT; i++) {
-    lora_node_t nd;
-    if (!lora_session_node_get(i, &nd))
-      continue;
-    snprintf(
-        s_nodes[n].name, sizeof(s_nodes[n].name), "%s", (nd.name[0] != '\0') ? nd.name : "node");
-    s_nodes[n].rssi = nd.rssi;
-    s_nodes[n].strong = nd.rssi != 0 && nd.rssi >= RSSI_GOOD;
-    n++;
-  }
-  s_rnode_count = n;
-  if (s_node >= s_rnode_count)
-    s_node = (s_rnode_count > 0) ? s_rnode_count - 1 : 0;
-}
-
-static void fmt_rssi(int rssi, char *buf, size_t n) {
-  if (rssi == 0)
-    snprintf(buf, n, "-- dBm");
-  else
-    snprintf(buf, n, "%d dBm", rssi);
 }
 
 static void transy_cb(void *var, int32_t v) {
@@ -308,6 +249,7 @@ static void build_proto_view(void) {
   for (int i = 0; i < PROTO_COUNT; i++) {
     menu_component_add_item(&s_menu, PROTO_ICONS[i], PROTOS[i]);
   }
+  menu_component_add_item(&s_menu, "/assets/icons/tune.bin", "RF Lab");
   menu_component_select(&s_menu, s_proto);
   menu_component_set_hint(&s_menu, LV_SYMBOL_UP LV_SYMBOL_DOWN "  choose   OK enter   BACK exit");
 }
@@ -343,386 +285,52 @@ static void build_home_view(void) {
   menu_component_select(&s_menu, s_home_sel);
   menu_component_set_hint(&s_menu,
                           LV_SYMBOL_UP LV_SYMBOL_DOWN "  open   OK enter   BACK protocols");
-}
-
-static void link_style(int i, lv_color_t *col, int *w, bool *dashed) {
-  if (!s_nodes[i].strong) {
-    *col = current_theme.text_secondary;
-    *w = 1;
-    *dashed = true;
-  } else if (s_nodes[i].rssi >= RSSI_STRONG) {
-    *col = lv_color_hex(UI_COL_SUCCESS);
-    *w = 3;
-    *dashed = false;
-  } else if (s_nodes[i].rssi >= RSSI_GOOD) {
-    *col = lv_color_hex(UI_COL_SUCCESS);
-    *w = 2;
-    *dashed = false;
-  } else {
-    *col = lv_color_hex(LORA_AMBER);
-    *w = 1;
-    *dashed = false;
-  }
-}
-
-static void node_style_pin(int i, bool selected) {
-  lv_obj_t *pin = s_node_pins[i];
-  if (pin == NULL)
-    return;
-  bool online = s_nodes[i].strong;
-  lv_color_t edge = selected
-                        ? current_theme.border_accent
-                        : (online ? lv_color_hex(UI_COL_SUCCESS) : current_theme.text_secondary);
-  lv_obj_set_style_border_color(pin, edge, 0);
-  lv_obj_set_style_border_width(pin, selected ? 2 : 1, 0);
-  lv_obj_set_style_opa(pin, (online || selected) ? LV_OPA_COVER : LV_OPA_50, 0);
-  if (selected) {
-    lv_obj_set_style_shadow_color(pin, edge, 0);
-    lv_obj_set_style_shadow_width(pin, MESH_GLOW_W, 0);
-    lv_obj_set_style_shadow_opa(pin, LV_OPA_40, 0);
-    lv_obj_set_style_shadow_spread(pin, -2, 0);
-  } else {
-    lv_obj_set_style_shadow_width(pin, 0, 0);
-    lv_obj_set_style_shadow_opa(pin, LV_OPA_TRANSP, 0);
-  }
-  if (s_node_names[i] != NULL)
-    lv_obj_set_style_text_color(
-        s_node_names[i],
-        selected ? current_theme.border_accent
-                 : (online ? current_theme.text_main : current_theme.text_secondary),
-        0);
-}
-
-static void node_update_info(int i) {
-  if (i >= s_rnode_count)
-    return;
-  bool online = s_nodes[i].strong;
-  if (s_info_name != NULL) {
-    lv_label_set_text(s_info_name, s_nodes[i].name);
-    lv_obj_set_style_text_color(
-        s_info_name, online ? current_theme.text_main : current_theme.text_secondary, 0);
-  }
-  if (s_info_meta != NULL) {
-    char meta[40];
-    char rssi_s[16];
-    fmt_rssi(s_nodes[i].rssi, rssi_s, sizeof(rssi_s));
-    snprintf(meta, sizeof(meta), "%s \xC2\xB7 %s", rssi_s, online ? "ONLINE" : "OFFLINE");
-    lv_label_set_text(s_info_meta, meta);
-    lv_obj_set_style_text_color(
-        s_info_meta, online ? lv_color_hex(UI_COL_SUCCESS) : current_theme.text_secondary, 0);
-  }
-  if (s_info_bar != NULL) {
-    int pct = (s_nodes[i].rssi - SNR_RSSI_FLOOR) * 100 / SNR_RSSI_SPAN;
-    if (pct < 5)
-      pct = 5;
-    if (pct > 100)
-      pct = 100;
-    lv_bar_set_value(s_info_bar, pct, LV_ANIM_OFF);
-    lv_color_t col;
-    int w;
-    bool dashed;
-    link_style(i, &col, &w, &dashed);
-    (void)w;
-    (void)dashed;
-    lv_obj_set_style_bg_color(s_info_bar, col, LV_PART_INDICATOR);
-  }
-}
-
-static void node_style_row(int i, bool selected) {
-  lv_obj_t *row = s_node_rows[i];
-  if (row == NULL)
-    return;
-  lv_obj_set_style_bg_color(
-      row, selected ? current_theme.bg_secondary : current_theme.bg_primary, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(row, 1, 0);
-  lv_obj_set_style_border_color(
-      row, selected ? current_theme.border_accent : current_theme.border_inactive, 0);
-  if (selected) {
-    lv_obj_set_style_shadow_color(row, current_theme.border_accent, 0);
-    lv_obj_set_style_shadow_width(row, LIST_ROW_GLOW_W, 0);
-    lv_obj_set_style_shadow_opa(row, LV_OPA_40, 0);
-    lv_obj_set_style_shadow_spread(row, -2, 0);
-  } else {
-    lv_obj_set_style_shadow_width(row, 0, 0);
-    lv_obj_set_style_shadow_opa(row, LV_OPA_TRANSP, 0);
-  }
-  if (s_list_name[i] != NULL)
-    lv_obj_set_style_text_color(
-        s_list_name[i], selected ? current_theme.text_main : current_theme.text_secondary, 0);
-  if (s_list_val[i] != NULL)
-    lv_obj_set_style_text_color(
-        s_list_val[i], selected ? current_theme.border_accent : current_theme.text_secondary, 0);
-}
-
-static void node_select(int sel) {
-  if (s_nodes_list) {
-    for (int i = 0; i < NODE_COUNT; i++)
-      node_style_row(i, i == sel);
-    if (s_node_list != NULL && s_node_rows[sel] != NULL) {
-      lv_obj_update_layout(s_node_list);
-      lv_obj_scroll_to_view(s_node_rows[sel], LV_ANIM_ON);
-    }
-    return;
-  }
-  for (int i = 0; i < NODE_COUNT; i++)
-    node_style_pin(i, i == sel);
-  node_update_info(sel);
-}
-
-static void build_nodes_list(void) {
-  int online = 0;
-  for (int i = 0; i < s_rnode_count; i++)
-    if (s_nodes[i].strong)
-      online++;
-
-  s_node_list = lv_obj_create(s_screen);
-  lv_obj_set_size(
-      s_node_list, lv_pct(100), ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
-  lv_obj_align(s_node_list, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
-  lv_obj_set_style_bg_opa(s_node_list, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(s_node_list, 0, 0);
-  lv_obj_set_style_pad_all(s_node_list, 0, 0);
-  lv_obj_set_style_pad_left(s_node_list, LIST_PAD_SIDE, 0);
-  lv_obj_set_style_pad_right(s_node_list, LIST_PAD_SIDE, 0);
-  lv_obj_set_style_pad_row(s_node_list, LIST_ROW_GAP, 0);
-  lv_obj_set_flex_flow(s_node_list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_scroll_dir(s_node_list, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(s_node_list, LV_SCROLLBAR_MODE_ON);
-  lv_obj_remove_flag(s_node_list, LV_OBJ_FLAG_SCROLL_ELASTIC);
-  lv_obj_remove_flag(s_node_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
-  lv_obj_set_style_bg_color(s_node_list, current_theme.border_accent, LV_PART_SCROLLBAR);
-  lv_obj_set_style_bg_opa(s_node_list, LV_OPA_COVER, LV_PART_SCROLLBAR);
-  lv_obj_set_style_width(s_node_list, LIST_SB_W, LV_PART_SCROLLBAR);
-  lv_obj_set_style_radius(s_node_list, LIST_SB_RADIUS, LV_PART_SCROLLBAR);
-
-  lv_obj_t *cap = lv_label_create(s_node_list);
-  lv_label_set_text_fmt(cap, "%d / %d s_nodes ONLINE", online, s_rnode_count);
-  lv_obj_set_style_text_color(cap, current_theme.text_secondary, 0);
-  lv_obj_set_style_text_font(cap, &lv_font_montserrat_12, 0);
-
-  if (s_rnode_count == 0) {
-    lv_obj_t *empty = lv_label_create(s_node_list);
-    lv_label_set_text(empty, "Listening for nodes...");
-    lv_obj_set_style_text_color(empty, current_theme.text_secondary, 0);
-    lv_obj_set_style_text_font(empty, &lv_font_montserrat_14, 0);
-  }
-
-  for (int i = 0; i < s_rnode_count; i++) {
-    bool node_online = s_nodes[i].strong;
-
-    lv_obj_t *row = lv_obj_create(s_node_list);
-    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_width(row, lv_pct(100));
-    lv_obj_set_height(row, LIST_ROW_H);
-    lv_obj_set_style_radius(row, LIST_ROW_RADIUS, 0);
-    lv_obj_set_style_pad_hor(row, LIST_ROW_PAD_H, 0);
-    lv_obj_set_style_pad_ver(row, 0, 0);
-    lv_obj_set_style_pad_column(row, LIST_ROW_COL_GAP, 0);
-    lv_obj_set_style_bg_grad_dir(row, LV_GRAD_DIR_NONE, 0);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-    lv_obj_t *slot = lv_obj_create(row);
-    lv_obj_remove_flag(slot, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(slot, LIST_SLOT_W, LIST_SLOT_W);
-    lv_obj_set_style_bg_opa(slot, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(slot, 0, 0);
-    lv_obj_set_style_pad_all(slot, 0, 0);
-
-    lv_obj_t *dot = lv_obj_create(slot);
-    lv_obj_remove_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(dot, LIST_DOT_SIZE, LIST_DOT_SIZE);
-    lv_obj_center(dot);
-    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(dot, 0, 0);
-    lv_obj_set_style_bg_color(
-        dot, node_online ? lv_color_hex(UI_COL_SUCCESS) : current_theme.text_secondary, 0);
-    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-    if (node_online) {
-      lv_obj_set_style_shadow_color(dot, lv_color_hex(UI_COL_SUCCESS), 0);
-      lv_obj_set_style_shadow_width(dot, LIST_DOT_GLOW_W, 0);
-      lv_obj_set_style_shadow_opa(dot, LV_OPA_50, 0);
-    }
-
-    lv_obj_t *nm = lv_label_create(row);
-    lv_obj_set_flex_grow(nm, 1);
-    lv_label_set_long_mode(nm, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_label_set_text(nm, s_nodes[i].name);
-    lv_obj_set_style_text_font(nm, &lv_font_montserrat_14, 0);
-    s_list_name[i] = nm;
-
-    char val[16];
-    fmt_rssi(s_nodes[i].rssi, val, sizeof(val));
-    lv_obj_t *rssi = lv_label_create(row);
-    lv_label_set_text(rssi, val);
-    lv_obj_set_style_text_font(rssi, &lv_font_montserrat_12, 0);
-    s_list_val[i] = rssi;
-
-    s_node_rows[i] = row;
-  }
-
-  node_select(s_node);
-}
-
-#define MAP_DESIGN_CX 120
-#define MAP_DESIGN_CY 150
-#define MAP_MAX_OFFY  84
-
-static int map_scale_num(void) {
-  int cy = ui_screen_h() / 2;
-  int room_up = cy - UI_CHROME_HEADER_H - 22;
-  int room_dn = ui_screen_h() - MESH_INFO_BOT - MESH_INFO_H - cy - 8;
-  int room = LV_MIN(room_up, room_dn);
-  if (room < 20)
-    room = 20;
-  return LV_MIN(room, MAP_MAX_OFFY);
-}
-
-static void map_xy(int nx, int ny, int *px, int *py) {
-  int num = map_scale_num();
-  *px = ui_screen_w() / 2 + (nx - MAP_DESIGN_CX) * num / MAP_MAX_OFFY;
-  *py = ui_screen_h() / 2 + (ny - MAP_DESIGN_CY) * num / MAP_MAX_OFFY;
+  ui_lora_chat_refresh_unread();
 }
 
 static void build_nodes_view(void) {
-  lv_color_t accent = ui_theme_get_accent();
-  ui_chrome_header(s_screen, "s_nodes", "/assets/icons/hub.bin");
-
-  refresh_nodes();
-
-  if (s_node < 0)
-    s_node = 0;
-
-  s_nodes_ok_fired = false;
-  s_nodes_ok_active = false;
-
-  if (s_nodes_list) {
-    build_nodes_list();
-    ui_chrome_footer(s_screen, LV_SYMBOL_UP LV_SYMBOL_DOWN " hop  OK chat  HOLD map");
-    return;
-  }
-
-  int online = 0;
-  for (int i = 0; i < s_rnode_count; i++)
-    if (s_nodes[i].strong)
-      online++;
-  lv_obj_t *cap = lv_label_create(s_screen);
-  lv_label_set_text_fmt(cap, "%d / %d s_nodes ONLINE", online, s_rnode_count);
-  lv_obj_set_style_text_color(cap, current_theme.text_secondary, 0);
-  lv_obj_set_style_text_font(cap, &lv_font_montserrat_12, 0);
-  lv_obj_align(cap, LV_ALIGN_TOP_MID, 0, MESH_CAP_Y);
-
-  for (int i = 0; i < s_rnode_count; i++) {
-    lv_color_t col;
-    int w;
-    bool dashed;
-    link_style(i, &col, &w, &dashed);
-    int cx, cy, nx, ny;
-    map_xy(MAP_CENTER_X, MAP_CENTER_Y, &cx, &cy);
-    map_xy(NODE_POS[i].x, NODE_POS[i].y, &nx, &ny);
-    s_link_pts[i][0].x = cx;
-    s_link_pts[i][0].y = cy;
-    s_link_pts[i][1].x = nx;
-    s_link_pts[i][1].y = ny;
-    lv_obj_t *ln = lv_line_create(s_screen);
-    lv_obj_align(ln, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_line_set_points(ln, s_link_pts[i], 2);
-    lv_obj_set_style_line_width(ln, w, 0);
-    lv_obj_set_style_line_color(ln, col, 0);
-    lv_obj_set_style_line_opa(ln, dashed ? LV_OPA_40 : LV_OPA_COVER, 0);
-    lv_obj_set_style_line_rounded(ln, true, 0);
-  }
-
-  for (int i = 0; i < s_rnode_count; i++) {
-    lv_obj_t *wrap = lv_obj_create(s_screen);
-    lv_obj_remove_flag(wrap, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(wrap, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(wrap, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(wrap, 0, 0);
-    lv_obj_set_style_pad_all(wrap, 0, 0);
-    lv_obj_set_style_pad_row(wrap, 1, 0);
-    lv_obj_set_flex_flow(wrap, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(wrap, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    int nx, ny;
-    map_xy(NODE_POS[i].x, NODE_POS[i].y, &nx, &ny);
-    lv_obj_align(wrap, LV_ALIGN_CENTER, nx - ui_screen_w() / 2, ny - ui_screen_h() / 2);
-
-    s_node_pins[i] = make_badge(wrap, "/assets/icons/settings_input_antenna.bin", accent);
-
-    lv_obj_t *nm = lv_label_create(wrap);
-    lv_label_set_text(nm, s_nodes[i].name);
-    lv_obj_set_style_text_font(nm, &lv_font_montserrat_12, 0);
-    s_node_names[i] = nm;
-
-    node_style_pin(i, i == s_node);
-  }
-
-  lv_obj_t *you_wrap = lv_obj_create(s_screen);
-  lv_obj_remove_flag(you_wrap, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(you_wrap, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-  lv_obj_set_style_bg_opa(you_wrap, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(you_wrap, 0, 0);
-  lv_obj_set_style_pad_all(you_wrap, 0, 0);
-  lv_obj_set_style_pad_row(you_wrap, 1, 0);
-  lv_obj_set_flex_flow(you_wrap, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(you_wrap, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  int you_x, you_y;
-  map_xy(MAP_CENTER_X, MAP_CENTER_Y, &you_x, &you_y);
-  lv_obj_align(you_wrap, LV_ALIGN_CENTER, you_x - ui_screen_w() / 2, you_y - ui_screen_h() / 2);
-
-  lv_obj_t *you_pin = make_badge(you_wrap, "/assets/icons/hub.bin", accent);
-  lv_obj_set_size(you_pin, YOU_PIN_SZ, YOU_PIN_SZ);
-  lv_obj_set_style_bg_color(you_pin, accent, 0);
-  lv_obj_set_style_border_width(you_pin, 2, 0);
-
-  lv_obj_t *you_lbl = lv_label_create(you_wrap);
-  lv_label_set_text(you_lbl, "YOU");
-  lv_obj_set_style_text_color(you_lbl, current_theme.text_main, 0);
-  lv_obj_set_style_text_font(you_lbl, &lv_font_montserrat_12, 0);
-
-  lv_obj_t *info = lit_panel(s_screen, MESH_INFO_W, MESH_INFO_H, accent);
-  lv_obj_align(info, LV_ALIGN_BOTTOM_MID, 0, -MESH_INFO_BOT);
-  lv_obj_set_style_pad_all(info, 6, 0);
-
-  s_info_name = lv_label_create(info);
-  lv_obj_set_style_text_font(s_info_name, &lv_font_montserrat_12, 0);
-  lv_obj_align(s_info_name, LV_ALIGN_TOP_LEFT, 0, 0);
-
-  s_info_meta = lv_label_create(info);
-  lv_obj_set_style_text_font(s_info_meta, &lv_font_montserrat_12, 0);
-  lv_obj_align(s_info_meta, LV_ALIGN_TOP_RIGHT, 0, 0);
-
-  s_info_bar = lv_bar_create(info);
-  lv_obj_set_size(s_info_bar, MESH_INFO_W - 20, 5);
-  lv_obj_align(s_info_bar, LV_ALIGN_BOTTOM_MID, 0, 0);
-  lv_bar_set_range(s_info_bar, 0, 100);
-  lv_obj_set_style_bg_color(s_info_bar, current_theme.bg_primary, LV_PART_MAIN);
-  lv_obj_set_style_bg_opa(s_info_bar, LV_OPA_COVER, LV_PART_MAIN);
-  lv_obj_set_style_radius(s_info_bar, 2, LV_PART_MAIN);
-  lv_obj_set_style_radius(s_info_bar, 2, LV_PART_INDICATOR);
-  lv_obj_set_style_bg_opa(s_info_bar, LV_OPA_COVER, LV_PART_INDICATOR);
-
-  if (s_rnode_count == 0) {
-    if (s_info_name != NULL)
-      lv_label_set_text(s_info_name, "Listening for nodes...");
-    if (s_info_meta != NULL)
-      lv_label_set_text(s_info_meta, "");
-  } else {
-    node_update_info(s_node);
-  }
-
-  ui_chrome_footer(s_screen, LV_SYMBOL_UP LV_SYMBOL_DOWN " hop  OK chat  HOLD list");
+  lora_nodes_ui_create(s_screen, proto_for_sel(s_proto));
 }
 
 static void build_configs_view(void) {
   s_menu = menu_component_create(s_screen, "CONFIGS", "/assets/icons/tune.bin");
 
-  if (lora_session_active() != LORA_PROTO_MESHTASTIC) {
-    menu_component_add_section(&s_menu, "RADIO PARAMETERS");
-    menu_component_add_section(&s_menu, "Meshtastic only");
-    menu_component_set_hint(&s_menu, "BACK home");
+  if (lora_session_active() == LORA_PROTO_MESHCORE) {
+    s_mc_prefs_valid = meshcore_load_radio_prefs(&s_mc_prefs) == ESP_OK;
+    if (!s_mc_prefs_valid) {
+      menu_component_add_section(&s_menu, "Radio settings unavailable");
+      menu_component_set_hint(&s_menu, "BACK home");
+      return;
+    }
+    char params[48];
+    snprintf(params,
+             sizeof(params),
+             "%lu.%03lu MHz | RX boosted",
+             (unsigned long)(s_mc_prefs.freq_hz / 1000000),
+             (unsigned long)((s_mc_prefs.freq_hz / 1000) % 1000));
+    menu_component_add_section(&s_menu, params);
+    const char *profile =
+        mc_range_selected() ? "Long range"
+                            : (s_mc_prefs.sf == MESHCORE_SF && s_mc_prefs.bw_hz == MESHCORE_BW_HZ &&
+                                       s_mc_prefs.cr == MESHCORE_CR
+                                   ? "Default"
+                                   : "Custom");
+    menu_component_add_selector(&s_menu, "/assets/icons/speed.bin", "Profile", profile);
+    snprintf(params, sizeof(params), "%d dBm", s_mc_prefs.tx_power_dbm);
+    menu_component_add_selector(&s_menu, "/assets/icons/tune.bin", "TX power", params);
+    menu_component_add_toggle(
+        &s_menu, "/assets/icons/hub.bin", "Message alerts", lora_notify_ui_enabled());
+    snprintf(params,
+             sizeof(params),
+             "SF%u / BW%lu / CR4/%u",
+             s_mc_prefs.sf,
+             (unsigned long)(s_mc_prefs.bw_hz / 1000),
+             s_mc_prefs.cr);
+    menu_component_add_section(&s_menu, params);
+    menu_component_add_section(&s_menu, "Same settings on every node");
+    menu_component_add_section(&s_menu, "Restart to apply");
+    menu_component_set_hint(&s_menu,
+                            LV_SYMBOL_LEFT LV_SYMBOL_RIGHT " change   OK alerts   BACK home");
     return;
   }
 
@@ -738,6 +346,10 @@ static void build_configs_view(void) {
   menu_component_add_selector(
       &s_menu, "/assets/icons/speed.bin", "Preset", (pr != NULL) ? pr->name : "?");
   menu_component_add_toggle(&s_menu, "/assets/icons/router.bin", "Router mode", router);
+  menu_component_add_item(&s_menu, "/assets/icons/speed.bin", "Use Long Moderate");
+  menu_component_add_toggle(
+      &s_menu, "/assets/icons/hub.bin", "Message alerts", lora_notify_ui_enabled());
+  menu_component_add_section(&s_menu, "RX boosted | TX region limit");
   menu_component_set_hint(&s_menu,
                           LV_SYMBOL_LEFT LV_SYMBOL_RIGHT "  change   OK toggle   BACK home");
 }
@@ -1128,18 +740,6 @@ static void build_screen(void) {
   s_chat_unread = NULL;
   s_status_label = NULL;
   s_hint = NULL;
-  s_info_name = NULL;
-  s_info_meta = NULL;
-  s_info_bar = NULL;
-  s_node_list = NULL;
-  for (int i = 0; i < NODE_COUNT; i++) {
-    s_node_pins[i] = NULL;
-    s_node_names[i] = NULL;
-    s_node_rows[i] = NULL;
-    s_list_name[i] = NULL;
-    s_list_val[i] = NULL;
-  }
-
   s_screen = ui_chrome_screen_create();
 
   lv_obj_t *fade_target = NULL;
@@ -1173,6 +773,30 @@ static void build_screen(void) {
 }
 
 static void cycle_config(int sel, int dir) {
+  if (lora_session_active() == LORA_PROTO_MESHCORE) {
+    if (!s_mc_prefs_valid || sel < 0 || sel > 1)
+      return;
+    meshcore_radio_prefs_t next = s_mc_prefs;
+    if (sel == 0) {
+      bool range = !mc_range_selected();
+      next.sf = range ? MC_UI_RANGE_SF : MESHCORE_SF;
+      next.bw_hz = range ? MC_UI_RANGE_BW_HZ : MESHCORE_BW_HZ;
+      next.cr = range ? MC_UI_RANGE_CR : MESHCORE_CR;
+    } else {
+      int power = next.tx_power_dbm + dir;
+      if (power < MC_UI_POWER_MIN || power > MC_UI_POWER_MAX)
+        return;
+      next.tx_power_dbm = (int8_t)power;
+    }
+    esp_err_t err = meshcore_save_radio_prefs(&next);
+    if (err == ESP_OK) {
+      s_mc_prefs = next;
+      build_screen();
+      menu_component_select(&s_menu, sel);
+    }
+    radio_save_feedback(err);
+    return;
+  }
   if (sel == CFG_REGION) {
     int n = mt_region_count();
     if (n <= 0)
@@ -1185,10 +809,34 @@ static void cycle_config(int sel, int dir) {
     int n = mt_preset_count();
     if (n <= 0)
       return;
-    s_cfg_preset = (s_cfg_preset + dir + n) % n;
-    mt_preset_set((mt_preset_t)s_cfg_preset);
+    int next = (s_cfg_preset + dir + n) % n;
+    esp_err_t err = mt_preset_save((mt_preset_t)next);
+    if (err != ESP_OK) {
+      radio_save_feedback(err);
+      return;
+    }
+    s_cfg_preset = next;
     const mt_preset_info_t *pr = mt_preset_info((mt_preset_t)s_cfg_preset);
     menu_component_set_selector_value(&s_menu, sel, (pr != NULL) ? pr->name : "?");
+  }
+}
+
+static bool is_alert_setting(int sel) {
+  return sel == (lora_session_active() == LORA_PROTO_MESHCORE ? MC_CFG_ALERTS : CFG_ALERTS);
+}
+
+static void toggle_alerts(int sel) {
+  bool enabled = !lora_notify_ui_enabled();
+  esp_err_t error = lora_notify_ui_set_enabled(enabled);
+  if (error == ESP_OK) {
+    menu_component_set_toggle(&s_menu, sel, enabled);
+    ESP_LOGI(TAG, "Message alerts %s", enabled ? "enabled" : "disabled");
+    led_signal_info();
+    notify(NOTIFY_LORA, enabled ? "Alerts on in every screen" : "Message alerts off");
+  } else {
+    ESP_LOGE(TAG, "Could not save message alerts: %s", esp_err_to_name(error));
+    led_signal_error();
+    notify(NOTIFY_WARNING, "Alerts not saved. Try again");
   }
 }
 
@@ -1215,6 +863,10 @@ static void lora_chat_input(const input_event_t *ev, void *ctx) {
           break;
         case INPUT_BTN_OK:
           if (press) {
+            if (menu_component_get_selected(&s_menu) == PROTO_COUNT) {
+              ui_switch_screen(SCREEN_LORA_RNODE);
+              return;
+            }
             s_proto = menu_component_get_selected(&s_menu);
             ui_feedback(UI_FB_SELECT);
             lora_proto_t want = proto_for_sel(s_proto);
@@ -1296,50 +948,9 @@ static void lora_chat_input(const input_event_t *ev, void *ctx) {
       break;
 
     case VIEW_NODES:
-      switch (ev->button) {
-        case INPUT_BTN_DOWN:
-          if (nav && s_rnode_count > 0) {
-            s_node = (s_node + 1) % s_rnode_count;
-            node_select(s_node);
-          }
-          break;
-        case INPUT_BTN_UP:
-          if (nav && s_rnode_count > 0) {
-            s_node = (s_node - 1 + s_rnode_count) % s_rnode_count;
-            node_select(s_node);
-          }
-          break;
-        case INPUT_BTN_OK:
-          if (press) {
-            s_nodes_ok_active = true;
-            s_nodes_ok_fired = false;
-          } else if (ev->action == INPUT_ACTION_LONG_PRESS) {
-            if (s_nodes_ok_active && !s_nodes_ok_fired) {
-              s_nodes_ok_fired = true;
-              s_nodes_list = !s_nodes_list;
-              ui_feedback(UI_FB_SELECT);
-              build_screen();
-            }
-          } else if (ev->action == INPUT_ACTION_RELEASE) {
-            bool short_press = s_nodes_ok_active && !s_nodes_ok_fired;
-            s_nodes_ok_active = false;
-            s_nodes_ok_fired = false;
-            if (short_press) {
-              ui_feedback(UI_FB_SELECT);
-              s_chat_return = VIEW_NODES;
-              s_view = VIEW_CHAT;
-              build_screen();
-            }
-          }
-          break;
-        case INPUT_BTN_BACK:
-          if (press) {
-            s_view = VIEW_HOME;
-            build_screen();
-          }
-          break;
-        default:
-          break;
+      if (!lora_nodes_ui_input(ev) && ev->button == INPUT_BTN_BACK && press) {
+        s_view = VIEW_HOME;
+        build_screen();
       }
       break;
 
@@ -1355,15 +966,26 @@ static void lora_chat_input(const input_event_t *ev, void *ctx) {
             menu_component_prev(&s_menu);
           break;
         case INPUT_BTN_LEFT:
-          if (nav && lora_session_active() == LORA_PROTO_MESHTASTIC)
+          if (press && is_alert_setting(sel))
+            toggle_alerts(sel);
+          else if (nav)
             cycle_config(sel, -1);
           break;
         case INPUT_BTN_RIGHT:
-          if (nav && lora_session_active() == LORA_PROTO_MESHTASTIC)
+          if (press && is_alert_setting(sel))
+            toggle_alerts(sel);
+          else if (nav)
             cycle_config(sel, +1);
           break;
         case INPUT_BTN_OK:
-          if (press && sel == CFG_ROUTER) {
+          if (press && is_alert_setting(sel)) {
+            toggle_alerts(sel);
+          } else if (press && lora_session_active() == LORA_PROTO_MESHTASTIC && sel == CFG_RANGE) {
+            esp_err_t err = mt_preset_save(MT_PRESET_LONG_MODERATE);
+            if (err == ESP_OK)
+              build_screen();
+            radio_save_feedback(err);
+          } else if (press && lora_session_active() == LORA_PROTO_MESHTASTIC && sel == CFG_ROUTER) {
             bool now = (mt_role_current() == MT_ROLE_ROUTER);
             mt_role_set(now ? MT_ROLE_CLIENT : MT_ROLE_ROUTER);
             menu_component_toggle_item(&s_menu, sel);
@@ -1446,9 +1068,6 @@ void ui_lora_chat_open(void) {
     s_proto = (cur != LORA_PROTO_NONE) ? sel_for_proto(cur) : 0;
     s_home_sel = 0;
   }
-  s_node = 0;
-  s_rnode_count = 0;
-  s_nodes_list = false;
   s_linked = false;
   s_chat_seq = 0;
   s_connect_timer = NULL;
@@ -1464,9 +1083,6 @@ void ui_lora_chat_open_chat(void) {
   s_chat_return = VIEW_HOME;
   s_proto = (cur != LORA_PROTO_NONE) ? sel_for_proto(cur) : 0;
   s_home_sel = 0;
-  s_node = 0;
-  s_rnode_count = 0;
-  s_nodes_list = false;
   s_linked = false;
   s_chat_seq = 0;
   s_connect_timer = NULL;
@@ -1479,4 +1095,31 @@ void ui_lora_chat_close(void) {
   if (keyboard_is_open())
     keyboard_close();
   stop_timers();
+}
+
+lora_proto_t ui_lora_chat_reading_protocol(void) {
+  if (s_view != VIEW_CHAT || s_screen == NULL || s_screen != lv_screen_active() || !s_chat_follow ||
+      keyboard_is_open())
+    return LORA_PROTO_NONE;
+  return proto_for_sel(s_proto);
+}
+
+void ui_lora_chat_refresh_unread(void) {
+  if (s_view != VIEW_HOME || s_screen == NULL || !lv_obj_is_valid(s_screen) ||
+      s_menu.item_count <= HOME_CHAT_INDEX)
+    return;
+  lv_obj_t *item = s_menu.items[HOME_CHAT_INDEX];
+  uint16_t unread = lora_notify_ui_unread(proto_for_sel(s_proto));
+  char text[40];
+  if (unread != 0)
+    snprintf(text, sizeof(text), "Chat / %u%s new", unread, unread >= 99 ? "+" : "");
+  else
+    snprintf(text, sizeof(text), "Chat / group message");
+  for (uint32_t i = 0; i < lv_obj_get_child_count(item); ++i) {
+    lv_obj_t *child = lv_obj_get_child(item, i);
+    if (lv_obj_check_type(child, &lv_label_class)) {
+      lv_label_set_text(child, text);
+      break;
+    }
+  }
 }

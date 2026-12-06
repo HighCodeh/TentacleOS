@@ -50,7 +50,7 @@ static bool host_link_sec_verify_inbound(const uint8_t *data,size_t length,const
   return s_is_valid_mac;
 }
 static void handle_hello(const uint8_t *payload,uint16_t length) { (void)payload; (void)length; }
-bool host_link_dispatch_lookup(uint16_t command,host_link_handler_t *out) { (void)command; (void)out; return false; }
+bool host_link_dispatch_invoke(host_link_dispatch_request_t *request) { (void)request; return false; }
 static void send_resp(uint8_t category,uint8_t operation,uint8_t status,const uint8_t *data,uint16_t length) {
   (void)operation;
   assert(s_is_authenticated && s_is_valid_mac && s_dispatch_generation==s_ready_generation);

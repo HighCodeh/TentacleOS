@@ -139,7 +139,7 @@ bool ir_protocol_rc5_decode(const rmt_symbol_word_t *symbols, size_t count, ir_d
   out_data->address = (raw >> RC5_ADDR_SHIFT) & RC5_ADDR_MASK;
   out_data->repeat = false;
 
-  if (!((raw >> RC5_DECODE_BITS) & 1)) {
+  if (!((raw >> (RC5_DECODE_BITS - 1)) & 1)) {
     out_data->command |= RC5X_CMD_BIT;
   }
 

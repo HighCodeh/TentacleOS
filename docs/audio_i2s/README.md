@@ -209,6 +209,39 @@ void audio_click(void);
 Queues a short click (~30 ms, ~2 kHz). Non-blocking; dropped if the queue already holds pending entries so rapid button presses never pile up.
 
 
+### Signal Locator cues
+
+`audio_i2s_locator_cue(hz, duration_ms, max_age_ms)` queues one disposable
+locator tone on the existing FX worker and returns immediately. Accepted ranges
+are 900–2400 Hz, 35–55 ms and a request age limit of 1–1000 ms. Its 0.40 amplitude
+is multiplied by the existing global volume curve; volume zero suppresses the
+request. This feature is independent of the `UI sounds` preference because the
+locator has its own Sound/Mute control. A `true` result means the request was
+queued, not that it reached the speaker.
+
+Only one locator request may be pending or playing. The worker drops it when a
+stream owns TX or a zero-wait TX lock fails. It checks the request's generation,
+age and current volume before startup, after amplifier/clock startup and before
+rendering the note. An expired request is discarded even if amplifier startup
+was slow. The UI should cap request lifetime at the remaining lifetime of its
+real RSSI sample; a 500 ms maximum leaves room for normal startup without making
+an old sample sound current. Physical first-tone latency remains a hardware
+acceptance item; host tests do not establish amplifier timing.
+
+`audio_i2s_locator_cancel()` invalidates only locator requests. It does not stop
+music, a stream, a chime or another application's tone. An already-rendering
+locator note of at most 55 ms may finish. Cancellation keeps its slot claimed
+until the old item leaves the worker, so repeated mute/resume cannot accumulate
+canceled entries or delay unrelated effects. No additional task is created.
+
+`HIGHBOY_SANITIZERS=undefined,bounds python3 tools/highboy/tests/test_audio_locator_cue.py`
+exercises the production request, worker dispatch and note renderer with host
+scheduler/audio fakes: zero-volume and independent UI-sound settings, busy TX,
+stream races, expiry/cancellation during startup, 10,000 mute/resume cycles,
+queue-full recovery, timestamp/generation wrap and preservation of unrelated
+sounds. These are software checks, not an acoustic or radio test.
+
+
 ## Bounded boot sound
 
 Normal boot launches `boot_sound_play()` only when UI sound effects are enabled.

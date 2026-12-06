@@ -34,13 +34,13 @@ with tempfile.TemporaryDirectory(prefix="frequency-ui-") as directory:
     notice = "\n".join("//" + line[1:] for line in Path(__file__).read_text().splitlines()[:14]) + "\n\n"
     for header in directory.rglob("*.h"):
         header.write_text(notice + header.read_text())
-    includes = [directory, args.host_build, SERVICE / "include", UI / "include", UI / "screens/subghz",
+    includes = [directory, args.host_build, SERVICE / "include", UI / "include", UI / "components/button/include", UI / "screens/subghz",
                 UI / "screens/subghz/include", ROOT / "firmware_p4/components/Applications/SubGhz/include",
                 ROOT / "firmware_p4/components/Drivers/cc1101/include", ROOT / "firmware_p4/managed_components/lvgl__lvgl"]
     binary = directory / "preview"
     subprocess.run(["cc", "-std=gnu11", "-fsanitize=undefined", "-g", "-Wall", "-Wextra",
                     "-Wno-unused-parameter", *["-I" + str(p) for p in includes],
-                    str(Path(__file__).with_suffix(".c")), str(SERVICE / "frequency_waterfall_plan.c"), str(SERVICE / "frequency_waterfall_color.c"),
+                    str(Path(__file__).with_suffix(".c")), str(UI / "components/button/control_glyphs.c"), str(SERVICE / "frequency_waterfall_plan.c"), str(SERVICE / "frequency_waterfall_color.c"),
                     str(args.host_build / "build/lvgl-build/lib/liblvgl.a"), "-lm", "-o", str(binary)], check=True)
     subprocess.run([str(binary), str(args.output.resolve())], check=True, timeout=45)
 try:

@@ -36,6 +36,7 @@ static const char *TAG = "DISPLAY_SETTINGS";
 #define ROW_ROTATION   1
 #define ROW_TIMEOUT    2
 #define ROW_AUTODIM    3
+#define ROW_WALLPAPER  4
 
 // Brightness maps the 5-step intensity bar to a percentage (level * 20).
 #define BRIGHTNESS_STEP_PCT  20
@@ -134,7 +135,19 @@ static void display_settings_input(const input_event_t *ev, void *ctx) {
     case INPUT_BTN_OK:
       if (press) {
         int sel = menu_component_get_selected(&s_menu);
-        if (sel >= 0 && s_menu.has_toggle[sel]) {
+        if (sel == ROW_WALLPAPER) {
+          g_config_screen.brightness =
+              menu_component_get_intensity(&s_menu, ROW_BRIGHTNESS) * BRIGHTNESS_STEP_PCT;
+          g_config_screen.rotation = (s_rotation_idx == 1) ? 2 : 1;
+          g_config_screen.auto_lock_seconds = TIMEOUT_SECS[s_timeout_idx];
+          g_config_screen.auto_dim = menu_component_get_toggle(&s_menu, ROW_AUTODIM);
+          if (s_changed && ui_sd_ready() &&
+              tos_config_save(TOS_PATH_CONFIG_SCREEN, "screen") != ESP_OK) {
+            notify(NOTIFY_WARNING, "Display settings not saved");
+            break;
+          }
+          ui_switch_screen(SCREEN_WALLPAPER_SETTINGS);
+        } else if (sel >= 0 && s_menu.has_toggle[sel]) {
           menu_component_toggle_item(&s_menu, sel);
           s_changed = true;
         }
@@ -222,7 +235,8 @@ void ui_display_settings_open(void) {
       &s_menu, "/assets/icons/timer.bin", "Timeout", TIMEOUT_OPTS[s_timeout_idx]);
   menu_component_add_toggle(
       &s_menu, "/assets/icons/brightness_auto.bin", "Auto-dim", g_config_screen.auto_dim);
-  menu_component_set_hint(&s_menu, "LEFT/RIGHT change   OK toggle   BACK save");
+  menu_component_add_item(&s_menu, "/assets/icons/display_settings.bin", "Wallpaper");
+  menu_component_set_hint(&s_menu, "LEFT/RIGHT change   OK open   BACK save");
 
   if (s_pending_row >= 0) {
     menu_component_select(&s_menu, s_pending_row);

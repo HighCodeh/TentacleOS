@@ -39,7 +39,7 @@ extern "C" {
 lv_obj_t *ui_chrome_screen_create(void);
 
 #define UI_CHROME_HEADER_H 42 ///< height of the chrome header bar, in pixels
-#define UI_CHROME_FOOTER_H 22 ///< height of the chrome footer bar, in pixels
+#define UI_CHROME_FOOTER_H 32 ///< height of the chrome footer bar, in pixels
 
 /**
  * @brief Full-width top bar: raised surface, icon pinned in the left corner
@@ -109,11 +109,11 @@ void ui_chrome_compose_title(char *dst, size_t n, const char *title);
 lv_obj_t *ui_chrome_light_title(lv_obj_t *container, const char *title);
 
 /**
- * @brief Full-width bottom bar: raised surface, top accent border, centered
- *        dimmed hint text (the button instructions).
+ * @brief Full-width bottom bar with themed physical-key tabs and bounded action labels.
+ *        Existing hints retain their actions, including hold/long-press wording.
  *
  * @param parent  Screen/container to attach the footer to.
- * @param hint    Hint text shown centered (NULL for none).
+ * @param hint    Action hint (NULL for none); unknown instructions remain readable.
  * @return The footer object.
  */
 lv_obj_t *ui_chrome_footer(lv_obj_t *parent, const char *hint);

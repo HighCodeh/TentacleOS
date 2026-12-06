@@ -58,8 +58,8 @@ code = r"""
 #include <string.h>
 #include "lvgl.h"
 #define SCREEN_SUBGHZ_MENU 1
-#define UI_CHROME_HEADER_H 46
-#define UI_CHROME_FOOTER_H 22
+#define UI_CHROME_HEADER_H 42
+#define UI_CHROME_FOOTER_H 32
 #define UI_FB_NAV 1
 #define NOTIFY_WARNING 1
 enum { INPUT_ACTION_PRESS, INPUT_ACTION_REPEAT, INPUT_ACTION_RELEASE };
@@ -89,13 +89,15 @@ static lv_obj_t *ui_chrome_light_title(lv_obj_t *root, const char *title) {
 }
 static lv_obj_t *ui_chrome_footer(lv_obj_t *root, const char *text) {
   lv_obj_t *footer = lv_obj_create(root);
-  lv_obj_set_size(footer, lv_pct(100), 22);
+  lv_obj_set_size(footer, lv_pct(100), UI_CHROME_FOOTER_H);
   lv_obj_set_style_pad_all(footer, 0, 0); lv_obj_set_style_border_width(footer, 0, 0);
   lv_obj_align(footer, LV_ALIGN_BOTTOM_MID, 0, 0);
   lv_obj_t *label = lv_label_create(footer); lv_label_set_text(label, text);
   lv_obj_set_style_text_font(label, &lv_font_montserrat_12, 0);
   lv_obj_center(label); return footer;
 }
+static void ui_chrome_footer_set_text(lv_obj_t *footer, const char *text) { lv_label_set_text(lv_obj_get_child(footer, 0), text); }
+
 static void ui_chrome_set_breadcrumb_root(const char *title) { (void)title; }
 static void ui_input_set_screen_handler(void (*cb)(const input_event_t *, void *), void *ctx) {
   assert(cb != NULL && ctx == NULL);

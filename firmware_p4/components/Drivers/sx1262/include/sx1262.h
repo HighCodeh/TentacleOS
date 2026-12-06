@@ -147,6 +147,9 @@ esp_err_t sx1262_get_stats(sx1262_stats_t *out_stats);
  * @param timeout_ms  TX timeout in ms. 0 = no timeout.
  * @return ESP_OK on success, ESP_ERR_INVALID_ARG if data is NULL or len is 0.
  */
+/** Timeout for the current PHY and packet length; 0 means unavailable/invalid. */
+uint32_t sx1262_tx_timeout_ms(uint8_t len);
+
 esp_err_t sx1262_transmit(const uint8_t *data, uint8_t len, uint32_t timeout_ms);
 
 /* ── RX ───────────────────────────────────────────────────────────── */

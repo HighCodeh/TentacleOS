@@ -25,16 +25,30 @@ bool ir_protocol_nec_decode(const rmt_symbol_word_t *symbols, size_t count, ir_d
   if (symbols == NULL || count == 0 || out_data == NULL)
     return false;
 
-  if (!ir_match(symbols[0].duration0, NEC_HEADER_MARK))
+  if (symbols[0].level0 != 1 || symbols[0].level1 != 0 ||
+      !ir_match(symbols[0].duration0, NEC_HEADER_MARK))
     return false;
 
-  if (count <= NEC_REPEAT_MAX_SYMBOLS && ir_match(symbols[0].duration1, NEC_REPEAT_SPACE)) {
+  if (count >= NEC_REPEAT_SYMBOL_COUNT && count <= NEC_REPEAT_MAX_SYMBOLS &&
+      ir_match(symbols[0].duration1, NEC_REPEAT_SPACE) && symbols[1].level0 == 1 &&
+      ir_match(symbols[1].duration0, NEC_BIT_MARK)) {
     out_data->protocol = IR_PROTO_NEC;
     out_data->repeat = true;
     return true;
   }
 
   if (count < NEC_MIN_SYMBOLS || !ir_match(symbols[0].duration1, NEC_HEADER_SPACE))
+    return false;
+
+  for (size_t i = 1; i <= NEC_FRAME_BITS; i++) {
+    if (symbols[i].level0 != 1 || symbols[i].level1 != 0 ||
+        !ir_match(symbols[i].duration0, NEC_BIT_MARK) ||
+        (!ir_match(symbols[i].duration1, NEC_ONE_SPACE) &&
+         !ir_match(symbols[i].duration1, NEC_ZERO_SPACE)))
+      return false;
+  }
+  if (symbols[NEC_FRAME_BITS + 1].level0 != 1 ||
+      !ir_match(symbols[NEC_FRAME_BITS + 1].duration0, NEC_BIT_MARK))
     return false;
 
   ir_pulse_distance_cfg_t cfg = {
@@ -51,6 +65,8 @@ bool ir_protocol_nec_decode(const rmt_symbol_word_t *symbols, size_t count, ir_d
 
   out_data->protocol = IR_PROTO_NEC;
   out_data->repeat = false;
+  out_data->extended = (uint8_t)(addr ^ addr_inv) != NEC_INTEGRITY_MASK;
+  out_data->nbits = NEC_FRAME_BITS;
   out_data->address =
       ((uint8_t)(addr ^ addr_inv) == NEC_INTEGRITY_MASK) ? addr : (raw & NEC_EXT_ADDR_MASK);
   out_data->command = ((uint8_t)(cmd ^ cmd_inv) == NEC_INTEGRITY_MASK)

@@ -17,6 +17,12 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # CC1101 Sub-GHz Radio Driver
 
+This local dev-based candidate retains prototype 02018913's branch mapping:
+315 MHz → RF1, 433 MHz → RF2, 868 MHz → RF4, and 915 MHz → RF2. The
+last branch differs from dev's RF3. It preserves the installed prototype's
+configuration; it is not a new range or RF performance measurement.
+
+
 This component provides a full driver for the Texas Instruments CC1101 low-power sub-GHz RF transceiver. It handles SPI communication, frequency configuration, modulation presets, and TX/RX operations.
 
 ## Overview
@@ -38,6 +44,12 @@ This component provides a full driver for the Texas Instruments CC1101 low-power
 
 ### High Boy V2.03 matching network
 
+GPIO17 and GPIO18 are configured as `GPIO_MODE_INPUT_OUTPUT`: outputs retain
+normal levels while `gpio_get_level` observes their actual pads. An output-only
+GPIO returns zero when its input is disabled, so the former console 00 readback
+was not evidence of a stuck RF switch. Pad agreement does not measure RF path
+continuity or matching performance.
+
 GPIO17 drives PE613050 V1 and GPIO18 drives V2. U10 selects a shunt matching
 branch on the common antenna feed; these are not four separate antennas.
 
@@ -58,23 +70,29 @@ they are distinct from the current prototype selection below. The report notes
 high measurement uncertainty at 315/433 MHz.
 These supplied hardware documents are reference inputs, not packaged firmware assets.
 
-After the owner confirmed the matching circuit was repaired (28 November 2026),
-the driver uses all four nominal branches from the board report:
+The local integration preserves unit 02018913's selected paths, as recorded by
+its 29 November 2026 Battery/RF installation. The installation retained RF2 above
+900 MHz; the repaired-board RF3 default was not imported. This is the prototype's
+software policy, separate from the board report's nominal assignments:
 
 | Supported tuning range | Selected branch | V1 / GPIO17 | V2 / GPIO18 |
 | --- | --- | --- | --- |
 | 300–348 MHz (315 band) | RF1 | 0 | 0 |
 | 387–464 MHz (433 band) | RF2 | 0 | 1 |
 | 779–<900 MHz (868 band) | RF4 | 1 | 1 |
-| 900–928 MHz (915 band) | RF3 | 1 | 0 |
+| 900–928 MHz (915 band) | RF2 | 0 | 1 |
 
-This replaces the provisional RF1-for-low/RF2-for-high workaround based on
-Vini's measurements of the unrepaired prototype. The repaired-board mapping
-still needs over-the-air validation; register/GPIO tests cannot establish range.
+The 20 November measurements selected RF2 at 433 MHz and RF4 at 868 MHz;
+315/915 MHz transmission was not tested in that session. Retaining RF2 at
+915 MHz does not establish that it is optimal, or qualify another assembly.
+The host fixture therefore asserts the integrated prototype policy at
+900/915/928 MHz while separately covering the four-branch GPIO truth table.
+A different board policy needs its own explicit selection and RF qualification;
+register/GPIO tests cannot establish range.
 
 This selection applies independently of `CONFIG_HIGHBOY_BOARD_V203`. The PA
 tables remain frequency-specific, with their existing 900 MHz boundary between
-868/915 tables; that boundary also switches RF4 to RF3. Invalid frequencies
+868/915 tables; that boundary also switches RF4 to RF2 in this integration. Invalid frequencies
 are rejected before touching the GPIOs or radio.
 Changes to either switch pin require a confirmed IDLE state, followed by the
 switch's 5 us maximum settling interval before tuning.
@@ -179,6 +197,13 @@ Calibration results are not overwritten by later profile writes. Invalid preset
 IDs are rejected; the active preset is published only after RX entry succeeds.
 The idle preset stops the radio without requiring a carrier frequency.
 
+TEST2/TEST1 follow the effective MDMCFG4 filter width using the 26 MHz crystal:
+widths strictly above 325 kHz use `0x88/0x31`; 325 kHz and below use `0x81/0x35`,
+as specified in [TI DN022 (SWRA215E), page 5](https://www.ti.com/lit/an/swra215e/swra215e.pdf).
+The pair is written in IDLE before calibration. OOK270 and FSK2/47 retain
+`0x81/0x35`; OOK650, OOK800 and FSK95 (541.667 kHz filter width) use `0x88/0x31`.
+This selection changes no AGC, FIFOTHR, PA or timing settings.
+
 #### Editable radio configuration
 
 `cc1101_config_from_preset()` copies the base preset's MDMCFG4/3, DEVIATN and
@@ -203,6 +228,11 @@ radio lease. `cc1101_get_radio_config(out)` reads the active register values und
 that lease; it rejects an untuned/idle radio and publishes output only on complete
 success. RX startup and TX/replay workers apply copied configurations, so later
 menu edits cannot change a queued capture/transmission.
+The TEST2/TEST1 pair derives from the overridden MDMCFG4, rather than the preset ID.
+The current editable configuration exposes no explicit TEST-register override.
+Defaults are applied before the profile register table, so any explicit register
+entry there retains precedence; direct register writes remain effective until
+the next profile or bandwidth configuration.
 
 #### `cc1101_get_active_preset_id`
 ```c
@@ -260,6 +290,9 @@ esp_err_t cc1101_set_rx_bandwidth(float khz);
 ```
 Chooses the closest of the 16 representable RX filter bandwidths using
 `BW = 26 MHz / (8 * (4 + M) * 2^E)`, preserving MDMCFG4's data-rate exponent.
+It also updates TEST2/TEST1 for that effective width and propagates errors from
+each register operation. Other registers and calibration/timing behavior remain
+unchanged.
 
 #### `cc1101_set_data_rate`
 ```c
@@ -395,6 +428,14 @@ remain part of that suite. These are host checks, not RF measurements; physical
 RX sensitivity, TX output, antenna matching and repeated band changes must still
 be verified on the assembled board.
 
+`python3 tools/subghz_api/test_filter_bandwidth.py` runs the focused driver checks
+against the same SPI/GPIO fakes for both board configurations. It covers register
+readback, all six active presets (including FSK95), all 16 representable filter
+widths with every data-rate exponent, the exact 325 kHz boundary, settings present
+before SCAL, unchanged unrelated registers and injected SPI failures. The runner
+defaults to address/undefined sanitizers; `SUBGHZ_TEST_SANITIZERS=undefined` selects
+UBSan alone where the host ASan runtime cannot initialize.
+
 ## Carrier-discovery sampling
 
 `cc1101_scan_rssi()` validates the RF range, tunes/calibrates, enters RX, waits
@@ -405,3 +446,19 @@ the output is written only on success. Other radio operations keep their existin
 transaction path. Calibration/RX state waits remain bounded; physical display
 responsiveness and sweep latency require testing on the board. See the
 [frequency analyzer](../frequency_analyzer/README.md).
+
+## Diagnostic branch override and PA check
+
+`cc1101_diag_select_rf_path(0..4)` is a lease-checked diagnostic helper. Zero
+selects the production automatic branch for the current frequency; 1..4 selects
+that physical branch. It confirms IDLE, writes V1/V2, settles 5 us and rejects
+pad readback mismatch. It leaves the radio in IDLE and changes neither frequency,
+PA preference/PATABLE nor modem/AGC registers. Callers must restore the automatic
+branch before releasing ownership. Ordinary tuning policy remains unchanged;
+this driver helper does not extend the installed application ABI.
+
+`cc1101 pacheck` exercises a temporary nominal -30 dBm PATABLE entry in IDLE,
+keeps the previous requested PA preference, then recovers and verifies the
+restored table. It does not transmit and does not measure RF output power.
+The temporary register exercise must not be interpreted as a calibrated power
+measurement; the effective table and requested preference are separate values.

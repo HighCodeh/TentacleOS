@@ -35,7 +35,7 @@ def run(name,code,lvgl=False):
   cmd+=['-I'+str(base),'-I'+str(source/'firmware_p4/managed_components/lvgl__lvgl'),str(base/'build/lvgl-build/lib/liblvgl.a'),'-lm']
  subprocess.run(cmd,check=True);subprocess.run([str(base/name)],check=True)
 common='#include <assert.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <string.h>\n#include <stdlib.h>\n'
-storage=read('Applications/SubGhz/subghz_storage.c');sub=read('Applications/ui/screens/subghz/subghz_read_ui.c');ir=read('Applications/ui/screens/infrared/ir_receive_ui.c')
+storage=read('Applications/SubGhz/subghz_storage.c');sub=read('Applications/ui/screens/subghz/subghz_single_read_ui.c');ir=read('Applications/ui/screens/infrared/ir_receive_ui.c')
 constants='''
 typedef int esp_err_t;
 #define ESP_OK 0
@@ -46,6 +46,10 @@ typedef int esp_err_t;
 #define NOTIFY_SAVED 1
 #define NOTIFY_WARNING 2
 #define UI_FB_WRITE 1
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
+static void led_signal_info(void) {}
+static void led_signal_error(void) {}
 static bool s_saved;static int s_cr,marked,dialogs,writes;
 static char editor[64];
 static void capture_result_mark_saved(int *p){assert(p==&s_cr);marked++;}
@@ -61,8 +65,8 @@ run('subghz_name_test',common+'#include <sys/stat.h>\n#include <unistd.h>\n'+con
 #define SUB_EXT ".sub"
 static char directory[64];
 #define STORAGE_DIR directory
-static struct{char save_name[40];}s_result;
-'''+function(storage,'static void build_path(')+function(storage,'esp_err_t subghz_storage_rename(')+function(sub,'static void save_name_submit(')+'''
+static struct{unsigned seq;char save_name[40];}s_result;
+'''+function(storage,'static void build_path(')+function(storage,'esp_err_t subghz_storage_rename(')+"static esp_err_t subghz_receiver_save(unsigned sequence,const char *name){(void)sequence;return subghz_storage_rename(s_result.save_name,name); }\n"+function(sub,'static void save_name_submit(')+'''
 static void file(const char *name,const char *data){char p[128];build_path(p,sizeof(p),name);FILE*f=fopen(p,"wb");assert(f);fputs(data,f);fclose(f);}
 static void content(const char *name,const char *data){char p[128],b[32]={0};build_path(p,sizeof(p),name);FILE*f=fopen(p,"rb");assert(f);fread(b,1,sizeof(b)-1,f);fclose(f);assert(!strcmp(b,data));}
 int main(void){

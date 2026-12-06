@@ -13,8 +13,8 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
-#include "lora_securedm_ui.h"
 #include "esp_attr.h"
+#include "lora_securedm_ui.h"
 
 #include <stdio.h>
 #include <string.h>
