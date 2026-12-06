@@ -42,6 +42,8 @@ typedef struct {
  *        UI reads instead of each screen polling the BQ25896 itself.
  */
 typedef struct {
+  uint32_t sample_id;          ///< Completed acquisition sequence, for debounce.
+  bool voltage_from_gauge;     ///< Independent BQ27220 voltage, not qualified SoC.
   int soc;                     ///< Gauge or filtered voltage estimate (0-100), -1 if unknown.
   bool is_soc_estimated;       ///< True when soc comes from the voltage estimate.
   uint16_t vbat_mv;            ///< Battery voltage in mV.
@@ -80,6 +82,10 @@ typedef struct {
   bool requested;
   bool gauge_valid; ///< True only for qualified gauge SoC; otherwise soc is a voltage estimate.
   bool current_valid;
+  bool voltage_valid;
+  bool voltage_from_gauge;
+  uint16_t battery_voltage_mv;
+  int64_t sampled_at_us;
   int soc;
   int16_t battery_current_ma;
   bq25896_telem_t charger;

@@ -138,7 +138,13 @@ static void refresh_telem(void) {
     lv_label_set_text_fmt(s_pct, "%s%d%%", charge.gauge_valid ? "" : "~", charge.soc);
   else
     lv_label_set_text(s_pct, "--%");
-  lv_label_set_text_fmt(s_volt, "%u.%02u V", t->vbat_mv / 1000, (t->vbat_mv % 1000) / 10);
+  if (charge.voltage_valid)
+    lv_label_set_text_fmt(s_volt,
+                          "%u.%02u V",
+                          charge.battery_voltage_mv / 1000,
+                          (charge.battery_voltage_mv % 1000) / 10);
+  else
+    lv_label_set_text(s_volt, "-- V");
   if (t->power_good)
     lv_label_set_text_fmt(
         s_src, "%s %u.%02u V", vbus_name(t->vbus), t->vbus_mv / 1000, (t->vbus_mv % 1000) / 10);

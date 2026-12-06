@@ -20,6 +20,7 @@
 
 #include "bq25896.h"
 #include "husb320.h"
+#include "bq27220.h"
 
 #include <string.h>
 
@@ -33,6 +34,7 @@
 #include "i2c_init.h"
 #include "pin_def.h"
 #include "power_profile.h"
+#include "battery_ntc.h"
 
 #define I2C_TIMEOUT_MS          100
 #define DRIVER_LOCK_MS          300
@@ -137,6 +139,10 @@ static uint32_t s_i2c_fail_streak = 0;
 static uint32_t s_i2c_error_count = 0;
 static uint8_t s_otg_voltage_code = OTG_DEFAULT_VOLTAGE_CODE;
 static uint8_t s_otg_current_code = OTG_DEFAULT_CURRENT_CODE;
+static portMUX_TYPE s_host_diagnostic_lock = portMUX_INITIALIZER_UNLOCKED;
+static bq25896_host_diagnostic_t s_host_diagnostic;
+static uint32_t s_host_diagnostic_sequence;
+static void publish_host_diagnostic(bq25896_host_diagnostic_t *diagnostic, bool is_start);
 static esp_err_t pack_boot_unlocked(void);
 
 static esp_err_t ensure_lock(void) {
@@ -739,15 +745,22 @@ esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
   uint8_t regs[BQ25896_REGISTER_COUNT] = {0};
   uint8_t fault_latched = 0;
   bool is_recovery_required = false;
+#ifdef CONFIG_HIGHBOY_BOARD_V203
+  bool adc_completed = false;
+#endif
   esp_err_t ret = lock_driver();
   if (ret == ESP_OK) {
 #ifdef CONFIG_HIGHBOY_BOARD_V203
     ret = convert_once_unlocked();
+    adc_completed = ret == ESP_OK;
+    /* Digital source/fault registers remain useful when battery-only ADC cannot run. */
+    if (ret == ESP_ERR_TIMEOUT || ret == ESP_ERR_INVALID_RESPONSE)
+      ret = ESP_OK;
 #endif
     if (ret == ESP_OK)
       ret = read_all_unlocked(regs, &fault_latched);
 #ifdef CONFIG_HIGHBOY_BOARD_V203
-    if (ret == ESP_OK && !(regs[REG0C_FAULT] & FAULT_WATCHDOG)) {
+    if (ret == ESP_OK && adc_completed && !(regs[REG0C_FAULT] & FAULT_WATCHDOG)) {
       uint16_t voltage_mv =
           BATTERY_ADC_BASE_MV + (regs[REG0E_BATTERY_ADC] & BATTERY_ADC_MASK) * BATTERY_ADC_STEP_MV;
       /* A voltage rebound cannot stand in for the unsupported 20 mA recovery. */
@@ -777,7 +790,13 @@ esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
   out->vbus_mv = out->vbus_good ? 2600 + (uint16_t)(regs[REG11_VBUS_ADC] & 0x7F) * 100 : 0;
   out->ichg_ma = (uint16_t)(regs[REG12_CHARGE_ADC] & 0x7F) * 50;
   out->ts_milli_pct = 21000 + (uint32_t)(regs[REG10_TS_ADC] & 0x7F) * 465;
+#ifdef CONFIG_HIGHBOY_BOARD_V203
+  out->temperature_valid =
+      adc_completed && battery_ntc_estimate(out->ts_milli_pct, &out->temperature_decic);
+#else
   out->temperature_decic = (int16_t)((71000 - (int32_t)out->ts_milli_pct) / 60);
+  out->temperature_valid = true;
+#endif
 
   out->input_current_limit_ma = 100 + (uint16_t)(regs[REG00_INPUT] & REG00_IINLIM_MASK) * 50;
   out->effective_input_limit_ma =
@@ -799,6 +818,9 @@ esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
       3000 + (uint16_t)((regs[REG03_POWER_CONTROL] & REG03_SYS_MIN_MASK) >> 1) * 100;
 
   out->raw_status = status;
+  out->raw_adc_control = regs[REG02_ADC_CONTROL];
+  out->raw_power_control = regs[REG03_POWER_CONTROL];
+  out->raw_boost_control = regs[REG0A_BOOST_CONTROL];
   out->fault_latched = fault_latched;
   out->fault_live = fault_live;
   out->fault = fault_latched | fault_live;
@@ -824,8 +846,8 @@ esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
   out->adc_continuous = (regs[REG02_ADC_CONTROL] & REG02_CONV_RATE) != 0;
 #ifdef CONFIG_HIGHBOY_BOARD_V203
   /* A watchdog/reset during conversion invalidates the transaction. */
-  out->adc_valid = (fault_live & FAULT_WATCHDOG) == 0;
-  if (!out->adc_valid)
+  out->adc_valid = adc_completed && (fault_live & FAULT_WATCHDOG) == 0;
+  if (fault_live & FAULT_WATCHDOG)
     return ESP_ERR_INVALID_STATE;
 #else
   out->adc_valid = out->adc_continuous;
@@ -990,6 +1012,16 @@ esp_err_t bq25896_configure_lab_charge(bool enable) {
 #endif
 }
 
+static esp_err_t input_control_ready_unlocked(void) {
+  if (s_dev == NULL || husb320_host_mode())
+    return ESP_ERR_INVALID_STATE;
+  uint8_t reg = REG03_POWER_CONTROL, control = 0;
+  esp_err_t ret = i2c_master_transmit_receive(s_dev, &reg, 1, &control, 1, USB_INPUT_TIMEOUT_MS);
+  if (ret != ESP_OK)
+    return ret;
+  return (control & REG03_OTG_CONFIG) ? ESP_ERR_INVALID_STATE : ESP_OK;
+}
+
 esp_err_t bq25896_set_usb_input_limit(uint16_t requested_ma, uint16_t *out_applied_ma) {
   if (out_applied_ma == NULL)
     return ESP_ERR_INVALID_ARG;
@@ -999,13 +1031,24 @@ esp_err_t bq25896_set_usb_input_limit(uint16_t requested_ma, uint16_t *out_appli
 #ifndef CONFIG_HIGHBOY_BOARD_V203
   return ESP_ERR_NOT_SUPPORTED;
 #else
-  if (!s_present || s_dev == NULL || s_input_lock == NULL)
+  if (!s_present || s_dev == NULL || s_input_lock == NULL || s_lock == NULL)
     return ESP_ERR_INVALID_STATE;
   if (xSemaphoreTake(s_input_lock, pdMS_TO_TICKS(USB_INPUT_TIMEOUT_MS)) != pdTRUE)
     return ESP_ERR_TIMEOUT;
-  // REG00 has its own runtime owner so ADC conversions cannot delay a USB downgrade.
+  // Lock order: input owner, then charger. Hold both through fallback isolation
+  // so a policy iteration begun before source mode cannot write after boost starts.
+  if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(USB_INPUT_TIMEOUT_MS)) != pdTRUE) {
+    xSemaphoreGive(s_input_lock);
+    return ESP_ERR_TIMEOUT;
+  }
+  esp_err_t ret = input_control_ready_unlocked();
+  if (ret != ESP_OK) {
+    unlock_driver();
+    xSemaphoreGive(s_input_lock);
+    return ret;
+  }
   uint8_t reg = REG00_INPUT, current = 0, check = 0;
-  esp_err_t ret = i2c_master_transmit_receive(s_dev, &reg, 1, &current, 1, USB_INPUT_TIMEOUT_MS);
+  ret = i2c_master_transmit_receive(s_dev, &reg, 1, &current, 1, USB_INPUT_TIMEOUT_MS);
   if (ret == ESP_OK)
     s_has_external_input_hiz = (current & REG00_EN_HIZ) && !s_is_input_isolated;
   bool has_external_hiz = s_has_external_input_hiz;
@@ -1029,6 +1072,7 @@ esp_err_t bq25896_set_usb_input_limit(uint16_t requested_ma, uint16_t *out_appli
     s_is_input_isolated = !has_external_hiz;
     (void)i2c_master_transmit(s_dev, isolate, sizeof(isolate), USB_INPUT_TIMEOUT_MS);
   }
+  unlock_driver();
   xSemaphoreGive(s_input_lock);
   return ret;
 #endif
@@ -1040,7 +1084,9 @@ esp_err_t bq25896_set_input_current_limit(uint16_t requested_ma, uint16_t *actua
   uint16_t actual = 100 + (uint16_t)code * 50;
   esp_err_t ret = lock_driver();
   if (ret == ESP_OK) {
-    ret = update_reg_unlocked(REG00_INPUT, REG00_IINLIM_MASK, code);
+    ret = input_control_ready_unlocked();
+    if (ret == ESP_OK)
+      ret = update_reg_unlocked(REG00_INPUT, REG00_IINLIM_MASK, code);
     unlock_driver();
   }
   if (actual_ma != NULL) {
@@ -1239,45 +1285,137 @@ esp_err_t bq25896_host_set_current_limit(uint16_t current_ma) {
   return ret;
 }
 
+static esp_err_t host_power(bool enabled, uint16_t current_ma, uint16_t minimum_mv);
+
 esp_err_t bq25896_host_power(bool enabled) {
   return bq25896_host_power_with_limit(enabled, USB_HOST_DEFAULT_CURRENT_MA);
 }
 
 esp_err_t bq25896_host_power_with_limit(bool enabled, uint16_t current_ma) {
+  return host_power(enabled, current_ma, USB_HOST_MIN_BATTERY_MV);
+}
+esp_err_t bq25896_host_power_low_load(bool enabled) {
+  return host_power(enabled, USB_HOST_DEFAULT_CURRENT_MA, BQ25896_LOW_POWER_START_MV);
+}
+esp_err_t bq25896_host_diagnostic_get(bq25896_host_diagnostic_t *out_diagnostic) {
+  if (out_diagnostic == NULL)
+    return ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_host_diagnostic_lock);
+  *out_diagnostic = s_host_diagnostic;
+  portEXIT_CRITICAL(&s_host_diagnostic_lock);
+  return ESP_OK;
+}
+
+const char *bq25896_host_stage_name(bq25896_host_stage_t stage) {
+  static const char *const names[BQ25896_HOST_STAGE_COUNT] = {"none",
+                                                              "current-limit",
+                                                              "attachment",
+                                                              "telemetry",
+                                                              "adc-invalid",
+                                                              "low-battery",
+                                                              "fault",
+                                                              "recovery",
+                                                              "external-vbus",
+                                                              "driver-lock",
+                                                              "vbus-recheck",
+                                                              "charge-disable",
+                                                              "boost-limit",
+                                                              "otg-pin",
+                                                              "otg-enable",
+                                                              "startup-status",
+                                                              "startup-fault",
+                                                              "boost-check",
+                                                              "ready"};
+  return (unsigned)stage < BQ25896_HOST_STAGE_COUNT ? names[stage] : "unknown";
+}
+
+static void publish_host_diagnostic(bq25896_host_diagnostic_t *diagnostic, bool is_start) {
+  portENTER_CRITICAL(&s_host_diagnostic_lock);
+  if (is_start) {
+    diagnostic->sequence = ++s_host_diagnostic_sequence;
+    if (diagnostic->sequence == 0)
+      diagnostic->sequence = ++s_host_diagnostic_sequence;
+  }
+  if (is_start || diagnostic->sequence == s_host_diagnostic.sequence)
+    s_host_diagnostic = *diagnostic;
+  portEXIT_CRITICAL(&s_host_diagnostic_lock);
+}
+
+static esp_err_t host_power(bool enabled, uint16_t current_ma, uint16_t minimum_mv) {
   bool attached = false;
   esp_err_t ret = ESP_OK;
   uint8_t current_code = 0;
+  bq25896_host_diagnostic_t diagnostic = {
+      .current_limit_ma = current_ma, .minimum_mv = minimum_mv, .otg_command = -1};
   if (enabled) {
+    diagnostic.attempted_at_us = esp_timer_get_time();
+    diagnostic.stage = BQ25896_HOST_STAGE_CURRENT_LIMIT;
+    diagnostic.error = ESP_ERR_NOT_FINISHED;
+    publish_host_diagnostic(&diagnostic, true);
     ret = host_current_code(current_ma, &current_code);
     if (ret != ESP_OK)
-      return ret;
+      goto finish;
+    diagnostic.stage = BQ25896_HOST_STAGE_ATTACHMENT;
     ret = husb320_host_attached(&attached);
+    diagnostic.attached = attached;
     if (ret != ESP_OK || !attached) {
       ESP_LOGW(TAG,
                "Host power attachment rejected: attached=%d error=%s",
                attached,
                esp_err_to_name(ret));
-      return ret != ESP_OK ? ret : ESP_ERR_INVALID_STATE;
+      if (ret == ESP_OK)
+        ret = ESP_ERR_INVALID_STATE;
+      goto finish;
     }
-    bq25896_telem_t telemetry;
+    diagnostic.stage = BQ25896_HOST_STAGE_TELEMETRY;
+    bq25896_telem_t telemetry = {0};
     ret = bq25896_read_telemetry(&telemetry);
+    diagnostic.has_telemetry = ret == ESP_OK;
+    diagnostic.adc_valid = telemetry.adc_valid;
+    diagnostic.voltage_valid = telemetry.adc_valid;
+    diagnostic.battery_mv = telemetry.vbat_mv;
+    diagnostic.is_recovery_required = telemetry.is_recovery_required;
+    diagnostic.vbus_good = telemetry.vbus_good;
+    diagnostic.status = telemetry.raw_status;
+    diagnostic.fault_latched = telemetry.fault_latched;
+    diagnostic.fault_live = telemetry.fault_live;
     if (ret != ESP_OK)
-      return ret;
-    if (!telemetry.adc_valid || telemetry.vbat_mv < USB_HOST_MIN_BATTERY_MV ||
-        telemetry.fault_live || telemetry.is_recovery_required || telemetry.vbus_good) {
+      goto finish;
+    bool voltage_valid = telemetry.adc_valid;
+    uint16_t battery_mv = telemetry.vbat_mv;
+    if (minimum_mv == BQ25896_LOW_POWER_START_MV) {
+      // Below SYS_MIN the charger ADC may not run on battery; use a fresh electrical gauge read.
+      bq27220_sample_t gauge;
+      if (bq27220_read_electrical(&gauge) == ESP_OK) {
+        voltage_valid = true;
+        battery_mv = gauge.voltage_mv;
+        diagnostic.voltage_from_gauge = true;
+      }
+    }
+    diagnostic.voltage_valid = voltage_valid;
+    diagnostic.battery_mv = battery_mv;
+    if (!voltage_valid || battery_mv < minimum_mv || telemetry.fault_live ||
+        telemetry.is_recovery_required || telemetry.vbus_good) {
+      diagnostic.stage = !voltage_valid                   ? BQ25896_HOST_STAGE_ADC_INVALID
+                         : battery_mv < minimum_mv        ? BQ25896_HOST_STAGE_LOW_BATTERY
+                         : telemetry.fault_live           ? BQ25896_HOST_STAGE_FAULT
+                         : telemetry.is_recovery_required ? BQ25896_HOST_STAGE_RECOVERY
+                                                          : BQ25896_HOST_STAGE_EXTERNAL_VBUS;
       ESP_LOGW(TAG,
-               "Host power guard: adc=%d battery=%u mV fault=0x%02X recovery=%d vbus=%d",
-               telemetry.adc_valid,
-               (unsigned)telemetry.vbat_mv,
+               "Host power guard: voltage_valid=%d battery=%u mV fault=0x%02X recovery=%d vbus=%d",
+               voltage_valid,
+               (unsigned)battery_mv,
                telemetry.fault_live,
                telemetry.is_recovery_required,
                telemetry.vbus_good);
-      return ESP_ERR_INVALID_STATE;
+      ret = ESP_ERR_INVALID_STATE;
+      goto finish;
     }
   }
+  diagnostic.stage = BQ25896_HOST_STAGE_DRIVER_LOCK;
   ret = lock_driver();
   if (ret != ESP_OK)
-    return ret;
+    goto finish;
   if (!enabled) {
     ret = pack_write_unlocked(REG03_POWER_CONTROL, REG03_OTG_CONFIG, 0);
     esp_err_t pin = gpio_set_level(GPIO_CHARGER_OTG_PIN, 0);
@@ -1285,36 +1423,67 @@ esp_err_t bq25896_host_power_with_limit(bool enabled, uint16_t current_ma) {
       ret = pin;
   } else {
     uint8_t vbus = 0;
+    diagnostic.stage = BQ25896_HOST_STAGE_VBUS_RECHECK;
     ret = read_reg_unlocked(REG11_VBUS_ADC, &vbus);
+    diagnostic.reg11 = vbus;
+    diagnostic.has_reg11 = ret == ESP_OK;
     if (ret == ESP_OK && (vbus & REG11_VBUS_GOOD)) {
       ESP_LOGW(TAG, "Host power refused: external VBUS detected, REG11=0x%02X", vbus);
       ret = ESP_ERR_INVALID_STATE;
     }
     // Source current is bounded by the board ceiling before enabling boost.
-    if (ret == ESP_OK)
+    if (ret == ESP_OK) {
+      diagnostic.stage = BQ25896_HOST_STAGE_CHARGE_DISABLE;
       ret = pack_write_unlocked(REG03_POWER_CONTROL, REG03_CHG_CONFIG, 0);
-    if (ret == ESP_OK)
+    }
+    if (ret == ESP_OK) {
+      diagnostic.stage = BQ25896_HOST_STAGE_BOOST_LIMIT;
       ret = pack_write_unlocked(REG0A_BOOST_CONTROL,
                                 REG0A_BOOSTV_MASK | REG0A_BOOST_LIM_MASK,
                                 (USB_HOST_BOOST_VOLTAGE_CODE << 4) | current_code);
-    if (ret == ESP_OK)
+    }
+    if (ret == ESP_OK) {
+      diagnostic.stage = BQ25896_HOST_STAGE_OTG_PIN;
       ret = gpio_set_level(GPIO_CHARGER_OTG_PIN, 1);
-    if (ret == ESP_OK)
+      if (ret == ESP_OK)
+        diagnostic.otg_command = 1;
+    }
+    if (ret == ESP_OK) {
+      diagnostic.stage = BQ25896_HOST_STAGE_OTG_ENABLE;
       ret = pack_write_unlocked(REG03_POWER_CONTROL, REG03_OTG_CONFIG, REG03_OTG_CONFIG);
+    }
     if (ret == ESP_OK) {
       vTaskDelay(pdMS_TO_TICKS(USB_HOST_BOOST_START_MS));
       uint8_t status = 0, fault = 0;
+      diagnostic.stage = BQ25896_HOST_STAGE_STARTUP_STATUS;
       ret = read_reg_unlocked(REG0B_STATUS, &status);
-      if (ret == ESP_OK)
-        ret = read_reg_unlocked(REG0C_FAULT, &fault);
-      if (ret == ESP_OK &&
-          (((status & REG0B_VBUS_STAT_MASK) >> 5) != VBUS_STATUS_OTG || (fault & FAULT_BOOST))) {
-        ESP_LOGW(TAG,
-                 "Host boost startup failed: status=0x%02X fault=0x%02X OTG_pin=%d",
-                 status,
-                 fault,
-                 gpio_get_level(GPIO_CHARGER_OTG_PIN));
-        ret = ESP_ERR_INVALID_STATE;
+      diagnostic.status = status;
+      diagnostic.has_startup_status = ret == ESP_OK;
+      if (ret == ESP_OK) {
+        diagnostic.stage = BQ25896_HOST_STAGE_STARTUP_FAULT;
+        // TI BQ25896 9.2.9.3: the first fault read is history; only the second is live.
+        ret = read_reg_unlocked(REG0C_FAULT, &diagnostic.startup_fault_latched);
+        diagnostic.has_startup_fault_latched = ret == ESP_OK;
+        if (ret == ESP_OK) {
+          ret = read_reg_unlocked(REG0C_FAULT, &fault);
+          diagnostic.startup_fault = fault;
+          diagnostic.has_startup_fault = ret == ESP_OK;
+        }
+      }
+      if (ret == ESP_OK) {
+        diagnostic.stage = BQ25896_HOST_STAGE_STARTUP_VERIFY;
+        if (((status & REG0B_VBUS_STAT_MASK) >> 5) != VBUS_STATUS_OTG || (fault & FAULT_BOOST)) {
+          // Capture whether hardware cleared OTG_CONFIG (e.g. OVP) before rollback.
+          diagnostic.has_startup_reg03 =
+              read_reg_unlocked(REG03_POWER_CONTROL, &diagnostic.startup_reg03) == ESP_OK;
+          ESP_LOGW(TAG,
+                   "Host boost startup failed: status=0x%02X latched=0x%02X live=0x%02X OTG_cmd=%d",
+                   status,
+                   diagnostic.startup_fault_latched,
+                   fault,
+                   diagnostic.otg_command);
+          ret = ESP_ERR_INVALID_STATE;
+        }
       }
     }
     if (ret != ESP_OK) {
@@ -1323,6 +1492,13 @@ esp_err_t bq25896_host_power_with_limit(bool enabled, uint16_t current_ma) {
     }
   }
   unlock_driver();
+finish:
+  if (enabled) {
+    diagnostic.error = ret;
+    if (ret == ESP_OK)
+      diagnostic.stage = BQ25896_HOST_STAGE_READY;
+    publish_host_diagnostic(&diagnostic, false);
+  }
   return ret;
 }
 

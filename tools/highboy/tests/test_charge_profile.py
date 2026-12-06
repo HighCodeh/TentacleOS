@@ -24,12 +24,20 @@ from test_shutdown import DRIVER, MOCKS, NOTICE
 
 with tempfile.TemporaryDirectory(prefix="highboy-charge-profile-") as directory:
     work = Path(directory)
-    for name, body in MOCKS.items():
+    mocks = dict(MOCKS)
+    mocks["esp_err.h"] += "#define ESP_ERR_NOT_FINISHED 10\n"
+    mocks["freertos/FreeRTOS.h"] += """
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(lock) ((void)(lock))
+#define portEXIT_CRITICAL(lock) ((void)(lock))
+"""
+    for name, body in mocks.items():
         path = work / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(NOTICE + body)
     command = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra",
-               "-Werror", "-Wno-unused-function", "-fsanitize=address,undefined",
+               "-Werror", "-Wno-unused-function", f"-fsanitize={os.environ.get('HIGHBOY_SANITIZERS', 'address,undefined')}",
                "-fno-sanitize-recover=all", "-DCONFIG_HIGHBOY_BOARD_V203=1",
                "-I" + str(work), "-I" + str(DRIVER), "-I" + str(DRIVER / "include"),
                str(Path(__file__).with_suffix(".c")), "-o", str(work / "test")]

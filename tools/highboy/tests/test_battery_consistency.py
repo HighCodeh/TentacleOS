@@ -58,9 +58,9 @@ code = r'''
 #define ACT_SCAN 2
 #define ACT_REGS 3
 #define ACT_OFF 4
-typedef struct {int soc,vbat_mv;bool valid,present,charging,vbus_present,low,is_soc_estimated;} battery_snapshot_t;
+typedef struct {uint32_t sample_id;int soc,vbat_mv;bool valid,present,charging,vbus_present,low,is_soc_estimated;} battery_snapshot_t;
 typedef struct {int soc,vbat_mv,vbus_mv,vbus,chg;bool power_good,charging;} bq25896_telem_t;
-typedef struct {bool gauge_valid,requested;int soc;bq25896_telem_t charger;} battery_charge_snapshot_t;
+typedef struct {bool gauge_valid,requested,voltage_valid;int soc;uint16_t battery_voltage_mv;bq25896_telem_t charger;} battery_charge_snapshot_t;
 typedef struct {char text[96];int frame,width,tint;} lv_obj_t;
 static struct {int text_secondary;} current_theme;
 static int frames[]={0,1,2,3};
@@ -82,6 +82,7 @@ static battery_charge_snapshot_t charge;
 static bool available=true,request_failed,request_value;
 static bool s_low_last,s_crit_last;
 static unsigned s_shutdown_count,shutdowns;
+static uint32_t s_battery_sample_id;
 #define NOTIFY_WARNING 1
 static void power_manager_set_external_power(bool present){(void)present;}
 static void notify(int kind,const char *message){(void)kind;(void)message;}
@@ -149,13 +150,19 @@ int main(void) {
  const int expected[]={0,0,1,1,2,2,3,3,3};
  for(unsigned i=0;i<sizeof(levels)/sizeof(levels[0]);i++)assert(battery_level_frame(levels[i])==expected[i]);
  battery=(battery_snapshot_t){.soc=-1,.vbat_mv=3844,.valid=true,.present=true,.charging=true,.vbus_present=true};
- charge=(battery_charge_snapshot_t){.soc=-1,.requested=true,.charger={.soc=64,.vbat_mv=3844,.vbus_mv=5100,.power_good=true,.charging=true}};
+ charge=(battery_charge_snapshot_t){.voltage_valid=true,.battery_voltage_mv=3844,.soc=-1,.requested=true,.charger={.soc=64,.vbat_mv=3844,.vbus_mv=5100,.power_good=true,.charging=true}};
  battery_render(&battery,&icon,&symbol);
  assert(icon.frame==0 && icon.tint==255);
+
  assert(!strcmp(symbol.text,"CHARGE"));
  battery_tick();assert(!strcmp(label.text,"CHARGE 3.84V") && fill.width==1);
  refresh_telem();assert(!strcmp(pct.text,"--%") && !strcmp(volt.text,"3.84 V"));
  assert(!strcmp(state.text,"Charging"));
+ charge.charger.vbat_mv=2304;charge.battery_voltage_mv=3350;refresh_telem();
+ assert(!strcmp(volt.text,"3.35 V"));
+ charge.voltage_valid=false;refresh_telem();assert(!strcmp(volt.text,"-- V"));
+ charge.voltage_valid=true;charge.battery_voltage_mv=3844;
+
  do_action(ACT_CHARGE);assert(requests==1 && !request_value);
  charge.requested=false;charge.charger.charging=false;battery.charging=false;
  refresh_telem();assert(!strcmp(state.text,"Charge paused") && !strcmp(row.text,"OFF"));
@@ -204,17 +211,25 @@ int main(void) {
  do_action(ACT_CHARGE);assert(requests==3 && errors==2);
  available=true;
  battery=(battery_snapshot_t){.soc=0,.vbat_mv=3700,.valid=true,.present=true,.is_soc_estimated=true};
- for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++)check_battery();
+ for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++){battery.sample_id++;check_battery();}
  assert(!s_crit_last && shutdowns==0);
  battery.soc=50;battery.vbat_mv=BATT_SHUTDOWN_MV;
- for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++)check_battery();
+ for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++){battery.sample_id++;check_battery();}
  assert(s_crit_last && shutdowns==1);
  battery.vbus_present=true;
- for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++)check_battery();
+ for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++){battery.sample_id++;check_battery();}
  assert(!s_crit_last && shutdowns==1);
  battery.vbus_present=false;battery.vbat_mv=3700;battery.soc=0;battery.is_soc_estimated=false;
- for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++)check_battery();assert(shutdowns==2);
- puts("PASS: consistent gauge/voltage-estimate/unknown display and unchanged voltage-based V203 shutdown");
+ for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++){battery.sample_id++;check_battery();}assert(shutdowns==2);
+ // A cached low reading cannot count as multiple independent samples.
+ battery.soc=80;battery.vbat_mv=BATT_SHUTDOWN_MV;s_shutdown_count=0;
+ battery.sample_id++;check_battery();
+ for(int i=0;i<10;i++)check_battery();assert(shutdowns==2 && s_shutdown_count==1);
+ available=false;check_battery();assert(s_shutdown_count==0);
+ available=true;
+ for(int i=0;i<BATT_SHUTDOWN_SAMPLES;i++){battery.sample_id++;check_battery();}
+ assert(shutdowns==3); // Absolute voltage still protects even with an incorrect high gauge SoC.
+ puts("PASS: display consistency; fresh-sample undervoltage guard, invalid reset and absolute floor");
 }
 '''
 with tempfile.TemporaryDirectory() as directory:

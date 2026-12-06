@@ -26,12 +26,15 @@ static bq27220_sample_t gauge;
 static esp_err_t read_error, gauge_error;
 static void (*after_poll)(void);
 static int enables, disables;
-static bool drop_after_enable, fail_control, fail_lab_enable;
+static bool drop_after_enable, fail_control, fail_lab_enable, independent_voltage;
+static int64_t now_us;
+int64_t esp_timer_get_time(void) { return now_us; }
+
 static led_power_state_t power_state;
 static bool usb_power_valid;
 static usb_power_snapshot_t usb_power_snap;
 void vTaskDelay(int ticks) {
- (void)ticks;
+ now_us += (int64_t)ticks * 1000;
  if (after_poll != NULL) after_poll();
  else longjmp(done, 1);
 }
@@ -41,7 +44,8 @@ int xTaskCreatePinnedToCore(void (*fn)(void *),const char *name,int stack,void *
 }
 const char *esp_err_to_name(esp_err_t err) {(void)err;return "mock";}
 esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {*out=input;out->soc=bq25896_get_battery_percentage(input.vbat_mv);return read_error;}
-esp_err_t bq27220_read_sample(bq27220_sample_t *out) {*out=gauge;return gauge_error;}
+esp_err_t bq27220_read_sample(bq27220_sample_t *out) {*out=gauge;if(!independent_voltage)out->voltage_mv=input.vbat_mv;return gauge_error;}
+esp_err_t bq27220_read_electrical(bq27220_sample_t *out) {return bq27220_read_sample(out);}
 esp_err_t bq25896_set_charge_enable_for_profile(bool enabled, power_profile_charge_t profile) {
  assert(power_profile_charge_min_mv(profile)>0);
  if (fail_control) return ESP_FAIL;
@@ -54,6 +58,9 @@ esp_err_t bq25896_set_charge_enable_for_profile(bool enabled, power_profile_char
 }
 esp_err_t bq25896_stop_charge(void) {++disables;input.charge_enabled=false;return ESP_OK;}
 esp_err_t bq25896_reapply_runtime_config(void) {return ESP_OK;}
+esp_err_t bq25896_set_profile_current_limit(uint16_t requested_ma, power_profile_charge_t profile) {
+ (void)requested_ma; (void)profile; return ESP_OK;
+}
 esp_err_t bq25896_prepare_charge_input(bool *changed) {*changed=false;return ESP_OK;}
 esp_err_t bq25896_restore_confirmed_604858(void) {return ESP_OK;}
 esp_err_t bq25896_configure_lab_charge(bool enabled) {
@@ -71,6 +78,7 @@ bool usb_power_get(usb_power_snapshot_t *out_snapshot) {
  *out_snapshot=usb_power_snap;
  return true;
 }
+
 bool bq25896_is_present(void) {return true;}
 void led_set_power_state(led_power_state_t state) {power_state=state;}
 void led_signal_info(void) {}
@@ -80,7 +88,7 @@ static void poll(void) {
 }
 static unsigned sequence_step;
 static void check_sequence(void) {
- if (sequence_step == 181 || sequence_step == 184) {
+ if (sequence_step == 184) {
   assert(s_snap.soc == -1 && !s_snap.is_soc_estimated);
  } else {
   assert(s_snap.valid && s_snap.present && s_snap.soc == 50 && s_snap.is_soc_estimated);
@@ -166,7 +174,8 @@ int main(void) {
  input.vbat_mv=3600;input.ts_milli_pct=49000;poll();assert(enables==1);
  input.ts_milli_pct=55000;input.fault_live=8;poll();assert(enables==1);
  input.fault_live=0;input.otg_enabled=true;poll();assert(enables==1);
- input.otg_enabled=false;input.adc_valid=false;poll();assert(!s_snap.valid && s_snap.soc==-1 && enables==1);
+ input.otg_enabled=false;input.adc_valid=false;poll();assert(s_snap.valid && s_snap.voltage_from_gauge && enables==1);
+ assert(!input.charge_enabled && !strcmp(s_charge.status,"Battery reading unavailable"));
  input.adc_valid=true;read_error=ESP_FAIL;poll();assert(!s_snap.valid && !s_snap.charging && s_snap.soc==-1);
  read_error=ESP_OK;input.power_good=false;input.vbat_mv=3100;gauge.design_mah=3000;
  poll();assert(s_snap.valid && s_snap.low && s_snap.soc==0 && s_snap.is_soc_estimated && power_state==LED_POWER_LOW);
@@ -213,7 +222,7 @@ int main(void) {
  poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384);
  usb_power_snap.advertised_ma=1500;
  poll();assert(battery_service_lab_charge_enabled() && input.charge_current_limit_ma==960 && input.charge_enabled);
- assert(!strcmp(s_charge.status,"Turbo charge: 960 mA"));
+ assert(!strcmp(s_charge.status,"Charging with selected limit"));
  // Losing USB-C source validity drops back to 384 mA even if IINLIM stayed 900 mA.
  usb_power_snap.is_source_valid=false;
  poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384 && input.charge_enabled);
@@ -247,5 +256,18 @@ int main(void) {
  input.power_good=false;poll();input.power_good=true;
  poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384);
  puts("PASS: lab charge lifecycle, USB loss, invalid ADC, fault, pause and profile change");
+ independent_voltage=true;gauge_error=ESP_OK;input.vbat_mv=2304;gauge.voltage_mv=3340;
+ input.adc_valid=true;input.power_good=false;input.charging=false;poll();
+ assert(s_snap.present && s_snap.valid && s_snap.voltage_from_gauge && s_snap.vbat_mv==3340);
+ assert(!s_snap.low && !input.charge_enabled);
+ battery_snapshot_t snapshot;
+ battery_charge_snapshot_t charge;
+ assert(battery_service_get(&snapshot) && battery_service_get_charge(&charge));
+ now_us+=BATTERY_SAMPLE_MAX_AGE_US;
+ assert(!battery_service_get(&snapshot) && !snapshot.valid && snapshot.soc==-1);
+ assert(!battery_service_get_charge(&charge) && !charge.current_valid);
+ gauge_error=ESP_FAIL;input.vbat_mv=3664;poll();
+ assert(s_snap.valid && s_snap.vbat_mv==3664 && !s_snap.voltage_from_gauge);
+ input.vbat_mv=2304;poll();assert(!s_snap.present && s_snap.soc==-1);
  puts("PASS: V203 voltage estimate, USB transition filtering, invalid/missing/gauge-failed samples, independent charge guards and low-cell alerts");
 }

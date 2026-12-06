@@ -427,6 +427,15 @@ bool busb_host_claim(void) {
       tud_connect();
       goto done;
     }
+    // Clear the device VBUS overrides after quiescing, while the PHY still owns
+    // the controller clock. usb_del_phy() inside uninstall gates that clock;
+    // touching GOTGCTL afterwards causes a P4 load-access fault (0x50000000).
+    usb_dwc_gotgctl_reg_t otg = USB_DWC_HS.gotgctl_reg;
+    otg.vbvalidoven = 0;
+    otg.vbvalidovval = 0;
+    otg.bvalidoven = 0;
+    otg.bvalidovval = 0;
+    USB_DWC_HS.gotgctl_reg = otg;
     esp_err_t ret = tinyusb_driver_uninstall();
     if (ret != ESP_OK) {
       // SDK uninstall can fail after deleting its task: never expose a half-live PHY.
@@ -436,12 +445,6 @@ bool busb_host_claim(void) {
     }
     s_installed = false;
     tud_umount_cb();
-    usb_dwc_gotgctl_reg_t otg = USB_DWC_HS.gotgctl_reg;
-    otg.vbvalidoven = 0;
-    otg.vbvalidovval = 0;
-    otg.bvalidoven = 0;
-    otg.bvalidovval = 0;
-    USB_DWC_HS.gotgctl_reg = otg;
   }
   if (s_cleanup_cb != NULL) {
     esp_err_t ret = s_cleanup_cb();

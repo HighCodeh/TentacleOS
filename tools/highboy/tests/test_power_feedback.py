@@ -20,6 +20,20 @@ import os,subprocess,tempfile,sys
 ROOT=Path(__file__).resolve().parents[3]
 NOTICE=(ROOT/'firmware_p4/components/Drivers/aw8623/aw8623.c').read_text().split('#include')[0]
 MOCKS={
+'nvs.h': """#pragma once
+#include <stdint.h>
+#include "esp_err.h"
+typedef int nvs_handle_t;
+#define NVS_READWRITE 1
+#define NVS_READONLY 0
+#define ESP_ERR_NVS_NOT_FOUND 100
+static inline int nvs_open(const char *name,int mode,nvs_handle_t *h) {(void)name;(void)mode;*h=1;return ESP_OK;}
+static inline int nvs_get_u16(nvs_handle_t h,const char *key,uint16_t *out) {(void)h;(void)key;(void)out;return ESP_ERR_NVS_NOT_FOUND;}
+static inline int nvs_set_u16(nvs_handle_t h,const char *key,uint16_t value) {(void)h;(void)key;(void)value;return ESP_OK;}
+static inline int nvs_commit(nvs_handle_t h) {(void)h;return ESP_OK;}
+static inline void nvs_close(nvs_handle_t h) {(void)h;}
+""",
+
 'esp_err.h': '#pragma once\n#include <stddef.h>\ntypedef int esp_err_t;\nenum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_ARG,ESP_ERR_INVALID_STATE,ESP_ERR_TIMEOUT,ESP_ERR_NO_MEM,ESP_ERR_NOT_SUPPORTED};\nconst char *esp_err_to_name(esp_err_t);\n',
 'esp_log.h':'#define ESP_LOGI(tag,...) ((void)(tag))\n#define ESP_LOGW(tag,...) ((void)(tag))\n#define ESP_LOGE(tag,...) ((void)(tag))\n',
 'esp_timer.h':'#include <stdint.h>\nint64_t esp_timer_get_time(void);\n',

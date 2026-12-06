@@ -17,6 +17,24 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # BQ25896 charger and battery service
 
+## Integrated telemetry and USB ownership
+
+The lab integration retains this branch's charge ceiling choices and automatic
+source qualification. It does not change the cell-temperature policy, low-cell
+recovery policy or existing shutdown voltages. ADC completion is tracked separately
+from digital charger status: a timed-out conversion cannot validate battery ADC
+values. Validated BQ27220 electrical readings can supply voltage/current even when
+its capacity model is unqualified; they never qualify its reported percentage.
+Snapshots expire after five seconds. Shutdown debounce consumes distinct completed
+samples, and an invalid sample resets the consecutive-low counter.
+
+USB input changes take the bounded input-owner lock and charger lock, then recheck
+both Type-C source ownership and the boost bit. This prevents a sink-policy update
+started before host mode from modifying input control after boost starts. If the
+charger lock is busy, the caller receives a timeout and retries through the existing
+power service. Host diagnostics retain register/fault/ADC validity and transition
+sequence. The board NTC estimate describes the board sensor, not cell temperature.
+
 ## High Boy V2.03
 
 Battery profiles are selected only from the P4 console. The Battery screen
@@ -92,8 +110,9 @@ The [USB power service](../power_manager/README.md#usb-input-budget-on-v203)
 automatically selects a 500 or 900 mA input ceiling from confirmed Type-C
 advertisement, with register readback and fallback on failures. Boot restores
 500 mA with EN_ILIM enabled before the service starts. R11's 390-ohm hardware
-ILIM limit is retained. Dedicated REG00 ownership avoids waiting behind the ADC
-conversion mutex; cell-current, temperature and low-voltage policy are unchanged.
+ILIM limit is retained. REG00 ownership is serialized with boost transitions using a bounded charger
+lock attempt; contention returns a retryable timeout. Cell-current, temperature
+and low-voltage policy are unchanged.
 The console separates CC advertisement from the BQ's PSEL-derived source code.
 
 The battery worker also maintains **absolute VINDPM = 4500 mV** for the board's

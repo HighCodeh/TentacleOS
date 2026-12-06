@@ -17,14 +17,15 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include "i2c_init.h"
-#define GAUGE_ADDRESS    0x55
-#define GAUGE_HZ         100000
-#define GAUGE_TIMEOUT_MS 100
-#define GAUGE_OP_STATUS  0x3A
-#define GAUGE_CONFIG_BIT 0x0400
-#define GAUGE_INIT_BIT   0x0020
-#define GAUGE_MAX_MV     6000
-#define GAUGE_MAX_SOC    100
+#define GAUGE_ADDRESS             0x55
+#define GAUGE_HZ                  100000
+#define GAUGE_TIMEOUT_MS          100
+#define GAUGE_OP_STATUS           0x3A
+#define GAUGE_CONFIG_BIT          0x0400
+#define GAUGE_INIT_BIT            0x0020
+#define GAUGE_BATTERY_PRESENT_BIT 0x0008
+#define GAUGE_MAX_MV              6000
+#define GAUGE_MAX_SOC             100
 static atomic_flag s_busy = ATOMIC_FLAG_INIT;
 static esp_err_t read_bytes(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t *data, size_t size) {
   return i2c_master_transmit_receive(dev, &reg, 1, data, size, GAUGE_TIMEOUT_MS);
@@ -36,7 +37,7 @@ static esp_err_t word(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t *value)
     *value = data[0] | ((uint16_t)data[1] << 8);
   return err;
 }
-esp_err_t bq27220_read_sample(bq27220_sample_t *out_sample) {
+static esp_err_t read_sample(bq27220_sample_t *out_sample, bool include_model) {
   if (out_sample == NULL)
     return ESP_ERR_INVALID_ARG;
   if (atomic_flag_test_and_set(&s_busy))
@@ -56,6 +57,8 @@ esp_err_t bq27220_read_sample(bq27220_sample_t *out_sample) {
   if (result != ESP_OK)
     goto cleanup;
   for (size_t i = 0; i < sizeof(registers); ++i) {
+    if (!include_model && i >= 3 && i <= 6)
+      continue;
     result = word(dev, registers[i], &words[i]);
     if (result != ESP_OK)
       goto cleanup;
@@ -70,9 +73,10 @@ esp_err_t bq27220_read_sample(bq27220_sample_t *out_sample) {
   sample.internal_temperature_dk = words[7];
   sample.battery_status = words[8];
   sample.operation_status = words[9];
-  if (!(sample.operation_status & GAUGE_INIT_BIT) || (sample.operation_status & GAUGE_CONFIG_BIT) ||
-      !sample.voltage_mv || sample.voltage_mv > GAUGE_MAX_MV || sample.soc_pct > GAUGE_MAX_SOC ||
-      !sample.full_mah)
+  if (!(sample.battery_status & GAUGE_BATTERY_PRESENT_BIT) ||
+      !(sample.operation_status & GAUGE_INIT_BIT) || (sample.operation_status & GAUGE_CONFIG_BIT) ||
+      !sample.voltage_mv || sample.voltage_mv > GAUGE_MAX_MV ||
+      (include_model && (sample.soc_pct > GAUGE_MAX_SOC || !sample.full_mah)))
     result = ESP_ERR_INVALID_RESPONSE;
 cleanup:
   if (dev != NULL) {
@@ -84,4 +88,12 @@ cleanup:
     *out_sample = sample;
   atomic_flag_clear(&s_busy);
   return result;
+}
+
+esp_err_t bq27220_read_sample(bq27220_sample_t *out_sample) {
+  return read_sample(out_sample, true);
+}
+
+esp_err_t bq27220_read_electrical(bq27220_sample_t *out_sample) {
+  return read_sample(out_sample, false);
 }
