@@ -568,6 +568,18 @@ void app_main() {
 
 ---
 
+## Configuration fallback
+
+First-boot configuration creation includes `screen`, `wifi`, `ble`, `lora`,
+`system` and `led`. Existing files and recoverable `.tmp` files are preserved;
+creation still requires three missing-file checks spaced 300 ms apart.
+The config reader checks existence before opening optional SD/temporary files,
+so their absence does not produce FatFS open errors. Other stat failures remain
+visible as warnings. Older cards without `config/led.conf` continue to load LED
+settings from `/assets/config/led/led.conf`; saving LED settings creates the SD
+configuration atomically. Startup does not overwrite an older card's settings
+or write flash fallback values back to it.
+
 ## Error Handling
 
 All functions return `esp_err_t` values. Common return codes:

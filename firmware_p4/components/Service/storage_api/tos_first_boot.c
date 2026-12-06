@@ -381,12 +381,13 @@ esp_err_t tos_first_boot_setup(void) {
   ESP_LOGI(TAG, "Folders: %d created, %d failed", created, failed);
 
   // Create default .conf files on SD if they don't exist
-  const char *confs[] = {"screen", "wifi", "ble", "lora", "system"};
+  const char *confs[] = {"screen", "wifi", "ble", "lora", "system", "led"};
   const char *paths[] = {TOS_PATH_CONFIG_SCREEN,
                          TOS_PATH_CONFIG_WIFI,
                          TOS_PATH_CONFIG_BLE,
                          TOS_PATH_CONFIG_LORA,
-                         TOS_PATH_CONFIG_SYSTEM};
+                         TOS_PATH_CONFIG_SYSTEM,
+                         TOS_PATH_CONFIG_LED};
 
   for (size_t i = 0; i < sizeof(confs) / sizeof(confs[0]); i++) {
     esp_err_t state = config_is_missing(paths[i]);

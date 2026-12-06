@@ -23,6 +23,8 @@
 #include "esp_log.h"
 #include "cJSON.h"
 
+#include <errno.h>
+#include <sys/stat.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -104,6 +106,12 @@ tos_config_led_t g_config_led = {
 // Helpers
 
 static char *read_file_to_string(const char *path) {
+  struct stat status;
+  if (stat(path, &status) != 0) {
+    if (errno != ENOENT)
+      ESP_LOGW(TAG, "Cannot inspect config %s: %s", path, strerror(errno));
+    return NULL;
+  }
   FILE *f = fopen(path, "r");
   if (f == NULL)
     return NULL;
