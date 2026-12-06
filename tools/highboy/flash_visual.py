@@ -300,6 +300,7 @@ Options:
   --c5-port PORT   C5 port for both mode (use with --p4-port)
   --control-port PORT  P4 console for C5 boot and post-update SPI confirmation
   --build-dir DIR  Compatibility option; only firmware_<chip>/build is accepted
+  --current-app FILE  App mode: verify the exact installed image instead of reading its payload
   -b, --baud BAUD   Override both read and write speeds
   --read-baud BAUD  Read speed (P4/C5: 230400)
   --write-baud BAUD Write speed (P4: 921600; C5: 460800)

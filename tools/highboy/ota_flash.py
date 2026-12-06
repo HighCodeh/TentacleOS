@@ -112,14 +112,28 @@ def update(args, app, expected_table, gen, dest, api):
             api.require(position < old.size, 'Current image exceeds its slot.')
         size = (position + 16) // 16 * 16 + 32
         api.require(size <= old.size, 'Current image digest exceeds its slot.')
-        current = bytearray()
-        for offset in range(0, size, api.BACKUP_CHUNK_SIZE):
-            print(f'OTA preflight: {offset}/{size} bytes', flush=True)
-            current.extend(read(old.offset + offset, min(api.BACKUP_CHUNK_SIZE, size-offset)))
-        print(f'OTA preflight: {size}/{size} bytes', flush=True)
-        api.image_valid(bytes(current), args.target)
+        cached_path = getattr(args, 'current_app', None)
+        if cached_path is not None:
+            current = cached_path.read_bytes()
+            api.require(len(current) == size, 'Cached current app length differs from the installed image.')
+            api.require(current[:len(header)] == header,
+                        'Cached current app header differs from the installed image.')
+            image = api.image_valid(current, args.target)
+            api.require(image.chip_id == image.ROM_LOADER.IMAGE_CHIP_ID,
+                        'Cached current app has the wrong chip target.')
+        else:
+            current = bytearray()
+            for offset in range(0, size, api.BACKUP_CHUNK_SIZE):
+                print(f'OTA preflight: {offset}/{size} bytes', flush=True)
+                current.extend(read(old.offset + offset, min(api.BACKUP_CHUNK_SIZE, size-offset)))
+            print(f'OTA preflight: {size}/{size} bytes', flush=True)
+            api.image_valid(bytes(current), args.target)
         current_path = temporary / 'current.bin'
         current_path.write_bytes(current)
+        if cached_path is not None:
+            current_path.chmod(0o400)
+            print('OTA preflight: verifying cached current app against installed flash', flush=True)
+            api.run_tool(args, 'verify_flash', hex(old.offset), str(current_path))
         metadata_path = temporary / 'otadata.bin'
         metadata_path.write_bytes(metadata)
         candidate = dest / 'candidate.bin'

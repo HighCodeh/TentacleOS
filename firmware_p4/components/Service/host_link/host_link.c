@@ -521,14 +521,15 @@ static void process_frame(const uint8_t *frame, size_t total) {
     send_resp(category, op, status, response, request.out_length);
     return;
   }
-  host_link_handler_t h;
-  if (host_link_dispatch_lookup(cmd, &h)) {
-    // The single companion session serializes dispatch, so one shared scratch
-    // buffer sized to the largest response (a file chunk) is safe.
-    EXT_RAM_BSS_ATTR static uint8_t scratch[HOST_FILE_CHUNK];
-    uint16_t rlen = 0;
-    uint8_t status = h.handle(cmd, payload, plen16, scratch, h.out_cap, &rlen);
-    send_resp(category, op, status, scratch, rlen);
+  // The host-link worker serializes callbacks and owns this response buffer.
+  EXT_RAM_BSS_ATTR static uint8_t scratch[HOST_FILE_CHUNK];
+  host_link_dispatch_request_t request = {.command = cmd,
+                                          .payload = payload,
+                                          .length = plen16,
+                                          .out = scratch,
+                                          .capacity = sizeof(scratch)};
+  if (host_link_dispatch_invoke(&request)) {
+    send_resp(category, op, request.status, scratch, request.out_length);
     return;
   }
 

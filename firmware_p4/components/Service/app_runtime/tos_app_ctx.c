@@ -159,6 +159,34 @@ void tos_app_regs_record_hostlink(tos_app_regs_t *regs, uint8_t category, uint8_
   r->hl_op_min = op_min;
 }
 
+bool tos_app_regs_has_hostlink(const tos_app_regs_t *regs, uint8_t category, uint8_t op_min) {
+  if (regs == NULL)
+    return false;
+  for (int i = 0; i < regs->count; i++) {
+    const tos_app_reg_t *registration = &regs->items[i];
+    if (registration->kind == 1 && registration->hl_category == category &&
+        registration->hl_op_min == op_min)
+      return true;
+  }
+  return false;
+}
+
+void tos_app_regs_forget_hostlink(tos_app_regs_t *regs, uint8_t category, uint8_t op_min) {
+  if (regs == NULL)
+    return;
+  for (int i = 0; i < regs->count; i++) {
+    tos_app_reg_t *registration = &regs->items[i];
+    if (registration->kind == 1 && registration->hl_category == category &&
+        registration->hl_op_min == op_min) {
+      memmove(
+          registration, registration + 1, (size_t)(regs->count - i - 1) * sizeof(*registration));
+      regs->count--;
+      memset(&regs->items[regs->count], 0, sizeof(*registration));
+      return;
+    }
+  }
+}
+
 void tos_app_regs_teardown(tos_app_regs_t *regs) {
   if (regs == NULL)
     return;

@@ -43,8 +43,9 @@ _Static_assert(WIFI_SPECTRUM_BIN_COUNT == SPI_WIFI_SPECTRUM_BIN_COUNT,
 _Static_assert(sizeof(spi_sniffer_stats_t) <= SPI_MAX_PAYLOAD,
                "sniffer statistics exceed one SPI payload");
 
-#define WIFI_SNIFFER_PATH_MAX     256
-#define WIFI_SNIFFER_PCAP_SNAPLEN 65535
+#define WIFI_SNIFFER_PATH_MAX        256
+#define WIFI_SNIFFER_PCAP_SNAPLEN    65535
+#define WIFI_SNIFFER_OBSERVER_ACK_MS 100
 
 #define RADIOTAP_PRESENT_FLAGS   (1u << 1)
 #define RADIOTAP_PRESENT_CHANNEL (1u << 3)
@@ -264,13 +265,24 @@ static bool update_stats(void) {
                                  1000) == ESP_OK;
 }
 
-static bool start_internal(wifi_sniffer_type_t type,
-                           uint8_t channel,
-                           bool monitor_mode,
-                           wifi_analysis_band_t band,
-                           wifi_sniffer_cb_t cb) {
+typedef struct {
+  wifi_sniffer_type_t type;
+  uint8_t channel;
+  bool monitor_mode;
+  wifi_analysis_band_t band;
+  wifi_sniffer_cb_t cb;
+  bool observe_only;
+} wifi_sniffer_start_config_t;
+
+static bool start_internal(const wifi_sniffer_start_config_t *config) {
+  wifi_sniffer_type_t type = config->type;
+  uint8_t channel = config->channel;
+  bool monitor_mode = config->monitor_mode;
+  wifi_analysis_band_t band = config->band;
+  wifi_sniffer_cb_t cb = config->cb;
   if (band > WIFI_ANALYSIS_BAND_5G || type >= WIFI_SNIFFER_TYPE_COUNT ||
-      s_session_id != SPI_SESSION_INVALID_ID || s_is_ap_capture)
+      s_session_id != SPI_SESSION_INVALID_ID || s_is_ap_capture ||
+      ((monitor_mode || config->observe_only) && s_capture_stream != NULL))
     return false;
   uint8_t payload[4];
   payload[0] = (uint8_t)type;
@@ -285,7 +297,13 @@ static bool start_internal(wifi_sniffer_type_t type,
 
   // Persist to the SD card by default, whoever starts the sniffer (UI, console,
   // ...). A caller that already opened an explicit file keeps its own path.
-  if (monitor_mode) {
+  if (monitor_mode || config->observe_only) {
+    if (s_capture_mutex == NULL)
+      s_capture_mutex = xSemaphoreCreateMutexStatic(&s_capture_mutex_storage);
+    if (s_capture_mutex == NULL) {
+      s_stream_cb = NULL;
+      return false;
+    }
     s_capture_path[0] = '\0';
   } else if (s_capture_stream == NULL &&
              (type == WIFI_SNIFFER_TYPE_EAPOL || type == WIFI_SNIFFER_TYPE_PMKID)) {
@@ -327,28 +345,47 @@ static bool start_internal(wifi_sniffer_type_t type,
     led_signal_error();
     return false;
   }
+  if (config->observe_only &&
+      spi_session_set_ack_interval(s_session_id, WIFI_SNIFFER_OBSERVER_ACK_MS) != ESP_OK) {
+    spi_session_stop(s_session_id);
+    s_session_id = SPI_SESSION_INVALID_ID;
+    s_stream_cb = NULL;
+    ESP_LOGE(TAG, "Could not enable observer stream acknowledgements");
+    led_signal_error();
+    return false;
+  }
   led_signal_info(); // sniffer session up
   return true;
 }
 
 bool wifi_sniffer_start(wifi_sniffer_type_t type, uint8_t channel) {
-  return start_internal(type, channel, false, WIFI_ANALYSIS_BAND_DUAL, NULL);
+  return start_internal(&(wifi_sniffer_start_config_t){.type = type, .channel = channel});
 }
 
 bool wifi_sniffer_start_band(wifi_sniffer_type_t type, uint8_t channel, wifi_analysis_band_t band) {
-  return start_internal(type, channel, false, band, NULL);
+  return start_internal(
+      &(wifi_sniffer_start_config_t){.type = type, .channel = channel, .band = band});
 }
 
 bool wifi_sniffer_start_stream(wifi_sniffer_type_t type, uint8_t channel, wifi_sniffer_cb_t cb) {
-  return start_internal(type, channel, false, WIFI_ANALYSIS_BAND_DUAL, cb);
+  return start_internal(&(wifi_sniffer_start_config_t){.type = type, .channel = channel, .cb = cb});
 }
 
 bool wifi_sniffer_start_monitor(uint8_t channel) {
-  return start_internal(WIFI_SNIFFER_TYPE_RAW, channel, true, WIFI_ANALYSIS_BAND_DUAL, NULL);
+  return start_internal(&(wifi_sniffer_start_config_t){
+      .type = WIFI_SNIFFER_TYPE_RAW, .channel = channel, .monitor_mode = true});
 }
 
 bool wifi_sniffer_start_monitor_band(uint8_t channel, wifi_analysis_band_t band) {
-  return start_internal(WIFI_SNIFFER_TYPE_RAW, channel, true, band, NULL);
+  return start_internal(&(wifi_sniffer_start_config_t){
+      .type = WIFI_SNIFFER_TYPE_RAW, .channel = channel, .monitor_mode = true, .band = band});
+}
+
+bool wifi_sniffer_start_observer(uint8_t channel, wifi_sniffer_cb_t cb) {
+  if (channel == 0 || cb == NULL)
+    return false;
+  return start_internal(&(wifi_sniffer_start_config_t){
+      .type = WIFI_SNIFFER_TYPE_RAW, .channel = channel, .cb = cb, .observe_only = true});
 }
 
 void wifi_sniffer_stop(void) {

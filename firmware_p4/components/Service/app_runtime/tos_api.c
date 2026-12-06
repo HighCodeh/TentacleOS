@@ -74,19 +74,25 @@ static int api_resource_lost(void) {
 static esp_err_t api_host_link_register(const host_link_handler_t *h) {
   if (!tos_app_cap_check(TOS_CAP_HOSTLINK))
     return ESP_ERR_NOT_SUPPORTED;
+  tos_app_ctx_t *ctx = tos_app_ctx_current();
+  if (ctx != NULL && (ctx->regs == NULL || ctx->regs->count >= TOS_MAX_APP_REGS))
+    return ESP_ERR_NO_MEM;
   esp_err_t e = host_link_register(h);
-  if (e == ESP_OK && h != NULL) {
-    tos_app_ctx_t *ctx = tos_app_ctx_current();
-    if (ctx != NULL)
-      tos_app_regs_record_hostlink(ctx->regs, h->category, h->op_min);
-  }
+  if (e == ESP_OK && ctx != NULL)
+    tos_app_regs_record_hostlink(ctx->regs, h->category, h->op_min);
   return e;
 }
 
 static esp_err_t api_host_link_unregister(uint8_t category, uint8_t op_min) {
   if (!tos_app_cap_check(TOS_CAP_HOSTLINK))
     return ESP_ERR_NOT_SUPPORTED;
-  return host_link_unregister(category, op_min);
+  tos_app_ctx_t *ctx = tos_app_ctx_current();
+  if (ctx != NULL && !tos_app_regs_has_hostlink(ctx->regs, category, op_min))
+    return ESP_ERR_NOT_FOUND;
+  esp_err_t err = host_link_unregister(category, op_min);
+  if (err == ESP_OK && ctx != NULL)
+    tos_app_regs_forget_hostlink(ctx->regs, category, op_min);
+  return err;
 }
 
 static esp_err_t

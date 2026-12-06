@@ -40,30 +40,48 @@ typedef uint8_t (*host_link_handler_fn)(uint16_t cmd,
  * [op_min, op_max]. Use op_min=0x00, op_max=0xFF to claim a whole category, or
  * op_min==op_max for a single op. Commands that match no entry relay to the C5.
  */
-typedef struct {
-  uint8_t              category; ///< SPI_CAT_*, matched on (cmd >> 8)
-  uint8_t              op_min;   ///< inclusive op range within the category
-  uint8_t              op_max;   ///< 0x00..0xFF spans the whole category
-  uint16_t             out_cap;  ///< response bytes this handler may write
-  host_link_handler_fn handle;   ///< handler; returns spi_status_t
-  const char          *name;     ///< short label for logs
+typedef struct host_link_handler {
+  uint8_t category;            ///< SPI_CAT_*, matched on (cmd >> 8)
+  uint8_t op_min;              ///< inclusive op range within the category
+  uint8_t op_max;              ///< 0x00..0xFF spans the whole category
+  uint16_t out_cap;            ///< response bytes this handler may write
+  host_link_handler_fn handle; ///< handler; returns spi_status_t
+  const char *name;            ///< short label for logs
 } host_link_handler_t;
 
 /**
- * @brief Register a handler. Fails if the (category, op_min) pair is taken or the
- *        table is full. Safe to call at runtime (e.g. when an app loads).
+ * @brief Register a handler. Rejects overlapping ranges, oversized responses,
+ *        retiring entries and a full table. Safe to call at runtime.
  */
 esp_err_t host_link_register(const host_link_handler_t *h);
 
-/** @brief Remove the handler previously registered with this (category, op_min). */
+/**
+ * @brief Disable the handler and wait until all its callbacks have returned.
+ *
+ * On ESP_OK the caller may free the handler's code and data. Concurrent removals
+ * share the same retirement. A callback removing itself (including a nested
+ * caller) returns ESP_ERR_INVALID_STATE without changing registration. Callbacks
+ * must return promptly and must not wait for the app task that is stopping them.
+ */
 esp_err_t host_link_unregister(uint8_t category, uint8_t op_min);
 
+typedef struct {
+  uint16_t command;
+  const uint8_t *payload;
+  uint16_t length;
+  uint8_t *out;
+  uint16_t capacity;
+  uint16_t out_length;
+  uint8_t status;
+} host_link_dispatch_request_t;
+
 /**
- * @brief Copy the handler matching @p cmd into @p out_copy.
- * @return true if a handler matched. The copy shields the caller from a
- *         concurrent unregister while it invokes the handler.
+ * @brief Claim, invoke and release a matching callback without exposing its pointer.
+ * @return true if matched (including a rejected request), false if unhandled.
+ * The callback receives at most capacity bytes of response space. Invalid
+ * pointers or a response exceeding that capacity produce an error response.
  */
-bool host_link_dispatch_lookup(uint16_t cmd, host_link_handler_t *out_copy);
+bool host_link_dispatch_invoke(host_link_dispatch_request_t *request);
 
 #ifdef __cplusplus
 }

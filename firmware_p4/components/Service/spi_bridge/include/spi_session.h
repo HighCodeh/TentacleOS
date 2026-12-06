@@ -19,7 +19,8 @@
  *
  * Wraps the SPI bridge with session-based reliability:
  *   - START handshake returns a session_id from the slave.
- *   - Per-session heartbeat task pings the slave every 2s; if the slave
+ *   - Per-session heartbeat task pings the slave every 2s by default;
+ *     observer streams may opt into faster progress ACKs. If the slave
  *     stops acknowledging, the local on_lost callback fires.
  *   - Stream packets carry session_id + seq; the wrapper drops stale
  *     packets and counts received seq for backpressure ack.
@@ -95,6 +96,16 @@ uint32_t spi_session_start(spi_id_t op_id,
                            uint8_t params_len,
                            spi_session_stream_cb_t on_stream,
                            spi_session_lost_cb_t on_lost);
+
+/** Enable progress-driven ACKs for an owned Wi-Fi sniffer stream. interval_ms is
+ * 50..2000, or zero for the default two-second heartbeat. The worker sends SPI
+ * commands; stream callbacks never send an ACK. Idle streams and failed ACK
+ * retries retain the two-second cadence. Foreign/stopped sessions are rejected.
+ * Fast streams discard duplicate/older sequence records. A uint32 sequence wrap
+ * ends the session because the current C5 ACK comparison cannot accept wrapping;
+ * restarting creates fresh counters. Clock tick wrapping remains supported.
+ */
+esp_err_t spi_session_set_ack_interval(uint32_t session_id, uint32_t interval_ms);
 
 /**
  * @brief Cleanly stop an active session.

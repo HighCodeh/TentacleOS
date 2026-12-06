@@ -145,6 +145,8 @@ def main():
     parser.add_argument('--mode', choices=('app', 'full'), default='app')
     parser.add_argument('-p', '--port', required=True, help='Target serial port; never auto-selected')
     parser.add_argument('--build-dir', type=Path, help='Compatibility option; must be the target project build directory')
+    parser.add_argument('--current-app', type=Path,
+                        help='App mode only: verify this exact installed image instead of reading its payload')
     parser.add_argument('-b', '--baud', type=int, help='Override both read and write baud')
     parser.add_argument('--read-baud', type=int, help='Read baud (P4/C5: 230400)')
     parser.add_argument('--write-baud', type=int, help='Write baud (P4: 921600; C5: 460800)')
@@ -155,6 +157,8 @@ def main():
     parser.add_argument('--check', action='store_true', help='Validate only; full mode also backs up flash; resets the target')
     parser.add_argument('--idf-path', type=Path, default=os.environ.get('IDF_PATH'))
     args = parser.parse_args()
+    require(args.current_app is None or args.mode == 'app',
+            '--current-app is only supported with --mode app.')
     args.read_baud = args.read_baud if args.read_baud is not None else args.baud if args.baud is not None else 230400
     args.write_baud = args.write_baud if args.write_baud is not None else args.baud if args.baud is not None else (921600 if args.target == 'p4' else 460800)
     args.baud = args.read_baud

@@ -34,11 +34,14 @@ static const char *TAG = "SPI_SESSION";
 #define HEARTBEAT_FAIL_LIMIT  3
 #define HEARTBEAT_TIMEOUT_MS  1000
 #define HEARTBEAT_STACK_SIZE  3072
+#define ACK_INTERVAL_MIN_MS   50
+#define SEQUENCE_HALF_RANGE   UINT32_C(0x80000000)
 
 typedef struct {
   uint32_t session_id;
   spi_id_t op_id;
-  uint32_t last_acked_seq;
+  uint32_t last_received_seq;
+  uint32_t ack_interval_ms;
   spi_session_stream_cb_t on_stream;
   spi_session_lost_cb_t on_lost;
   TaskHandle_t heartbeat_task;
@@ -112,12 +115,20 @@ static void on_session_stream(spi_id_t id, const uint8_t *payload, uint8_t len) 
   memcpy(&meta, payload, sizeof(meta));
 
   xSemaphoreTake(s_mutex, portMAX_DELAY);
-  if (s_state.session_id == SPI_SESSION_INVALID_ID || meta.session_id != s_state.session_id) {
+  if (s_state.session_id == SPI_SESSION_INVALID_ID || meta.session_id != s_state.session_id ||
+      s_state.stop_requested) {
     xSemaphoreGive(s_mutex);
     return; // stale or alien stream — drop silently
   }
-  if (meta.seq > s_state.last_acked_seq) {
-    s_state.last_acked_seq = meta.seq;
+  if (s_state.ack_interval_ms != 0 && meta.seq <= s_state.last_received_seq) {
+    uint32_t advance = meta.seq - s_state.last_received_seq;
+    if (meta.seq < s_state.last_received_seq && advance < SEQUENCE_HALF_RANGE)
+      notify_lost_locked("stream sequence wrapped; restart required");
+    xSemaphoreGive(s_mutex);
+    return;
+  }
+  if (meta.seq > s_state.last_received_seq) {
+    s_state.last_received_seq = meta.seq;
   }
   spi_session_stream_cb_t cb = s_state.on_stream;
   xSemaphoreGive(s_mutex);
@@ -148,16 +159,40 @@ static void on_session_lost_stream(spi_id_t id, const uint8_t *payload, uint8_t 
 static void heartbeat_task(void *arg) {
   uint32_t session_id = (uint32_t)(uintptr_t)arg;
   uint8_t consecutive_fails = 0;
+  uint32_t acknowledged_seq = 0;
+  TickType_t last_attempt = xTaskGetTickCount();
 
   while (1) {
-    vTaskDelay(pdMS_TO_TICKS(HEARTBEAT_INTERVAL_MS));
-
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     bool still_mine = (s_state.session_id == session_id) && !s_state.stop_requested;
-    spi_heartbeat_req_t req = {.session_id = session_id, .last_acked_seq = s_state.last_acked_seq};
+    uint32_t interval_ms = s_state.ack_interval_ms;
     xSemaphoreGive(s_mutex);
     if (!still_mine)
       break;
+    uint32_t wait_ms = interval_ms != 0 ? interval_ms : HEARTBEAT_INTERVAL_MS;
+    TickType_t wait_ticks = pdMS_TO_TICKS(wait_ms);
+    TickType_t elapsed = xTaskGetTickCount() - last_attempt;
+    TickType_t keepalive_ticks = pdMS_TO_TICKS(HEARTBEAT_INTERVAL_MS);
+    TickType_t remaining = elapsed >= keepalive_ticks ? 0 : keepalive_ticks - elapsed;
+    if (wait_ticks > remaining)
+      wait_ticks = remaining;
+    if (wait_ticks != 0)
+      ulTaskNotifyTake(pdTRUE, wait_ticks);
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    still_mine = (s_state.session_id == session_id) && !s_state.stop_requested;
+    interval_ms = s_state.ack_interval_ms;
+    spi_heartbeat_req_t req = {.session_id = session_id,
+                               .last_acked_seq = s_state.last_received_seq};
+    xSemaphoreGive(s_mutex);
+    if (!still_mine)
+      break;
+    elapsed = xTaskGetTickCount() - last_attempt;
+    bool keepalive_due = elapsed >= pdMS_TO_TICKS(HEARTBEAT_INTERVAL_MS);
+    bool ack_due = interval_ms != 0 && consecutive_fails == 0 &&
+                   req.last_acked_seq != acknowledged_seq && elapsed >= pdMS_TO_TICKS(interval_ms);
+    if (!keepalive_due && !ack_due)
+      continue;
 
     spi_header_t resp_header = {0};
     spi_heartbeat_resp_t resp = {0};
@@ -168,9 +203,16 @@ static void heartbeat_task(void *arg) {
                                             (uint8_t *)&resp,
                                             sizeof(resp),
                                             HEARTBEAT_TIMEOUT_MS);
+    last_attempt = xTaskGetTickCount();
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    still_mine = (s_state.session_id == session_id) && !s_state.stop_requested;
+    xSemaphoreGive(s_mutex);
+    if (!still_mine)
+      break;
     bool ok = (ret == ESP_OK) && (resp.alive != 0);
     if (ok) {
       consecutive_fails = 0;
+      acknowledged_seq = req.last_acked_seq;
       continue;
     }
 
@@ -191,6 +233,10 @@ static void heartbeat_task(void *arg) {
     }
   }
 
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  if (s_state.session_id == session_id)
+    s_state.heartbeat_task = NULL;
+  xSemaphoreGive(s_mutex);
   vTaskDelete(NULL);
 }
 
@@ -299,7 +345,8 @@ uint32_t spi_session_start(spi_id_t op_id,
   }
   s_state.session_id = resp.session_id;
   s_state.op_id = op_id;
-  s_state.last_acked_seq = 0;
+  s_state.last_received_seq = 0;
+  s_state.ack_interval_ms = 0;
   s_state.on_stream = on_stream;
   s_state.on_lost = on_lost;
   s_state.stop_requested = false;
@@ -327,13 +374,42 @@ uint32_t spi_session_start(spi_id_t op_id,
   return session_id;
 }
 
+esp_err_t spi_session_set_ack_interval(uint32_t session_id, uint32_t interval_ms) {
+  if (interval_ms != 0 &&
+      (interval_ms < ACK_INTERVAL_MIN_MS || interval_ms > HEARTBEAT_INTERVAL_MS))
+    return ESP_ERR_INVALID_ARG;
+  if (s_mutex == NULL)
+    return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  if (session_id == SPI_SESSION_INVALID_ID || s_state.session_id != session_id ||
+      s_state.stop_requested) {
+    xSemaphoreGive(s_mutex);
+    return ESP_ERR_NOT_FOUND;
+  }
+  if (s_state.op_id != SPI_ID_WIFI_APP_SNIFFER || s_state.on_stream == NULL) {
+    xSemaphoreGive(s_mutex);
+    return ESP_ERR_NOT_SUPPORTED;
+  }
+  s_state.ack_interval_ms = interval_ms;
+  if (s_state.heartbeat_task != NULL)
+    xTaskNotifyGive(s_state.heartbeat_task);
+  xSemaphoreGive(s_mutex);
+  return ESP_OK;
+}
+
 esp_err_t spi_session_stop(uint32_t session_id) {
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   if (s_state.session_id != session_id || session_id == SPI_SESSION_INVALID_ID) {
     xSemaphoreGive(s_mutex);
     return ESP_ERR_NOT_FOUND;
   }
+  if (s_state.stop_requested) {
+    xSemaphoreGive(s_mutex);
+    return ESP_OK;
+  }
   s_state.stop_requested = true;
+  if (s_state.heartbeat_task != NULL)
+    xTaskNotifyGive(s_state.heartbeat_task);
   xSemaphoreGive(s_mutex);
 
   spi_session_stop_req_t req = {.session_id = session_id};
