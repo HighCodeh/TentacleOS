@@ -99,10 +99,10 @@ The BQ25896 is I2C0 address 0x6B. On the V2.03 schematic CE_N is grounded;
 P4 GPIO33 controls OTG_IUSB, not CE. PSEL is pulled high by R99, so the
 `USB500 (PSEL)` status is not USB host/charger discovery.
 The BQ27220 gauge is sampled independently. `power_profile.h` records the
-reported nominal capacity and retained charge limits; the default runtime retains 384 mA
-and 4176 mV. The profile-specific lower voltage boundary changes normal-charge eligibility;
-profile selection alone does not change charger register limits, the gauge model,
-NTC interpretation, precharge or OTG. Laboratory current selection is separate.
+reported nominal capacity and retained charge limits. Generic profiles retain a
+384 mA ceiling; the confirmed 604858 pack uses the saved current ceiling described
+below. Regulation stays at 4176 mV. Profile selection does not program the gauge
+model, change NTC interpretation, precharge or OTG.
 
 ### USB input current
 
@@ -147,6 +147,12 @@ is **not validated cell temperature**: the 10–45 C cell requirement has not be
 qualified on hardware. There is no claim of fully validated charging safety or
 calibrated voltage/current accuracy from host tests.
 
+ADC conversion and result capture are serialized by a dedicated mutex. The
+register mutex is released during each conversion wait, allowing the USB input
+worker to verify or lower its limit instead of publishing a spurious timeout.
+This avoids ADC-induced USB input-limit timeouts; it does not relax source or
+charging eligibility checks.
+
 Battery settings additionally impose a persistent user ceiling: 300, 500, 600,
 700 or 900 mA (900 mA by default). NVS namespace `battery`, key `charge_limit`,
 stores the selection. Changing it stops charging before committing; the worker
@@ -155,32 +161,27 @@ enabling charge. Hardware rounds down to 256, 448, 576, 640 or 896 mA.
 Source, voltage, thermal and fault checks remain unchanged. This setting does
 not qualify cell temperature or change the USB input-current budget.
 
-The default ceiling is 384 mA, the BQ25896 64 mA step below the 400 mA
-standard charge rating. For the confirmed `knlypow_604858` profile (1 A max
-charge), the battery worker automatically enables **960 mA nominal** turbo
-charging when both a fresh `usb_power_get()` snapshot confirms a capable USB-C
-source (`is_source_valid`, `is_attached`, `advertised_ma >= 1500 mA`,
-`applied_ma >= 900 mA`, no source/input error) and the charger reports
-`input_current_limit_ma >= 900 mA` with no input-voltage DPM, no thermal
-regulation, and no lower ICO effective limit. If the charger cannot sustain it
-(for example stale/missing USB-C detection, 500 mA USB input, VINDPM sag,
-thermal throttling, or ICO reduction), the worker automatically falls back to
-**384 mA** (with a 30-poll cooldown on DPM/thermal/ICO fallback to prevent
-oscillation until unplug). Failed turbo enable propagates the error, refreshes
-telemetry, and keeps charging off. It retains 4176 mV regulation and all
-existing voltage, fault, ADC and board-TS guards; board TS is not a qualified
-cell-temperature measurement.
+Automatic turbo selection is disabled. For the explicitly selected
+`knlypow_604858` pack, the saved user ceiling directly selects the programmed
+charge current (256/448/576/640/896 mA). The internal extended profile permits
+these values below the documented 1 A pack maximum; it is not a runtime turbo
+mode. Generic packs retain their 384 mA ceiling, further reduced by the user
+setting. USB source recovery and TS guard recovery do not replace that selection.
+`battery_service_effective_charge_limit()` reports the profile-clamped, rounded
+limit, and the console displays it instead of a nominal turbo ceiling.
 
-`battery turbo on` / `battery turbo off` remain available as manual overrides
-(volatile, not saved across reboot; unplugging clears a manual-off override).
-Reboot, observed USB power loss, invalid telemetry, a guard failure, pausing
-charge or changing battery profile cancels turbo. A failed transition stops
-charging. Use `battery` to inspect the programmed limit and measured current
-after the worker refreshes telemetry.
+Legacy `battery turbo on/off` commands remain compatible, but both apply the
+selected ceiling while charging is stopped; neither can charge above it.
+An enabled legacy laboratory flag is volatile and cancelled on USB loss, invalid
+telemetry, guard failure, pause or profile change. It does not automatically
+reactivate. The board TS guard remains enforced and is labeled “Board TS input
+outside allowed range”; it is not presented as measured cell temperature.
+Current limits alone do not establish cell-temperature safety. Voltage, fault,
+thermal regulation, timer and low-cell guards remain unchanged.
 
 The 4500 mV input threshold, 500/900 mA USB input budget and hardware ILIM remain
-active. System consumption shares that input budget, so a 960 mA cell-current
-target does not guarantee 960 mA actual charge current. Higher USB advertisement
+active. System consumption shares that input budget, so the selected charge-current
+ceiling does not guarantee that much actual charge current. Higher USB advertisement
 does not bypass the board limit or qualify cell temperature.
 
 `bq25896_set_charge_enable_for_profile()` independently enforces the selected
@@ -377,7 +378,9 @@ thermometry or overdischarge recovery.
 `test_battery_repair.py` checks laboratory current register programming, charge-off
 ordering, unchanged unrelated registers, guard rejection and failed readback.
 `test_power_feedback.py` executes the production charge worker with injected USB
-loss, invalid ADC, fault, pause and profile change, verifying restoration to 384 mA.
+loss, invalid ADC, fault, pause and profile change. It verifies all five saved
+ceilings through reconnect and TS recovery, legacy commands staying within the
+selection, and the generic-profile 384 mA maximum.
 These are host tests, not validation of cell temperature or physical current.
 
 `python3 tools/highboy/tests/test_battery_filter.py` retains the upstream

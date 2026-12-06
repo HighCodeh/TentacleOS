@@ -130,6 +130,7 @@ static i2c_master_dev_handle_t s_dev = NULL;
 static SemaphoreHandle_t s_lock = NULL;
 #ifdef CONFIG_HIGHBOY_BOARD_V203
 static SemaphoreHandle_t s_input_lock;
+static SemaphoreHandle_t s_adc_lock;
 static bool s_is_input_isolated;
 static bool s_has_external_input_hiz;
 #endif
@@ -211,9 +212,9 @@ static esp_err_t write_reg_unlocked(uint8_t reg, uint8_t value) {
 
 /* TI section 9.2.8: one-shot completion is CONV_START clearing, not the
  * contents of the ADC result registers. Do not decode reset defaults as volts.
- * The driver mutex serializes conversion + result capture; I2C bus transfers
- * remain individually bounded and the bus is free between polls. */
-static esp_err_t convert_once_unlocked(void) {
+ * The ADC mutex serializes conversion + result capture. Release the register
+ * mutex between polls so USB source downgrades do not wait for conversion. */
+static esp_err_t convert_once_unlocked(bool *out_is_locked) {
   uint8_t control = 0;
   esp_err_t err = read_reg_unlocked(REG02_ADC_CONTROL, &control);
   if (err != ESP_OK)
@@ -234,7 +235,13 @@ static esp_err_t convert_once_unlocked(void) {
   }
   int64_t deadline = esp_timer_get_time() + ADC_DEADLINE_US;
   while (esp_timer_get_time() < deadline) {
+    unlock_driver();
+    *out_is_locked = false;
     vTaskDelay(pdMS_TO_TICKS(ADC_POLL_MS));
+    err = lock_driver();
+    if (err != ESP_OK)
+      return err;
+    *out_is_locked = true;
     err = read_reg_unlocked(REG02_ADC_CONTROL, &control);
     if (err != ESP_OK)
       return err;
@@ -391,6 +398,13 @@ esp_err_t bq25896_init(void) {
     s_input_lock = xSemaphoreCreateMutex();
   if (s_input_lock == NULL) {
     ESP_LOGE(TAG, "USB input lock allocation failed");
+    unlock_driver();
+    return ESP_ERR_NO_MEM;
+  }
+  if (s_adc_lock == NULL)
+    s_adc_lock = xSemaphoreCreateMutex();
+  if (s_adc_lock == NULL) {
+    ESP_LOGE(TAG, "ADC lock allocation failed");
     unlock_driver();
     return ESP_ERR_NO_MEM;
   }
@@ -747,11 +761,20 @@ esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
   bool is_recovery_required = false;
 #ifdef CONFIG_HIGHBOY_BOARD_V203
   bool adc_completed = false;
+  if (s_adc_lock == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_adc_lock, pdMS_TO_TICKS(DRIVER_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
 #endif
   esp_err_t ret = lock_driver();
   if (ret == ESP_OK) {
 #ifdef CONFIG_HIGHBOY_BOARD_V203
-    ret = convert_once_unlocked();
+    bool is_locked = true;
+    ret = convert_once_unlocked(&is_locked);
+    if (!is_locked) {
+      xSemaphoreGive(s_adc_lock);
+      return ret;
+    }
     adc_completed = ret == ESP_OK;
     /* Digital source/fault registers remain useful when battery-only ADC cannot run. */
     if (ret == ESP_ERR_TIMEOUT || ret == ESP_ERR_INVALID_RESPONSE)
@@ -771,6 +794,9 @@ esp_err_t bq25896_read_telemetry(bq25896_telem_t *out) {
 #endif
     unlock_driver();
   }
+#ifdef CONFIG_HIGHBOY_BOARD_V203
+  xSemaphoreGive(s_adc_lock);
+#endif
   if (ret != ESP_OK) {
     return ret;
   }

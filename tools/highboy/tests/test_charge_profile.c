@@ -29,7 +29,7 @@ const char *esp_err_to_name(int error) { (void)error; return "fixture"; }
 esp_err_t bq27220_read_electrical(bq27220_sample_t *sample) {
   (void)sample;return ESP_ERR_NOT_FOUND;
 }
-static bool s_input_locked;
+static bool s_input_locked, s_adc_locked, s_test_input_during_adc, s_fail_adc_relock;
 static bool s_bad_input_readback;
 static bool s_host_on_driver_lock, s_otg_on_driver_lock, s_try_boost_during_input;
 static unsigned s_reg_reads[BQ25896_REGISTER_COUNT], s_reg_writes[BQ25896_REGISTER_COUNT];
@@ -37,6 +37,7 @@ static uint32_t s_driver_lock_ticks, s_input_lock_ticks;
 static esp_err_t s_nested_boost_result;
 void *xSemaphoreCreateMutex(void) { return (void *)2; }
 int xSemaphoreTake(void *handle, uint32_t ticks) {
+  if (handle==(void *)3) { if(s_adc_locked)return 0;s_adc_locked=true;return pdTRUE; }
   if (handle==(void *)2) { s_input_lock_ticks=ticks; if(s_input_locked) return 0; s_input_locked=true;return pdTRUE; }
   assert(handle);
   s_driver_lock_ticks=ticks;
@@ -45,9 +46,17 @@ int xSemaphoreTake(void *handle, uint32_t ticks) {
   if (s_otg_on_driver_lock) { s_regs[REG03_POWER_CONTROL]|=REG03_OTG_CONFIG;s_otg_on_driver_lock=false; }
   s_locked=true; return pdTRUE;
 }
-void xSemaphoreGive(void *handle) { if(handle==(void *)2) {assert(s_input_locked);s_input_locked=false;return;} assert(handle && s_locked);s_locked=false; }
+void xSemaphoreGive(void *handle) { if(handle==(void *)3){assert(s_adc_locked);s_adc_locked=false;return;} if(handle==(void *)2) {assert(s_input_locked);s_input_locked=false;return;} assert(handle && s_locked);s_locked=false; }
 int64_t esp_timer_get_time(void) { return s_now_us; }
-void vTaskDelay(uint32_t ticks) { s_now_us += ticks*1000; }
+void vTaskDelay(uint32_t ticks) {
+  s_now_us += ticks*1000;
+  if(s_fail_adc_relock && s_adc_locked)s_fail_lock=true;
+  if(s_test_input_during_adc && s_adc_locked) {
+    assert(!s_locked);
+    uint16_t applied=0;
+    assert(bq25896_set_usb_input_limit(500,&applied)==ESP_OK && applied==500);
+  }
+}
 int gpio_config(const gpio_config_t *config) { (void)config;return ESP_OK; }
 int gpio_set_level(int pin,int level) { (void)pin;(void)level;return ESP_OK; }
 int gpio_get_level(int pin) { (void)pin;return 0; }
@@ -86,6 +95,7 @@ int i2c_master_transmit_receive(void *device,const uint8_t *reg,size_t count,
   *out=s_regs[*reg];if(s_bad_input_readback && *reg==REG00_INPUT) *out^=1;return ESP_OK;
 }
 static void reset(void) {
+  s_adc_lock=(void *)3;s_adc_locked=false;s_test_input_during_adc=s_fail_adc_relock=false;
   test_host_mode=test_host_attached=false;
   s_input_locked=s_bad_input_readback=false;s_input_lock=(void *)2;s_is_input_isolated=false;s_has_external_input_hiz=false;s_present=false;
   s_host_on_driver_lock=s_otg_on_driver_lock=s_try_boost_during_input=false;
@@ -152,6 +162,18 @@ static void test_input_host_exclusion(void) {
   assert(bq25896_host_power(false)==ESP_OK);
 }
 int main(void) {
+  reset();s_present=true;s_test_input_during_adc=true;
+  bq25896_telem_t concurrent_sample;
+  assert(bq25896_read_telemetry(&concurrent_sample)==ESP_OK);
+  assert(!s_locked && !s_adc_locked && !s_input_locked);
+  reset();s_fail_adc_relock=true;
+  assert(bq25896_read_telemetry(&concurrent_sample)==ESP_ERR_TIMEOUT);
+  assert(!s_locked && !s_adc_locked);
+  reset();s_adc_locked=true;
+  assert(bq25896_read_telemetry(&concurrent_sample)==ESP_ERR_TIMEOUT);
+  assert(!s_locked && s_adc_locked);
+
+
   test_input_host_exclusion();
   reset();
   assert(bq25896_set_charge_enable(true)==ESP_ERR_INVALID_STATE && !enabled());

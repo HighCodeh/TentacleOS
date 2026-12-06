@@ -31,8 +31,6 @@ static int64_t now_us;
 int64_t esp_timer_get_time(void) { return now_us; }
 
 static led_power_state_t power_state;
-static bool usb_power_valid;
-static usb_power_snapshot_t usb_power_snap;
 void vTaskDelay(int ticks) {
  now_us += (int64_t)ticks * 1000;
  if (after_poll != NULL) after_poll();
@@ -58,8 +56,11 @@ esp_err_t bq25896_set_charge_enable_for_profile(bool enabled, power_profile_char
 }
 esp_err_t bq25896_stop_charge(void) {++disables;input.charge_enabled=false;return ESP_OK;}
 esp_err_t bq25896_reapply_runtime_config(void) {return ESP_OK;}
+static bool apply_current_limit;
 esp_err_t bq25896_set_profile_current_limit(uint16_t requested_ma, power_profile_charge_t profile) {
- (void)requested_ma; (void)profile; return ESP_OK;
+ assert(requested_ma<=power_profile_current_ceiling_ma(profile));
+ if (apply_current_limit) input.charge_current_limit_ma=requested_ma;
+ return ESP_OK;
 }
 esp_err_t bq25896_prepare_charge_input(bool *changed) {*changed=false;return ESP_OK;}
 esp_err_t bq25896_restore_confirmed_604858(void) {return ESP_OK;}
@@ -73,11 +74,7 @@ esp_err_t bq25896_configure_lab_charge(bool enabled) {
  input.charge_current_limit_ma=enabled ? 960 : 384;
  return ESP_OK;
 }
-bool usb_power_get(usb_power_snapshot_t *out_snapshot) {
- if (!usb_power_valid || out_snapshot==NULL) return false;
- *out_snapshot=usb_power_snap;
- return true;
-}
+
 
 bool bq25896_is_present(void) {return true;}
 void led_set_power_state(led_power_state_t state) {power_state=state;}
@@ -206,55 +203,40 @@ int main(void) {
  assert(battery_service_set_lab_charge(true)==ESP_OK);
  assert(battery_service_set_lab_charge(false)==ESP_OK);
  assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384);
- // Auto turbo activates on 900 mA input for knlypow_604858 and falls back on 500 mA or VINDPM.
- usb_power_valid=true;
- usb_power_snap=(usb_power_snapshot_t){.is_source_valid=true,.is_attached=true,.advertised_ma=1500,.applied_ma=900};
- input.power_good=false;poll(); // Clear manual-off override on unplug.
+ // The persisted user limit controls actual current without automatic turbo transitions.
+ apply_current_limit=true;
+ assert(battery_service_request_charge(true)==ESP_OK);
  input.power_good=true;input.charging=true;input.chg=CHARGE_STATUS_FAST_CHARGE;
- input.input_current_limit_ma=500;
- poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384);
- // Stale/missing USB-C snapshot must veto turbo even if IINLIM retained 900 mA.
  input.input_current_limit_ma=900;
- usb_power_valid=false;
- poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384);
- usb_power_valid=true;
- usb_power_snap.advertised_ma=500;
- poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384);
- usb_power_snap.advertised_ma=1500;
- poll();assert(battery_service_lab_charge_enabled() && input.charge_current_limit_ma==960 && input.charge_enabled);
- assert(!strcmp(s_charge.status,"Charging with selected limit"));
- // Losing USB-C source validity drops back to 384 mA even if IINLIM stayed 900 mA.
- usb_power_snap.is_source_valid=false;
- poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384 && input.charge_enabled);
- usb_power_snap.is_source_valid=true;
- poll();assert(battery_service_lab_charge_enabled() && input.charge_current_limit_ma==960);
- input.input_current_limit_ma=500;
- poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384 && input.charge_enabled);
- input.input_current_limit_ma=900;
- poll();assert(battery_service_lab_charge_enabled() && input.charge_current_limit_ma==960);
- input.input_voltage_dpm=true;
- poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384);
- input.input_voltage_dpm=false;
- poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384); // Cooldown prevents oscillation.
- input.power_good=false;poll();
- // Failed turbo enable must propagate error, refresh telemetry, and not publish valid/Charging.
+ const uint16_t actual[]={256,448,576,640,896};
+ for (unsigned option=0;option<BATTERY_SERVICE_LIMIT_COUNT;++option) {
+  uint16_t selected=battery_service_charge_limit_option(option);
+  assert(battery_service_set_charge_limit(selected)==ESP_OK);
+  assert(!input.charge_enabled);
+  poll();assert(input.charge_enabled && input.charge_current_limit_ma==actual[option]);
+  assert(battery_service_effective_charge_limit()==actual[option]);
+  assert(battery_service_set_lab_charge(true)==ESP_OK);
+  assert(!input.charge_enabled && input.charge_current_limit_ma==actual[option]);
+  assert(battery_service_set_lab_charge(false)==ESP_OK);
+  for (unsigned i=0;i<4;++i) {
+   input.ts_milli_pct=49000;poll();
+   assert(!input.charge_enabled && !battery_service_lab_charge_enabled());
+   assert(!strcmp(s_charge.status,"Board TS input outside allowed range"));
+   input.ts_milli_pct=56000;poll();
+   assert(input.charge_enabled && !battery_service_lab_charge_enabled());
+   assert(input.charge_current_limit_ma==actual[option]);
+  }
+  input.power_good=false;poll();input.power_good=true;poll();
+  assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==actual[option]);
+ }
  fail_lab_enable=true;
- input.power_good=true;input.charging=true;input.chg=CHARGE_STATUS_FAST_CHARGE;input.charge_enabled=true;
- poll();
- assert(!battery_service_lab_charge_enabled() && !s_charge.valid && !s_snap.charging);
- assert(!input.charge_enabled && !s_charge.charger.charging && !strcmp(s_charge.status,"Turbo charge enable failed"));
+ assert(battery_service_set_lab_charge(true)!=ESP_OK);
+ assert(!battery_service_lab_charge_enabled() && !input.charge_enabled);
  fail_lab_enable=false;
- input.power_good=false;poll();
- input.power_good=true;input.charging=true;input.chg=CHARGE_STATUS_FAST_CHARGE;
- input.ico_enabled=true;input.ico_optimized=true;input.effective_input_limit_ma=500;
- poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384);
- input.effective_input_limit_ma=900;
- poll();assert(battery_service_lab_charge_enabled() && input.charge_current_limit_ma==960);
- assert(battery_service_set_lab_charge(false)==ESP_OK);
- poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384);
  assert(battery_service_set_profile("generic_2450")==ESP_OK);
- input.power_good=false;poll();input.power_good=true;
- poll();assert(!battery_service_lab_charge_enabled() && input.charge_current_limit_ma==384);
+ assert(battery_service_request_charge(true)==ESP_OK);poll();
+ assert(input.charge_current_limit_ma==384);
+ apply_current_limit=false;
  puts("PASS: lab charge lifecycle, USB loss, invalid ADC, fault, pause and profile change");
  independent_voltage=true;gauge_error=ESP_OK;input.vbat_mv=2304;gauge.voltage_mv=3340;
  input.adc_valid=true;input.power_good=false;input.charging=false;poll();

@@ -90,7 +90,7 @@ static void led_signal_info(void) {++infos;}
 static void led_signal_error(void) {++errors;}
 static void led_signal_warning(void) {++warnings;}
 static const char *esp_err_to_name(int error) {(void)error;return "fixture";}
-static bool battery_service_lab_charge_enabled(void) {return false;}
+static uint16_t battery_service_effective_charge_limit(void) {return 384;}
 #include "profile_command.h"
 static void *test_alloc(size_t size) {
   return ++allocation == fail_at ? NULL : malloc(size);

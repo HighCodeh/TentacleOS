@@ -21,7 +21,6 @@
 #include "power_profile.h"
 #include "pin_def.h"
 #include "led_control.h"
-#include "usb_power.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -33,18 +32,9 @@
 #include "esp_timer.h"
 
 static const char *TAG = "BATTERY_SVC";
-typedef enum {
-  TURBO_MODE_AUTO = 0,
-  TURBO_MODE_MANUAL_ON,
-  TURBO_MODE_MANUAL_OFF,
-} turbo_mode_t;
 static atomic_bool s_lab_charge;
-static atomic_int s_turbo_mode = TURBO_MODE_AUTO;
-static unsigned s_auto_turbo_cooldown;
 
-#define POLL_INTERVAL_MS             1000
-#define AUTO_TURBO_COOLDOWN_POLLS    30
-#define AUTO_TURBO_MIN_ADVERTISED_MA 1500U
+#define POLL_INTERVAL_MS 1000
 #define CHG_OFF_DEBOUNCE 3 // not-charging polls (while still plugged) before dropping the flag
 #define TASK_STACK       4096
 #define SOC_STEP_MAX     1
@@ -181,6 +171,20 @@ uint16_t battery_service_charge_limit(void) {
   return atomic_load(&s_charge_limit_ma);
 }
 
+static power_profile_charge_t selected_charge_profile(power_profile_charge_t profile) {
+  return profile == POWER_PROFILE_CHARGE_604858 ? POWER_PROFILE_CHARGE_604858_LAB : profile;
+}
+
+uint16_t battery_service_effective_charge_limit(void) {
+  uint16_t limit = battery_service_charge_limit();
+  power_profile_charge_t profile =
+      selected_charge_profile(battery_service_profile_get()->charge_profile);
+  uint16_t ceiling = power_profile_current_ceiling_ma(profile);
+  if (limit > ceiling)
+    limit = ceiling;
+  return limit / POWER_PROFILE_BQ_CURRENT_STEP_MA * POWER_PROFILE_BQ_CURRENT_STEP_MA;
+}
+
 static bool charge_limit_valid(uint16_t limit_ma) {
   for (uint32_t i = 0; i < BATTERY_SERVICE_LIMIT_COUNT; ++i)
     if (s_charge_limit_options[i] == limit_ma)
@@ -223,11 +227,13 @@ esp_err_t battery_service_set_lab_charge(bool enable) {
   esp_err_t result = ESP_ERR_NOT_SUPPORTED;
   if (!enable || battery_service_profile_get()->charge_profile == POWER_PROFILE_CHARGE_604858)
     result = bq25896_configure_lab_charge(enable);
+  if (result == ESP_OK)
+    result = bq25896_set_profile_current_limit(
+        battery_service_effective_charge_limit(),
+        selected_charge_profile(battery_service_profile_get()->charge_profile));
   if (result == ESP_OK) {
     atomic_store(&s_lab_charge, enable);
-    atomic_store(&s_turbo_mode, enable ? TURBO_MODE_MANUAL_ON : TURBO_MODE_MANUAL_OFF);
     if (enable) {
-      s_auto_turbo_cooldown = 0;
       xSemaphoreTake(s_mtx, portMAX_DELAY);
       s_charge_requested = true;
       s_charge.requested = true;
@@ -260,8 +266,6 @@ esp_err_t battery_service_restore_profile(void) {
     result = bq25896_restore_confirmed_604858();
   if (result == ESP_OK) {
     atomic_store(&s_lab_charge, false);
-    atomic_store(&s_turbo_mode, TURBO_MODE_AUTO);
-    s_auto_turbo_cooldown = 0;
   }
   xSemaphoreGive(s_charge_control);
   return result;
@@ -287,28 +291,13 @@ static const char *charge_block_reason(const bq25896_telem_t *t, power_profile_c
   if (t->fault_live)
     return "Charger fault";
   if (t->ts_milli_pct < 50000 || t->ts_milli_pct > 65000)
-    return "Temperature input outside range";
+    return "Board TS input outside allowed range";
   if (t->otg_enabled)
     return "Disable USB power output";
   if (t->charge_current_limit_ma > power_profile_current_ceiling_ma(profile) ||
       t->charge_voltage_limit_mv > 4176 || t->ichg_ma > power_profile_current_adc_max_ma(profile))
     return "Charge limits invalid";
   return NULL;
-}
-
-static bool charger_supports_turbo(const bq25896_telem_t *t) {
-  usb_power_snapshot_t usb = {0};
-  if (!usb_power_get(&usb) || !usb.is_source_valid || !usb.is_attached ||
-      usb.source_error != ESP_OK || usb.input_error != ESP_OK ||
-      usb.advertised_ma < AUTO_TURBO_MIN_ADVERTISED_MA || usb.applied_ma < BQ25896_USB_BOARD_MAX_MA)
-    return false;
-  if (t->input_current_limit_ma < BQ25896_USB_BOARD_MAX_MA)
-    return false;
-  if (t->input_voltage_dpm || t->thermal_regulation)
-    return false;
-  if (t->ico_enabled && t->ico_optimized && t->effective_input_limit_ma < BQ25896_USB_BOARD_MAX_MA)
-    return false;
-  return true;
 }
 
 static void battery_pack_task(void *arg) {
@@ -326,13 +315,6 @@ static void battery_pack_task(void *arg) {
         .requested = requested, .soc = -1, .status = "Charger unavailable"};
     esp_err_t error = bq25896_read_telemetry(&next.charger);
     power_profile_charge_t profile = battery_service_profile_get()->charge_profile;
-    if (error == ESP_OK && !next.charger.power_good) {
-      s_auto_turbo_cooldown = 0;
-      if (atomic_load(&s_turbo_mode) == TURBO_MODE_MANUAL_OFF)
-        atomic_store(&s_turbo_mode, TURBO_MODE_AUTO);
-    } else if (s_auto_turbo_cooldown > 0) {
-      --s_auto_turbo_cooldown;
-    }
     if (error == ESP_OK && requested && next.charger.adc_valid && next.charger.power_good &&
         !next.charger.otg_enabled) {
       bool input_changed = false;
@@ -345,63 +327,23 @@ static void battery_pack_task(void *arg) {
         error = bq25896_read_telemetry(&next.charger);
       }
     }
-    int turbo_mode = atomic_load(&s_turbo_mode);
     bool lab_eligible = error == ESP_OK && requested && profile == POWER_PROFILE_CHARGE_604858 &&
                         charge_block_reason(&next.charger, POWER_PROFILE_CHARGE_604858_LAB) == NULL;
-    bool want_turbo = false;
-    if (turbo_mode == TURBO_MODE_MANUAL_ON)
-      want_turbo = lab_eligible;
-    else if (turbo_mode == TURBO_MODE_AUTO)
-      want_turbo = lab_eligible && charger_supports_turbo(&next.charger);
-    if (atomic_load(&s_lab_charge) && !want_turbo) {
-      bool input_throttled = error == ESP_OK && requested && next.charger.power_good &&
-                             (next.charger.input_voltage_dpm || next.charger.thermal_regulation ||
-                              (next.charger.ico_enabled && next.charger.ico_optimized &&
-                               next.charger.effective_input_limit_ma < BQ25896_USB_BOARD_MAX_MA));
+    if (atomic_load(&s_lab_charge) && !lab_eligible) {
       esp_err_t reset = bq25896_configure_lab_charge(false);
       if (reset == ESP_OK) {
         atomic_store(&s_lab_charge, false);
-        if (turbo_mode == TURBO_MODE_MANUAL_ON)
-          atomic_store(&s_turbo_mode, TURBO_MODE_AUTO);
-        if (input_throttled) {
-          // Prevent 960/384 mA oscillation if VINDPM recovers at the lower charge current.
-          s_auto_turbo_cooldown = AUTO_TURBO_COOLDOWN_POLLS;
-        }
-        ESP_LOGI(TAG, "Turbo charge disabled; standard 384 mA restored");
+        ESP_LOGI(TAG, "Manual lab charge cancelled; standard limit restored");
         led_signal_info();
         error = bq25896_read_telemetry(&next.charger);
       } else {
         error = reset;
         next.status = "Lab charge reset failed";
       }
-    } else if (!atomic_load(&s_lab_charge) && want_turbo && turbo_mode == TURBO_MODE_AUTO &&
-               s_auto_turbo_cooldown == 0) {
-      esp_err_t enable_err = bq25896_configure_lab_charge(true);
-      if (enable_err == ESP_OK) {
-        atomic_store(&s_lab_charge, true);
-        ESP_LOGI(TAG,
-                 "Auto turbo charge enabled: 960 mA target (input=%u mA)",
-                 next.charger.input_current_limit_ma);
-        led_signal_info();
-        error = bq25896_read_telemetry(&next.charger);
-      } else {
-        s_auto_turbo_cooldown = AUTO_TURBO_COOLDOWN_POLLS;
-        // Refresh telemetry so the failed enable's stopped charger state is not masked as active.
-        bq25896_telem_t refreshed;
-        if (bq25896_read_telemetry(&refreshed) == ESP_OK)
-          next.charger = refreshed;
-        error = enable_err;
-        next.status = "Turbo charge enable failed";
-      }
     }
-    if (atomic_load(&s_lab_charge) && profile == POWER_PROFILE_CHARGE_604858)
-      profile = POWER_PROFILE_CHARGE_604858_LAB;
+    profile = selected_charge_profile(profile);
     if (error == ESP_OK) {
-      uint16_t target_ma = battery_service_charge_limit();
-      uint16_t ceiling_ma = power_profile_current_ceiling_ma(profile);
-      if (target_ma > ceiling_ma)
-        target_ma = ceiling_ma;
-      target_ma = target_ma / POWER_PROFILE_BQ_CURRENT_STEP_MA * POWER_PROFILE_BQ_CURRENT_STEP_MA;
+      uint16_t target_ma = battery_service_effective_charge_limit();
       if (next.charger.charge_current_limit_ma != target_ma) {
         error = bq25896_set_profile_current_limit(target_ma, profile);
         if (error == ESP_OK)
@@ -446,7 +388,7 @@ static void battery_pack_task(void *arg) {
       else if (next.charger.charging && next.charger.thermal_regulation)
         next.status = "Charging limited by charger temperature";
       else if (next.charger.charging)
-        next.status = atomic_load(&s_lab_charge) ? "Charging with selected limit" : "Charging";
+        next.status = "Charging with selected limit";
       else
         next.status = "Charge enabled - waiting";
       bq27220_sample_t gauge = {0};

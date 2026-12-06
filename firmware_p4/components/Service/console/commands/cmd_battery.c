@@ -53,8 +53,7 @@ static void show_profile(const battery_service_profile_t *profile) {
            "Charge policy: %u-4200 mV, <=%u mA / 4176 mV; low-cell recovery "
            "unavailable; gauge unqualified",
            power_profile_charge_min_mv(profile->charge_profile),
-           battery_service_lab_charge_enabled() ? POWER_PROFILE_LAB_LIMIT_MA
-                                                : POWER_PROFILE_STANDARD_LIMIT_MA);
+           battery_service_effective_charge_limit());
 }
 
 static int profile_command(int argc, char **argv) {
