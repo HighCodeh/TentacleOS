@@ -100,9 +100,9 @@ static int xTaskCreatePinnedToCore(void (*callback)(void *),const char *name,uns
   starter_t *start=malloc(sizeof(*start));*start=(starter_t){callback,arg};
   pthread_t task;assert(pthread_create(&task,NULL,start_thread,start)==0);pthread_detach(task);return pdPASS;
 }
-static atomic_int allocations;
-static void *tracked_malloc(size_t size) {void *p=malloc(size);if(p)allocations++;return p;}
-static void *tracked_calloc(size_t count,size_t size) {void *p=calloc(count,size);if(p)allocations++;return p;}
+static atomic_int allocations, allocation_attempt, fail_allocation;
+static void *tracked_malloc(size_t size) {if(++allocation_attempt==fail_allocation)return NULL;void *p=malloc(size);if(p)allocations++;return p;}
+static void *tracked_calloc(size_t count,size_t size) {if(++allocation_attempt==fail_allocation)return NULL;void *p=calloc(count,size);if(p)allocations++;return p;}
 static void tracked_free(void *p) {if(p)allocations--;free(p);}
 #define free tracked_free
 """ + '#include "' + str(SERVICE / 'wallpaper_stream.c') + '"\n#undef free\n' + r"""
@@ -133,6 +133,15 @@ int main(int argc,char **argv) {
     assert(wallpaper_stream_copy(s,NULL,0,&state)==ESP_OK && state.version>paused);
     wallpaper_stream_close(s);assert(allocations==0);
   }
+  for(int n=1;n<=4;n++) {
+    fail_allocation=n;allocation_attempt=0;
+    wallpaper_stream_t *s=NULL;wallpaper_snapshot_t state;
+    int error=wallpaper_stream_open(path,&s);
+    if(n==1)assert(error==ESP_ERR_NO_MEM && s==NULL);
+    else {assert(error==ESP_OK && await_state(s,&state)==ESP_ERR_NO_MEM);wallpaper_stream_close(s);}
+    assert(allocations==0);
+  }
+  fail_allocation=0;
   for(int n=0;n<10;n++) {
     wallpaper_stream_t *s=NULL;assert(wallpaper_stream_open(path,&s)==ESP_OK);
     wallpaper_stream_close(s);assert(allocations==0);

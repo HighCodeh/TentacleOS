@@ -37,9 +37,9 @@ LEFT/RIGHT changes pages. Subdirectories are not scanned.
 
 | Format | Device limits |
 | --- | --- |
-| PNG / JPG / JPEG | 4 MiB compressed, up to 1,048,576 pixels |
+| PNG / JPG / JPEG | 2 MiB compressed, each dimension ≤1,024, up to 307,200 pixels |
 | GIF | 2 MiB, each dimension ≤320, ≤76,800 canvas pixels |
-| HWP1 video loop | ≤128 MiB, each dimension ≤320, ≤76,800 pixels, 1–24 fps, ≤1,440 frames |
+| HWP1 video loop | ≤128 MiB, each dimension ≤320, ≤76,800 pixels, 1–24 fps, ≤1,440 frames and ≤60 seconds |
 
 Use 240×320 for portrait or 320×240 for landscape. Smaller files reduce decoding
 and SD traffic. GIF loops continuously. MP4 and other video containers require
@@ -80,7 +80,17 @@ raw frame plus one byte; peak HWP bulk storage is approximately 600 KiB at 240×
 The task uses `SYS_PRIO_BACKGROUND` on `SYS_CORE_UI` and a 4 KiB internal stack.
 
 `wallpaper_view` in `Applications/ui/components/wallpaper` renders both Home and preview.
-PNG/JPEG and GIF use the configured LVGL decoders; GIF is streamed from a file.
+JPEG and GIF use the configured LVGL decoders; GIF is streamed from a file.
+PNG uses the LVGL LodePNG library with full 32-bit IHDR validation before allocation,
+bounded decompression (2,465,792 bytes), disabled text extraction and a 16 KiB ICC
+metadata limit. Encoded input is limited to 2 MiB. PNGs are decoded once into an
+owned draw buffer; preview does not decode a second copy through the image cache.
+These bounds limit memory demand, not just compressed file size. Oversized media
+must be resized on the computer. No managed decoder sources are modified.
+LVGL draw buffers larger than 48 KiB require PSRAM; allocation failure never falls
+back to internal memory. The display's existing DMA buffers are unchanged.
+On decoding/allocation failure the view immediately releases images, caches,
+stream workers and frame buffers and retains only the theme background.
 A 50 ms UI timer displays the latest HWP frame, so 24 fps source loops may drop
 frames rather than queue unbounded work. Native image decoding and GIF updates
 run in LVGL context; the HWP SD reads/decoding run outside the UI task.
@@ -113,9 +123,13 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
 /tmp/wallpaper-codec-test
 python3 tools/wallpaper/test_stream.py
 python3 tools/wallpaper/test_convert.py
+# After the native LVGL test harness has been built:
+python3 tools/wallpaper/test_png.py /tmp/highboy-integrated-ui
 ```
 
-They cover malformed/truncated inputs, 20,000 fuzz cases, buffer bounds,
+They cover malformed/truncated inputs, full-width PNG dimensions, oversized inflation,
+PNG pixel colors, PSRAM allocation failure and idempotent media cleanup,
+60-second HWP bounds, 20,000 fuzz cases, buffer bounds,
 pause/resume, rapid close and allocation cleanup. `test_convert.py` compares every
 converted frame with FFmpeg RGB565 output using the production C decoder, and
 checks that failed conversion preserves an existing file. The wallpaper cases in

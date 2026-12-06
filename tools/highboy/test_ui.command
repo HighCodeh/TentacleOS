@@ -105,3 +105,5 @@ python3 "$repo/tools/highboy/tests/test_lora_nodes_ui.py" "$ui_test_dir"
 python3 "$repo/tools/highboy/tests/test_lora_configs_ui.py" "$ui_test_dir"
 python3 "$repo/tools/highboy/tests/test_lora_notifications_ui.py" "$ui_test_dir"
 printf 'UI host evidence: %s\n' "$ui_test_dir"
+
+python3 "$repo/tools/wallpaper/test_png.py" "$ui_test_dir"

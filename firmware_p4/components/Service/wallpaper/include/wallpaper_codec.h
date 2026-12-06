@@ -25,6 +25,7 @@ extern "C" {
 #define WALLPAPER_MAX_PIXELS     76800U
 #define WALLPAPER_MAX_DIM        320U
 #define WALLPAPER_MAX_FPS        24U
+#define WALLPAPER_MAX_SECONDS    60U
 #define WALLPAPER_MAX_FRAMES     1440U
 #define WALLPAPER_MAX_FILE_BYTES (128U * 1024U * 1024U)
 typedef struct {

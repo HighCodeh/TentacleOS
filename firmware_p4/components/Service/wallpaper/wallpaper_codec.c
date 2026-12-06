@@ -36,7 +36,8 @@ bool wallpaper_codec_header(const uint8_t *data, size_t size, wallpaper_info_t *
   if (get16(data + 10) != 0 || get32(data + 16) != 0 || get32(data + 20) != 0 || info.width == 0 ||
       info.height == 0 || info.width > WALLPAPER_MAX_DIM || info.height > WALLPAPER_MAX_DIM ||
       (uint32_t)info.width * info.height > WALLPAPER_MAX_PIXELS || info.fps == 0 ||
-      info.fps > WALLPAPER_MAX_FPS || info.frames == 0 || info.frames > WALLPAPER_MAX_FRAMES)
+      info.fps > WALLPAPER_MAX_FPS || info.frames == 0 || info.frames > WALLPAPER_MAX_FRAMES ||
+      info.frames > (uint32_t)info.fps * WALLPAPER_MAX_SECONDS)
     return false;
   *out = info;
   return true;

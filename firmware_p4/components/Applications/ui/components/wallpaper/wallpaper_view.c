@@ -24,17 +24,22 @@
 #include "assets_manager.h"
 #include "misc/cache/instance/lv_image_cache.h"
 #include "draw/lv_image_decoder_private.h"
+#include "libs/lodepng/lodepng.h"
 #include "power_policy.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
 #include "wallpaper_stream.h"
-#define POLL_MS          50U
-#define IMAGE_BYTES_MAX  (4U * 1024U * 1024U)
-#define GIF_BYTES_MAX    (2U * 1024U * 1024U)
-#define IMAGE_PIXELS_MAX (1024U * 1024U)
-#define GIF_PIXELS_MAX   WALLPAPER_MAX_PIXELS
-#define LV_PATH_BYTES    (TOS_WALLPAPER_PATH_SIZE + 3)
-#define DIM_MAX          80
+#define POLL_MS                  50U
+#define IMAGE_BYTES_MAX          (2U * 1024U * 1024U)
+#define GIF_BYTES_MAX            (2U * 1024U * 1024U)
+#define IMAGE_PIXELS_MAX         (4U * WALLPAPER_MAX_PIXELS)
+#define IMAGE_DIM_MAX            1024U
+#define PNG_HEADER_BYTES         33U
+#define PNG_SCAN_BYTES_PER_PIXEL 8U
+#define PNG_METADATA_BYTES_MAX   (16U * 1024U)
+#define GIF_PIXELS_MAX           WALLPAPER_MAX_PIXELS
+#define LV_PATH_BYTES            (TOS_WALLPAPER_PATH_SIZE + 3)
+#define DIM_MAX                  80
 static const char *TAG = "WALLPAPER_VIEW";
 struct wallpaper_view {
   lv_obj_t *layer, *image;
@@ -42,6 +47,7 @@ struct wallpaper_view {
   wallpaper_stream_t *stream;
   uint16_t *pixels;
   lv_image_dsc_t descriptor;
+  lv_draw_buf_t *png_buffer;
   uint32_t version;
   char source[LV_PATH_BYTES];
   bool is_gif, is_ready, is_failed, is_paused, has_motion;
@@ -71,17 +77,98 @@ static void fit(wallpaper_view_t *view) {
   lv_image_set_antialias(view->image, true);
   lv_obj_center(view->image);
 }
+static void release_media(wallpaper_view_t *view) {
+  if (view->timer != NULL) {
+    lv_timer_delete(view->timer);
+    view->timer = NULL;
+  }
+  if (view->image != NULL) {
+    lv_obj_delete(view->image);
+    view->image = NULL;
+  }
+  wallpaper_stream_close(view->stream);
+  view->stream = NULL;
+  lv_image_cache_drop(&view->descriptor);
+  if (view->source[0] != '\0')
+    lv_image_cache_drop(view->source);
+  if (view->png_buffer != NULL) {
+    lv_draw_buf_destroy(view->png_buffer);
+    view->png_buffer = NULL;
+  }
+  free(view->pixels);
+  view->pixels = NULL;
+}
 static void failed(wallpaper_view_t *view) {
   if (view->is_failed)
     return;
   view->is_failed = true;
   view->is_ready = false;
-  if (view->is_gif && view->image != NULL)
-    lv_gif_pause(view->image);
-  if (view->image != NULL)
-    lv_obj_add_flag(view->image, LV_OBJ_FLAG_HIDDEN);
-  wallpaper_stream_pause(view->stream, true);
+  release_media(view);
   ESP_LOGW(TAG, "Wallpaper unavailable; using theme background");
+}
+static bool image_dimensions_valid(uint32_t width, uint32_t height) {
+  return width != 0 && height != 0 && width <= IMAGE_DIM_MAX && height <= IMAGE_DIM_MAX &&
+         (uint64_t)width * height <= IMAGE_PIXELS_MAX;
+}
+static bool jpeg_signature_valid(const char *path) {
+  static const uint8_t signature[] = {0xFF, 0xD8, 0xFF};
+  uint8_t header[sizeof(signature)];
+  FILE *file = fopen(path, "rb");
+  if (file == NULL)
+    return false;
+  size_t bytes = fread(header, 1, sizeof(header), file);
+  fclose(file);
+  return bytes == sizeof(header) && memcmp(header, signature, sizeof(header)) == 0;
+}
+static bool load_png(wallpaper_view_t *view, const char *path, size_t file_size) {
+  bool loaded = false;
+  FILE *file = fopen(path, "rb");
+  uint8_t *encoded = NULL;
+  uint8_t header[PNG_HEADER_BYTES];
+  unsigned width = 0, height = 0;
+  LodePNGState state;
+  lodepng_state_init(&state);
+  if (file == NULL || fread(header, 1, sizeof(header), file) != sizeof(header) ||
+      lodepng_inspect(&width, &height, &state, header, sizeof(header)) != 0 ||
+      !image_dimensions_valid(width, height))
+    goto cleanup;
+  encoded = heap_caps_malloc(file_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (encoded == NULL) {
+    ESP_LOGE(TAG, "No PSRAM for PNG input");
+    goto cleanup;
+  }
+  if (fseek(file, 0, SEEK_SET) != 0 || fread(encoded, 1, file_size, file) != file_size ||
+      memcmp(encoded, header, sizeof(header)) != 0)
+    goto cleanup;
+  // Bound inflation before decoding, including corrupt compressed streams.
+  state.decoder.zlibsettings.max_output_size =
+      IMAGE_PIXELS_MAX * PNG_SCAN_BYTES_PER_PIXEL + IMAGE_DIM_MAX * PNG_SCAN_BYTES_PER_PIXEL;
+  state.decoder.read_text_chunks = 0;
+  state.decoder.remember_unknown_chunks = 0;
+  state.decoder.max_icc_size = PNG_METADATA_BYTES_MAX;
+  state.decoder.max_text_size = PNG_METADATA_BYTES_MAX;
+  if (lodepng_decode(
+          (unsigned char **)&view->png_buffer, &width, &height, &state, encoded, file_size) != 0 ||
+      view->png_buffer == NULL)
+    goto cleanup;
+  lv_color32_t *pixels = (lv_color32_t *)view->png_buffer->data;
+  for (size_t i = 0; i < (size_t)width * height; ++i) {
+    uint8_t blue = pixels[i].blue;
+    pixels[i].blue = pixels[i].red;
+    pixels[i].red = blue;
+  }
+  lv_draw_buf_to_image(view->png_buffer, &view->descriptor);
+  view->image = lv_image_create(view->layer);
+  if (view->image == NULL)
+    goto cleanup;
+  lv_image_set_src(view->image, &view->descriptor);
+  loaded = true;
+cleanup:
+  if (file != NULL)
+    fclose(file);
+  free(encoded);
+  lodepng_state_cleanup(&state);
+  return loaded;
 }
 static void update(lv_timer_t *timer) {
   wallpaper_view_t *view = lv_timer_get_user_data(timer);
@@ -204,10 +291,15 @@ wallpaper_view_t *wallpaper_view_create(lv_obj_t *parent, const tos_wallpaper_co
       if (!lv_gif_is_loaded(view->image))
         goto fail;
       lv_gif_set_loop_count(view->image, -1);
+    } else if (strcasecmp(ext, ".png") == 0) {
+      if (!load_png(view, config->path, (size_t)status.st_size))
+        goto fail;
     } else {
+      if (!jpeg_signature_valid(config->path))
+        goto fail;
       lv_image_header_t info;
-      if (lv_image_decoder_get_info(view->source, &info) != LV_RESULT_OK || !info.w || !info.h ||
-          (uint32_t)info.w * info.h > IMAGE_PIXELS_MAX)
+      if (lv_image_decoder_get_info(view->source, &info) != LV_RESULT_OK ||
+          !image_dimensions_valid(info.w, info.h))
         goto fail;
       lv_image_decoder_dsc_t decoder;
       memset(&decoder, 0, sizeof(decoder));
@@ -251,14 +343,8 @@ bool wallpaper_view_ready(const wallpaper_view_t *view) {
 void wallpaper_view_destroy(wallpaper_view_t *view) {
   if (view == NULL)
     return;
-  if (view->timer != NULL)
-    lv_timer_delete(view->timer);
+  release_media(view);
   if (view->layer != NULL)
     lv_obj_delete(view->layer);
-  wallpaper_stream_close(view->stream);
-  lv_image_cache_drop(&view->descriptor);
-  if (view->source[0] != '\0')
-    lv_image_cache_drop(view->source);
-  free(view->pixels);
   free(view);
 }

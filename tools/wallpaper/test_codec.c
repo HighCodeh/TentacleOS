@@ -27,6 +27,12 @@ int main(void) {
   header[20] = 1; assert(!wallpaper_codec_header(header, 24, &info)); header[20] = 0;
   header[8] = 25; assert(!wallpaper_codec_header(header, 24, &info)); header[8] = 12;
   header[4] = 65; header[5] = 1; assert(!wallpaper_codec_header(header, 24, &info));
+  header[4]=240;header[5]=0;header[8]=1;header[12]=60;
+  assert(wallpaper_codec_header(header,24,&info));
+  header[12]=61;assert(!wallpaper_codec_header(header,24,&info));
+  header[8]=24;header[12]=160;header[13]=5;
+  assert(wallpaper_codec_header(header,24,&info));
+  header[12]=161;assert(!wallpaper_codec_header(header,24,&info));
   uint16_t pixels[4] = {0};
   uint8_t raw[] = {0,0x34,0x12,0xCD,0xAB,0,0,0xFF,0xFF};
   assert(wallpaper_codec_frame(raw, sizeof(raw), pixels, 4));
