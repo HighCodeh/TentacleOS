@@ -67,13 +67,12 @@ static atomic_bool s_flush_took_bus;
 
 static void *draw_buf_psram_malloc(size_t size, lv_color_format_t cf) {
   (void)cf;
+  if (size > SIZE_MAX - (LV_DRAW_BUF_ALIGN - 1))
+    return NULL;
   size += LV_DRAW_BUF_ALIGN - 1;
-  void *p = NULL;
   if (size > DRAWBUF_PSRAM_THRESHOLD)
-    p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (p == NULL)
-    p = heap_caps_malloc(size, MALLOC_CAP_DEFAULT);
-  return p;
+    return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return heap_caps_malloc(size, MALLOC_CAP_DEFAULT);
 }
 
 static void draw_buf_free(void *buf) {

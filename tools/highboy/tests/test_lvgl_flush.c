@@ -84,7 +84,9 @@ static lv_display_t display;
 static lv_draw_buf_handlers_t handlers,image_handlers;
 static void *io_handle=&display,*panel_handle=&display;
 static const char *esp_err_to_name(int error) {(void)error;return "fault";}
-static void *heap_caps_malloc(size_t size,int caps) {(void)caps;return malloc(size);}
+static bool fail_psram;
+static int allocation_caps;
+static void *heap_caps_malloc(size_t size,int caps) {allocation_caps=caps;if(fail_psram && (caps & MALLOC_CAP_SPIRAM))return NULL;return malloc(size);}
 static void heap_caps_free(void *p) {free(p);}
 static SemaphoreHandle_t xSemaphoreCreateBinary(void) {
   if(++create_calls==fail_create)return NULL;
@@ -164,6 +166,13 @@ static void failed_init(void) {
   fail_create=0;create_calls=0;fail_port=false;fail_lock=false;fail_display=false;fail_callback=false;
 }
 int main(void) {
+  fail_psram=true;allocation_caps=0;
+  assert(draw_buf_psram_malloc(100000,0)==NULL);
+  assert(allocation_caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+  allocation_caps=0;assert(draw_buf_psram_malloc(SIZE_MAX,0)==NULL && allocation_caps==0);
+  fail_psram=false;
+  void *large=draw_buf_psram_malloc(100000,0);assert(large);free(large);
+
   fail_create=1;failed_init();fail_create=2;failed_init();
   fail_port=true;failed_init();fail_lock=true;failed_init();
   fail_display=true;failed_init();fail_callback=true;failed_init();assert(removed==1);

@@ -73,8 +73,11 @@ esp_err_t lvgl_glue_init(void);
 3. **`lvgl_port_add_disp`:** two 40-line RGB565 draw buffers in internal
    DMA-capable RAM (19,200 bytes each at 240 pixels wide). LVGL uses partial
    rendering and transfers dirty areas in strips.
-4. **Other draw/image buffers:** allocations above 48 KB prefer PSRAM as before;
-   these are separate from the LCD transfer buffers.
+4. **Other draw/image buffers:** allocations above 48 KiB require PSRAM, without an
+   internal-heap fallback on allocation failure. Alignment overflow is rejected.
+   These are separate from the LCD transfer buffers.
+   The malloc assertion is disabled so checked allocation failures can unwind
+   instead of halting the renderer; other assertions retain their configuration.
 
 Full-frame PSRAM DMA was reverted after navigation on hardware produced a
 `Load access fault` while the heap monitor walked TLSF metadata, with LVGL
