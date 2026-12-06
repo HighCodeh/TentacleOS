@@ -368,9 +368,14 @@ The native Send, Saved and Read-result actions open the same transmit detail scr
 Opening it prepares the capture once without transmitting. The filename, frequency,
 protocol and decoded key (or RAW pulse count) remain visible. Pressing OK starts
 PTT immediately. Its queued configuration sets `repeat_until_stopped`, so the
-TX worker reuses the same PSRAM waveform and configured radio for each replay
-while held. It does not wait for the 50 ms UI timer, allocate a new waveform,
-reset the CC1101 or recalibrate between repeats. RMT submission still has a
+TX worker reuses the same PSRAM waveform and configured radio for decoded replays
+while held. Protocol encoders retain their own inter-frame durations; there is no
+universal extra repeat delay. RAW file replay instead completes the RMT transaction,
+puts the radio in IDLE, rewinds/refills the existing PSRAM ring, and restarts TX.
+Its interruptible 100 ms prefill settling period follows the local Flipper RAW
+worker initialization; the full turnaround also includes file and radio latency,
+so it is not a fixed 100 ms on-air gap. There is no added delay before the first send. It does not wait for the 50 ms UI timer, allocate a new waveform,
+reset the CC1101 or recalibrate between decoded repeats. RMT submission still has a
 scheduler-dependent gap; this is not hardware gapless looping. Legacy/API
 one-shot requests leave this flag false. No LONG_PRESS event is needed. Decoded files default
 to 10 contiguous Princeton frames or 5 frames for other encodable protocols; a
@@ -383,6 +388,11 @@ visible as errors with BACK available. Held transmission remains busy until rele
 repeat as a separately completed UI job. Intentional cancellation does not emit an error alert.
 Native TX owns `LED_ACTIVITY_SUBGHZ` from TX entry through confirmed radio IDLE;
 its nonblocking info-color pulses use the user's brightness and notification priority.
+RAW turnaround clears activity while the radio is in IDLE and re-enables it only
+after TX entry succeeds. RMT completion is signaled by its done callback; the
+worker reaps the completed transaction without repeatedly invoking timed waits
+that log expected `flush timeout` errors. Decoded completion retains a bounded
+deadline; RAW ring underrun and cancellation remain explicit failures/stops.
 
 `subghz_replay_load()` prepares a zero-initialized `subghz_replay_t` (free a previous
 capture before loading); `subghz_replay_send()` queues a copy; `subghz_replay_free()`

@@ -42,6 +42,8 @@
 #define TX_QUEUE_SEND_MS         100
 #define TX_WAIT_TIMEOUT_MS       2000
 #define TX_WAIT_SLICE_MS         50
+#define TX_US_PER_MS             1000
+#define TX_RAW_PREFILL_MS        100
 #define TX_MAX_DURATION_US       120000000ULL
 #define TX_MAX_PULSES            8192
 #define TX_PA_DBM                10
@@ -89,7 +91,6 @@ typedef struct {
   atomic_bool underrun;
   uint32_t remaining;
   bool level;
-  bool repeat;
 } subghz_tx_stream_t;
 
 static const char *TAG = "SUBGHZ_TX";
@@ -103,6 +104,7 @@ static portMUX_TYPE s_queue_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_senders;
 static atomic_uint s_pending;
 static atomic_int s_error;
+static atomic_bool s_is_tx_done;
 
 static void transmit_task(void *context);
 static esp_err_t enqueue(const int32_t *timings, size_t count, const subghz_tx_config_t *config);
@@ -306,13 +308,6 @@ static esp_err_t fill_stream(subghz_tx_stream_t *stream) {
         esp_err_t error = subghz_raw_reader_next(&stream->reader, &pulse, &eof);
         if (error != ESP_OK)
           return error;
-        if (eof && stream->repeat) {
-          error = subghz_raw_reader_rewind(&stream->reader);
-          if (error == ESP_OK)
-            error = subghz_raw_reader_next(&stream->reader, &pulse, &eof);
-          if (error != ESP_OK)
-            return error;
-        }
         if (eof)
           break;
         stream->level = pulse > 0;
@@ -345,6 +340,36 @@ static void close_stream(subghz_tx_stream_t *stream) {
   subghz_raw_reader_close(&stream->reader);
   free(stream->symbols);
   memset(stream, 0, sizeof(*stream));
+}
+
+static esp_err_t restart_stream(subghz_tx_stream_t *stream) {
+  esp_err_t error = cc1101_set_preset(CC1101_PRESET_IDLE, 0);
+  if (error != ESP_OK)
+    return error;
+  led_set_activity(LED_ACTIVITY_SUBGHZ, false);
+  error = subghz_raw_reader_rewind(&stream->reader);
+  if (error != ESP_OK)
+    return error;
+  atomic_store(&stream->head, 0);
+  atomic_store(&stream->tail, 0);
+  atomic_store(&stream->eof, false);
+  atomic_store(&stream->underrun, false);
+  stream->remaining = 0;
+  error = fill_stream(stream);
+  if (error != ESP_OK)
+    return error;
+  // Flipper RAW worker initialization reserves 100 ms for file prefill, not a protocol gap.
+  for (uint32_t waited = 0; waited < TX_RAW_PREFILL_MS; waited += TX_POLL_MS) {
+    if (s_state != SUBGHZ_TX_RUNNING)
+      return ESP_ERR_INVALID_STATE;
+    vTaskDelay(pdMS_TO_TICKS(TX_POLL_MS));
+  }
+  if (s_state != SUBGHZ_TX_RUNNING)
+    return ESP_ERR_INVALID_STATE;
+  error = cc1101_enter_tx_mode();
+  if (error == ESP_OK)
+    led_set_activity(LED_ACTIVITY_SUBGHZ, true);
+  return error;
 }
 
 static bool has_senders(void) {
@@ -453,6 +478,26 @@ static void record_failure(esp_err_t error) {
   }
 }
 
+static bool
+tx_done_cb(rmt_channel_handle_t channel, const rmt_tx_done_event_data_t *event, void *context) {
+  (void)channel;
+  (void)event;
+  (void)context;
+  atomic_store(&s_is_tx_done, true);
+  return false;
+}
+
+static esp_err_t wait_for_frame(uint32_t limit_ms) {
+  for (uint32_t waited = 0; !atomic_load(&s_is_tx_done); waited += TX_WAIT_SLICE_MS) {
+    if (s_state != SUBGHZ_TX_RUNNING)
+      return ESP_ERR_INVALID_STATE;
+    if (waited >= limit_ms)
+      return ESP_ERR_TIMEOUT;
+    vTaskDelay(pdMS_TO_TICKS(TX_WAIT_SLICE_MS));
+  }
+  return rmt_tx_wait_all_done(s_tx_channel, 0);
+}
+
 static void transmit_task(void *context) {
   subghz_tx_start_t *start = context;
   bool is_enabled = false;
@@ -481,6 +526,10 @@ static void transmit_task(void *context) {
                                           .trans_queue_depth = RMT_TRANS_QUEUE_DEPTH,
                                           .gpio_num = GPIO_CC1101_GDO0_PIN};
   error = rmt_new_tx_channel(&config, &s_tx_channel);
+  if (error != ESP_OK)
+    goto ready;
+  const rmt_tx_event_callbacks_t callbacks = {.on_trans_done = tx_done_cb};
+  error = rmt_tx_register_event_callbacks(s_tx_channel, &callbacks, NULL);
   if (error != ESP_OK)
     goto ready;
   const rmt_copy_encoder_config_t encoder = {};
@@ -517,7 +566,6 @@ ready:
         error = ESP_ERR_NO_MEM;
         break;
       }
-      stream.repeat = item.config.repeat_until_stopped;
       error = subghz_raw_reader_open(item.raw_file, &stream.reader);
       if (error != ESP_OK)
         break;
@@ -581,25 +629,32 @@ ready:
     led_set_activity(LED_ACTIVITY_SUBGHZ, true);
     const rmt_transmit_config_t transmit = {0};
     if (item.raw_file) {
-      error = rmt_transmit(s_tx_channel, s_stream_encoder, &stream, sizeof(stream), &transmit);
-      while (error == ESP_OK && s_state == SUBGHZ_TX_RUNNING) {
-        error = fill_stream(&stream);
-        if (error != ESP_OK)
-          break;
-        if (atomic_load(&stream.underrun)) {
-          ESP_LOGE(TAG, "SD could not keep up with RAW transmission");
-          error = ESP_ERR_INVALID_SIZE;
-          break;
+      do {
+        atomic_store(&s_is_tx_done, false);
+        error = rmt_transmit(s_tx_channel, s_stream_encoder, &stream, sizeof(stream), &transmit);
+        while (error == ESP_OK && s_state == SUBGHZ_TX_RUNNING) {
+          error = fill_stream(&stream);
+          if (error != ESP_OK)
+            break;
+          if (atomic_load(&stream.underrun)) {
+            ESP_LOGE(TAG, "SD could not keep up with RAW transmission");
+            error = ESP_ERR_INVALID_SIZE;
+            break;
+          }
+          if (atomic_load(&s_is_tx_done)) {
+            error = rmt_tx_wait_all_done(s_tx_channel, 0);
+            break;
+          }
+          vTaskDelay(pdMS_TO_TICKS(TX_STREAM_POLL_MS) ? pdMS_TO_TICKS(TX_STREAM_POLL_MS) : 1);
         }
-        error = rmt_tx_wait_all_done(s_tx_channel, TX_STREAM_POLL_MS);
-        if (error != ESP_ERR_TIMEOUT)
+        if (s_state != SUBGHZ_TX_RUNNING)
+          error = ESP_ERR_INVALID_STATE;
+        if (atomic_load(&stream.underrun))
+          error = ESP_ERR_INVALID_SIZE;
+        if (error != ESP_OK || !item.config.repeat_until_stopped)
           break;
-        error = ESP_OK;
-      }
-      if (s_state != SUBGHZ_TX_RUNNING)
-        error = ESP_ERR_INVALID_STATE;
-      if (atomic_load(&stream.underrun))
-        error = ESP_ERR_INVALID_SIZE;
+        error = restart_stream(&stream);
+      } while (error == ESP_OK);
       if (error == ESP_OK) {
         error = rmt_del_encoder(s_stream_encoder);
         if (error == ESP_OK) {
@@ -613,6 +668,7 @@ ready:
           error = ESP_ERR_INVALID_STATE;
           break;
         }
+        atomic_store(&s_is_tx_done, false);
         error = rmt_transmit(
             s_tx_channel, s_copy_encoder, symbols, words * sizeof(*symbols), &transmit);
         if (error == ESP_OK) {
@@ -621,16 +677,8 @@ ready:
             int64_t pulse = item.timings[i];
             duration += pulse < 0 ? -pulse : pulse;
           }
-          uint32_t limit_ms = duration / 1000 + TX_WAIT_TIMEOUT_MS;
-          for (uint32_t waited = 0; waited < limit_ms; waited += TX_WAIT_SLICE_MS) {
-            if (s_state != SUBGHZ_TX_RUNNING) {
-              error = ESP_ERR_INVALID_STATE;
-              break;
-            }
-            error = rmt_tx_wait_all_done(s_tx_channel, TX_WAIT_SLICE_MS);
-            if (error != ESP_ERR_TIMEOUT)
-              break;
-          }
+          uint32_t limit_ms = duration / TX_US_PER_MS + TX_WAIT_TIMEOUT_MS;
+          error = wait_for_frame(limit_ms);
         }
       } while (error == ESP_OK && item.apply_config && item.config.repeat_until_stopped);
     if (error != ESP_OK)

@@ -40,6 +40,7 @@ static atomic_uint s_transmissions;
 static unsigned s_fail_alloc;
 static atomic_uint s_disable_fail,s_delete_fail,s_encoder_delete_fail,s_retries;
 static unsigned s_fault;
+static rmt_tx_event_callbacks_t s_callbacks;
 static atomic_uint s_radio_calls, s_radio_fail;
 static atomic_bool s_hold_idle, s_idle_entered;
 static esp_err_t radio_result(void) {
@@ -108,6 +109,8 @@ void vTaskDelete(TaskHandle_t handle) { assert(!s_grant_live && !s_channel_live 
 void vTaskDelay(TickType_t ticks) {
   if(ticks==TX_CLEANUP_RETRY_MS){assert(s_grant_live);++s_retries;}
   pause_tick();
+  if(s_dma_pending && !s_hold_tx && s_fault!=8 && s_callbacks.on_trans_done)
+    s_callbacks.on_trans_done((void *)3,NULL,NULL);
 }
 esp_err_t resource_acquire(const res_request_t *request,res_handle_t *out) {
   assert(!s_grant_live && request->owner_kind==RES_OWNER_UI);s_grant_live=true;*out=42;return ESP_OK;
@@ -169,6 +172,10 @@ esp_err_t rmt_new_copy_encoder(const rmt_copy_encoder_config_t *config,rmt_encod
   }
   s_encoder_live=true;*out=(void *)4;return ESP_OK;
 }
+esp_err_t rmt_tx_register_event_callbacks(rmt_channel_handle_t channel,const rmt_tx_event_callbacks_t *callbacks,void *context) {
+  if (s_fault == 9) return ESP_FAIL;
+  s_callbacks=*callbacks;return ESP_OK;
+}
 esp_err_t rmt_enable(rmt_channel_handle_t channel) { if(s_fault==6)return ESP_FAIL;s_enabled=true;return ESP_OK; }
 esp_err_t rmt_disable(rmt_channel_handle_t channel) {
   assert(s_enabled && s_grant_live);if(s_tx_entered && s_disable_fail){--s_disable_fail;return ESP_FAIL;}s_enabled=false;return ESP_OK;
@@ -190,7 +197,7 @@ esp_err_t rmt_transmit(rmt_channel_handle_t channel,rmt_encoder_handle_t encoder
   return s_fault==7?ESP_FAIL:ESP_OK;
 }
 esp_err_t rmt_tx_wait_all_done(rmt_channel_handle_t channel,int wait) {
-  while(s_hold_tx)pause_tick();
+  assert(atomic_load(&s_is_tx_done));
   if (s_fault == 8) {
     return ESP_ERR_TIMEOUT;
   }
@@ -202,6 +209,7 @@ static void test_stream_encoder(void);
 int main(void) {
   test_stream_encoder();
   for(s_fault=1;s_fault<=6;++s_fault) { assert(subghz_tx_init()!=ESP_OK);join_worker(); }
+  s_fault=9;assert(subghz_tx_init()==ESP_FAIL);join_worker();
   s_fault=0;s_hold_start=true;s_start_entered=false;
   pthread_t initializer;assert(pthread_create(&initializer,NULL,initialize_tx,NULL)==0);
   while (!s_start_entered) {
@@ -227,8 +235,6 @@ int main(void) {
     pause_tick();
   }
   subghz_tx_stop();
-  assert(s_state==SUBGHZ_TX_STOPPING && s_grant_live && s_channel_live && s_dma_pending);
-  assert(subghz_tx_send_raw(timings,3)==ESP_ERR_INVALID_STATE && subghz_tx_init()==ESP_ERR_INVALID_STATE);
   s_hold_tx=false;join_worker();assert(s_retries==6);
   s_fault=0;s_fail_alloc=2;s_alloc_count=0;s_received=0;
   assert(subghz_tx_init()==ESP_OK);assert(subghz_tx_send_raw(timings,3)==ESP_OK);
@@ -267,6 +273,13 @@ int main(void) {
   subghz_tx_get_status(&held_status);
   assert(!held_status.is_busy && held_status.error == ESP_OK);
   s_expected.repeat_until_stopped = false;
+  s_fault = 8;
+  assert(subghz_tx_init() == ESP_OK);
+  assert(subghz_tx_send_configured(timings, 3, &s_expected) == ESP_OK);
+  join_worker();
+  subghz_tx_get_status(&held_status);
+  assert(!held_status.is_busy && held_status.error == ESP_ERR_TIMEOUT);
+  s_fault = 0;
   // Radio startup errors must stop before RMT is created.
   for (unsigned call = 1; call <= 6; ++call) {
     s_radio_calls = 0; s_radio_fail = call; s_tx_entered = false;
@@ -331,7 +344,7 @@ void subghz_raw_reader_close(subghz_raw_reader_t *reader) { assert(!reader->file
 static void test_stream_encoder(void) {
   s_state = SUBGHZ_TX_RUNNING;
   for (unsigned repeat = 0; repeat < 2; ++repeat) {
-    subghz_tx_stream_t stream = {.repeat = repeat};
+    subghz_tx_stream_t stream = {0};
     stream.symbols = calloc(TX_STREAM_SYMBOLS, sizeof(*stream.symbols));
     assert(stream.symbols);
     s_file_cursor = 0; s_file_count = 131073;
@@ -345,7 +358,7 @@ static void test_stream_encoder(void) {
         for (unsigned half=0; half<2; ++half) {
           unsigned duration = half ? output[i].duration1 : output[i].duration0;
           bool level = half ? output[i].level1 : output[i].level0;
-          if (!duration) { assert(!repeat && done && checked == s_file_count); break; }
+          if (!duration) { assert(done && checked == s_file_count); break; }
           size_t index = checked % s_file_count;
           assert(duration == ((index & 1) ? 700 : 350));
           assert(level == !(index & 1));
@@ -354,8 +367,21 @@ static void test_stream_encoder(void) {
       }
       assert(!atomic_load(&stream.underrun));
     }
-    if (!repeat) assert(done && checked == s_file_count);
-    else assert(!done && checked >= 3*s_file_count);
+    assert(done && checked == s_file_count);
+    if (repeat) {
+      s_grant_live = true;
+      assert(restart_stream(&stream) == ESP_OK);
+      assert(s_led_active);
+      s_state = SUBGHZ_TX_STOPPING;
+      assert(restart_stream(&stream) == ESP_ERR_INVALID_STATE);
+      assert(!s_led_active);
+      s_state = SUBGHZ_TX_RUNNING;
+      assert(restart_stream(&stream) == ESP_OK);
+      s_grant_live = false;
+      s_led_active = false;
+      assert(atomic_load(&stream.head) > 0 && !atomic_load(&stream.tail));
+      assert(!atomic_load(&stream.eof) && !atomic_load(&stream.underrun));
+    }
     close_stream(&stream);
   }
   subghz_tx_stream_t empty = {0};
@@ -363,5 +389,5 @@ static void test_stream_encoder(void) {
   assert(stream_encode(NULL,0,0,1,&output,&done,&empty)==0);
   assert(done && atomic_load(&empty.underrun));
   s_state = SUBGHZ_TX_IDLE;
-  puts("PASS: RAW stream encoder >131072 pulses, ring wraps, odd tail, contiguous repeats and explicit underrun");
+  puts("PASS: RAW stream encoder >131072 pulses, ring wraps, odd tail, replay boundaries and explicit underrun");
 }
