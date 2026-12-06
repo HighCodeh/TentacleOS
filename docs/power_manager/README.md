@@ -66,8 +66,9 @@ I2C transfers have bounded waits, but shared-bus scheduling and physical downgra
 latency still require hardware measurement; these are not hard real-time claims.
 
 `bq25896_set_usb_input_limit()` owns REG00 after boot under a separate mutex.
-This prevents the main driver's long ADC conversion wait from holding up a
-source downgrade. Generic V2.03 register writes still reject REG00 mutations.
+The ADC conversion has its own mutex; it releases the register mutex between
+polls so the input worker can verify or downgrade the source during conversion.
+Register transactions and boost transitions remain serialized. Generic V2.03 register writes still reject REG00 mutations.
 The worker reads back every applied limit, preserving external HIZ and forcing
 EN_ILIM on. A transfer/readback error attempts HIZ input isolation and then the
 worker retries 500 mA; the published applied current stays zero until verified.
@@ -81,8 +82,13 @@ and separate `source=` / `control=` errors, plus the last HUSB320 register
 accessed on a source failure. `control=ESP_OK` confirms the input-limit operation,
 not successful USB-C detection. These are separate from the BQ25896 PSEL source code. The Battery
 screen shows the actual sampled input register limit beneath USB voltage;
-net cell current remains a separate field. Logs and LED feedback are emitted on
-policy changes and rate limited together to one event per five seconds.
+net cell current remains a separate field. Automatic source/input changes, including recurring I2C failures and recovery,
+are diagnostic DEBUG logs only, deduplicated against the last reported policy
+state and rate limited to one message per five seconds. This background polling
+never triggers notification LEDs or INFO/WARN attachment messages. The `battery`
+command and published snapshot retain source/control errors and the verified
+input limit; conservative current fallback is unchanged. Initialization failures
+still report errors and signal the error LED.
 
 Host validation: `tools/power_policy/test_usb_power.py` covers source changes,
 stability, downgrade, stale snapshots, initialization and control failures.

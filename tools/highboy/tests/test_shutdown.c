@@ -18,6 +18,11 @@
 #include <assert.h>
 #include <stdio.h>
 
+esp_err_t bq27220_read_electrical(bq27220_sample_t *sample) {
+  (void)sample;
+  return ESP_ERR_NOT_FOUND;
+}
+
 #define TEST_LONG_READING_MS 1200U
 #define TEST_REG03_START 0xBAU
 #define TEST_REG09_START 0x54U

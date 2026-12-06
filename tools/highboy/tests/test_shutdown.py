@@ -92,7 +92,15 @@ def main():
     fixture = fixture.replace("/* SHUTDOWN_POLICY */", source[start:end])
     with tempfile.TemporaryDirectory(prefix="highboy-shutdown-") as temporary:
         work = Path(temporary)
-        for name, content in MOCKS.items():
+        mocks = dict(MOCKS)
+        mocks["esp_err.h"] += "#define ESP_ERR_NOT_FINISHED 10\n"
+        mocks["freertos/FreeRTOS.h"] += """
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(lock) ((void)(lock))
+#define portEXIT_CRITICAL(lock) ((void)(lock))
+"""
+        for name, content in mocks.items():
             path = work / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(NOTICE + content)

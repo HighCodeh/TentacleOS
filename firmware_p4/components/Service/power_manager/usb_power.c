@@ -45,7 +45,8 @@ static int64_t s_stable_since_us;
 static int64_t s_retry_at_us;
 static bool s_has_candidate;
 static bool s_has_snapshot;
-static bool s_has_report_pending;
+static bool s_has_report;
+static usb_power_snapshot_t s_reported;
 static int64_t s_report_at_us;
 
 static uint32_t update_input(void);
@@ -126,35 +127,30 @@ static uint32_t update_input(void) {
       next.applied_ma = fallback;
   }
   if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(USB_POWER_LOCK_MS)) == pdTRUE) {
-    bool has_changed =
-        !s_has_snapshot || next.applied_ma != s_snapshot.applied_ma ||
-        next.is_source_valid != s_snapshot.is_source_valid ||
-        next.source_error != s_snapshot.source_error || next.source_reg != s_snapshot.source_reg ||
-        next.input_error != s_snapshot.input_error || next.is_attached != s_snapshot.is_attached;
     s_snapshot = next;
     s_updated_us = esp_timer_get_time();
     s_has_snapshot = true;
     xSemaphoreGive(s_lock);
-    s_has_report_pending |= has_changed;
-    if (s_has_report_pending && now >= s_report_at_us) {
-      s_has_report_pending = false;
+    bool has_changed = !s_has_report || next.applied_ma != s_reported.applied_ma ||
+                       next.is_source_valid != s_reported.is_source_valid ||
+                       next.source_error != s_reported.source_error ||
+                       next.input_error != s_reported.input_error ||
+                       next.is_attached != s_reported.is_attached ||
+                       next.advertised_ma != s_reported.advertised_ma;
+    if (has_changed && now >= s_report_at_us) {
+      s_reported = next;
+      s_has_report = true;
       s_report_at_us = now + USB_POWER_REPORT_US;
-      if (next.input_error != ESP_OK || !next.is_source_valid) {
-        ESP_LOGW(TAG,
-                 "USB input %u mA; source=%s, last_reg=0x%02X, control=%s",
-                 next.applied_ma,
-                 esp_err_to_name(next.source_error),
-                 next.source_reg,
-                 esp_err_to_name(next.input_error));
-        led_signal_warning();
-      } else {
-        ESP_LOGI(TAG,
-                 "USB %s; CC=%u mA (0=default), input=%u mA",
-                 next.is_attached ? "attached" : "detached",
-                 next.advertised_ma,
-                 next.applied_ma);
-        led_signal_info();
-      }
+      ESP_LOGD(TAG,
+               "USB source valid=%u attached=%u CC=%u mA input=%u mA; "
+               "source=%s last_reg=0x%02X control=%s",
+               next.is_source_valid,
+               next.is_attached,
+               next.advertised_ma,
+               next.applied_ma,
+               esp_err_to_name(next.source_error),
+               next.source_reg,
+               esp_err_to_name(next.input_error));
     }
   }
   // Restore sink configuration only after attempting the conservative input budget.
