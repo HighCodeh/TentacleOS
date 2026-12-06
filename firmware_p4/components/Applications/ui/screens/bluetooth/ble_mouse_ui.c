@@ -25,6 +25,7 @@
 #include "ble_hid_keyboard.h"
 #include "buttons_gpio.h"
 #include "notify_ui.h"
+#include "control_skin_ui.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
@@ -47,7 +48,14 @@ static const char *TAG = "BLE_MOUSE_UI";
 #define MOUSE_SCROLL_HEIGHT   (MOUSE_WIDE_VIEW ? 26 : 40)
 #define MOUSE_MOVE_STEP       7
 
-#define COL_RAISE 0x170A28
+#define MOUSE_LABEL_INSET    8
+#define PAIR_BODY_MARGIN     6
+#define PAIR_LABEL_GAP       8
+#define PAIR_RESERVED_HEIGHT 40
+#define PAIR_WAVES_MAX       140
+#define PAIR_WAVES_SIZE  \
+  LV_MIN(PAIR_WAVES_MAX, \
+         ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H - PAIR_RESERVED_HEIGHT)
 
 static void opa_cb(void *var, int32_t v) {
   lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, 0);
@@ -65,16 +73,6 @@ static void blink_loop(lv_obj_t *obj, int32_t from, int32_t to, uint32_t ms) {
   lv_anim_start(&a);
 }
 
-static lv_obj_t *make_screen_root(void) {
-  lv_obj_t *scr = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(scr, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_border_width(scr, 0, 0);
-  lv_obj_set_style_pad_all(scr, 0, 0);
-  return scr;
-}
-
 enum { PAIR_WAIT, PAIR_FOUND };
 
 static lv_obj_t *s_pair_screen = NULL;
@@ -85,7 +83,14 @@ static int64_t s_pair_start = 0;
 static int64_t s_pair_found_at = 0;
 static int64_t s_pair_last_query = 0;
 static int s_pair_state = PAIR_WAIT;
-static bool s_pair_back_last = false;
+
+static lv_obj_t *pair_waves(const char *symbol) {
+  lv_obj_t *waves = waves_create(
+      s_pair_screen, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H + PAIR_BODY_MARGIN, symbol, NULL);
+  if (waves != NULL)
+    lv_obj_set_size(waves, PAIR_WAVES_SIZE, PAIR_WAVES_SIZE);
+  return waves;
+}
 
 static void pair_reveal(void) {
   s_pair_state = PAIR_FOUND;
@@ -95,7 +100,7 @@ static void pair_reveal(void) {
     lv_obj_del(s_pair_waves);
     s_pair_waves = NULL;
   }
-  s_pair_waves = waves_create(s_pair_screen, LV_ALIGN_CENTER, 0, -24, LV_SYMBOL_OK, NULL);
+  s_pair_waves = pair_waves(LV_SYMBOL_OK);
 
   lv_label_set_text(s_pair_status, "Connected!");
   lv_obj_set_style_text_color(s_pair_status, lv_color_hex(UI_COL_SUCCESS), 0);
@@ -114,13 +119,8 @@ static void pair_timer_cb(lv_timer_t *t) {
     s_pair_timer = NULL;
     return;
   }
-  if (ui_input_is_locked()) {
-    s_pair_back_last = back_button_is_down();
+  if (ui_input_is_locked())
     return;
-  }
-
-  bool back = back_button_is_down();
-  s_pair_back_last = back;
 
   int64_t now = esp_timer_get_time();
   if (s_pair_state == PAIR_WAIT) {
@@ -142,22 +142,38 @@ static void pair_timer_cb(lv_timer_t *t) {
 }
 
 void ui_ble_mouse_pairing_open(void) {
+  if (s_pair_timer != NULL) {
+    lv_timer_delete(s_pair_timer);
+    s_pair_timer = NULL;
+  }
   if (s_pair_screen != NULL) {
     lv_obj_del(s_pair_screen);
     s_pair_screen = NULL;
   }
 
-  s_pair_screen = make_screen_root();
+  s_pair_screen = ui_chrome_screen_create();
+  if (s_pair_screen == NULL)
+    goto cleanup;
   ui_chrome_header(s_pair_screen, "MouseAir", "/assets/icons/mouse.bin");
 
-  s_pair_waves = waves_create(s_pair_screen, LV_ALIGN_CENTER, 0, -24, LV_SYMBOL_BLUETOOTH, NULL);
+  s_pair_waves = pair_waves(LV_SYMBOL_BLUETOOTH);
+  if (s_pair_waves == NULL)
+    goto cleanup;
 
   s_pair_status = lv_label_create(s_pair_screen);
+  if (s_pair_status == NULL)
+    goto cleanup;
   lv_label_set_text(s_pair_status, "Pairing");
   lv_obj_set_style_text_color(s_pair_status, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_pair_status, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_align(s_pair_status, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(s_pair_status, LV_ALIGN_CENTER, 0, 70);
+  lv_obj_set_width(s_pair_status, LV_PCT(100));
+  lv_obj_set_height(s_pair_status, lv_font_get_line_height(&lv_font_montserrat_14));
+  lv_label_set_long_mode(s_pair_status, LV_LABEL_LONG_DOT);
+  lv_obj_align(s_pair_status,
+               LV_ALIGN_TOP_MID,
+               0,
+               UI_CHROME_HEADER_H + PAIR_BODY_MARGIN + PAIR_WAVES_SIZE + PAIR_LABEL_GAP);
 
   ui_chrome_footer(s_pair_screen, "BACK  Cancel");
 
@@ -165,16 +181,33 @@ void ui_ble_mouse_pairing_open(void) {
   s_pair_start = esp_timer_get_time();
   s_pair_found_at = 0;
   s_pair_last_query = 0;
-  s_pair_back_last = false;
+  s_pair_timer = lv_timer_create(pair_timer_cb, NAV_TIMER_INTERVAL_MS, NULL);
+  if (s_pair_timer == NULL)
+    goto cleanup;
   if (ble_hid_init() != ESP_OK) {
+    lv_timer_delete(s_pair_timer);
+    s_pair_timer = NULL;
+    ESP_LOGE(TAG, "Cannot start mouse HID");
+    notify(NOTIFY_WARNING, "HID initialization failed");
     lv_label_set_text(s_pair_status, "HID init failed (C5?)");
     lv_obj_set_style_text_color(s_pair_status, lv_color_hex(UI_COL_DANGER), 0);
   }
-  if (s_pair_timer == NULL)
-    s_pair_timer = lv_timer_create(pair_timer_cb, NAV_TIMER_INTERVAL_MS, NULL);
 
   ui_input_set_screen_handler(handle_input, NULL);
   ui_screen_load_owned(&s_pair_screen, s_pair_screen);
+  return;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate mouse pairing screen");
+  ui_ble_mouse_stop();
+  if (s_pair_screen != NULL) {
+    lv_obj_delete(s_pair_screen);
+    s_pair_screen = NULL;
+  }
+  s_pair_waves = NULL;
+  s_pair_status = NULL;
+  ui_switch_screen(SCREEN_BLE_MENU);
+  notify(NOTIFY_WARNING, "Mouse pairing unavailable");
 }
 
 typedef struct {
@@ -215,20 +248,12 @@ static bool s_ok_right_sent = false;
 static bool s_ok_chord = false;
 
 static void mouse_apply_focus(lv_obj_t *btn, bool focused) {
-  lv_obj_set_style_border_color(
-      btn, focused ? current_theme.border_accent : current_theme.border_inactive, 0);
-  lv_obj_set_style_border_width(btn, focused ? 2 : 1, 0);
-  lv_obj_set_style_bg_color(btn, focused ? lv_color_hex(COL_RAISE) : current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(btn, focused ? LV_OPA_COVER : LV_OPA_80, 0);
-  lv_obj_set_style_shadow_width(btn, focused ? 14 : 0, 0);
-  lv_obj_set_style_shadow_color(btn, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_opa(btn, focused ? LV_OPA_50 : LV_OPA_TRANSP, 0);
-  lv_obj_set_style_shadow_spread(btn, focused ? -3 : 0, 0);
-
-  lv_obj_t *lbl = lv_obj_get_child(btn, 0);
-  if (lbl)
-    lv_obj_set_style_text_color(
-        lbl, focused ? current_theme.border_accent : current_theme.text_main, 0);
+  if (btn == NULL)
+    return;
+  control_skin_surface_state(btn, focused ? CONTROL_SKIN_FOCUS : CONTROL_SKIN_REST);
+  lv_obj_t *label = lv_obj_get_child(btn, 0);
+  if (label != NULL)
+    lv_obj_set_style_text_color(label, current_theme.text_main, 0);
 }
 
 static void mouse_set_focus(int idx) {
@@ -242,21 +267,29 @@ static void mouse_set_focus(int idx) {
 
 static lv_obj_t *mouse_make_button(lv_obj_t *parent, const char *text) {
   lv_obj_t *btn = lv_obj_create(parent);
-  lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_radius(btn, 12, 0);
-  lv_obj_set_style_bg_color(btn, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(btn, LV_OPA_80, 0);
-  lv_obj_set_style_bg_grad_dir(btn, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(btn, 1, 0);
-  lv_obj_set_style_border_color(btn, current_theme.border_inactive, 0);
-  lv_obj_set_style_pad_all(btn, 0, 0);
-
-  lv_obj_t *lbl = lv_label_create(btn);
-  lv_label_set_text(lbl, text);
-  lv_obj_set_style_text_color(lbl, current_theme.text_main, 0);
-  lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
-  lv_obj_center(lbl);
+  if (btn == NULL)
+    goto cleanup;
+  control_skin_surface_init(btn, MOUSE_CLICK_HEIGHT);
+  lv_obj_t *label = lv_label_create(btn);
+  if (label == NULL)
+    goto cleanup;
+  lv_label_set_text(label, text);
+  lv_obj_set_width(label, LV_PCT(100));
+  lv_obj_set_style_pad_left(btn, MOUSE_LABEL_INSET, 0);
+  lv_obj_set_style_pad_right(btn, MOUSE_LABEL_INSET, 0);
+  lv_obj_set_height(label, lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_color(label, current_theme.text_main, 0);
+  lv_obj_set_style_text_font(label, &lv_font_montserrat_12, 0);
+  lv_obj_center(label);
   return btn;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate mouse button");
+  if (btn != NULL)
+    lv_obj_delete(btn);
+  return NULL;
 }
 
 static void mouse_click(uint8_t button_mask) {
@@ -352,6 +385,10 @@ static void mouse_timer_cb(lv_timer_t *t) {
 }
 
 void ui_ble_mouse_open(void) {
+  if (s_mouse_timer != NULL) {
+    lv_timer_delete(s_mouse_timer);
+    s_mouse_timer = NULL;
+  }
   if (s_mouse_screen != NULL) {
     lv_obj_del(s_mouse_screen);
     s_mouse_screen = NULL;
@@ -364,10 +401,14 @@ void ui_ble_mouse_open(void) {
   s_ok_right_sent = false;
   s_ok_chord = false;
 
-  s_mouse_screen = make_screen_root();
+  s_mouse_screen = ui_chrome_screen_create();
+  if (s_mouse_screen == NULL)
+    goto cleanup;
   ui_chrome_header(s_mouse_screen, "MouseAir", "/assets/icons/mouse.bin");
 
   lv_obj_t *body = lv_obj_create(s_mouse_screen);
+  if (body == NULL)
+    goto cleanup;
   lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(body, lv_pct(100), ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
   lv_obj_align(body, LV_ALIGN_TOP_LEFT, 0, UI_CHROME_HEADER_H);
@@ -379,27 +420,23 @@ void ui_ble_mouse_open(void) {
   lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   lv_obj_t *pad = lv_obj_create(body);
+  if (pad == NULL)
+    goto cleanup;
   lv_obj_remove_flag(pad, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(pad, 200, MOUSE_PAD_HEIGHT);
-  lv_obj_set_style_radius(pad, 14, 0);
-  lv_obj_set_style_bg_color(pad, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(pad, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(pad, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(pad, 1, 0);
-  lv_obj_set_style_border_color(pad, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(pad, 16, 0);
-  lv_obj_set_style_shadow_color(pad, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_opa(pad, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(pad, -4, 0);
-  lv_obj_set_style_pad_all(pad, 0, 0);
+  control_skin_surface_init(pad, MOUSE_PAD_HEIGHT);
 
   lv_obj_t *cross = lv_label_create(pad);
+  if (cross == NULL)
+    goto cleanup;
   lv_label_set_text(cross, LV_SYMBOL_GPS);
   lv_obj_set_style_text_color(cross, current_theme.border_accent, 0);
   lv_obj_center(cross);
   blink_loop(cross, LV_OPA_COVER, 120, 900);
 
   lv_obj_t *row = lv_obj_create(body);
+  if (row == NULL)
+    goto cleanup;
   lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_width(row, lv_pct(100));
   lv_obj_set_height(row, MOUSE_CLICK_HEIGHT);
@@ -411,13 +448,21 @@ void ui_ble_mouse_open(void) {
   lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   s_mouse_objs[M_LCLICK] = mouse_make_button(row, MOUSE_BTNS[M_LCLICK].text);
+  if (s_mouse_objs[M_LCLICK] == NULL)
+    goto cleanup;
   lv_obj_set_size(s_mouse_objs[M_LCLICK], lv_pct(48), MOUSE_CLICK_HEIGHT);
   s_mouse_objs[M_RCLICK] = mouse_make_button(row, MOUSE_BTNS[M_RCLICK].text);
+  if (s_mouse_objs[M_RCLICK] == NULL)
+    goto cleanup;
   lv_obj_set_size(s_mouse_objs[M_RCLICK], lv_pct(48), MOUSE_CLICK_HEIGHT);
 
   s_mouse_objs[M_SCRL_UP] = mouse_make_button(body, MOUSE_BTNS[M_SCRL_UP].text);
+  if (s_mouse_objs[M_SCRL_UP] == NULL)
+    goto cleanup;
   lv_obj_set_size(s_mouse_objs[M_SCRL_UP], lv_pct(100), MOUSE_SCROLL_HEIGHT);
   s_mouse_objs[M_SCRL_DN] = mouse_make_button(body, MOUSE_BTNS[M_SCRL_DN].text);
+  if (s_mouse_objs[M_SCRL_DN] == NULL)
+    goto cleanup;
   lv_obj_set_size(s_mouse_objs[M_SCRL_DN], lv_pct(100), MOUSE_SCROLL_HEIGHT);
 
   s_mouse_focus = M_LCLICK;
@@ -428,8 +473,21 @@ void ui_ble_mouse_open(void) {
   if (s_mouse_timer == NULL)
     s_mouse_timer = lv_timer_create(mouse_timer_cb, NAV_TIMER_INTERVAL_MS, NULL);
 
+  if (s_mouse_timer == NULL)
+    goto cleanup;
   ui_input_set_screen_handler(handle_input, NULL);
   ui_screen_load_owned(&s_mouse_screen, s_mouse_screen);
+  return;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate mouse screen");
+  ui_ble_mouse_stop();
+  if (s_mouse_screen != NULL) {
+    lv_obj_delete(s_mouse_screen);
+    s_mouse_screen = NULL;
+  }
+  ui_switch_screen(SCREEN_BLE_MENU);
+  notify(NOTIFY_WARNING, "Mouse screen unavailable");
 }
 
 void ui_ble_mouse_stop(void) {

@@ -30,17 +30,19 @@
 #include "notify_ui.h"
 #include "oui_lookup.h"
 #include "ui_chrome.h"
+#include "control_skin_ui.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_semantic.h"
 #include "waves_ui.h"
 
 static const char *TAG = "BLE_SCAN_UI";
 
 #define STATUS_TICK_MS        50
 #define DOT_CYCLE_MS          350
-#define SCAN_RESULT_COLOR_HEX 0x00E676
+#define SCAN_RESULT_COLOR_HEX UI_COL_SUCCESS
 #define BLE_MAX_DEVS          12
 #define SCAN_POLL_MS          150
 #define SCAN_TIMEOUT_MS       15000
@@ -67,11 +69,14 @@ static const char *TAG = "BLE_SCAN_UI";
 #define RSSI_NEAR_DBM (-55)
 #define RSSI_FAR_DBM  (-80)
 #define BLIP_NEAR_HEX SCAN_RESULT_COLOR_HEX
-#define BLIP_MID_HEX  0xF5B13D
-#define BLIP_FAR_HEX  0xFF6B6B
+#define BLIP_MID_HEX  UI_COL_WARNING
+#define BLIP_FAR_HEX  UI_COL_DANGER
 
-#define CHIP_W 208
-#define CHIP_H 46
+#define CHIP_W           (ui_screen_w() - 24)
+#define CHIP_RSSI_WIDTH  42
+#define CHIP_TEXT_WIDTH  (CHIP_W - CHIP_RSSI_WIDTH - 24)
+#define SEARCH_WAVE_SIZE LV_MIN(140, ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H - 36)
+#define CHIP_H           46
 
 typedef enum { SCAN_RUNNING, SCAN_DONE, SCAN_FAIL } scan_state_t;
 
@@ -124,6 +129,8 @@ static int rssi_to_radius(int rssi) {
 
 static lv_obj_t *radar_ring(lv_obj_t *parent, int r, lv_opa_t opa) {
   lv_obj_t *o = lv_obj_create(parent);
+  if (o == NULL)
+    return NULL;
   lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_size(o, r * 2, r * 2);
@@ -139,6 +146,8 @@ static lv_obj_t *radar_ring(lv_obj_t *parent, int r, lv_opa_t opa) {
 
 static lv_obj_t *radar_dot(lv_obj_t *parent, int sz, lv_color_t c) {
   lv_obj_t *o = lv_obj_create(parent);
+  if (o == NULL)
+    return NULL;
   lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_size(o, sz, sz);
@@ -150,8 +159,10 @@ static lv_obj_t *radar_dot(lv_obj_t *parent, int sz, lv_color_t c) {
   return o;
 }
 
-static void radar_axis(lv_obj_t *parent, int w, int h) {
+static bool radar_axis(lv_obj_t *parent, int w, int h) {
   lv_obj_t *o = lv_obj_create(parent);
+  if (o == NULL)
+    return false;
   lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_size(o, w, h);
@@ -161,48 +172,41 @@ static void radar_axis(lv_obj_t *parent, int w, int h) {
   lv_obj_set_style_border_width(o, 0, 0);
   lv_obj_set_style_pad_all(o, 0, 0);
   lv_obj_align(o, LV_ALIGN_CENTER, 0, 0);
+  return true;
 }
 
-static void build_scan_hero(void) {
+static bool build_scan_hero(void) {
   s_showing_radar = false;
   ui_chrome_header(s_screen, "DETECT", BLE_SEARCH_ICON);
 
-  waves_create(s_screen, LV_ALIGN_CENTER, 0, -24, LV_SYMBOL_BLUETOOTH, NULL);
+  lv_obj_t *waves = waves_create(
+      s_screen, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H + 4, LV_SYMBOL_BLUETOOTH, NULL);
+  if (waves == NULL)
+    return false;
+  lv_obj_set_size(waves, SEARCH_WAVE_SIZE, SEARCH_WAVE_SIZE);
 
   s_status = lv_label_create(s_screen);
+  if (s_status == NULL)
+    return false;
   lv_label_set_text(s_status, "Searching");
   lv_obj_set_style_text_color(s_status, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_status, &lv_font_montserrat_14, 0);
-  lv_obj_align(s_status, LV_ALIGN_CENTER, 0, 70);
+  lv_obj_align(s_status, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H + SEARCH_WAVE_SIZE + 8);
 
   ui_chrome_footer(s_screen, "BACK leave scan");
 
   s_scan_start = lv_tick_get();
+  return true;
 }
 
-static lv_obj_t *lit_panel(lv_obj_t *parent, int w, int h) {
-  lv_obj_t *p = lv_obj_create(parent);
-  lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(p, w, h);
-  lv_obj_set_style_radius(p, 13, 0);
-  lv_obj_set_style_bg_color(p, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(p, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(p, 1, 0);
-  lv_obj_set_style_border_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(p, 16, 0);
-  lv_obj_set_style_shadow_opa(p, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(p, -4, 0);
-  return p;
-}
-
-static void build_empty_hero(const char *title, const char *sub) {
+static bool build_empty_hero(const char *title, const char *sub) {
   s_showing_radar = false;
 
   ui_chrome_header(s_screen, "BLE Devices", BLE_SEARCH_ICON);
 
-  lv_obj_t *card = lit_panel(s_screen, HERO_CARD_W, HERO_CARD_H);
+  lv_obj_t *card = control_skin_card_create(s_screen, HERO_CARD_W, HERO_CARD_H);
+  if (card == NULL)
+    return false;
   lv_obj_align(card, LV_ALIGN_CENTER, 0, 0);
   lv_obj_set_style_pad_all(card, 12, 0);
   lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
@@ -212,18 +216,28 @@ static void build_empty_hero(const char *title, const char *sub) {
   lv_image_dsc_t *dsc = assets_get(BLE_SEARCH_ICON);
   if (dsc != NULL) {
     lv_obj_t *img = lv_image_create(card);
+    if (img == NULL)
+      return false;
     lv_image_set_src(img, dsc);
     lv_obj_set_style_image_recolor(img, current_theme.text_main, 0);
     lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
   }
 
   lv_obj_t *t = lv_label_create(card);
+  if (t == NULL)
+    return false;
+  lv_obj_set_width(t, LV_PCT(100));
+  lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
   lv_label_set_text(t, title);
   lv_obj_set_style_text_font(t, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(t, current_theme.text_main, 0);
   lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
 
   lv_obj_t *s = lv_label_create(card);
+  if (s == NULL)
+    return false;
+  lv_obj_set_width(s, LV_PCT(100));
+  lv_label_set_long_mode(s, LV_LABEL_LONG_DOT);
   lv_label_set_text(s, sub);
   lv_obj_set_style_text_font(s, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s, current_theme.text_secondary, 0);
@@ -232,6 +246,7 @@ static void build_empty_hero(const char *title, const char *sub) {
   ui_chrome_footer(s_screen, "RIGHT Rescan   BACK Back");
 
   lv_obj_fade_in(card, UI_CONTENT_FADE_MS, 0);
+  return true;
 }
 
 static void update_selection(void) {
@@ -260,13 +275,15 @@ static void update_selection(void) {
   }
 }
 
-static void build_radar(void) {
+static bool build_radar(void) {
   s_showing_radar = true;
   s_sel = 0;
 
   ui_chrome_header(s_screen, "BLE Devices", BLE_SEARCH_ICON);
 
   lv_obj_t *cont = lv_obj_create(s_screen);
+  if (cont == NULL)
+    return false;
   lv_obj_remove_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_remove_flag(cont, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_size(cont, RADAR_BOX, RADAR_BOX);
@@ -275,14 +292,19 @@ static void build_radar(void) {
   lv_obj_set_style_border_width(cont, 0, 0);
   lv_obj_set_style_pad_all(cont, 0, 0);
 
-  radar_axis(cont, RADAR_RING_3 * 2, 1);
-  radar_axis(cont, 1, RADAR_RING_3 * 2);
+  if (!radar_axis(cont, RADAR_RING_3 * 2, 1) || !radar_axis(cont, 1, RADAR_RING_3 * 2))
+    return false;
 
-  radar_ring(cont, RADAR_RING_3, LV_OPA_30);
-  radar_ring(cont, RADAR_RING_2, LV_OPA_50);
-  radar_ring(cont, RADAR_RING_1, LV_OPA_70);
+  if (radar_ring(cont, RADAR_RING_3, LV_OPA_30) == NULL)
+    return false;
+  if (radar_ring(cont, RADAR_RING_2, LV_OPA_50) == NULL)
+    return false;
+  if (radar_ring(cont, RADAR_RING_1, LV_OPA_70) == NULL)
+    return false;
 
   lv_obj_t *you = radar_dot(cont, RADAR_YOU_SZ, current_theme.border_accent);
+  if (you == NULL)
+    return false;
   lv_obj_set_style_shadow_width(you, 14, 0);
   lv_obj_set_style_shadow_color(you, current_theme.border_accent, 0);
   lv_obj_set_style_shadow_opa(you, LV_OPA_70, 0);
@@ -298,24 +320,40 @@ static void build_radar(void) {
     int dy = r * trig_y / TRIGO_MAX;
 
     s_blip_dot[i] = radar_dot(cont, RADAR_BLIP_SZ, lv_color_hex(blip_hex(s_devs[i].rssi)));
+    if (s_blip_dot[i] == NULL)
+      return false;
     lv_obj_align(s_blip_dot[i], LV_ALIGN_CENTER, dx, dy);
   }
 
-  s_chip = lit_panel(s_screen, CHIP_W, CHIP_H);
+  s_chip = control_skin_card_create(s_screen, CHIP_W, CHIP_H);
+  if (s_chip == NULL)
+    return false;
   lv_obj_align(s_chip, LV_ALIGN_BOTTOM_MID, 0, -(UI_CHROME_FOOTER_H + 6));
   lv_obj_set_style_pad_all(s_chip, 8, 0);
 
   s_chip_name = lv_label_create(s_chip);
+  if (s_chip_name == NULL)
+    return false;
+  lv_obj_set_size(s_chip_name, CHIP_TEXT_WIDTH, lv_font_get_line_height(&lv_font_montserrat_14));
+  lv_label_set_long_mode(s_chip_name, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_font(s_chip_name, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(s_chip_name, current_theme.text_main, 0);
   lv_obj_align(s_chip_name, LV_ALIGN_TOP_LEFT, 0, 0);
 
   s_chip_meta = lv_label_create(s_chip);
+  if (s_chip_meta == NULL)
+    return false;
+  lv_obj_set_size(s_chip_meta, CHIP_TEXT_WIDTH, lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(s_chip_meta, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_font(s_chip_meta, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s_chip_meta, current_theme.text_secondary, 0);
   lv_obj_align(s_chip_meta, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
   s_chip_rssi = lv_label_create(s_chip);
+  if (s_chip_rssi == NULL)
+    return false;
+  lv_obj_set_size(s_chip_rssi, CHIP_RSSI_WIDTH, lv_font_get_line_height(&lv_font_montserrat_16));
+  lv_label_set_long_mode(s_chip_rssi, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_font(s_chip_rssi, &lv_font_montserrat_16, 0);
   lv_obj_align(s_chip_rssi, LV_ALIGN_RIGHT_MID, 0, 0);
 
@@ -324,21 +362,32 @@ static void build_radar(void) {
   update_selection();
   lv_obj_fade_in(cont, UI_CONTENT_FADE_MS, 0);
   lv_obj_fade_in(s_chip, UI_CONTENT_FADE_MS, 0);
+  return true;
 }
 
-static void build_results(void) {
-  if (s_scan_state == SCAN_FAIL) {
-    build_empty_hero("Scan failed", "Radio error (C5?)");
-    return;
-  }
-  if (s_dev_count == 0) {
-    build_empty_hero("No devices found", "Try rescanning");
-    return;
-  }
-  build_radar();
+static bool build_results(void) {
+  if (s_scan_state == SCAN_FAIL)
+    return build_empty_hero("Scan failed", "Radio error (C5?)");
+  if (s_dev_count == 0)
+    return build_empty_hero("No devices found", "Try rescanning");
+  return build_radar();
 }
 
-static void build_screen(void) {
+void ui_ble_scan_close(void) {
+  if (s_status_timer != NULL) {
+    lv_timer_delete(s_status_timer);
+    s_status_timer = NULL;
+  }
+}
+
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_ble_scan_close();
+    s_screen = NULL;
+  }
+}
+
+static bool build_screen(void) {
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
@@ -352,18 +401,33 @@ static void build_screen(void) {
     s_blip_dot[i] = NULL;
 
   s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
 
-  if (s_scan_state == SCAN_RUNNING)
-    build_scan_hero();
-  else
-    build_results();
-
-  if (s_status_timer == NULL)
+  if (s_scan_state == SCAN_RUNNING) {
+    if (!build_scan_hero())
+      goto cleanup;
     s_status_timer = lv_timer_create(scan_status_tick_cb, STATUS_TICK_MS, NULL);
+    if (s_status_timer == NULL)
+      goto cleanup;
+  } else if (!build_results()) {
+    goto cleanup;
+  }
 
   ui_input_set_screen_handler(ble_scan_input, NULL);
 
   ui_screen_load_owned(&s_screen, s_screen);
+  return true;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate BLE scan screen");
+  ui_ble_scan_close();
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  ui_switch_screen(SCREEN_BLE_MENU);
+  notify(NOTIFY_WARNING, "BLE scan screen unavailable");
+  return false;
 }
 
 static void open_detail(int idx) {
@@ -384,7 +448,8 @@ static void scan_done_cb(void *unused) {
   (void)unused;
   if (ui_current_screen() != SCREEN_BLE_SCAN)
     return;
-  build_screen();
+  if (!build_screen())
+    return;
   if (s_scan_state == SCAN_DONE && s_dev_count > 0)
     ui_feedback(UI_FB_READ);
   ESP_LOGD(TAG, "scan finished: state=%d, %d device(s)", (int)s_scan_state, s_dev_count);
@@ -540,7 +605,8 @@ void ui_ble_scan_open(void) {
   }
   s_scan_state = SCAN_RUNNING;
   s_dev_count = 0;
-  build_screen();
+  if (!build_screen())
+    return;
 
   if (!s_scanning) {
     s_scanning = true;

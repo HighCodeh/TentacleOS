@@ -67,7 +67,7 @@ enum { INPUT_BTN_BACK, INPUT_BTN_UP, INPUT_BTN_DOWN, INPUT_BTN_LEFT, INPUT_BTN_R
 typedef struct { int action, button; } input_event_t;
 static struct {
   lv_color_t screen_base, bg_primary, bg_secondary, border_accent, border_interface;
-  lv_color_t border_inactive, text_main, bg_item_top, bg_item_bot;
+  lv_color_t border_inactive, text_main, text_secondary, bg_item_top, bg_item_bot;
 } current_theme;
 static unsigned backs, notices;
 static lv_image_dsc_t *assets_get(const char *path) { (void)path; return NULL; }
@@ -114,11 +114,16 @@ static void led_signal_info(void) { ++notices; }
 static void led_signal_error(void) { assert(false); }
 static void notify(int type, const char *message) { (void)type; (void)message; assert(false); }
 """
-for path in (UI / "components/toggle/toggle_ui.c",
+for path in (UI / "components/button/control_glyphs.c",
+             UI / "components/button/control_skin_ui.c",
+             UI / "components/scroll/ui_scroll.c",
+             UI / "components/file_icon/file_icon_ui.c",
+             UI / "components/list/ui_list.c",
+             UI / "components/toggle/toggle_ui.c",
              UI / "components/intensity_bar/intensity_bar_ui.c",
              UI / "components/menu_component/menu_component_ui.c",
              UI / "screens/subghz/subghz_config_ui.c"):
-    code += f'\n#include "{path}"\n'
+    code += f'\n#define TAG fixture_{path.stem}_tag\n#include "{path}"\n#undef TAG\n'
 code += r"""
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *buffer) {
   (void)area; (void)buffer; lv_display_flush_ready(display);
@@ -246,7 +251,7 @@ test = WORK / "test.c"
 test.write_text(NOTICE + code)
 command = ["cc", "-std=gnu11", "-g", "-fsanitize=undefined,bounds", "-fno-sanitize-recover=all",
            "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(WORK), "-I" + str(BASE)]
-for folder in ("screens/subghz", "components/menu_component", "components/toggle", "components/intensity_bar"):
+for folder in ("screens/subghz", "components/menu_component", "components/toggle", "components/intensity_bar", "components/button", "components/file_icon"):
     command += ["-I" + str(UI / folder / "include")]
 command += ["-I" + str(ROOT / "firmware_p4/components/Service/frequency_analyzer/include"),
             "-I" + str(APPS / "include"),
@@ -255,5 +260,6 @@ command += ["-I" + str(ROOT / "firmware_p4/components/Service/frequency_analyzer
             str(ROOT / "firmware_p4/components/Drivers/cc1101/cc1101_config.c"),
             str(APPS / "subghz_settings.c"),
             str(BASE / "build/lvgl-build/lib/liblvgl.a"), "-lm", "-o", str(WORK / "test")]
+command += ["-I" + str(UI / "include")]
 subprocess.run(command, check=True, timeout=60)
 subprocess.run([str(WORK / "test")], check=True, timeout=30)

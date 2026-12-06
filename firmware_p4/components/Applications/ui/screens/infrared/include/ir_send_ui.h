@@ -24,6 +24,7 @@ extern "C" {
  * @brief Open the infrared send screen.
  */
 void ui_ir_send_open(void);
+void ui_ir_send_close(void);
 
 #ifdef __cplusplus
 }

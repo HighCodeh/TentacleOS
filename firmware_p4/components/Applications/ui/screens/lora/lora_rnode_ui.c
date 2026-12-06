@@ -27,14 +27,16 @@
 #include "ui_manager.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
+#include "ui_metrics.h"
+#include "ui_scroll.h"
+#include "control_skin_ui.h"
 
 static const char *TAG = "LORA_RADIO_LAB";
 
 #define LAB_REFRESH_MS 250
 #define ENTRY_MS       180
-#define CARD_W         216
-#define CARD_RADIUS    12
-#define BODY_TOP_Y     43
+#define CARD_W         (ui_screen_w() - 24)
+#define BODY_TOP_Y     0
 #define CARD_GAP       7
 #define STATUS_H       68
 #define RSSI_H         82
@@ -57,6 +59,7 @@ static const lab_frequency_t LAB_FREQUENCIES[] = {
 #define LAB_DEFAULT_FREQ 2
 
 static lv_obj_t *s_screen = NULL;
+static lv_obj_t *s_body = NULL;
 static lv_obj_t *s_state_label = NULL;
 static lv_obj_t *s_chip_label = NULL;
 static lv_obj_t *s_rssi_label = NULL;
@@ -68,19 +71,11 @@ static lv_timer_t *s_refresh_timer = NULL;
 static int s_freq_index = LAB_DEFAULT_FREQ;
 
 static lv_obj_t *lab_card(lv_obj_t *parent, int y, int h, lv_color_t accent) {
-  lv_obj_t *card = lv_obj_create(parent);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(card, CARD_W, h);
+  (void)accent;
+  lv_obj_t *card = control_skin_card_create(parent, CARD_W, h);
+  if (card == NULL)
+    return NULL;
   lv_obj_align(card, LV_ALIGN_TOP_MID, 0, y);
-  lv_obj_set_style_radius(card, CARD_RADIUS, 0);
-  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_border_color(card, accent, 0);
-  lv_obj_set_style_shadow_color(card, accent, 0);
-  lv_obj_set_style_shadow_width(card, 10, 0);
-  lv_obj_set_style_shadow_opa(card, LV_OPA_30, 0);
-  lv_obj_set_style_shadow_spread(card, -3, 0);
   lv_obj_set_style_pad_all(card, 8, 0);
   return card;
 }
@@ -92,7 +87,13 @@ static lv_obj_t *lab_label(lv_obj_t *parent,
                            lv_align_t align,
                            int x,
                            int y) {
+  if (parent == NULL)
+    return NULL;
   lv_obj_t *label = lv_label_create(parent);
+  if (label == NULL)
+    return NULL;
+  lv_obj_set_width(label, LV_PCT(100));
+  lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
   lv_label_set_text(label, text);
   lv_obj_set_style_text_font(label, font, 0);
   lv_obj_set_style_text_color(label, color, 0);
@@ -110,6 +111,21 @@ static const char *lab_state_name(lora_lab_state_t state) {
       return "FAILED";
     default:
       return "IDLE";
+  }
+}
+
+void ui_lora_rnode_close(void) {
+  if (s_refresh_timer != NULL) {
+    lv_timer_delete(s_refresh_timer);
+    s_refresh_timer = NULL;
+  }
+  lora_lab_stop();
+}
+
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_lora_rnode_close();
+    s_screen = NULL;
   }
 }
 
@@ -229,6 +245,12 @@ static void lora_lab_input(const input_event_t *event, void *ctx) {
   }
 
   switch (event->button) {
+    case INPUT_BTN_UP:
+      ui_scroll_move(s_body, -UI_SCROLL_STEP);
+      break;
+    case INPUT_BTN_DOWN:
+      ui_scroll_move(s_body, UI_SCROLL_STEP);
+      break;
     case INPUT_BTN_LEFT:
       s_freq_index = (s_freq_index + LAB_FREQ_COUNT - 1) % LAB_FREQ_COUNT;
       ui_feedback(UI_FB_SELECT);
@@ -254,8 +276,15 @@ static void lora_lab_input(const input_event_t *event, void *ctx) {
   }
 }
 
-static void build_screen(void) {
+static bool build_screen(void) {
   s_screen = lv_obj_create(NULL);
+  if (s_screen == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate LoRa screen");
+    ui_lora_rnode_close();
+    ui_switch_screen(SCREEN_LORA_CHAT);
+    return false;
+  }
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
   lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
   lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
@@ -265,7 +294,16 @@ static void build_screen(void) {
   lv_color_t accent = ui_theme_get_accent();
   ui_chrome_header(s_screen, "LORA RADIO LAB", ICON_ANTENNA);
 
-  lv_obj_t *status = lab_card(s_screen, BODY_TOP_Y, STATUS_H, accent);
+  s_body = lv_obj_create(s_screen);
+  if (s_body == NULL)
+    goto cleanup;
+  lv_obj_set_size(s_body, ui_screen_w(), ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
+  lv_obj_set_pos(s_body, 0, UI_CHROME_HEADER_H);
+  lv_obj_set_style_bg_opa(s_body, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(s_body, 0, 0);
+  lv_obj_set_style_pad_all(s_body, 0, 0);
+  ui_scroll_vertical(s_body);
+  lv_obj_t *status = lab_card(s_body, BODY_TOP_Y, STATUS_H, accent);
   s_state_label =
       lab_label(status, "STARTING", &lv_font_montserrat_14, accent, LV_ALIGN_TOP_LEFT, 0, 0);
   s_chip_label = lab_label(status,
@@ -277,7 +315,7 @@ static void build_screen(void) {
                            0);
 
   int rssi_y = BODY_TOP_Y + STATUS_H + CARD_GAP;
-  lv_obj_t *signal = lab_card(s_screen, rssi_y, RSSI_H, accent);
+  lv_obj_t *signal = lab_card(s_body, rssi_y, RSSI_H, accent);
   s_rssi_label = lab_label(signal,
                            "RSSI  -- dBm",
                            &lv_font_montserrat_16,
@@ -292,8 +330,12 @@ static void build_screen(void) {
                                  LV_ALIGN_TOP_LEFT,
                                  0,
                                  24);
-  s_rssi_bar = lv_bar_create(signal);
-  lv_obj_set_size(s_rssi_bar, 198, 7);
+  if (signal == NULL)
+    goto cleanup;
+  s_rssi_bar = control_skin_progress_create(signal);
+  if (s_rssi_bar == NULL)
+    goto cleanup;
+  lv_obj_set_size(s_rssi_bar, LV_PCT(100), 7);
   lv_obj_align(s_rssi_bar, LV_ALIGN_BOTTOM_MID, 0, 0);
   lv_bar_set_range(s_rssi_bar, -130, -30);
   lv_bar_set_value(s_rssi_bar, -130, LV_ANIM_OFF);
@@ -301,7 +343,7 @@ static void build_screen(void) {
   lv_obj_set_style_bg_color(s_rssi_bar, accent, LV_PART_INDICATOR);
 
   int packet_y = rssi_y + RSSI_H + CARD_GAP;
-  lv_obj_t *packets = lab_card(s_screen, packet_y, PACKET_H, accent);
+  lv_obj_t *packets = lab_card(s_body, packet_y, PACKET_H, accent);
   s_packet_label = lab_label(packets,
                              "RX 0   CRC 0   HDR 0",
                              &lv_font_montserrat_12,
@@ -317,19 +359,38 @@ static void build_screen(void) {
                            0,
                            20);
 
+  if (s_state_label == NULL || s_chip_label == NULL || s_rssi_label == NULL ||
+      s_rssi_stats_label == NULL || s_packet_label == NULL || s_last_label == NULL)
+    goto cleanup;
   ui_chrome_footer(s_screen, LV_SYMBOL_LEFT LV_SYMBOL_RIGHT " freq  OK reset  BACK");
   lv_obj_fade_in(s_screen, ENTRY_MS, 0);
+  return true;
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate Radio Lab controls");
+  ui_lora_rnode_close();
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  ui_switch_screen(SCREEN_LORA_CHAT);
+  notify(NOTIFY_WARNING, "Radio Lab screen unavailable");
+  return false;
 }
 
 void ui_lora_rnode_open(void) {
   ui_theme_set_protocol(PROTOCOL_LORA);
-  build_screen();
+  ui_lora_rnode_close();
+  if (!build_screen())
+    return;
   ui_input_set_screen_handler(lora_lab_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
 
-  start_selected_frequency();
+  s_refresh_timer = lv_timer_create(refresh_timer_cb, LAB_REFRESH_MS, NULL);
   if (s_refresh_timer == NULL) {
-    s_refresh_timer = lv_timer_create(refresh_timer_cb, LAB_REFRESH_MS, NULL);
+    ESP_LOGE(TAG, "Cannot allocate Radio Lab refresh timer");
+    ui_lora_rnode_close();
+    ui_switch_screen(SCREEN_LORA_CHAT);
+    notify(NOTIFY_WARNING, "Radio Lab screen unavailable");
+    return;
   }
+  start_selected_frequency();
   ESP_LOGI(TAG, "real receive-only SX1262 lab opened");
 }

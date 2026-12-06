@@ -15,13 +15,27 @@
 
 #include "button_ui.h"
 
+#include "esp_log.h"
+
 #include "assets_manager.h"
+#include "control_skin_ui.h"
 #include "ui_theme.h"
 
-#define BTN_BG         current_theme.bg_primary
-#define BTN_GRAD       current_theme.bg_secondary
-#define BTN_BORDER     current_theme.border_interface
-#define BTN_SEL_BORDER current_theme.border_accent
+#define BUTTON_PAD      10
+#define BUTTON_GAP      8
+#define BUTTON_DOT_SIZE 12
+
+static const char *TAG = "BUTTON_UI";
+
+static void refresh(button_ui_t *button) {
+  control_skin_surface_state(button->obj,
+                             button->is_dim        ? CONTROL_SKIN_DISABLED
+                             : button->is_selected ? CONTROL_SKIN_FOCUS
+                                                   : CONTROL_SKIN_REST);
+  lv_label_set_long_mode(button->label,
+                         button->is_selected && !button->is_dim ? LV_LABEL_LONG_SCROLL_CIRCULAR
+                                                                : LV_LABEL_LONG_DOT);
+}
 
 button_ui_t button_ui_create(lv_obj_t *parent,
                              lv_coord_t width,
@@ -32,23 +46,23 @@ button_ui_t button_ui_create(lv_obj_t *parent,
   button_ui_t b = {0};
 
   b.obj = lv_obj_create(parent);
+  if (b.obj == NULL)
+    goto cleanup;
   lv_obj_set_size(b.obj, width, height);
   lv_obj_remove_flag(b.obj, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_radius(b.obj, height / 2, 0);
+  control_skin_surface_init(b.obj, height);
   lv_obj_set_style_bg_opa(b.obj, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(b.obj, BTN_BG, 0);
-  lv_obj_set_style_bg_grad_dir(b.obj, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(b.obj, 1, 0);
-  lv_obj_set_style_border_color(b.obj, BTN_BORDER, 0);
-  lv_obj_set_style_pad_left(b.obj, 10, 0);
-  lv_obj_set_style_pad_right(b.obj, 10, 0);
+  lv_obj_set_style_pad_all(b.obj, 0, 0);
+  lv_obj_set_style_pad_hor(b.obj, BUTTON_PAD, 0);
   lv_obj_set_flex_flow(b.obj, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(b.obj, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_column(b.obj, 8, 0);
+  lv_obj_set_style_pad_column(b.obj, BUTTON_GAP, 0);
 
   if (dot_color) {
     b.dot = lv_obj_create(b.obj);
-    lv_obj_set_size(b.dot, 12, 12);
+    if (b.dot == NULL)
+      goto cleanup;
+    lv_obj_set_size(b.dot, BUTTON_DOT_SIZE, BUTTON_DOT_SIZE);
     lv_obj_remove_flag(b.dot, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_radius(b.dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(b.dot, LV_OPA_COVER, 0);
@@ -60,34 +74,45 @@ button_ui_t button_ui_create(lv_obj_t *parent,
     lv_image_dsc_t *dsc = assets_get(icon_path);
     if (dsc) {
       b.icon = lv_image_create(b.obj);
+      if (b.icon == NULL)
+        goto cleanup;
       lv_image_set_src(b.icon, dsc);
     }
   }
 
   b.label = lv_label_create(b.obj);
+  if (b.label == NULL)
+    goto cleanup;
+  lv_obj_set_width(b.label, 0);
+  lv_obj_set_flex_grow(b.label, 1);
+  lv_obj_set_style_text_align(b.label, LV_TEXT_ALIGN_CENTER, 0);
+  lv_label_set_long_mode(b.label, LV_LABEL_LONG_DOT);
   lv_label_set_text(b.label, text ? text : "");
   lv_obj_set_style_text_color(b.label, current_theme.text_main, 0);
   lv_obj_set_style_text_font(b.label, &lv_font_montserrat_12, 0);
+  lv_obj_set_height(b.label, lv_font_get_line_height(&lv_font_montserrat_12));
 
   return b;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot create button");
+  if (b.obj != NULL)
+    lv_obj_delete(b.obj);
+  return (button_ui_t){0};
 }
 
 void button_ui_set_selected(button_ui_t *btn, bool selected) {
   if (!btn || !btn->obj)
     return;
-  if (selected) {
-    lv_obj_set_style_border_width(btn->obj, 2, 0);
-    lv_obj_set_style_border_color(btn->obj, BTN_SEL_BORDER, 0);
-  } else {
-    lv_obj_set_style_border_width(btn->obj, 1, 0);
-    lv_obj_set_style_border_color(btn->obj, BTN_BORDER, 0);
-  }
+  btn->is_selected = selected;
+  refresh(btn);
 }
 
 void button_ui_set_dim(button_ui_t *btn, bool dim) {
   if (!btn || !btn->obj)
     return;
-  lv_obj_set_style_opa(btn->obj, dim ? LV_OPA_50 : LV_OPA_COVER, 0);
+  btn->is_dim = dim;
+  refresh(btn);
 }
 
 void button_ui_set_text(button_ui_t *btn, const char *text) {

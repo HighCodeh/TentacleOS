@@ -58,6 +58,20 @@ static char s_user[FIELD_MAX];
 static char s_pass[FIELD_MAX];
 static int s_edit_field = ROW_BROKER;
 
+void ui_lora_mqtt_close(void) {
+  if (s_refresh != NULL) {
+    lv_timer_delete(s_refresh);
+    s_refresh = NULL;
+  }
+}
+
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_lora_mqtt_close();
+    s_screen = NULL;
+  }
+}
+
 static void lora_mqtt_input(const input_event_t *ev, void *ctx);
 
 static const char *pass_display(void) {
@@ -120,13 +134,9 @@ static void refresh_status(void) {
 }
 
 static void refresh_timer(lv_timer_t *timer) {
-  if (lv_screen_active() != s_screen) {
-    if (s_refresh == timer)
-      s_refresh = NULL;
-    lv_timer_del(timer);
-    return;
-  }
-  refresh_status();
+  (void)timer;
+  if (lv_screen_active() == s_screen)
+    refresh_status();
 }
 
 static void request_connect(void) {
@@ -147,17 +157,25 @@ static void request_connect(void) {
   refresh_status();
 }
 
-static void build_screen(void) {
+static bool build_screen(void) {
   s_menu = menu_component_create(s_screen, "MQTT BRIDGE", ICON_TITLE);
+  if (s_menu.items_cont == NULL)
+    return false;
   menu_component_add_section(&s_menu, "BROKER");
-  menu_component_add_selector(&s_menu, ICON_BROKER, "Broker", s_broker);
-  menu_component_add_selector(&s_menu, ICON_USER, "User", s_user);
-  menu_component_add_selector(&s_menu, ICON_PASS, "Pass", pass_display());
+  if (menu_component_add_selector(&s_menu, ICON_BROKER, "Broker", s_broker) == NULL)
+    return false;
+  if (menu_component_add_selector(&s_menu, ICON_USER, "User", s_user) == NULL)
+    return false;
+  if (menu_component_add_selector(&s_menu, ICON_PASS, "Pass", pass_display()) == NULL)
+    return false;
   menu_component_add_section(&s_menu, "LINK");
-  menu_component_add_selector(&s_menu, ICON_STATUS, "Status", "Stopped");
-  menu_component_add_selector(&s_menu, ICON_ACTION, "Action", "Connect");
+  if (menu_component_add_selector(&s_menu, ICON_STATUS, "Status", "Stopped") == NULL)
+    return false;
+  if (menu_component_add_selector(&s_menu, ICON_ACTION, "Action", "Connect") == NULL)
+    return false;
   menu_component_select(&s_menu, ROW_BROKER);
   menu_component_set_hint(&s_menu, LV_SYMBOL_UP LV_SYMBOL_DOWN "  move   OK edit/run   BACK exit");
+  return true;
 }
 
 static void lora_mqtt_input(const input_event_t *ev, void *ctx) {
@@ -224,14 +242,34 @@ void ui_lora_mqtt_open(void) {
   s_edit_field = ROW_BROKER;
 
   s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate LoRa screen");
+    ui_lora_mqtt_close();
+    ui_switch_screen(SCREEN_LORA_CHAT);
+    return;
+  }
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
 
-  build_screen();
+  if (!build_screen())
+    goto cleanup;
 
+  s_refresh = lv_timer_create(refresh_timer, MQTT_UI_REFRESH_MS, NULL);
+  if (s_refresh == NULL)
+    goto cleanup;
   ui_input_set_screen_handler(lora_mqtt_input, NULL);
 
   ui_screen_load_owned(&s_screen, s_screen);
 
   refresh_status();
-  s_refresh = lv_timer_create(refresh_timer, MQTT_UI_REFRESH_MS, NULL);
   ESP_LOGI(TAG, "LoRa MQTT settings opened");
+  return;
+cleanup:
+  ui_lora_mqtt_close();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ESP_LOGE(TAG, "Cannot allocate MQTT controls");
+  ui_switch_screen(SCREEN_LORA_CHAT);
+  notify(NOTIFY_WARNING, "MQTT screen unavailable");
 }

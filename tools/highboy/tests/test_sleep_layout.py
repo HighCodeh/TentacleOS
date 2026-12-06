@@ -41,7 +41,7 @@ code = r"""
 #define UI_CHROME_HEADER_H 42
 #define UI_CHROME_FOOTER_H 22
 #define ESP_OK 0
-#define SCREEN_SETTINGS 1
+#define SCREEN_POWER 1
 #define INPUT_ACTION_PRESS 1
 #define INPUT_BTN_BACK 1
 #define INPUT_BTN_OK 2
@@ -62,7 +62,7 @@ static void ui_input_set_screen_handler(void (*cb)(const input_event_t *,void *)
 static void clear_slot(lv_event_t *e){lv_obj_t **slot=lv_event_get_user_data(e);if(*slot==lv_event_get_target(e))*slot=NULL;}
 static void ui_screen_load_owned(lv_obj_t **slot,lv_obj_t *root){*slot=root;lv_obj_add_event_cb(root,clear_slot,LV_EVENT_DELETE,slot);lv_screen_load(root);}
 void ui_deep_sleep_close(void);
-static void ui_switch_screen(int screen){assert(screen==SCREEN_SETTINGS);ui_deep_sleep_close();}
+static void ui_switch_screen(int screen){assert(screen==SCREEN_POWER);ui_deep_sleep_close();}
 
 #include "deep_sleep_ui.c"
 

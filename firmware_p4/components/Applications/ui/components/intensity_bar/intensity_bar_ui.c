@@ -15,7 +15,10 @@
 
 #include "intensity_bar_ui.h"
 
+#include "esp_log.h"
 #include "ui_theme.h"
+
+static const char *TAG = "INTENSITY_BAR";
 
 #define BAR_W      8
 #define BAR_H      20
@@ -29,9 +32,13 @@
 #define COLOR_OFF  current_theme.border_inactive
 
 void intensity_bar_create(intensity_bar_t *ib, lv_obj_t *parent) {
-  ib->level = 0;
+  if (ib == NULL)
+    return;
+  *ib = (intensity_bar_t){0};
 
   ib->obj = lv_obj_create(parent);
+  if (ib->obj == NULL)
+    goto cleanup;
   lv_obj_set_size(ib->obj, CONT_W, CONT_H);
   lv_obj_remove_flag(ib->obj, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_radius(ib->obj, 8, 0);
@@ -46,6 +53,8 @@ void intensity_bar_create(intensity_bar_t *ib, lv_obj_t *parent) {
 
   for (int i = 0; i < INTENSITY_BAR_STEPS; i++) {
     ib->bars[i] = lv_obj_create(ib->obj);
+    if (ib->bars[i] == NULL)
+      goto cleanup;
     lv_obj_set_size(ib->bars[i], BAR_W, BAR_H);
     lv_obj_remove_flag(ib->bars[i], LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_radius(ib->bars[i], BAR_RADIUS, 0);
@@ -53,10 +62,16 @@ void intensity_bar_create(intensity_bar_t *ib, lv_obj_t *parent) {
     lv_obj_set_style_bg_color(ib->bars[i], COLOR_OFF, 0);
     lv_obj_set_style_border_width(ib->bars[i], 0, 0);
   }
+  return;
+cleanup:
+  if (ib->obj != NULL)
+    lv_obj_delete(ib->obj);
+  *ib = (intensity_bar_t){0};
+  ESP_LOGE(TAG, "Cannot allocate intensity control");
 }
 
 void intensity_bar_set(intensity_bar_t *ib, int level) {
-  if (!ib)
+  if (ib == NULL || ib->obj == NULL)
     return;
   if (level < 0)
     level = 0;

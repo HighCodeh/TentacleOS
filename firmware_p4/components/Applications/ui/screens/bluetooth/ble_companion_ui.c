@@ -23,6 +23,7 @@
 #include "host_link_sec.h"
 #include "led_control.h"
 #include "ui_chrome.h"
+#include "control_skin_ui.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
@@ -40,8 +41,6 @@ static const char *TAG = "BLE_COMPANION_UI";
 #define SUCCESS_BADGE_HEIGHT 66
 #define SUCCESS_BADGE_WIDTH  200
 #define SUCCESS_PADDING      10
-#define SUCCESS_RADIUS       14
-#define SUCCESS_GLOW         18
 #define SUCCESS_POP_SIZE     30
 #define SUCCESS_POP_MS       360
 
@@ -59,23 +58,6 @@ static void show_success(void);
 static void fade_in(lv_obj_t *obj, uint32_t ms) {
   if (obj != NULL)
     lv_obj_fade_in(obj, ms, 0);
-}
-
-static lv_obj_t *lit_panel(lv_obj_t *parent, int w, int h, int radius, int glow) {
-  lv_obj_t *p = lv_obj_create(parent);
-  lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(p, w, h);
-  lv_obj_set_style_radius(p, radius, 0);
-  lv_obj_set_style_bg_color(p, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(p, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(p, 1, 0);
-  lv_obj_set_style_border_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(p, glow, 0);
-  lv_obj_set_style_shadow_opa(p, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(p, -4, 0);
-  return p;
 }
 
 static void pop_size_cb(void *var, int32_t v) {
@@ -158,11 +140,12 @@ static void show_success(void) {
   lv_obj_set_style_text_align(status, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(status, LV_ALIGN_TOP_MID, 0, top + SUCCESS_SEAL_SIZE + SUCCESS_GAP);
 
-  lv_obj_t *badge = lit_panel(s_body,
-                              LV_MIN(ui_screen_w() - SUCCESS_PADDING * 2, SUCCESS_BADGE_WIDTH),
-                              SUCCESS_BADGE_HEIGHT,
-                              SUCCESS_RADIUS,
-                              SUCCESS_GLOW);
+  lv_obj_t *badge =
+      control_skin_card_create(s_body,
+                               LV_MIN(ui_screen_w() - SUCCESS_PADDING * 2, SUCCESS_BADGE_WIDTH),
+                               SUCCESS_BADGE_HEIGHT);
+  if (badge == NULL)
+    return;
   lv_obj_align(
       badge, LV_ALIGN_TOP_MID, 0, top + SUCCESS_SEAL_SIZE + SUCCESS_LABEL_HEIGHT + SUCCESS_GAP * 2);
   lv_obj_set_style_pad_all(badge, SUCCESS_PADDING, 0);

@@ -22,5 +22,6 @@
  *        bands to an animated bar display. BACK returns to Settings.
  */
 void ui_spectrum_open(void);
+void ui_spectrum_close(void);
 
 #endif // SPECTRUM_UI_H

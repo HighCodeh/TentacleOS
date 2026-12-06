@@ -24,6 +24,7 @@ extern "C" {
  * @brief Open the Wi-Fi packet capture submenu.
  */
 void ui_wifi_packets_open(void);
+void ui_wifi_packets_close(void);
 
 #ifdef __cplusplus
 }

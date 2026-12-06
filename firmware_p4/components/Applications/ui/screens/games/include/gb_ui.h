@@ -28,6 +28,7 @@ extern "C" {
  * over the display. Returns to the games menu on BACK or when the emulator exits.
  */
 void ui_gb_open(void);
+void ui_gb_close(void);
 
 #ifdef __cplusplus
 }

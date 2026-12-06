@@ -73,16 +73,39 @@ static void refresh(lv_timer_t *timer);
 static void on_input(const input_event_t *event, void *context);
 static void build(void);
 
-void ui_gatt_explorer_open(void) {
+void ui_gatt_explorer_close(void) {
   if (s_timer != NULL) {
-    lv_timer_del(s_timer);
+    lv_timer_delete(s_timer);
     s_timer = NULL;
   }
+  portENTER_CRITICAL(&s_lock);
+  s_is_open = false;
+  s_job = GATT_UI_JOB_NONE;
+  portEXIT_CRITICAL(&s_lock);
+  if (s_worker != NULL)
+    xTaskNotifyGive(s_worker);
+}
+
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_gatt_explorer_close();
+    s_screen = NULL;
+  }
+}
+
+void ui_gatt_explorer_open(void) {
+  ui_gatt_explorer_close();
   if (s_screen != NULL)
     lv_obj_del(s_screen);
   s_screen = lv_obj_create(NULL);
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
   lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
+  s_timer = lv_timer_create(refresh, GATT_UI_POLL_MS, NULL);
+  if (s_timer == NULL)
+    goto cleanup;
   portENTER_CRITICAL(&s_lock);
   s_is_open = true;
   s_has_target = false;
@@ -105,9 +128,17 @@ void ui_gatt_explorer_open(void) {
   build();
   ui_input_set_screen_handler(on_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
-  s_timer = lv_timer_create(refresh, GATT_UI_POLL_MS, NULL);
   if (s_worker != NULL)
     xTaskNotifyGive(s_worker);
+  return;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate GATT screen");
+  ui_gatt_explorer_close();
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  ui_switch_screen(SCREEN_BLE_DETECT_MENU);
+  notify(NOTIFY_WARNING, "GATT screen unavailable");
 }
 
 static void build(void) {
@@ -187,14 +218,9 @@ static void build(void) {
 }
 
 static void refresh(lv_timer_t *timer) {
+  (void)timer;
   if (lv_screen_active() != s_screen) {
-    portENTER_CRITICAL(&s_lock);
-    s_is_open = false;
-    portEXIT_CRITICAL(&s_lock);
-    if (s_worker != NULL)
-      xTaskNotifyGive(s_worker);
-    s_timer = NULL;
-    lv_timer_del(timer);
+    ui_gatt_explorer_close();
     return;
   }
   portENTER_CRITICAL(&s_lock);
@@ -216,11 +242,6 @@ static void on_input(const input_event_t *event, void *context) {
   else if (event->button == INPUT_BTN_UP && can_navigate)
     menu_component_prev(&s_menu);
   else if (event->button == INPUT_BTN_BACK && is_press) {
-    portENTER_CRITICAL(&s_lock);
-    s_is_open = false;
-    portEXIT_CRITICAL(&s_lock);
-    if (s_worker != NULL)
-      xTaskNotifyGive(s_worker);
     ui_switch_screen(SCREEN_BLE_DETECT_MENU);
   } else if (event->button == INPUT_BTN_OK && is_press && s_worker != NULL) {
     int selected = menu_component_get_selected(&s_menu);

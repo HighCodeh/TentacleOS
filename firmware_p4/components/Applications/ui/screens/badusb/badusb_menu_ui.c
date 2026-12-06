@@ -45,15 +45,17 @@
 #include "ui_manager.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
+#include "ui_scroll.h"
+#include "ui_list.h"
+#include "ui_metrics.h"
+#include "control_skin_ui.h"
 #include "waves_ui.h"
 
 static const char *TAG = "BADUSB_UI";
 
-#define TERM_GREEN       0x00E676
-#define TERM_DIM_GREEN   0x1F7A52
-#define DARK_PANEL_COLOR 0x05090A
-#define ERR_RED          0xFF5252
-#define WARN_AMBER       0xFFB300
+#define TERM_GREEN 0x00E676
+#define ERR_RED    0xFF5252
+#define WARN_AMBER 0xFFB300
 
 #define FADE_MS 200
 
@@ -68,14 +70,12 @@ static const char *TAG = "BADUSB_UI";
 
 #define STATUS_BLINK_MS 650
 
-#define TERMINAL_W      216
-#define TERMINAL_H      138
-#define TERMINAL_TOP_Y  84
-#define TERMINAL_PAD    8
-#define TERMINAL_RADIUS 0
-#define TERMINAL_BORDER 2
-#define TERM_HEADER_Y   0
-#define TERM_BODY_Y     18
+#define TERMINAL_W     216
+#define TERMINAL_H     138
+#define TERMINAL_TOP_Y 84
+#define TERMINAL_PAD   8
+#define TERM_HEADER_Y  0
+#define TERM_BODY_Y    18
 
 #define DELIVERY_W            214
 #define DELIVERY_H            36
@@ -89,14 +89,13 @@ static const char *TAG = "BADUSB_UI";
 #define DELIVERY_STAGGER_MS   300
 #define DELIVERY_NODE_COUNT   2
 
-#define PROGRESS_W           214
-#define PROGRESS_H           8
-#define PROGRESS_Y           252
-#define PROGRESS_RADIUS      4
-#define PROGRESS_TRACK_COLOR 0x10211A
-#define PROGRESS_FULL_PCT    100
-#define PCT_LABEL_Y          230
-#define PCT_LABEL_BUF        48
+#define PROGRESS_W        214
+#define PROGRESS_H        8
+#define PROGRESS_Y        252
+#define PROGRESS_RADIUS   4
+#define PROGRESS_FULL_PCT 100
+#define PCT_LABEL_Y       230
+#define PCT_LABEL_BUF     48
 
 #define CONFIRM_Y_OFS -28
 
@@ -118,24 +117,9 @@ static const char *TAG = "BADUSB_UI";
 #define INFO_LABEL_X       12
 #define STATUS_FOOTER_HINT "BACK exit"
 
-#define PAY_LIST_TOP       46
-#define PAY_LIST_W         216
-#define PAY_LIST_H         150
-#define PAY_ROW_H          26
-#define PAY_ROW_GAP        4
-#define PAY_KEY_SZ         20
-#define PAY_KEY_RADIUS     6
-#define PAY_ROW_RADIUS     8
-#define PAY_ROW_PAD_HOR    8
-#define PAY_ROW_PAD_COL    8
-#define PAY_GLOW_W         14
-#define PAY_PREVIEW_W      216
 #define PAY_PREVIEW_H      92
-#define PAY_PREVIEW_BOT    26
-#define PAY_PREVIEW_RAD    8
 #define PAY_PREVIEW_PAD    8
 #define PAY_PREVIEW_BODY_Y 18
-#define PAY_KEY_TINT_OPA   LV_OPA_20
 #define PAY_BODY_BUF_LEN   200
 #define PREVIEW_MAX_LINES  4
 
@@ -550,20 +534,13 @@ static void build_terminal(void) {
   lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(panel, TERMINAL_W, TERMINAL_H);
   lv_obj_align(panel, LV_ALIGN_TOP_MID, 0, TERMINAL_TOP_Y);
-  lv_obj_set_style_radius(panel, TERMINAL_RADIUS, 0);
+  control_skin_surface_init(panel, TERMINAL_H);
   lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(panel, lv_color_hex(DARK_PANEL_COLOR), 0);
-  lv_obj_set_style_border_width(panel, TERMINAL_BORDER, 0);
-  lv_obj_set_style_border_color(panel, lv_color_hex(TERM_GREEN), 0);
-  lv_obj_set_style_border_opa(panel, LV_OPA_70, 0);
-  lv_obj_set_style_shadow_color(panel, lv_color_hex(TERM_GREEN), 0);
-  lv_obj_set_style_shadow_width(panel, 12, 0);
-  lv_obj_set_style_shadow_opa(panel, LV_OPA_20, 0);
   lv_obj_set_style_pad_all(panel, TERMINAL_PAD, 0);
 
   lv_obj_t *prompt = lv_label_create(panel);
   lv_label_set_text(prompt, TERM_PROMPT);
-  lv_obj_set_style_text_color(prompt, lv_color_hex(TERM_DIM_GREEN), 0);
+  lv_obj_set_style_text_color(prompt, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(prompt, &lv_font_montserrat_12, 0);
   lv_obj_align(prompt, LV_ALIGN_TOP_LEFT, 0, TERM_HEADER_Y);
 
@@ -571,27 +548,26 @@ static void build_terminal(void) {
   lv_label_set_text(s_term_lbl, "");
   lv_obj_set_width(s_term_lbl, TERMINAL_W - TERMINAL_PAD * 2);
   lv_label_set_long_mode(s_term_lbl, LV_LABEL_LONG_WRAP);
-  lv_obj_set_style_text_color(s_term_lbl, lv_color_hex(TERM_GREEN), 0);
+  lv_obj_set_style_text_color(s_term_lbl, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_term_lbl, &lv_font_montserrat_12, 0);
   lv_obj_align(s_term_lbl, LV_ALIGN_TOP_LEFT, 0, TERM_BODY_Y);
 
   s_pct_lbl = lv_label_create(s_screen);
   lv_label_set_text(s_pct_lbl, "Executing  0/0");
-  lv_obj_set_style_text_color(s_pct_lbl, lv_color_hex(TERM_GREEN), 0);
+  lv_obj_set_style_text_color(s_pct_lbl, current_theme.border_accent, 0);
   lv_obj_set_style_text_font(s_pct_lbl, &lv_font_montserrat_12, 0);
   lv_obj_align(s_pct_lbl, LV_ALIGN_TOP_MID, 0, PCT_LABEL_Y);
 
-  s_progress = lv_bar_create(s_screen);
+  s_progress = control_skin_progress_create(s_screen);
   lv_obj_set_size(s_progress, PROGRESS_W, PROGRESS_H);
   lv_obj_align(s_progress, LV_ALIGN_TOP_MID, 0, PROGRESS_Y);
   lv_bar_set_range(s_progress, 0, PROGRESS_FULL_PCT);
   lv_bar_set_value(s_progress, 0, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(s_progress, lv_color_hex(PROGRESS_TRACK_COLOR), LV_PART_MAIN);
   lv_obj_set_style_bg_opa(s_progress, LV_OPA_COVER, LV_PART_MAIN);
   lv_obj_set_style_border_width(s_progress, 1, LV_PART_MAIN);
-  lv_obj_set_style_border_color(s_progress, lv_color_hex(TERM_DIM_GREEN), LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s_progress, lv_color_hex(TERM_DIM_GREEN), LV_PART_INDICATOR);
-  lv_obj_set_style_bg_grad_color(s_progress, lv_color_hex(TERM_GREEN), LV_PART_INDICATOR);
+  lv_obj_set_style_border_color(s_progress, current_theme.text_secondary, LV_PART_MAIN);
+  lv_obj_set_style_bg_color(s_progress, current_theme.text_secondary, LV_PART_INDICATOR);
+  lv_obj_set_style_bg_grad_color(s_progress, current_theme.border_accent, LV_PART_INDICATOR);
   lv_obj_set_style_bg_grad_dir(s_progress, LV_GRAD_DIR_HOR, LV_PART_INDICATOR);
   lv_obj_set_style_bg_opa(s_progress, LV_OPA_COVER, LV_PART_INDICATOR);
   lv_obj_set_style_radius(s_progress, PROGRESS_RADIUS, LV_PART_MAIN);
@@ -647,9 +623,9 @@ static void build_delivery(void) {
     lv_obj_align(pkt, LV_ALIGN_LEFT_MID, track_x0, 0);
     lv_obj_set_style_radius(pkt, 2, 0);
     lv_obj_set_style_border_width(pkt, 0, 0);
-    lv_obj_set_style_bg_color(pkt, lv_color_hex(TERM_GREEN), 0);
+    lv_obj_set_style_bg_color(pkt, current_theme.border_accent, 0);
     lv_obj_set_style_bg_opa(pkt, LV_OPA_COVER, 0);
-    lv_obj_set_style_shadow_color(pkt, lv_color_hex(TERM_GREEN), 0);
+    lv_obj_set_style_shadow_color(pkt, current_theme.border_accent, 0);
     lv_obj_set_style_shadow_width(pkt, 6, 0);
     lv_obj_set_style_shadow_opa(pkt, LV_OPA_50, 0);
 
@@ -806,23 +782,7 @@ static void build_running(void) {
 }
 
 static void pay_style_row(lv_obj_t *row, bool selected) {
-  lv_obj_set_style_border_width(row, 1, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  if (selected) {
-    lv_obj_set_style_bg_color(row, current_theme.bg_secondary, 0);
-    lv_obj_set_style_border_color(row, current_theme.border_accent, 0);
-    lv_obj_set_style_border_opa(row, LV_OPA_COVER, 0);
-    lv_obj_set_style_shadow_color(row, current_theme.border_accent, 0);
-    lv_obj_set_style_shadow_width(row, PAY_GLOW_W, 0);
-    lv_obj_set_style_shadow_opa(row, LV_OPA_40, 0);
-    lv_obj_set_style_shadow_spread(row, -2, 0);
-  } else {
-    lv_obj_set_style_bg_color(row, current_theme.bg_primary, 0);
-    lv_obj_set_style_border_color(row, current_theme.border_inactive, 0);
-    lv_obj_set_style_border_opa(row, LV_OPA_COVER, 0);
-    lv_obj_set_style_shadow_width(row, 0, 0);
-    lv_obj_set_style_shadow_opa(row, LV_OPA_TRANSP, 0);
-  }
+  ui_list_row_focus(row, selected);
 }
 
 static void pay_update_preview(int idx) {
@@ -845,33 +805,15 @@ static void pay_apply_sel(int idx) {
     if (s_pay_rows[i] != NULL)
       pay_style_row(s_pay_rows[i], i == idx);
   if (idx >= 0 && idx < s_pl_count && s_pay_rows[idx] != NULL)
-    lv_obj_scroll_to_view(s_pay_rows[idx], LV_ANIM_ON);
+    ui_scroll_reveal(s_pay_rows[idx]);
   pay_update_preview(idx);
 }
 
 static void build_payloads_empty(void) {
   ui_chrome_header(s_screen, "PAYLOADS", "/assets/icons/description.bin");
+  ui_list_empty_create(
+      s_screen, "No scripts found", "Add .txt/.duck to\n" BADUSB_SCRIPT_DIR, FILE_ICON_SCRIPT);
   ui_chrome_footer(s_screen, "BACK back");
-
-  lv_obj_t *icon = lv_label_create(s_screen);
-  lv_label_set_text(icon, LV_SYMBOL_SD_CARD);
-  lv_obj_set_style_text_color(icon, current_theme.border_inactive, 0);
-  lv_obj_set_style_text_font(icon, &lv_font_montserrat_14, 0);
-  lv_obj_align(icon, LV_ALIGN_CENTER, 0, -24);
-
-  lv_obj_t *msg = lv_label_create(s_screen);
-  lv_label_set_text(msg, "No scripts found");
-  lv_obj_set_style_text_color(msg, current_theme.text_main, 0);
-  lv_obj_set_style_text_font(msg, &lv_font_montserrat_14, 0);
-  lv_obj_align(msg, LV_ALIGN_CENTER, 0, 2);
-
-  lv_obj_t *sub = lv_label_create(s_screen);
-  lv_label_set_text(sub, "Add .txt/.duck to\n" BADUSB_SCRIPT_DIR);
-  lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_style_text_color(sub, current_theme.border_inactive, 0);
-  lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
-  lv_obj_align(sub, LV_ALIGN_CENTER, 0, 34);
-  fade_in(sub, FADE_MS);
 }
 
 static void build_payloads(void) {
@@ -888,77 +830,36 @@ static void build_payloads(void) {
   if (s_payload_sel >= s_pl_count)
     s_payload_sel = s_pl_count - 1;
 
-  s_pay_list = lv_obj_create(s_screen);
-  lv_obj_set_size(s_pay_list, PAY_LIST_W, PAY_LIST_H);
-  lv_obj_align(s_pay_list, LV_ALIGN_TOP_MID, 0, PAY_LIST_TOP);
-  lv_obj_set_style_bg_opa(s_pay_list, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(s_pay_list, 0, 0);
-  lv_obj_set_style_pad_all(s_pay_list, 0, 0);
-  lv_obj_set_style_pad_row(s_pay_list, PAY_ROW_GAP, 0);
-  lv_obj_set_flex_flow(s_pay_list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(s_pay_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
-  lv_obj_set_scroll_dir(s_pay_list, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(s_pay_list, LV_SCROLLBAR_MODE_AUTO);
-
+  s_pay_list = ui_list_create(s_screen);
+  if (s_pay_list == NULL)
+    return;
+  lv_obj_set_height(s_pay_list,
+                    ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H - PAY_PREVIEW_H -
+                        UI_LIST_ROW_GAP);
   for (int i = 0; i < s_pl_count; i++) {
-    lv_obj_t *row = lv_obj_create(s_pay_list);
-    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(row, lv_pct(100), PAY_ROW_H);
-    lv_obj_set_style_radius(row, PAY_ROW_RADIUS, 0);
-    lv_obj_set_style_pad_hor(row, PAY_ROW_PAD_HOR, 0);
-    lv_obj_set_style_pad_ver(row, 0, 0);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(row, PAY_ROW_PAD_COL, 0);
-
-    lv_obj_t *key = lv_obj_create(row);
-    lv_obj_remove_flag(key, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(key, PAY_KEY_SZ, PAY_KEY_SZ);
-    lv_obj_set_style_radius(key, PAY_KEY_RADIUS, 0);
-    lv_obj_set_style_pad_all(key, 0, 0);
-    lv_obj_set_style_border_width(key, 0, 0);
-    lv_obj_set_style_bg_color(key, current_theme.border_accent, 0);
-    lv_obj_set_style_bg_opa(key, PAY_KEY_TINT_OPA, 0);
-    lv_obj_t *kico = lv_label_create(key);
-    lv_label_set_text(kico, LV_SYMBOL_FILE);
-    lv_obj_set_style_text_color(kico, current_theme.border_accent, 0);
-    lv_obj_set_style_text_font(kico, &lv_font_montserrat_12, 0);
-    lv_obj_center(kico);
-
-    lv_obj_t *name = lv_label_create(row);
-    lv_label_set_text(name, s_pl_name[i]);
-    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_color(name, current_theme.text_main, 0);
-    lv_obj_set_style_text_font(name, &lv_font_montserrat_12, 0);
-    lv_obj_set_flex_grow(name, 1);
-
-    s_pay_rows[i] = row;
+    ui_list_entry_t entry = {
+        .title = s_pl_name[i], .detail = "DuckyScript", .icon = FILE_ICON_SCRIPT};
+    ui_list_row_t row = ui_list_row_create(s_pay_list, &entry);
+    s_pay_rows[i] = row.root;
   }
 
   lv_obj_t *prev = lv_obj_create(s_screen);
   lv_obj_remove_flag(prev, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(prev, PAY_PREVIEW_W, PAY_PREVIEW_H);
-  lv_obj_align(prev, LV_ALIGN_BOTTOM_MID, 0, -PAY_PREVIEW_BOT);
-  lv_obj_set_style_radius(prev, PAY_PREVIEW_RAD, 0);
-  lv_obj_set_style_bg_color(prev, lv_color_hex(DARK_PANEL_COLOR), 0);
+  lv_obj_set_size(prev, ui_screen_w() - 2 * UI_LIST_SIDE_PAD, PAY_PREVIEW_H);
+  lv_obj_align(prev, LV_ALIGN_BOTTOM_MID, 0, -UI_CHROME_FOOTER_H);
+  control_skin_surface_init(prev, PAY_PREVIEW_H);
   lv_obj_set_style_bg_opa(prev, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(prev, TERMINAL_BORDER, 0);
-  lv_obj_set_style_border_color(prev, lv_color_hex(TERM_GREEN), 0);
-  lv_obj_set_style_border_opa(prev, LV_OPA_70, 0);
-  lv_obj_set_style_shadow_color(prev, lv_color_hex(TERM_GREEN), 0);
-  lv_obj_set_style_shadow_width(prev, 12, 0);
-  lv_obj_set_style_shadow_opa(prev, LV_OPA_20, 0);
   lv_obj_set_style_pad_all(prev, PAY_PREVIEW_PAD, 0);
 
   s_pay_prev_title = lv_label_create(prev);
-  lv_obj_set_style_text_color(s_pay_prev_title, lv_color_hex(TERM_DIM_GREEN), 0);
+  lv_obj_set_style_text_color(s_pay_prev_title, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(s_pay_prev_title, &lv_font_montserrat_12, 0);
   lv_obj_align(s_pay_prev_title, LV_ALIGN_TOP_LEFT, 0, 0);
 
   s_pay_prev_body = lv_label_create(prev);
-  lv_obj_set_width(s_pay_prev_body, PAY_PREVIEW_W - PAY_PREVIEW_PAD * 2);
+  lv_obj_set_width(s_pay_prev_body, lv_pct(100));
   lv_label_set_long_mode(s_pay_prev_body, LV_LABEL_LONG_WRAP);
-  lv_obj_set_style_text_color(s_pay_prev_body, lv_color_hex(TERM_GREEN), 0);
+  lv_obj_set_style_text_color(s_pay_prev_body, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_pay_prev_body, &lv_font_montserrat_12, 0);
   lv_obj_align(s_pay_prev_body, LV_ALIGN_TOP_LEFT, 0, PAY_PREVIEW_BODY_Y);
 

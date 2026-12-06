@@ -37,6 +37,10 @@
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
+#include "ui_chrome.h"
+#include "ui_metrics.h"
+#include "ui_semantic.h"
+#include "notify_ui.h"
 
 static const char *TAG = "SAFE_MODE_UI";
 
@@ -53,6 +57,8 @@ static const char *TAG = "SAFE_MODE_UI";
 
 #define FACTORY_TASK_STACK 8192
 #define REBOOT_DELAY_MS    1200
+#define MESSAGE_SIDE_PAD   16
+#define MESSAGE_BORDER     2
 
 typedef enum {
   SM_MENU,
@@ -73,7 +79,7 @@ static sm_state_t s_state = SM_MENU;
 static atomic_bool s_has_reset_error;
 
 static void safe_mode_input(const input_event_t *ev, void *ctx);
-static void build_message(const char *title, const char *body, const char *hint, lv_color_t accent);
+static bool build_message(const char *title, const char *body, const char *hint, lv_color_t accent);
 
 static void show_reset_error(void) {
   atomic_store(&s_has_reset_error, false);
@@ -81,7 +87,7 @@ static void show_reset_error(void) {
   build_message("RESET FAILED",
                 "Some data could not be cleared.\nCheck storage and retry.",
                 "BACK return",
-                lv_palette_main(LV_PALETTE_RED));
+                lv_color_hex(UI_COL_DANGER));
 }
 
 static void factory_task(void *pv) {
@@ -102,24 +108,16 @@ static void factory_task(void *pv) {
   esp_restart();
 }
 
-static lv_obj_t *make_screen_base(void) {
-  lv_obj_t *scr = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(scr, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_border_width(scr, 0, 0);
-  lv_obj_set_style_pad_all(scr, 0, 0);
-  return scr;
-}
-
 static void build_menu(void) {
-  if (s_screen != NULL) {
-    lv_obj_del(s_screen);
-    s_screen = NULL;
+  lv_obj_t *screen = ui_chrome_screen_create();
+  if (screen == NULL) {
+    s_state = SM_ERROR;
+    ESP_LOGE(TAG, "Cannot allocate recovery menu");
+    return;
   }
-
+  lv_obj_t *previous = s_screen;
+  s_screen = screen;
   s_state = SM_MENU;
-  s_screen = make_screen_base();
 
   s_menu = menu_component_create(s_screen, TITLE, TITLE_ICON);
   menu_component_add_item(&s_menu, "/assets/icons/settings.bin", "Reset config");
@@ -143,48 +141,59 @@ static void build_menu(void) {
 
   ui_input_set_screen_handler(safe_mode_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
+  if (previous != NULL)
+    lv_obj_delete(previous);
 }
 
-static void
+static bool
 build_message(const char *title, const char *body, const char *hint, lv_color_t accent) {
-  if (s_screen != NULL) {
-    lv_obj_del(s_screen);
-    s_screen = NULL;
-  }
-
-  s_screen = make_screen_base();
-
-  lv_obj_t *title_lbl = lv_label_create(s_screen);
-  lv_label_set_text(title_lbl, title);
-  lv_obj_set_style_text_color(title_lbl, accent, 0);
-  lv_obj_align(title_lbl, LV_ALIGN_TOP_MID, 0, 40);
-
-  lv_obj_t *body_lbl = lv_label_create(s_screen);
+  lv_obj_t *screen = ui_chrome_screen_create();
+  if (screen == NULL)
+    goto cleanup;
+  if (ui_chrome_header(screen, title, TITLE_ICON) == NULL)
+    goto cleanup;
+  if (hint != NULL && ui_chrome_footer(screen, hint) == NULL)
+    goto cleanup;
+  lv_obj_t *body_lbl = lv_label_create(screen);
+  if (body_lbl == NULL)
+    goto cleanup;
   lv_label_set_long_mode(body_lbl, LV_LABEL_LONG_WRAP);
-  lv_obj_set_width(body_lbl, LV_PCT(80));
+  lv_obj_set_width(body_lbl, ui_screen_w() - MESSAGE_SIDE_PAD * 2);
   lv_label_set_text(body_lbl, body);
+  lv_obj_set_style_text_font(body_lbl, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(body_lbl, current_theme.text_main, 0);
+  lv_obj_set_style_border_color(body_lbl, accent, 0);
+  lv_obj_set_style_border_side(body_lbl, LV_BORDER_SIDE_LEFT, 0);
+  lv_obj_set_style_border_width(body_lbl, MESSAGE_BORDER, 0);
+  lv_obj_set_style_pad_all(body_lbl, MESSAGE_SIDE_PAD, 0);
   lv_obj_set_style_text_align(body_lbl, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(body_lbl, LV_ALIGN_CENTER, 0, 0);
+  lv_obj_align(body_lbl, LV_ALIGN_CENTER, 0, (UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H) / 2);
 
-  if (hint != NULL) {
-    lv_obj_t *hint_lbl = lv_label_create(s_screen);
-    lv_label_set_text(hint_lbl, hint);
-    lv_obj_set_style_text_color(hint_lbl, current_theme.border_inactive, 0);
-    lv_obj_align(hint_lbl, LV_ALIGN_BOTTOM_MID, 0, -24);
-  }
-
+  lv_obj_t *previous = s_screen;
+  s_screen = screen;
   ui_input_set_screen_handler(safe_mode_input, NULL);
-  ui_screen_load_owned(&s_screen, s_screen);
+  ui_screen_load_owned(&s_screen, screen);
+  if (previous != NULL)
+    lv_obj_delete(previous);
+  return true;
+cleanup:
+  if (screen != NULL)
+    lv_obj_delete(screen);
+  s_state = SM_ERROR;
+  ESP_LOGE(TAG, "Cannot allocate recovery message");
+  notify(NOTIFY_WARNING, "Screen unavailable. BACK to retry");
+  return false;
 }
 
 static void start_reset(sm_action_t action) {
   s_state = SM_WORKING;
-  build_message("ERASING",
-                action == ACTION_RESET_ALL ? "Erasing all data.\nThe device will reboot."
-                                           : "Resetting configuration.\nThe device will reboot.",
-                NULL,
-                ui_theme_get_accent());
+  if (!build_message("ERASING",
+                     action == ACTION_RESET_ALL
+                         ? "Erasing all data.\nThe device will reboot."
+                         : "Resetting configuration.\nThe device will reboot.",
+                     NULL,
+                     ui_theme_get_accent()))
+    return;
   // Run the wipe off the LVGL task so file deletion never stalls the renderer.
   if (xTaskCreatePinnedToCore(factory_task,
                               "factory_reset",
@@ -231,7 +240,7 @@ static void safe_mode_input(const input_event_t *ev, void *ctx) {
               build_message("RESET ALL",
                             "Erase config, all captures/loot and NVS?\nThis cannot be undone.",
                             CONFIRM_HINT,
-                            lv_palette_main(LV_PALETTE_RED));
+                            lv_color_hex(UI_COL_DANGER));
             } else if (sel == ROW_VIEW_CRASH) {
               // Viewer returns to this menu via ui_safe_mode_open (rebuilds it).
               ui_crash_report_open_cb(ui_safe_mode_open);

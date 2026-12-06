@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "speaker_ui.h"
+#include "control_skin_ui.h"
 #include "esp_attr.h"
 
 #include <math.h>
@@ -29,6 +30,8 @@
 #include "ui_chrome.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
+#include "ui_metrics.h"
+#include "ui_semantic.h"
 
 static const char *TAG = "SPEAKER_UI";
 
@@ -322,8 +325,8 @@ static lv_obj_t *make_eq_bar(lv_obj_t *parent) {
   lv_obj_set_style_border_width(bar, 0, 0);
   lv_obj_set_style_pad_all(bar, 0, 0);
   lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(bar, lv_color_hex(0xFF5252), 0);
-  lv_obj_set_style_bg_grad_color(bar, lv_color_hex(0x00E676), 0);
+  lv_obj_set_style_bg_color(bar, lv_color_hex(UI_COL_DANGER), 0);
+  lv_obj_set_style_bg_grad_color(bar, lv_color_hex(UI_COL_SUCCESS), 0);
   lv_obj_set_style_bg_grad_dir(bar, LV_GRAD_DIR_VER, 0);
   return bar;
 }
@@ -332,7 +335,13 @@ static void np_timer_cb(lv_timer_t *t);
 static void speaker_input(const input_event_t *ev, void *ctx);
 static void speaker_np_input(const input_event_t *ev, void *ctx);
 
-static void nowplaying_open(const speaker_song_t *song) {
+#define PLAY_TITLE_Y    (UI_CHROME_HEADER_H + 8)
+#define PLAY_PLOT_Y     (UI_CHROME_HEADER_H + 32)
+#define PLAY_COUNT_Y    (ui_screen_h() - UI_CHROME_FOOTER_H - 18)
+#define PLAY_PROGRESS_Y (PLAY_COUNT_Y - 16)
+#define PLAY_PLOT_H     (PLAY_PROGRESS_Y - PLAY_PLOT_Y - 8)
+
+static bool nowplaying_open(const speaker_song_t *song) {
   if (s_nowplaying != NULL) {
     lv_obj_del(s_nowplaying);
     s_nowplaying = NULL;
@@ -352,12 +361,13 @@ static void nowplaying_open(const speaker_song_t *song) {
 
   s_np_title = lv_label_create(s_nowplaying);
   lv_obj_set_width(s_np_title, lv_pct(86));
+  lv_obj_set_height(s_np_title, lv_font_get_line_height(&lv_font_montserrat_14));
   lv_label_set_long_mode(s_np_title, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
   lv_label_set_text(s_np_title, song->name);
   lv_obj_set_style_text_color(s_np_title, ui_theme_get_accent(), 0);
   lv_obj_set_style_text_font(s_np_title, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_align(s_np_title, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(s_np_title, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H + 8);
+  lv_obj_align(s_np_title, LV_ALIGN_TOP_MID, 0, PLAY_TITLE_Y);
 
   lv_obj_t *eqc = lv_obj_create(s_nowplaying);
   lv_obj_remove_flag(eqc, LV_OBJ_FLAG_SCROLLABLE);
@@ -365,16 +375,16 @@ static void nowplaying_open(const speaker_song_t *song) {
   lv_obj_set_style_border_width(eqc, 0, 0);
   lv_obj_set_style_pad_all(eqc, 4, 0);
   lv_obj_set_style_pad_column(eqc, 4, 0);
-  lv_obj_set_size(eqc, lv_pct(86), lv_pct(40));
-  lv_obj_align(eqc, LV_ALIGN_CENTER, 0, -6);
+  lv_obj_set_size(eqc, lv_pct(86), PLAY_PLOT_H);
+  lv_obj_align(eqc, LV_ALIGN_TOP_MID, 0, PLAY_PLOT_Y);
   lv_obj_set_flex_flow(eqc, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(eqc, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
   for (int i = 0; i < N_EQ; i++)
     s_eq[i] = make_eq_bar(eqc);
 
-  s_progress = lv_bar_create(s_nowplaying);
+  s_progress = control_skin_progress_create(s_nowplaying);
   lv_obj_set_size(s_progress, lv_pct(86), 8);
-  lv_obj_align(s_progress, LV_ALIGN_CENTER, 0, 60);
+  lv_obj_align(s_progress, LV_ALIGN_TOP_MID, 0, PLAY_PROGRESS_Y);
   lv_bar_set_range(s_progress, 0, song->count > 0 ? song->count : 1);
   lv_bar_set_value(s_progress, 0, LV_ANIM_OFF);
 
@@ -383,11 +393,18 @@ static void nowplaying_open(const speaker_song_t *song) {
   lv_obj_set_style_text_color(s_np_count, current_theme.text_main, 0);
   lv_obj_set_style_text_opa(s_np_count, LV_OPA_70, 0);
   lv_obj_set_style_text_font(s_np_count, &lv_font_montserrat_12, 0);
-  lv_obj_align(s_np_count, LV_ALIGN_CENTER, 0, 80);
+  lv_obj_align(s_np_count, LV_ALIGN_TOP_MID, 0, PLAY_COUNT_Y);
 
   s_np_timer = lv_timer_create(np_timer_cb, NP_TIMER_MS, NULL);
+  if (s_np_timer == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate speaker progress timer");
+    lv_obj_del(s_nowplaying);
+    s_nowplaying = NULL;
+    return false;
+  }
   ui_input_set_screen_handler(speaker_np_input, NULL);
   ui_screen_load_owned(&s_nowplaying, s_nowplaying);
+  return true;
 }
 
 static void speaker_np_input(const input_event_t *ev, void *ctx) {
@@ -461,7 +478,11 @@ static void play_song_now(const speaker_song_t *song) {
   s_cur_idx = 0;
   s_cur_freq = 0;
   s_note_count = song->count > 0 ? song->count : 1;
-  nowplaying_open(song);
+  if (!nowplaying_open(song)) {
+    s_busy = false;
+    s_playing = false;
+    return;
+  }
   if (xTaskCreatePinnedToCore(
           speaker_task, "spk_play", SPK_TASK_STACK, NULL, SPK_TASK_PRIORITY, NULL, SYS_CORE_UI) !=
       pdPASS) {
@@ -542,7 +563,26 @@ static void speaker_input(const input_event_t *ev, void *ctx) {
   }
 }
 
+void ui_speaker_close(void) {
+  s_cancel = true;
+  if (s_np_timer != NULL) {
+    lv_timer_delete(s_np_timer);
+    s_np_timer = NULL;
+  }
+  if (s_nowplaying != NULL && s_nowplaying != lv_screen_active()) {
+    lv_obj_t *old = s_nowplaying;
+    s_nowplaying = NULL;
+    lv_obj_del(old);
+  }
+  if (s_screen != NULL && s_screen != lv_screen_active()) {
+    lv_obj_t *old = s_screen;
+    s_screen = NULL;
+    lv_obj_del(old);
+  }
+}
+
 void ui_speaker_open(void) {
+  ui_speaker_close();
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;

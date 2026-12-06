@@ -22,6 +22,7 @@ extern "C" {
 
 /** @brief Open the mic-record → speaker-playback test screen. */
 void ui_micrec_open(void);
+void ui_micrec_close(void);
 
 #ifdef __cplusplus
 }

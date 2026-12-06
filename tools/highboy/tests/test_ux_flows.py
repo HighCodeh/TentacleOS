@@ -32,7 +32,15 @@ def run(name,code,lvgl=False):
  path=base/(name+'.c');path.write_text(''.join('// '+l+'\n' for l in NOTICE.splitlines())+'\n'+code)
  cmd=['cc','-std=gnu11','-g','-fsanitize=undefined',str(path),'-o',str(base/name)]
  if lvgl:
-  cmd+=['-I'+str(base),'-I'+str(source/'firmware_p4/managed_components/lvgl__lvgl'),str(base/'build/lvgl-build/lib/liblvgl.a'),'-lm']
+  ui=source/'firmware_p4/components/Applications/ui'
+  mocks=base/'ux-flow-mocks';mocks.mkdir(exist_ok=True)
+  notice=''.join('// '+line+'\n' for line in NOTICE.splitlines())
+  (mocks/'esp_err.h').write_text(notice+'#pragma once\ntypedef int esp_err_t;\n')
+  (mocks/'esp_log.h').write_text(notice+'#pragma once\n#define ESP_LOGE(...) ((void)0)\n')
+  cmd+=['-I'+str(mocks)]
+  for folder in (base,ui/'include',ui/'components/button/include',ui/'components/chrome/include',ui/'components/sigwave/include',source/'firmware_p4/managed_components/lvgl__lvgl'):
+   cmd+=['-I'+str(folder)]
+  cmd += [str(ui/'components/button/control_skin_ui.c'),str(ui/'components/button/control_glyphs.c'),str(base/'build/lvgl-build/lib/liblvgl.a'),'-lm']
  subprocess.run(cmd,check=True);subprocess.run([str(base/name)],check=True)
 common='#include <assert.h>\n#include <stdbool.h>\n#include <stdio.h>\n#include <string.h>\n#include <stdlib.h>\n'
 storage=read('Applications/SubGhz/subghz_storage.c');sub=read('Applications/ui/screens/subghz/subghz_single_read_ui.c');ir=read('Applications/ui/screens/infrared/ir_receive_ui.c')
@@ -107,20 +115,29 @@ int main(void){
  puts("PASS: production IR decoded/raw save waits for a chosen name; collision and I/O errors keep capture unsaved");
 }
 ''')
-diag=read('Applications/ui/screens/dev/dev_diag_ui.c');diag=diag[diag.index('#define TICK_MS'):]
+diag=read('Applications/ui/screens/dev/dev_diag_ui.c');diag=diag[diag.index('static const char *TAG'):]
 run('diag_layout_test',common+'''
 #include "lvgl.h"
 #define UI_CHROME_HEADER_H 42
-#define UI_CHROME_FOOTER_H 22
+#define UI_CHROME_FOOTER_H 32
 #define UI_COL_SUCCESS 0x00FF00
+#define UI_COL_WARNING 0xFFB300
 #define MALLOC_CAP_INTERNAL 1
 #define MALLOC_CAP_DMA 2
 #define INPUT_ACTION_PRESS 1
 #define INPUT_BTN_BACK 5
 #define SCREEN_DEV_MENU 120
+#define ESP_LOGE(...) ((void)0)
+#define NOTIFY_WARNING 1
+static int navigation, notices;
+static void notify(int type,const char *text){(void)type;(void)text;notices++;}
 typedef struct{int action,button;}input_event_t;
 typedef struct{bool valid;int soc;unsigned vbat_mv;}battery_snapshot_t;
-static struct{lv_color_t bg_secondary,border_inactive,text_secondary,bg_primary,text_main;}current_theme;
+#include "ui_theme.h"
+#include "control_skin_ui.h"
+ui_theme_t current_theme;
+lv_color_t ui_theme_get_accent(void){return current_theme.border_accent;}
+int ui_chrome_gradient(lv_obj_t *o,lv_color_t a,lv_color_t b,int h){(void)h;lv_obj_set_style_bg_color(o,a,0);lv_obj_set_style_bg_grad_color(o,b,0);return 0;}
 static unsigned heap_caps_get_free_size(int a){(void)a;return 80*1024;}
 static bool battery_service_get(battery_snapshot_t*b){*b=(battery_snapshot_t){true,-1,4000};return true;}
 static bool sys_metrics_die_temp_c(float*c){*c=40;return true;}
@@ -128,27 +145,48 @@ static bool spi_bridge_is_alive(void){return true;}
 static int ui_screen_w(void){return lv_display_get_horizontal_resolution(NULL);}
 static int ui_screen_h(void){return lv_display_get_vertical_resolution(NULL);}
 static lv_obj_t *ui_chrome_screen_create(void){return lv_obj_create(NULL);}
-static void ui_chrome_header(lv_obj_t*a,const char*b,const char*c){(void)a;(void)b;(void)c;}
-static void ui_chrome_footer(lv_obj_t*a,const char*b){(void)a;(void)b;}
-static void ui_switch_screen(int a){(void)a;}
+static lv_obj_t *ui_chrome_header(lv_obj_t*a,const char*b,const char*c){(void)b;(void)c;return a;}
+static lv_obj_t *ui_chrome_footer(lv_obj_t*a,const char*b){(void)b;return a;}
+static void ui_switch_screen(int a){navigation=a;}
 static void ui_input_set_screen_handler(void(*a)(const input_event_t*,void*),void*b){(void)a;(void)b;}
 static void ui_screen_load_owned(lv_obj_t**slot,lv_obj_t*a){*slot=a;lv_screen_load(a);}
+static int alloc_step, fail_step;
+static bool fail_alloc(void){return ++alloc_step==fail_step;}
+static lv_obj_t *checked_obj(lv_obj_t *p){return fail_alloc()?NULL:lv_obj_create(p);}
+static lv_obj_t *checked_label(lv_obj_t *p){return fail_alloc()?NULL:lv_label_create(p);}
+static lv_obj_t *checked_chart(lv_obj_t *p){return fail_alloc()?NULL:lv_chart_create(p);}
+static lv_chart_series_t *checked_series(lv_obj_t *p,lv_color_t c,lv_chart_axis_t a){return fail_alloc()?NULL:lv_chart_add_series(p,c,a);}
+static lv_timer_t *checked_timer(lv_timer_cb_t cb,uint32_t ms,void *p){return fail_alloc()?NULL:lv_timer_create(cb,ms,p);}
+static lv_obj_t *checked_root(void){return fail_alloc()?NULL:ui_chrome_screen_create();}
+#define lv_obj_create checked_obj
+#define lv_label_create checked_label
+#define lv_chart_create checked_chart
+#define lv_chart_add_series checked_series
+#define lv_timer_create checked_timer
+#define ui_chrome_screen_create checked_root
 '''+diag+'''
 static unsigned timers(void){unsigned n=0;for(lv_timer_t*t=lv_timer_get_next(NULL);t;t=lv_timer_get_next(t))n++;return n;}
 static void bounds(lv_obj_t*o){
  lv_area_t a;lv_obj_get_coords(o,&a);
- assert(a.x1>=0&&a.x2<ui_screen_w());assert(a.y1>=42&&a.y2<ui_screen_h()-22);
+ assert(a.x1>=0&&a.x2<ui_screen_w());assert(a.y1>=42&&a.y2<ui_screen_h()-32);
  for(unsigned i=0;i<lv_obj_get_child_count(o);i++)bounds(lv_obj_get_child(o,i));
 }
 int main(void){
  lv_init();lv_display_t*d=lv_display_create(240,320);unsigned before=timers();
  for(int mode=0;mode<2;mode++){
   lv_display_set_resolution(d,mode?320:240,mode?240:320);
-  ui_dev_diag_open();tick_cb(s_tick);lv_obj_update_layout(s_screen);bounds(lv_obj_get_child(s_screen,0));
+  alloc_step=0;fail_step=0;
+  ui_dev_diag_open();int steps=alloc_step;tick_cb(s_tick);lv_obj_update_layout(s_screen);bounds(lv_obj_get_child(s_screen,0));
   assert(timers()==before+1);lv_obj_t*old=s_screen;
   ui_dev_diag_open();assert(timers()==before+1);lv_obj_delete(old);assert(timers()==before+1);
   ui_dev_diag_close();ui_dev_diag_close();assert(timers()==before);lv_obj_delete(s_screen);s_screen=NULL;
+  for(int failure=1;failure<=steps;++failure){
+   alloc_step=0;fail_step=failure;navigation=notices=0;
+   ui_dev_diag_open();assert(s_screen==NULL&&s_tick==NULL&&timers()==before);
+   assert(navigation==SCREEN_DEV_MENU&&notices==1);
+  }
+  fail_step=0;
  }
- puts("PASS: real LVGL diagnostics bounds in both orientations; timer close/re-entry and stale deletion");
+ puts("PASS: real LVGL diagnostics bounds in both orientations; timer close/re-entry, stale deletion and each widget/series/timer allocation failure");
 }
 ''',True)

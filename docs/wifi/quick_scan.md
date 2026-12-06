@@ -74,13 +74,13 @@ is offered in the screen filters.
 
 ## Screen flow and controls
 
-Only ESP SCAN receives a black background; no shared theme is changed. Its ready
-page has an **INICIAR SCAN** button. OK opens the shared live AP list. BACK stops discovery and opens the
+ESP SCAN follows the selected theme and common header/footer. Its ready
+page has an **INICIAR SCAN** button using the shared control skin. OK opens the shared live AP list. BACK stops discovery and opens the
 full-screen ranked results.
 
 Each result shows its SSID above a circular indicator filled according to the
-0–100 score, with a larger percentage centered inside. MAC, OUI, manufacturer
-and RSSI appear below with colored emphasis. The top counter identifies the
+0–100 score, with the percentage centered inside. MAC, OUI, manufacturer
+and RSSI appear below using theme text colors. The top counter identifies the
 current result and filter. Empty filters show **Sem redes no filtro**.
 
 - LEFT/RIGHT browse results; DOWN also advances.
@@ -90,7 +90,10 @@ current result and filter. Empty filters show **Sem redes no filtro**.
 
 Changing result or filter does not trigger another scan. Screen cleanup removes
 the refresh timer and scan screen objects. Layout uses the current
-display dimensions when the page is built.
+display dimensions and shared chrome bounds when the page is built.
+`tools/highboy/tests/test_esp_scan_ui.py` checks ready/search/result/empty layouts
+in both orientations and light/dark themes with simulated scan records; this is
+host presentation evidence, not physical Wi-Fi validation.
 
 ## Scope and cancellation
 

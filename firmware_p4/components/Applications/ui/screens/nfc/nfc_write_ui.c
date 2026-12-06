@@ -14,9 +14,11 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "nfc_write_ui.h"
+#include "control_skin_ui.h"
 
 #include <dirent.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -38,6 +40,9 @@
 #include "ui_metrics.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
+#include "ui_list.h"
+#include "ui_scroll.h"
+#include "notify_ui.h"
 
 #define WRITE_ICON       "/assets/icons/edit.bin"
 #define MFC_DUMP_DIR     "/sdcard/nfc/dumps"
@@ -78,7 +83,7 @@ static write_state_t s_state;
 static char s_message[NFC_MFC_NDEF_TEXT_MAX + 1U];
 static int s_progress_max = NFC_MFC_WRITE_DATA_BLOCKS;
 
-static TaskHandle_t s_task;
+static atomic_bool s_is_worker_busy;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool s_cancel;
 static bool s_result_ready;
@@ -150,65 +155,48 @@ static int scan_dumps(void) {
   return count;
 }
 
-static void rebuild_source(void) {
-  if (s_body != NULL) {
-    lv_obj_del(s_body);
-    s_body = NULL;
-  }
+static bool rebuild_source(void) {
+  if (s_body != NULL)
+    lv_obj_delete(s_body);
   s_card_panel = NULL;
   s_status = NULL;
   s_detail = NULL;
   s_progress = NULL;
-
-  s_body = lv_obj_create(s_screen);
-  lv_obj_remove_flag(s_body, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(s_body, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(s_body, ui_screen_w(), ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
-  lv_obj_align(s_body, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
-  lv_obj_set_style_bg_opa(s_body, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(s_body, 0, 0);
-  lv_obj_set_style_pad_all(s_body, 0, 0);
-
-  if (selected_is_text()) {
-    s_status = lv_label_create(s_body);
-    lv_label_set_text(s_status, "NDEF TEXT MESSAGE");
-    lv_obj_set_style_text_font(s_status, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_status, current_theme.border_accent, 0);
-    lv_obj_align(s_status, LV_ALIGN_CENTER, 0, -30);
-    s_detail = lv_label_create(s_body);
-    lv_label_set_text(s_detail,
-                      s_message[0] != '\0'
-                          ? s_message
-                          : "Press OK to type a message\nUID and keys stay unchanged");
-    lv_obj_set_width(s_detail, ui_screen_w() - 28);
-    lv_label_set_long_mode(s_detail, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(s_detail, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(s_detail, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(s_detail, current_theme.text_secondary, 0);
-    lv_obj_align(s_detail, LV_ALIGN_CENTER, 0, 12);
-    ui_chrome_footer_set_text(s_footer,
-                              s_count > 0 ? "DOWN Dumps   OK Type message   BACK"
-                                          : "OK Type message   BACK Exit");
-    return;
+  s_body = ui_list_create(s_screen);
+  if (s_body == NULL)
+    return false;
+  for (int i = 0; i < source_count(); ++i) {
+    ui_list_row_t row;
+    if (i == 0) {
+      ui_list_entry_t entry = {
+          .title = "NDEF text message",
+          .detail = s_message[0] != '\0' ? s_message : "OK to type / UID and keys unchanged",
+          .icon = FILE_ICON_TEXT};
+      row = ui_list_row_create(s_body, &entry);
+    } else {
+      const write_dump_entry_t *dump = &s_dumps[i - 1];
+      const char *filename = strrchr(dump->path, '/');
+      row = nfc_ui_file_row(s_body, &dump->card, filename != NULL ? filename + 1 : dump->path);
+    }
+    if (row.root == NULL)
+      return false;
+    ui_list_row_focus(row.root, i == s_selected);
+    if (i == s_selected) {
+      s_status = row.title;
+      s_detail = row.detail;
+      ui_scroll_reveal(row.root);
+    }
   }
+  ui_chrome_footer_set_text(s_footer, "UP/DOWN Source   OK Select   BACK");
+  return true;
+}
 
-  const int dump_index = selected_dump_index();
-  s_card_panel = nfc_ui_card_panel(s_body, &s_dumps[dump_index].card);
-  lv_obj_align(s_card_panel, LV_ALIGN_TOP_MID, 0, 4);
-
-  s_status = lv_label_create(s_body);
-  lv_label_set_text_fmt(s_status, "SAVED DUMP %d/%d", dump_index + 1, s_count);
-  lv_obj_set_style_text_font(s_status, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(s_status, current_theme.border_accent, 0);
-  lv_obj_align(s_status, LV_ALIGN_TOP_MID, 0, 134);
-
-  s_detail = lv_label_create(s_body);
-  lv_label_set_text(s_detail, "47 data blocks | UID and keys protected");
-  lv_obj_set_style_text_font(s_detail, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(s_detail, current_theme.text_secondary, 0);
-  lv_obj_align(s_detail, LV_ALIGN_TOP_MID, 0, 154);
-
-  ui_chrome_footer_set_text(s_footer, "UP/DOWN Source   OK Write dump   BACK");
+static void screen_unavailable(void) {
+  s_state = WRITE_STATE_ERROR;
+  ui_chrome_footer_set_text(s_footer, "BACK Exit");
+  ui_nfc_write_stop();
+  ESP_LOGE(TAG, "Cannot allocate writer controls");
+  notify(NOTIFY_WARNING, "Writer screen unavailable. BACK to exit");
 }
 
 static bool cancel_cb(void *ctx) {
@@ -250,12 +238,12 @@ done:
   portENTER_CRITICAL(&s_mux);
   s_write_result = result;
   s_result_ready = true;
-  s_task = NULL;
   portEXIT_CRITICAL(&s_mux);
+  atomic_store(&s_is_worker_busy, false);
   vTaskDelete(NULL);
 }
 
-static void build_write_view(void) {
+static bool build_write_view(void) {
   if (s_body != NULL) {
     lv_obj_del(s_body);
     s_body = NULL;
@@ -263,6 +251,8 @@ static void build_write_view(void) {
   s_card_panel = NULL;
 
   s_body = lv_obj_create(s_screen);
+  if (s_body == NULL)
+    return false;
   lv_obj_remove_flag(s_body, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(
       s_body, ui_screen_w() - 16, ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
@@ -275,6 +265,8 @@ static void build_write_view(void) {
   lv_obj_set_flex_align(s_body, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   s_status = lv_label_create(s_body);
+  if (s_status == NULL)
+    return false;
   lv_label_set_text(s_status,
                     selected_is_text() ? "Place target MIFARE Classic 1K"
                                        : "Place target MIFARE Classic 1K");
@@ -285,23 +277,31 @@ static void build_write_view(void) {
   lv_obj_set_style_text_color(s_status, current_theme.text_main, 0);
 
   s_detail = lv_label_create(s_body);
+  if (s_detail == NULL)
+    return false;
+  lv_obj_set_width(s_detail, lv_pct(100));
+  lv_label_set_long_mode(s_detail, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(s_detail, LV_TEXT_ALIGN_CENTER, 0);
   lv_label_set_text(s_detail,
                     selected_is_text() ? "Preparing MAD + NDEF text..." : "Finding target keys...");
   lv_obj_set_style_text_font(s_detail, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s_detail, current_theme.text_secondary, 0);
 
-  s_progress = lv_bar_create(s_body);
+  s_progress = control_skin_progress_create(s_body);
+  if (s_progress == NULL)
+    return false;
   lv_obj_set_size(s_progress, 200, 14);
   lv_bar_set_range(s_progress, 0, s_progress_max);
   lv_bar_set_value(s_progress, 0, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(s_progress, lv_color_hex(0x202028), LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s_progress, current_theme.border_accent, LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(s_progress, current_theme.bg_primary, LV_PART_MAIN);
 
   ui_chrome_footer_set_text(s_footer, "Keep tag still   BACK Cancel");
+  return true;
 }
 
 static void start_write(void) {
-  if (s_task != NULL || (selected_is_text() && s_message[0] == '\0'))
+  if (atomic_load(&s_is_worker_busy) || s_timer == NULL ||
+      (selected_is_text() && s_message[0] == '\0'))
     return;
   s_progress_max =
       selected_is_text() ? nfc_mfc_ndef_text_blocks_required(s_message) : NFC_MFC_WRITE_DATA_BLOCKS;
@@ -315,15 +315,19 @@ static void start_write(void) {
   portEXIT_CRITICAL(&s_mux);
 
   s_state = WRITE_STATE_RUNNING;
-  build_write_view();
+  if (!build_write_view()) {
+    screen_unavailable();
+    return;
+  }
+  atomic_store(&s_is_worker_busy, true);
   if (xTaskCreatePinnedToCore(write_task,
                               "nfc_write",
                               WRITE_TASK_STACK,
                               NULL,
                               SYS_PRIO_SERVICE_HI,
-                              &s_task,
+                              NULL,
                               SYS_CORE_RADIO) != pdPASS) {
-    s_task = NULL;
+    atomic_store(&s_is_worker_busy, false);
     s_state = WRITE_STATE_ERROR;
     lv_label_set_text(s_status, "Could not start writer task");
     ui_chrome_footer_set_text(s_footer, "OK Retry   BACK Exit");
@@ -331,7 +335,7 @@ static void start_write(void) {
 }
 
 static void confirm_cb(bool confirmed) {
-  if (confirmed)
+  if (confirmed && s_screen != NULL)
     start_write();
 }
 
@@ -353,6 +357,8 @@ static void ask_confirmation(void) {
 
 static void message_submit(const char *text, void *ctx) {
   (void)ctx;
+  if (s_screen == NULL || atomic_load(&s_is_worker_busy))
+    return;
   if (text == NULL || text[0] == '\0') {
     if (s_status != NULL)
       lv_label_set_text(s_status, "Message cannot be empty");
@@ -365,8 +371,10 @@ static void message_submit(const char *text, void *ctx) {
     return;
   }
   memcpy(s_message, text, len + 1U);
-  rebuild_source();
-  ask_confirmation();
+  if (rebuild_source())
+    ask_confirmation();
+  else
+    screen_unavailable();
 }
 
 static void execute_selected(void) {
@@ -403,7 +411,7 @@ static void show_result(void) {
   }
 
   s_state = WRITE_STATE_ERROR;
-  lv_obj_set_style_text_color(s_status, lv_color_hex(0xFFB300), 0);
+  lv_obj_set_style_text_color(s_status, lv_color_hex(UI_COL_WARNING), 0);
   if (s_write_result.cancelled) {
     lv_label_set_text(s_status, "Write cancelled safely");
   } else if (s_write_result.target.uid_len == 0) {
@@ -473,7 +481,7 @@ static void write_input(const input_event_t *event, void *ctx) {
     return;
   }
 
-  if (s_state == WRITE_STATE_RUNNING)
+  if (s_state == WRITE_STATE_RUNNING || atomic_load(&s_is_worker_busy) || s_timer == NULL)
     return;
   if ((s_state == WRITE_STATE_DONE || s_state == WRITE_STATE_ERROR) &&
       (event->button == INPUT_BTN_OK || event->button == INPUT_BTN_RIGHT) && press) {
@@ -485,12 +493,16 @@ static void write_input(const input_event_t *event, void *ctx) {
 
   if (event->button == INPUT_BTN_DOWN && nav) {
     s_selected = (s_selected + 1) % source_count();
-    rebuild_source();
-    ui_feedback(UI_FB_NAV);
+    if (!rebuild_source())
+      screen_unavailable();
+    else
+      ui_feedback(UI_FB_NAV);
   } else if (event->button == INPUT_BTN_UP && nav) {
     s_selected = (s_selected + source_count() - 1) % source_count();
-    rebuild_source();
-    ui_feedback(UI_FB_NAV);
+    if (!rebuild_source())
+      screen_unavailable();
+    else
+      ui_feedback(UI_FB_NAV);
   } else if ((event->button == INPUT_BTN_OK || event->button == INPUT_BTN_RIGHT) && press) {
     execute_selected();
   }
@@ -500,19 +512,31 @@ void ui_nfc_write_stop(void) {
   portENTER_CRITICAL(&s_mux);
   s_cancel = true;
   portEXIT_CRITICAL(&s_mux);
-  while (s_task != NULL)
-    vTaskDelay(pdMS_TO_TICKS(10));
   if (s_timer != NULL) {
-    lv_timer_del(s_timer);
+    lv_timer_delete(s_timer);
     s_timer = NULL;
   }
   if (keyboard_is_open())
     keyboard_close();
   if (msgbox_is_open())
     msgbox_close();
+  s_body = NULL;
+  s_card_panel = NULL;
+  s_status = NULL;
+  s_detail = NULL;
+  s_progress = NULL;
+  s_footer = NULL;
+}
+
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_nfc_write_stop();
+    s_screen = NULL;
+  }
 }
 
 void ui_nfc_write_open(void) {
+  ui_nfc_write_stop();
   const screen_id_t from = ui_current_screen();
   if (from == SCREEN_NFC_READ || from == SCREEN_NFC_SAVED)
     s_return = from;
@@ -523,19 +547,45 @@ void ui_nfc_write_open(void) {
     s_screen = NULL;
   }
 
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
+  if (ui_chrome_header(s_screen, "WRITE MFC / NDEF", WRITE_ICON) == NULL)
+    goto cleanup;
+  s_footer = ui_chrome_footer(s_screen, "BACK Exit");
+  if (s_footer == NULL)
+    goto cleanup;
+  if (atomic_load(&s_is_worker_busy)) {
+    s_state = WRITE_STATE_ERROR;
+    if (ui_list_empty_create(
+            s_screen, "Writer stopping", "BACK to return and retry", FILE_ICON_NFC) == NULL)
+      goto cleanup;
+    ui_input_set_screen_handler(write_input, NULL);
+    ui_screen_load_owned(&s_screen, s_screen);
+    return;
+  }
+
   s_count = scan_dumps();
   s_selected = 0;
   s_state = WRITE_STATE_SELECT;
   s_message[0] = '\0';
-
-  s_screen = ui_chrome_screen_create();
-
-  ui_chrome_header(s_screen, "WRITE MFC / NDEF", WRITE_ICON);
-  s_footer = ui_chrome_footer(s_screen, "BACK Exit");
-  rebuild_source();
-
+  if (!rebuild_source())
+    goto cleanup;
+  s_timer = lv_timer_create(refresh_cb, WRITE_REFRESH_MS, NULL);
+  if (s_timer == NULL)
+    goto cleanup;
   ui_input_set_screen_handler(write_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
-  s_timer = lv_timer_create(refresh_cb, WRITE_REFRESH_MS, NULL);
   ESP_LOGI(TAG, "NDEF text writer ready with %d saved source dumps", s_count);
+  return;
+cleanup:
+  ui_nfc_write_stop();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ESP_LOGE(TAG, "Cannot allocate NFC writer screen");
+  ui_switch_screen(s_return);
+  notify(NOTIFY_WARNING, "NFC writer unavailable");
 }

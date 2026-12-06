@@ -18,6 +18,14 @@
  * blinking is only a local animation. Checked SDK currently returns TEXT,
  * not spoken audio; SPEAKING is deliberately never displayed or simulated. */
 #include "muse_ui.h"
+#include "ui_scroll.h"
+#include "ui_chrome.h"
+#include "ui_metrics.h"
+#include "ui_theme.h"
+#include "control_skin_ui.h"
+#include "msgbox_ui.h"
+#include "notify_ui.h"
+#include "esp_log.h"
 #include "hb_muse_p4_service.h"
 #include "hb_muse_app.h"
 #include "muse_pixel.h"
@@ -29,34 +37,45 @@
 #include <stdio.h>
 #include <string.h>
 
-static lv_obj_t *s_screen, *s_avatar, *s_status, *s_detail, *s_footer, *s_dialog, *s_choices;
+#define AVATAR_PIXELS    64
+#define AVATAR_MAX_H     200
+#define REPLY_AVATAR_H   48
+#define CONTENT_MARGIN   8
+#define STATUS_BOTTOM    88
+#define DETAIL_BOTTOM    68
+#define AVATAR_BOTTOM    94
+#define LABEL_LINE_H     16
+#define RENDER_PERIOD_MS 80
+
+static const char *TAG = "MUSE_UI";
+
+static lv_obj_t *s_screen, *s_avatar, *s_status, *s_detail, *s_footer;
 static lv_obj_t *s_reply_box, *s_reply;
 static lv_timer_t *s_timer;
 static uint16_t *s_pixels;
 static lv_image_dsc_t s_image;
 static uint32_t s_generation, s_mode_since;
-static bool s_running, s_allow, s_reply_shown;
+static bool s_running, s_is_confirm_open, s_reply_shown;
 static hb_muse_p4_operation_t s_confirm_operation, s_operation;
 static muse_mode_t s_mode;
 static hb_muse_p4_view_t s_view;
 static char s_reply_copy[1024];
 
 static void place_avatar(bool reply) {
-  if (!s_avatar)
+  if (s_avatar == NULL)
     return;
-  int size = lv_display_get_vertical_resolution(NULL) - 112;
-  int width = lv_display_get_horizontal_resolution(NULL) - 16;
+  int size = ui_screen_h() - UI_CHROME_HEADER_H - AVATAR_BOTTOM;
+  int width = ui_screen_w() - CONTENT_MARGIN * 2;
   if (size > width)
     size = width;
-  if (size > 200)
-    size = 200;
-  if (size < 64)
-    size = 64;
-  lv_image_set_scale(s_avatar, reply ? 256 : (uint32_t)size * 4);
-  lv_obj_align(s_avatar, reply ? LV_ALIGN_TOP_MID : LV_ALIGN_CENTER, 0, reply ? 34 : -38);
+  if (size > AVATAR_MAX_H)
+    size = AVATAR_MAX_H;
+  if (reply)
+    size = REPLY_AVATAR_H;
+  lv_image_set_scale(s_avatar, (uint32_t)size * LV_SCALE_NONE / AVATAR_PIXELS);
+  lv_obj_align(s_avatar, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
 }
-
-static lv_obj_t *label(lv_obj_t *parent, int y, const char *text, uint32_t color) {
+static lv_obj_t *label(lv_obj_t *parent, int y, const char *text, lv_color_t color) {
   lv_obj_t *obj = lv_label_create(parent);
   if (!obj)
     return NULL;
@@ -64,7 +83,7 @@ static lv_obj_t *label(lv_obj_t *parent, int y, const char *text, uint32_t color
   lv_label_set_long_mode(obj, LV_LABEL_LONG_WRAP);
   lv_label_set_text(obj, text);
   lv_obj_set_style_text_font(obj, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
+  lv_obj_set_style_text_color(obj, color, 0);
   lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(obj, LV_ALIGN_TOP_MID, 0, y);
   return obj;
@@ -120,7 +139,7 @@ static void tick(lv_timer_t *timer) {
     lv_obj_scroll_to_y(s_reply_box, 0, LV_ANIM_OFF);
   }
   if (s_footer)
-    lv_label_set_text_static(
+    ui_chrome_footer_set_text(
         s_footer,
         s_view.confirming ? "OK: press, release, press to approve"
         : s_view.active   ? (s_operation != HB_MUSE_P4_CHAT ? "Setup only / mic off / BACK: cancel"
@@ -133,6 +152,10 @@ static void tick(lv_timer_t *timer) {
 }
 void ui_muse_stop(void) {
   s_running = false;
+  if (s_is_confirm_open) {
+    s_is_confirm_open = false;
+    msgbox_close();
+  }
   hb_muse_p4_stop();
   if (s_screen)
     power_policy_set_display_hold(s_screen, false);
@@ -151,40 +174,34 @@ static void deleted(lv_event_t *event) {
     heap_caps_free(s_pixels);
     s_pixels = NULL;
   }
-  s_screen = s_avatar = s_status = s_detail = s_footer = s_dialog = s_choices = s_reply_box =
-      s_reply = NULL;
+  s_screen = s_avatar = s_status = s_detail = s_footer = s_reply_box = s_reply = NULL;
 }
+static void confirmed(bool approved) {
+  s_is_confirm_open = false;
+  if (!approved || !s_running || s_timer == NULL)
+    return;
+  s_operation = s_confirm_operation;
+  if (hb_muse_p4_start(s_operation) != ESP_OK)
+    lv_label_set_text_static(s_detail, "Could not start / previous task may be stopping");
+}
+
 static void confirm(hb_muse_p4_operation_t operation) {
-  if (s_dialog || hb_muse_p4_is_active() || !s_timer)
+  if (s_is_confirm_open || hb_muse_p4_is_active() || s_timer == NULL)
     return;
   s_confirm_operation = operation;
-  s_allow = false;
-  s_dialog = lv_obj_create(s_screen);
-  lv_obj_remove_style_all(s_dialog);
-  lv_obj_set_size(s_dialog, LV_PCT(100), LV_PCT(100));
-  lv_obj_set_style_bg_color(s_dialog, lv_color_black(), 0);
-  lv_obj_set_style_bg_opa(s_dialog, LV_OPA_COVER, 0);
-  label(s_dialog,
-        18,
-        operation == HB_MUSE_P4_CHAT    ? "Connect to Muse?"
-        : operation == HB_MUSE_P4_SETUP ? "Pair with Muse app?"
-                                        : "Load SDK token from Mac?",
-        0xF2F2F5);
-  label(
-      s_dialog,
-      55,
+  const char *message =
       operation == HB_MUSE_P4_CHAT
-          ? "Uses your paired Muse account.\nYour voice note goes to the service.\nHold OK to "
-            "record; release to send.\nText replies, no speaker output.\nSession limit: 2 minutes."
+          ? "Connect to Muse? Uses your paired account. Voice notes go to the service. "
+            "Hold OK to record; release to send. Text replies, no speaker output. "
+            "Session limit: 2 minutes."
       : operation == HB_MUSE_P4_SETUP
-          ? "Enables nearby Bluetooth pairing\nfor at most 2 minutes.\nConfirm the real phone "
-            "request\non this device. No microphone\nor cloud chat is started."
-          : "Opens a local C5 USB input window.\nUse the reviewed Mac loader.\nThe token stays on "
-            "C5, never P4.\nDo not paste it into chat.\nNo microphone or cloud chat.",
-      0xB6AFCA);
-  int h = lv_display_get_vertical_resolution(NULL);
-  s_choices = label(s_dialog, h - 65, "> Cancel\n  Continue", 0xCFB6FF);
-  label(s_dialog, h - 25, "UP/DOWN: choose / OK: confirm", 0x9991AA);
+          ? "Pair with Muse app? Enables nearby Bluetooth pairing for at most 2 minutes. "
+            "Confirm the real phone request on this device. No microphone or cloud chat is started."
+          : "Load SDK token from Mac? Opens a local C5 USB input window. Use the reviewed Mac "
+            "loader. The token stays on C5, never P4. Do not paste it into chat. No microphone "
+            "or cloud chat.";
+  msgbox_open_ex(LV_SYMBOL_WARNING, message, "Continue", "Cancel", confirmed, false);
+  s_is_confirm_open = msgbox_is_open();
 }
 static void input(const input_event_t *event, void *ctx) {
   if (!s_running || (uint32_t)(uintptr_t)ctx != s_generation)
@@ -192,36 +209,20 @@ static void input(const input_event_t *event, void *ctx) {
   bool press = event->action == INPUT_ACTION_PRESS;
   if (event->button == INPUT_BTN_OK && event->action == INPUT_ACTION_RELEASE)
     hb_muse_p4_key(false);
-  if (s_dialog) {
-    if (press && (event->button == INPUT_BTN_UP || event->button == INPUT_BTN_DOWN)) {
-      s_allow = !s_allow;
-      lv_label_set_text_static(s_choices,
-                               s_allow ? "  Cancel\n> Continue" : "> Cancel\n  Continue");
-    }
-    if (press && (event->button == INPUT_BTN_OK || event->button == INPUT_BTN_BACK)) {
-      bool yes = event->button == INPUT_BTN_OK && s_allow;
-      lv_obj_delete(s_dialog);
-      s_dialog = s_choices = NULL;
-      if (yes) {
-        s_operation = s_confirm_operation;
-        if (hb_muse_p4_start(s_confirm_operation) != ESP_OK)
-          lv_label_set_text_static(s_detail, "Could not start / previous task may be stopping");
-      }
-    }
-    return;
-  }
   if (press && event->button == INPUT_BTN_BACK) {
     hb_muse_p4_stop();
     ui_switch_screen(SCREEN_GAMES_MENU);
     return;
   }
+  if (s_timer == NULL)
+    return;
   if (event->button == INPUT_BTN_OK && press) {
     hb_muse_p4_key(true);
     return;
   }
   if (s_reply_shown && press &&
       (event->button == INPUT_BTN_UP || event->button == INPUT_BTN_DOWN)) {
-    lv_obj_scroll_by(s_reply_box, 0, event->button == INPUT_BTN_UP ? 34 : -34, LV_ANIM_OFF);
+    ui_scroll_move(s_reply_box, event->button == INPUT_BTN_UP ? -UI_SCROLL_STEP : UI_SCROLL_STEP);
     return;
   }
   if (!hb_muse_p4_is_active() && press) {
@@ -234,7 +235,7 @@ static void input(const input_event_t *event, void *ctx) {
   }
 }
 void ui_muse_open(void) {
-  lv_obj_t *next = lv_obj_create(NULL);
+  lv_obj_t *next = ui_chrome_screen_create();
   if (!next)
     return;
   ui_muse_stop();
@@ -250,18 +251,21 @@ void ui_muse_open(void) {
   }
   ++s_generation;
   s_screen = next;
-  s_dialog = s_choices = NULL;
+  s_avatar = s_status = s_detail = s_footer = s_reply_box = s_reply = NULL;
+  s_is_confirm_open = false;
   s_reply_copy[0] = 0;
   s_reply_shown = false;
   memset(&s_view, 0, sizeof s_view);
   s_mode = MUSE_MODE_IDLE;
   s_mode_since = lv_tick_get();
   lv_obj_remove_style_all(next);
-  lv_obj_set_style_bg_color(next, lv_color_black(), 0);
+  lv_obj_set_style_bg_color(next, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(next, LV_OPA_COVER, 0);
   lv_obj_remove_flag(next, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_add_event_cb(next, deleted, LV_EVENT_DELETE, (void *)(uintptr_t)s_generation);
-  int h = lv_display_get_vertical_resolution(NULL), w = lv_display_get_horizontal_resolution(NULL);
+  int h = ui_screen_h(), w = ui_screen_w();
+  if (ui_chrome_header(next, "MUSE", NULL) == NULL)
+    goto unavailable;
   s_pixels = heap_caps_calloc(64 * 64, sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   s_avatar = NULL;
   if (s_pixels) {
@@ -274,38 +278,68 @@ void ui_muse_open(void) {
     s_image.data_size = 8192;
     s_image.data = (uint8_t *)s_pixels;
     s_avatar = lv_image_create(next);
+    if (s_avatar == NULL)
+      goto unavailable;
     lv_image_set_src(s_avatar, &s_image);
     lv_image_set_antialias(s_avatar, false);
     place_avatar(false);
   }
-  s_reply_box = lv_obj_create(next);
-  lv_obj_set_size(s_reply_box, w - 16, h - 190);
-  lv_obj_align(s_reply_box, LV_ALIGN_TOP_MID, 0, 105);
-  lv_obj_set_style_bg_color(s_reply_box, lv_color_hex(0x171020), 0);
+  int reply_top = UI_CHROME_HEADER_H + REPLY_AVATAR_H + CONTENT_MARGIN;
+  s_reply_box =
+      control_skin_card_create(next, w - CONTENT_MARGIN * 2, h - AVATAR_BOTTOM - reply_top);
+  if (s_reply_box == NULL)
+    goto unavailable;
+
+  lv_obj_align(s_reply_box, LV_ALIGN_TOP_MID, 0, reply_top);
+  lv_obj_set_style_bg_color(s_reply_box, current_theme.bg_primary, 0);
   lv_obj_set_style_bg_opa(s_reply_box, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(s_reply_box, 10, 0);
   lv_obj_set_style_border_width(s_reply_box, 0, 0);
   lv_obj_set_style_pad_all(s_reply_box, 8, 0);
+  ui_scroll_vertical(s_reply_box);
   s_reply = lv_label_create(s_reply_box);
+  if (s_reply == NULL)
+    goto unavailable;
   lv_obj_set_width(s_reply, LV_PCT(100));
   lv_label_set_long_mode(s_reply, LV_LABEL_LONG_WRAP);
   lv_label_set_text_static(s_reply, "");
-  lv_obj_set_style_text_color(s_reply, lv_color_hex(0xE5DFEF), 0);
+  lv_obj_set_style_text_color(s_reply, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_reply, &lv_font_montserrat_12, 0);
   lv_obj_add_flag(s_reply_box, LV_OBJ_FLAG_HIDDEN);
-  s_status = label(next, h - 88, "Offline", 0xCFB6FF);
+  s_status = label(next, h - STATUS_BOTTOM, "Offline", current_theme.text_main);
   s_detail = label(next,
-                   h - 68,
+                   h - DETAIL_BOTTOM,
                    s_pixels ? "Local animation / microphone off" : "Avatar memory unavailable",
-                   0xA8A0B6);
-  s_footer = label(next, h - 33, "", 0x9991AA);
+                   current_theme.text_secondary);
+  s_footer = ui_chrome_footer(next, "RIGHT connect  LEFT setup  BACK exit");
+  if (s_status == NULL || s_detail == NULL || s_footer == NULL)
+    goto unavailable;
+  if (s_pixels == NULL)
+    goto unavailable;
+  lv_obj_set_height(s_status, LABEL_LINE_H);
+  lv_label_set_long_mode(s_status, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(s_detail, DETAIL_BOTTOM - UI_CHROME_FOOTER_H - CONTENT_MARGIN);
+  s_timer = lv_timer_create(tick, RENDER_PERIOD_MS, (void *)(uintptr_t)s_generation);
+  if (s_timer == NULL)
+    goto unavailable;
   s_running = true;
   power_policy_set_display_hold(next, true);
   ui_input_set_screen_handler(input, (void *)(uintptr_t)s_generation);
   ui_screen_load(next);
   if (old && old != next && lv_obj_is_valid(old))
     lv_obj_delete(old);
-  if (s_pixels)
-    s_timer = lv_timer_create(tick, 80, (void *)(uintptr_t)s_generation);
   render();
+  return;
+
+unavailable:
+  ESP_LOGE(TAG, "Cannot allocate Muse screen");
+  notify(NOTIFY_WARNING, "Muse unavailable");
+  ui_muse_stop();
+  if (s_detail != NULL)
+    lv_label_set_text_static(s_detail, "Muse unavailable. BACK to exit");
+  s_running = true;
+  ui_input_set_screen_handler(input, (void *)(uintptr_t)s_generation);
+  ui_screen_load(next);
+  if (old != NULL && old != next && lv_obj_is_valid(old))
+    lv_obj_delete(old);
 }

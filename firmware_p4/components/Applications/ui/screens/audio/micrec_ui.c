@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "micrec_ui.h"
+#include "control_skin_ui.h"
 #include "esp_attr.h"
 
 #include <math.h>
@@ -29,17 +30,20 @@
 #include "sys_prio.h"
 
 #include "menu_component_ui.h"
+#include "notify_ui.h"
+#include "ui_semantic.h"
 #include "ui_manager.h"
+#include "ui_metrics.h"
 #include "ui_theme.h"
 
 static const char *TAG = "MICREC_UI";
 
+#define STATUS_HEIGHT      20
+#define STATUS_MARGIN      4
 #define STATUS_TICK_MS     50
 #define REC_RATE           16000
 #define REC_MAX_SECONDS    5
 #define BUF_HEADROOM       (24 * 1024)
-#define ACCENT_GREEN       0x00E676
-#define ACCENT_RED         0xFF3B30
 #define NORM_MAX_GAIN_Q8   (64 * 256)
 #define VU_FULLSCALE_PEAK  7000
 #define SCOPE_W            80
@@ -84,6 +88,7 @@ static lv_obj_t *s_ov_bar = NULL;
 static lv_obj_t *s_scope_line = NULL;
 static lv_obj_t *s_scope_line2 = NULL;
 static lv_timer_t *s_ov_timer = NULL;
+static lv_timer_t *s_hide_timer = NULL;
 static int s_ov_mode = OV_TIME;
 static uint32_t s_ov_start = 0;
 static uint32_t s_ov_total = 1;
@@ -191,7 +196,9 @@ static void fmt_mmss(char *buf, size_t sz, uint32_t ms) {
 }
 
 static void overlay_hide_cb(lv_timer_t *t) {
-  lv_timer_delete(t);
+  if (t != NULL)
+    lv_timer_delete(t);
+  s_hide_timer = NULL;
   if (s_ov) {
     lv_obj_del(s_ov);
     s_ov = NULL;
@@ -225,8 +232,11 @@ static void overlay_tick(lv_timer_t *t) {
       lv_obj_add_flag(s_ov_db, LV_OBJ_FLAG_HIDDEN);
     lv_timer_delete(t);
     s_ov_timer = NULL;
-    lv_timer_t *h = lv_timer_create(overlay_hide_cb, OVERLAY_HIDE_MS, NULL);
-    lv_timer_set_repeat_count(h, 1);
+    s_hide_timer = lv_timer_create(overlay_hide_cb, OVERLAY_HIDE_MS, NULL);
+    if (s_hide_timer != NULL)
+      lv_timer_set_repeat_count(s_hide_timer, 1);
+    else
+      overlay_hide_cb(NULL);
     return;
   }
   uint32_t elapsed = lv_tick_get() - s_ov_start;
@@ -265,30 +275,32 @@ static void overlay_tick(lv_timer_t *t) {
   }
 }
 
-static void overlay_show(const char *title, uint32_t total_ms, int mode) {
-  uint32_t accent = (mode == OV_VU) ? ACCENT_RED : ACCENT_GREEN;
+static bool overlay_show(const char *title, uint32_t total_ms, int mode) {
+  if (s_hide_timer != NULL) {
+    lv_timer_delete(s_hide_timer);
+    s_hide_timer = NULL;
+  }
+  uint32_t accent = (mode == OV_VU) ? UI_COL_DANGER : UI_COL_SUCCESS;
   if (s_ov == NULL) {
     s_ov = lv_obj_create(s_screen);
+    if (s_ov == NULL)
+      goto cleanup;
     lv_obj_set_size(s_ov, LV_PCT(100), LV_PCT(100));
     lv_obj_center(s_ov);
     lv_obj_remove_flag(s_ov, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(s_ov, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(s_ov, current_theme.screen_base, 0);
     lv_obj_set_style_bg_opa(s_ov, LV_OPA_80, 0);
     lv_obj_set_style_border_width(s_ov, 0, 0);
     lv_obj_set_style_pad_all(s_ov, 0, 0);
 
-    lv_obj_t *box = lv_obj_create(s_ov);
-    lv_obj_set_size(box, OV_BOX_W, OV_BOX_H);
+    lv_obj_t *box = control_skin_card_create(s_ov, OV_BOX_W, OV_BOX_H);
+    if (box == NULL)
+      goto cleanup;
     lv_obj_center(box);
-    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_bg_color(box, current_theme.bg_secondary, 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(box, current_theme.border_inactive, 0);
-    lv_obj_set_style_border_width(box, 1, 0);
-    lv_obj_set_style_radius(box, 14, 0);
-    lv_obj_set_style_pad_all(box, 0, 0);
 
     s_ov_dot = lv_obj_create(box);
+    if (s_ov_dot == NULL)
+      goto cleanup;
     lv_obj_set_size(s_ov_dot, 11, 11);
     lv_obj_set_pos(s_ov_dot, 14, 13);
     lv_obj_remove_flag(s_ov_dot, LV_OBJ_FLAG_SCROLLABLE);
@@ -297,18 +309,28 @@ static void overlay_show(const char *title, uint32_t total_ms, int mode) {
     lv_obj_set_style_pad_all(s_ov_dot, 0, 0);
 
     s_ov_state = lv_label_create(box);
+    if (s_ov_state == NULL)
+      goto cleanup;
     lv_obj_set_style_text_font(s_ov_state, &lv_font_montserrat_12, 0);
     lv_obj_set_pos(s_ov_state, 32, 13);
+    lv_obj_set_width(s_ov_state, OV_BOX_W - 96);
+    lv_label_set_long_mode(s_ov_state, LV_LABEL_LONG_DOT);
 
     s_ov_time = lv_label_create(box);
+    if (s_ov_time == NULL)
+      goto cleanup;
     lv_obj_set_style_text_font(s_ov_time, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(s_ov_time, current_theme.text_main, 0);
     lv_obj_align(s_ov_time, LV_ALIGN_TOP_RIGHT, -14, 9);
 
     s_scope_line = lv_line_create(box);
+    if (s_scope_line == NULL)
+      goto cleanup;
     lv_obj_set_style_line_width(s_scope_line, 2, 0);
     lv_obj_set_pos(s_scope_line, 0, 0);
     s_scope_line2 = lv_line_create(box);
+    if (s_scope_line2 == NULL)
+      goto cleanup;
     lv_obj_set_style_line_width(s_scope_line2, 2, 0);
     lv_obj_set_pos(s_scope_line2, 0, 0);
     for (int j = 0; j < SCOPE_W; j++) {
@@ -322,19 +344,21 @@ static void overlay_show(const char *title, uint32_t total_ms, int mode) {
     lv_line_set_points_mutable(s_scope_line2, s_scope_pts2, SCOPE_W);
 
     s_ov_db = lv_label_create(box);
+    if (s_ov_db == NULL)
+      goto cleanup;
     lv_obj_set_style_text_font(s_ov_db, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(s_ov_db, current_theme.text_main, 0);
     lv_obj_set_style_text_opa(s_ov_db, LV_OPA_70, 0);
     lv_obj_align(s_ov_db, LV_ALIGN_BOTTOM_LEFT, 14, -26);
 
-    s_ov_bar = lv_bar_create(box);
+    s_ov_bar = control_skin_progress_create(box);
+    if (s_ov_bar == NULL)
+      goto cleanup;
     lv_obj_set_size(s_ov_bar, OV_BOX_W - 28, 9);
     lv_obj_align(s_ov_bar, LV_ALIGN_BOTTOM_MID, 0, -12);
     lv_bar_set_range(s_ov_bar, 0, 100);
-    lv_obj_set_style_bg_color(s_ov_bar, lv_color_hex(0x202028), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_ov_bar, current_theme.bg_primary, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_ov_bar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(s_ov_bar, 5, LV_PART_MAIN);
-    lv_obj_set_style_radius(s_ov_bar, 5, LV_PART_INDICATOR);
   }
 
   lv_obj_set_style_bg_color(s_ov_dot, lv_color_hex(accent), 0);
@@ -366,6 +390,18 @@ static void overlay_show(const char *title, uint32_t total_ms, int mode) {
   s_vu_display = 0;
   if (s_ov_timer == NULL)
     s_ov_timer = lv_timer_create(overlay_tick, OVERLAY_TICK_MS, NULL);
+  if (s_ov_timer == NULL)
+    goto cleanup;
+  return true;
+cleanup:
+  if (s_ov_timer != NULL) {
+    lv_timer_delete(s_ov_timer);
+    s_ov_timer = NULL;
+  }
+  overlay_hide_cb(NULL);
+  ESP_LOGE(TAG, "Cannot allocate recorder progress display");
+  notify(NOTIFY_WARNING, "Recorder display unavailable");
+  return false;
 }
 
 static void op_done_cb(void *unused) {
@@ -493,7 +529,10 @@ static void activate(int idx) {
         REC_TARGET_MIN + menu_component_get_intensity(&s_menu, ROW_LEVEL) * REC_TARGET_STEP;
     s_state = ST_RECORDING;
     uint32_t dur_ms = (uint32_t)(s_rec_capacity / REC_RATE) * 1000 + 250;
-    overlay_show("RECORDING", dur_ms, OV_VU);
+    if (!overlay_show("RECORDING", dur_ms, OV_VU)) {
+      s_state = ST_IDLE;
+      return;
+    }
     s_busy = true;
     if (xTaskCreatePinnedToCore(
             record_task, "mic_rec", MIC_TASK_STACK, NULL, SYS_PRIO_SERVICE_LO, NULL, SYS_CORE_UI) !=
@@ -512,7 +551,10 @@ static void activate(int idx) {
     s_stop_req = false;
     s_state = ST_PLAYING;
     uint32_t dur_ms = (uint32_t)(s_rec_samples / REC_RATE) * 1000 + 150;
-    overlay_show(s_loop ? "PLAYING (loop)" : "PLAYING", dur_ms, OV_TIME);
+    if (!overlay_show(s_loop ? "PLAYING (loop)" : "PLAYING", dur_ms, OV_TIME)) {
+      s_state = ST_IDLE;
+      return;
+    }
     s_busy = true;
     if (xTaskCreatePinnedToCore(
             play_task, "mic_play", MIC_TASK_STACK, NULL, SYS_PRIO_SERVICE_LO, NULL, SYS_CORE_UI) !=
@@ -529,7 +571,8 @@ static void activate(int idx) {
     }
     if (!ui_sd_ready())
       return;
-    overlay_show("SAVING", SAVE_OV_MS, OV_TIME);
+    if (!overlay_show("SAVING", SAVE_OV_MS, OV_TIME))
+      return;
     s_busy = true;
     if (xTaskCreatePinnedToCore(save_task,
                                 "mic_save",
@@ -561,6 +604,16 @@ static void refresh_status(void) {
   else
     snprintf(buf, sizeof(buf), "IDLE   (no recording)");
   lv_label_set_text(s_status_lbl, buf);
+}
+
+static void layout_status(lv_event_t *event) {
+  (void)event;
+  if (s_menu.items_cont == NULL || s_status_lbl == NULL)
+    return;
+  lv_obj_set_height(s_menu.items_cont,
+                    ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H - STATUS_HEIGHT -
+                        STATUS_MARGIN);
+  lv_obj_set_width(s_status_lbl, ui_screen_w() - 2 * STATUS_MARGIN);
 }
 
 static void micrec_tick_cb(lv_timer_t *t) {
@@ -621,7 +674,47 @@ static void micrec_input(const input_event_t *ev, void *ctx) {
   }
 }
 
+void ui_micrec_close(void) {
+  s_stop_req = true;
+  if (s_status_timer != NULL) {
+    lv_timer_delete(s_status_timer);
+    s_status_timer = NULL;
+  }
+  if (s_ov_timer != NULL) {
+    lv_timer_delete(s_ov_timer);
+    s_ov_timer = NULL;
+  }
+  if (s_hide_timer != NULL) {
+    lv_timer_delete(s_hide_timer);
+    s_hide_timer = NULL;
+  }
+  s_ov = NULL;
+  s_ov_dot = NULL;
+  s_ov_state = NULL;
+  s_ov_time = NULL;
+  s_ov_db = NULL;
+  s_ov_bar = NULL;
+  s_scope_line = NULL;
+  s_scope_line2 = NULL;
+  s_status_lbl = NULL;
+}
+
+static void on_delete(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_micrec_close();
+    s_screen = NULL;
+    memset(&s_menu, 0, sizeof(s_menu));
+  }
+}
+
 void ui_micrec_open(void) {
+  ui_micrec_close();
+  if (s_busy) {
+    ESP_LOGW(TAG, "Previous recording operation is still finishing");
+    notify(NOTIFY_WARNING, "Audio is still finishing");
+    ui_switch_screen(SCREEN_SETTINGS);
+    return;
+  }
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
@@ -637,10 +730,9 @@ void ui_micrec_open(void) {
   s_ov_timer = NULL;
   s_state = ST_IDLE;
 
-  s_screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
 
   s_menu = menu_component_create(s_screen, "Recorder", "/assets/icons/mic.bin");
   menu_component_add_intensity(&s_menu, "/assets/icons/graphic_eq.bin", "Rec Level", 3);
@@ -649,19 +741,43 @@ void ui_micrec_open(void) {
   menu_component_add_toggle(&s_menu, "/assets/icons/repeat.bin", "Loop", false);
   menu_component_add_item(&s_menu, "/assets/icons/sd_card.bin", "Save WAV");
 
+  if (s_menu.items_cont == NULL || s_menu.title_bar == NULL || s_menu.footer == NULL ||
+      s_menu.item_count != ROW_COUNT)
+    goto cleanup;
   s_status_lbl = lv_label_create(s_screen);
+  if (s_status_lbl == NULL)
+    goto cleanup;
+  lv_obj_set_size(s_status_lbl, ui_screen_w() - 2 * STATUS_MARGIN, STATUS_HEIGHT);
+  lv_label_set_long_mode(s_status_lbl, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(s_status_lbl, LV_TEXT_ALIGN_CENTER, 0);
   lv_label_set_text(s_status_lbl, "IDLE   (no recording)");
   lv_obj_set_style_text_color(s_status_lbl, current_theme.text_main, 0);
   lv_obj_set_style_text_opa(s_status_lbl, LV_OPA_70, 0);
   lv_obj_set_style_text_font(s_status_lbl, &lv_font_montserrat_12, 0);
-  lv_obj_align(s_status_lbl, LV_ALIGN_BOTTOM_MID, 0, -4 - MENU_COMP_FOOTER_H);
+  lv_obj_align(s_status_lbl, LV_ALIGN_BOTTOM_MID, 0, -STATUS_MARGIN - MENU_COMP_FOOTER_H);
   refresh_status();
+  layout_status(NULL);
+  lv_obj_add_event_cb(s_menu.screen, layout_status, LV_EVENT_SIZE_CHANGED, NULL);
 
   if (s_status_timer == NULL)
     s_status_timer = lv_timer_create(micrec_tick_cb, STATUS_TICK_MS, NULL);
+  if (s_status_timer == NULL)
+    goto cleanup;
 
+  lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
   ui_input_set_screen_handler(micrec_input, NULL);
 
   ui_screen_load_owned(&s_screen, s_screen);
   ESP_LOGI(TAG, "mic-rec menu opened");
+  return;
+cleanup:
+  ui_micrec_close();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  memset(&s_menu, 0, sizeof(s_menu));
+  ESP_LOGE(TAG, "Cannot allocate recorder screen");
+  notify(NOTIFY_WARNING, "Recorder display unavailable");
+  ui_switch_screen(SCREEN_SETTINGS);
 }

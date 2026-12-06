@@ -20,8 +20,9 @@
 extern "C" {
 #endif
 
-/** @brief Static GATT reference catalog; does not read a connected device. */
+/** Discover devices and inspect their remote GATT services. */
 void ui_gatt_explorer_open(void);
+void ui_gatt_explorer_close(void);
 
 #ifdef __cplusplus
 }

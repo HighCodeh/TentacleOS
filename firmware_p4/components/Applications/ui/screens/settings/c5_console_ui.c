@@ -23,6 +23,7 @@
 #include "freertos/FreeRTOS.h"
 
 #include "lvgl.h"
+#include "esp_log.h"
 #include "st7789.h"
 
 #include "assets_manager.h"
@@ -36,13 +37,14 @@
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_scroll.h"
 
-#define THUMB_TICK_MS 50
+static const char *TAG = "C5_CONSOLE_UI";
+
 #define DRAIN_TICK_MS 120
 
 #define TITLE       "C5 CONSOLE"
 #define ICON        "/assets/icons/monitoring.bin"
-#define DRAG_ICON   "/assets/icons/drag_indicator.bin"
 #define FOOTER_HINT "LEFT clear  OK follow  RIGHT sync"
 
 #define BODY_X          6
@@ -52,14 +54,6 @@
 #define BODY_Y          (UI_CHROME_HEADER_H + BODY_TOP_PAD)
 #define TERM_W          (ui_screen_w() - BODY_X - RIGHT_GUTTER)
 #define TERM_H          (ui_screen_h() - BODY_Y - UI_CHROME_FOOTER_H - BODY_BOTTOM_PAD)
-
-#define SCROLL_TRACK_X   (ui_screen_w() - 13)
-#define SCROLL_TRACK_Y   54
-#define SCROLL_TRACK_LEN (ui_screen_h() - SCROLL_TRACK_Y - 34)
-#define SCROLL_LINE_W    3
-#define SCROLL_DASH      4
-#define SCROLL_THUMB_X   (ui_screen_w() - 17)
-#define SCROLL_THUMB_H   45
 
 #define LINE_STEP   24
 #define FOLLOW_SLOP 2
@@ -74,8 +68,6 @@
 
 static lv_obj_t *s_screen = NULL;
 static lv_obj_t *s_term = NULL;
-static lv_obj_t *s_thumb = NULL;
-static lv_timer_t *s_thumb_timer = NULL;
 static lv_timer_t *s_drain = NULL;
 static bool s_follow = true;
 static bool s_sync_busy = false;
@@ -143,34 +135,6 @@ static void on_c5_log(spi_id_t id, const uint8_t *payload, uint8_t len) {
     hist_write("\n", 1);
 }
 
-static void update_thumb(void) {
-  if (s_term == NULL || s_thumb == NULL)
-    return;
-  lv_obj_update_layout(s_term);
-
-  int32_t thumb_h = lv_obj_get_height(s_thumb);
-  if (thumb_h <= 0)
-    thumb_h = SCROLL_THUMB_H;
-  int32_t travel = SCROLL_TRACK_LEN - thumb_h;
-  if (travel < 0)
-    travel = 0;
-
-  int32_t scroll_y = lv_obj_get_scroll_y(s_term);
-  int32_t scroll_bottom = lv_obj_get_scroll_bottom(s_term);
-  int32_t max_scroll = scroll_y + scroll_bottom;
-
-  int32_t pos = SCROLL_TRACK_Y;
-  if (max_scroll > 0) {
-    if (scroll_y < 0)
-      scroll_y = 0;
-    if (scroll_y > max_scroll)
-      scroll_y = max_scroll;
-    pos = SCROLL_TRACK_Y + (scroll_y * travel) / max_scroll;
-  }
-  if (lv_obj_get_y(s_thumb) != pos)
-    lv_obj_set_y(s_thumb, pos);
-}
-
 static void append_text(const char *txt) {
   if (s_term == NULL || txt == NULL || txt[0] == '\0')
     return;
@@ -196,7 +160,6 @@ static void append_text(const char *txt) {
     int32_t bottom = lv_obj_get_scroll_y(s_term) + lv_obj_get_scroll_bottom(s_term);
     lv_obj_scroll_to_y(s_term, bottom, LV_ANIM_OFF);
   }
-  update_thumb();
 }
 
 static void drain_cb(lv_timer_t *t) {
@@ -211,15 +174,6 @@ static void drain_cb(lv_timer_t *t) {
     return;
   chunk[n] = '\0';
   append_text(chunk);
-}
-
-static void thumb_tick_cb(lv_timer_t *t) {
-  if (lv_screen_active() != s_screen) {
-    lv_timer_delete(t);
-    s_thumb_timer = NULL;
-    return;
-  }
-  update_thumb();
 }
 
 static void sync_done(void *data) {
@@ -265,14 +219,14 @@ static void c5_console_input(const input_event_t *ev, void *ctx) {
   switch (ev->button) {
     case INPUT_BTN_UP:
       if (nav) {
-        lv_obj_scroll_by(s_term, 0, LINE_STEP, LV_ANIM_ON);
+        ui_scroll_move(s_term, -LINE_STEP);
         s_follow = false;
       }
       break;
     case INPUT_BTN_DOWN:
       if (nav) {
         int32_t scroll_bottom = lv_obj_get_scroll_bottom(s_term);
-        lv_obj_scroll_by(s_term, 0, -LINE_STEP, LV_ANIM_ON);
+        ui_scroll_move(s_term, LINE_STEP);
         if (scroll_bottom <= LINE_STEP + FOLLOW_SLOP)
           s_follow = true;
       }
@@ -311,76 +265,62 @@ static void c5_console_input(const input_event_t *ev, void *ctx) {
 }
 
 static void on_delete(lv_event_t *e) {
-  (void)e;
-  if (s_drain) {
-    lv_timer_delete(s_drain);
-    s_drain = NULL;
-  }
-  if (s_thumb_timer) {
-    lv_timer_delete(s_thumb_timer);
-    s_thumb_timer = NULL;
-  }
+  if (lv_event_get_target(e) == s_screen)
+    ui_c5_console_close();
 }
 
-static void build_screen(void) {
+static bool build_screen(void) {
   s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
 
-  ui_chrome_header(s_screen, TITLE, ICON);
-  ui_chrome_footer(s_screen, FOOTER_HINT);
+  if (ui_chrome_header(s_screen, TITLE, ICON) == NULL ||
+      ui_chrome_footer(s_screen, FOOTER_HINT) == NULL)
+    goto cleanup;
 
   s_term = terminal_ui_create(s_screen, TERM_W, TERM_H, LV_ALIGN_TOP_LEFT, BODY_X, BODY_Y);
-  lv_obj_set_scrollbar_mode(s_term, LV_SCROLLBAR_MODE_OFF);
-  lv_textarea_set_cursor_click_pos(s_term, false);
-  lv_obj_set_style_anim_duration(s_term, 0, LV_PART_CURSOR);
-  lv_obj_set_style_opa(s_term, LV_OPA_TRANSP, LV_PART_CURSOR);
-  lv_obj_set_style_bg_opa(s_term, LV_OPA_TRANSP, LV_PART_CURSOR);
-  lv_obj_set_style_border_width(s_term, 0, LV_PART_CURSOR);
-
-  static lv_point_precise_t track_pts[2];
-  track_pts[0].x = 0;
-  track_pts[0].y = 0;
-  track_pts[1].x = 0;
-  track_pts[1].y = SCROLL_TRACK_LEN;
-  lv_obj_t *track = lv_line_create(s_screen);
-  lv_line_set_points(track, track_pts, 2);
-  lv_obj_set_pos(track, SCROLL_TRACK_X, SCROLL_TRACK_Y);
-  lv_obj_set_style_line_width(track, SCROLL_LINE_W, 0);
-  lv_obj_set_style_line_color(track, current_theme.border_inactive, 0);
-  lv_obj_set_style_line_opa(track, LV_OPA_COVER, 0);
-  lv_obj_set_style_line_dash_width(track, SCROLL_DASH, 0);
-  lv_obj_set_style_line_dash_gap(track, SCROLL_DASH, 0);
-
-  s_thumb = lv_image_create(s_screen);
-  lv_image_dsc_t *thumb_dsc = assets_get(DRAG_ICON);
-  if (thumb_dsc != NULL)
-    lv_image_set_src(s_thumb, thumb_dsc);
-  lv_obj_set_pos(s_thumb, SCROLL_THUMB_X, SCROLL_TRACK_Y);
-  lv_obj_move_foreground(s_thumb);
+  if (s_term == NULL)
+    goto cleanup;
 
   lv_textarea_set_placeholder_text(s_term, "Waiting for C5 log...");
-  update_thumb();
 
+  s_drain = lv_timer_create(drain_cb, DRAIN_TICK_MS, NULL);
+  if (s_drain == NULL)
+    goto cleanup;
   lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
   ui_input_set_screen_handler(c5_console_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
+  return true;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate console screen");
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  s_screen = s_term = NULL;
+  return false;
+}
+
+void ui_c5_console_close(void) {
+  if (s_drain != NULL) {
+    lv_timer_delete(s_drain);
+    s_drain = NULL;
+  }
 }
 
 void ui_c5_console_open(void) {
+  ui_c5_console_close();
   s_screen = NULL;
   s_term = NULL;
-  s_thumb = NULL;
-  s_thumb_timer = NULL;
   s_drain = NULL;
   s_follow = true;
-  s_sync_busy = false;
   s_trim_buf[0] = '\0';
   s_read_cursor = 0;
 
   spi_bridge_register_stream_cb(SPI_ID_SYSTEM_LOG, on_c5_log);
   hist_write_line(spi_bridge_is_alive() ? "[P4] C5 link ALIVE"
                                         : "[P4] C5 link DOWN - RIGHT to sync");
-  build_screen();
-
-  s_thumb_timer = lv_timer_create(thumb_tick_cb, THUMB_TICK_MS, NULL);
-  s_drain = lv_timer_create(drain_cb, DRAIN_TICK_MS, NULL);
+  if (!build_screen()) {
+    notify(NOTIFY_WARNING, "Console unavailable");
+    ui_switch_screen(SCREEN_C5_STATUS);
+  }
 }

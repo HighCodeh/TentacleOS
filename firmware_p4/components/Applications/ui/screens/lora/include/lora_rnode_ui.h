@@ -27,6 +27,7 @@ extern "C" {
  * mock traffic arrives. BACK or LEFT returns to the LoRa chat hub.
  */
 void ui_lora_rnode_open(void);
+void ui_lora_rnode_close(void);
 
 #ifdef __cplusplus
 }

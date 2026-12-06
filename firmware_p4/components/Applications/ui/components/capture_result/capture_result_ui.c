@@ -21,6 +21,7 @@
 #include "ui_chrome.h"
 #include "ui_theme.h"
 #include "ui_metrics.h"
+#include "ui_scroll.h"
 
 static const char *TAG = "CAPTURE_RESULT";
 
@@ -65,7 +66,7 @@ static void refresh(capture_result_t *cr) {
   for (int i = 0; i < cr->count; i++)
     style_row(cr, i, i == cr->sel);
   if (cr->count > 0 && cr->rows[cr->sel] != NULL)
-    lv_obj_scroll_to_view(cr->rows[cr->sel], LV_ANIM_ON);
+    ui_scroll_reveal(cr->rows[cr->sel]);
 }
 
 static void make_card(capture_result_t *cr, lv_obj_t *root, const capture_result_cfg_t *cfg) {
@@ -203,9 +204,7 @@ capture_result_t capture_result_create_custom(lv_obj_t *parent,
   lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(root, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
   lv_obj_set_style_pad_row(root, GAP, 0);
-  lv_obj_add_flag(root, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scroll_dir(root, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(root, LV_SCROLLBAR_MODE_OFF);
+  ui_scroll_vertical(root);
   cr.root = root;
 
   make_card(&cr, root, cfg);

@@ -35,9 +35,12 @@
 #include "ui_metrics.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
+#include "ui_list.h"
+#include "ui_scroll.h"
 
-#define REFRESH_MS        100
-#define DESFIRE_PAGE_TEXT 448U
+#define REFRESH_MS           100
+#define DESFIRE_PAGE_TEXT    448U
+#define ARCHIVE_VISIBLE_ROWS 3
 
 static screen_id_t s_return = SCREEN_NFC_MENU;
 
@@ -50,6 +53,9 @@ static bool s_archive_has_actions;
 static bool s_archive_is_working;
 static bool s_archive_exit;
 static lv_obj_t *s_body;
+static lv_obj_t *s_archive_list;
+static ui_list_row_t s_archive_rows[ARCHIVE_VISIBLE_ROWS];
+static ui_list_window_t s_archive_window;
 static bool s_write_pending;
 static bool s_t4t_create;
 static size_t s_desfire_page;
@@ -64,6 +70,7 @@ static lv_timer_t *s_timer;
 static nfc_protocol_op_t s_operation;
 static nfc_protocol_state_t s_last_state = (nfc_protocol_state_t)-1;
 
+static void archive_list_refresh(void);
 static void select_archive(bool is_previous);
 static void archive_start(nfc_protocol_op_t operation);
 
@@ -210,6 +217,9 @@ static void archive_render(const nfc_protocol_status_t *status) {
     s_archive_selected[0] = '\0';
     select_archive(false);
   }
+  if (s_archive_list != NULL)
+    lv_obj_add_flag(s_archive_list, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_remove_flag(s_body, LV_OBJ_FLAG_HIDDEN);
   const char *message = !is_success ? "Not completed; check SD and retry"
                         : status->operation == NFC_PROTOCOL_OP_ARCHIVE_RENAME ? "File renamed"
                         : status->operation == NFC_PROTOCOL_OP_ARCHIVE_DELETE
@@ -356,6 +366,89 @@ static void slix_write_submit(const char *text, void *context) {
   ui_chrome_footer_set_text(s_footer, "OK write   BACK cancel");
 }
 
+static bool archive_filename_valid(const char *name) {
+  size_t length = strlen(name);
+  return length >= 4 && strcmp(name + length - 4, ".nfc") == 0 &&
+         length + sizeof(NFC_ARCHIVE_DIRECTORY) + 1 < NFC_ARCHIVE_PATH_SIZE;
+}
+
+static void archive_list_refresh(void) {
+  if (s_archive_selected[0] == '\0') {
+    if (s_archive_list != NULL)
+      lv_obj_add_flag(s_archive_list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_body, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  if (s_archive_list == NULL) {
+    s_archive_list = ui_list_create(s_screen);
+    if (s_archive_list == NULL)
+      goto cleanup;
+    s_archive_window = ui_list_window_create(s_archive_list);
+    if (s_archive_window.before == NULL || s_archive_window.after == NULL)
+      goto cleanup;
+    for (int i = 0; i < ARCHIVE_VISIBLE_ROWS; ++i) {
+      ui_list_entry_t entry = {.title = "", .detail = "Saved NFC file", .icon = FILE_ICON_NFC};
+      s_archive_rows[i] = ui_list_row_create(s_archive_list, &entry);
+      if (s_archive_rows[i].root == NULL)
+        goto cleanup;
+    }
+  }
+  char previous[NFC_ARCHIVE_PATH_SIZE] = {0};
+  char next[NFC_ARCHIVE_PATH_SIZE] = {0};
+  uint32_t total = 0;
+  uint32_t selected_index = 0;
+  DIR *directory = opendir(NFC_ARCHIVE_DIRECTORY);
+  if (directory == NULL)
+    goto cleanup;
+  struct dirent *entry;
+  while ((entry = readdir(directory)) != NULL) {
+    const char *name = entry->d_name;
+    if (!archive_filename_valid(name))
+      continue;
+    ++total;
+    int relative = strcmp(name, s_archive_selected);
+    if (relative < 0) {
+      ++selected_index;
+      if (!previous[0] || strcmp(name, previous) > 0)
+        strlcpy(previous, name, sizeof(previous));
+    } else if (relative > 0 && (!next[0] || strcmp(name, next) < 0)) {
+      strlcpy(next, name, sizeof(next));
+    }
+  }
+  closedir(directory);
+  const char *names[ARCHIVE_VISIBLE_ROWS];
+  uint32_t visible = 0;
+  if (previous[0])
+    names[visible++] = previous;
+  uint32_t focused = visible;
+  names[visible++] = s_archive_selected;
+  if (next[0])
+    names[visible++] = next;
+  for (uint32_t i = 0; i < ARCHIVE_VISIBLE_ROWS; ++i) {
+    if (i < visible) {
+      lv_obj_remove_flag(s_archive_rows[i].root, LV_OBJ_FLAG_HIDDEN);
+      lv_label_set_text(s_archive_rows[i].title, names[i]);
+      ui_list_row_focus(s_archive_rows[i].root, i == focused);
+    } else {
+      lv_obj_add_flag(s_archive_rows[i].root, LV_OBJ_FLAG_HIDDEN);
+    }
+  }
+  lv_obj_add_flag(s_body, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_remove_flag(s_archive_list, LV_OBJ_FLAG_HIDDEN);
+  ui_list_window_set(&s_archive_window, total, selected_index - focused, visible);
+  ui_scroll_reveal(s_archive_rows[focused].root);
+  return;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot display NFC file list");
+  led_signal_error();
+  if (s_archive_list != NULL)
+    lv_obj_delete(s_archive_list);
+  s_archive_list = NULL;
+  lv_obj_remove_flag(s_body, LV_OBJ_FLAG_HIDDEN);
+  lv_label_set_text(s_status, "Cannot list files; check SD and retry");
+}
+
 static void select_archive(bool is_previous) {
   nfc_protocol_status_t status;
   nfc_protocol_service_get_status(&status);
@@ -367,9 +460,7 @@ static void select_archive(bool is_previous) {
     struct dirent *entry;
     while ((entry = readdir(directory)) != NULL) {
       const char *name = entry->d_name;
-      size_t length = strlen(name);
-      if (length < 4 || strcmp(name + length - 4, ".nfc") ||
-          length + sizeof(NFC_ARCHIVE_DIRECTORY) + 1 >= sizeof(selected))
+      if (!archive_filename_valid(name))
         continue;
       int relative = strcmp(name, s_archive_selected);
       if (!wrap[0] || (is_previous ? strcmp(name, wrap) > 0 : strcmp(name, wrap) < 0))
@@ -385,13 +476,14 @@ static void select_archive(bool is_previous) {
   lv_label_set_text(s_heading,
                     s_archive_selected[0] ? s_archive_selected : "No .nfc files in NFC dumps");
   lv_label_set_text(s_status, "Choose a saved file");
+  archive_list_refresh();
   ui_chrome_footer_set_text(s_footer, "UP/DOWN file   OK actions   BACK");
 }
 
 static void archive_actions_close(void) {
   capture_result_destroy(&s_archive_actions);
   s_archive_has_actions = false;
-  lv_obj_remove_flag(s_body, LV_OBJ_FLAG_HIDDEN);
+  archive_list_refresh();
   ui_chrome_footer_set_text(s_footer, "UP/DOWN file   OK actions   BACK");
 }
 
@@ -406,6 +498,9 @@ static void archive_start(nfc_protocol_op_t operation) {
     return;
   }
   archive_actions_close();
+  if (s_archive_list != NULL)
+    lv_obj_add_flag(s_archive_list, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_remove_flag(s_body, LV_OBJ_FLAG_HIDDEN);
   s_archive_is_working = true;
   s_archive_exit = false;
   clear_result();
@@ -439,6 +534,8 @@ static void archive_actions_open(void) {
   if (s_timer == NULL || s_archive_selected[0] == '\0')
     return;
   lv_obj_add_flag(s_body, LV_OBJ_FLAG_HIDDEN);
+  if (s_archive_list != NULL)
+    lv_obj_add_flag(s_archive_list, LV_OBJ_FLAG_HIDDEN);
   const capture_result_cfg_t config = {
       .accent = current_theme.border_accent,
       .card_icon = "/assets/icons/nfc.bin",
@@ -1007,6 +1104,8 @@ void ui_nfc_protocol_lab_open(nfc_protocol_op_t operation, const char *title) {
   s_archive_is_working = false;
   s_archive_exit = false;
   s_archive_actions = (capture_result_t){0};
+  s_archive_list = NULL;
+  s_archive_window = (ui_list_window_t){0};
   s_operation = operation;
   s_desfire_page = 0;
   s_ntag4xx_page = 0;

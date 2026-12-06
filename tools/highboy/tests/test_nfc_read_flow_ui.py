@@ -59,7 +59,7 @@ functions = "\n".join(function(signature) for signature in (
     "void ui_nfc_read_stop("))
 fixture = Path(__file__).with_suffix(".c").read_text()
 fixture = fixture.replace("/* HEADERS */", headers).replace("/* GLOBALS */", globals_).replace("/* FUNCTIONS */", functions)
-fixture = fixture.replace("/* CAPTURE UI */", (UI / "components/capture_result/capture_result_ui.c").read_text().replace('static const char *TAG = "CAPTURE_RESULT";', ''))
+fixture = fixture.replace("/* CAPTURE UI */", (UI / "components/scroll/ui_scroll.c").read_text() + (UI / "components/capture_result/capture_result_ui.c").read_text().replace('static const char *TAG = "CAPTURE_RESULT";', ''))
 path = WORK / "test.c"
 path.write_text(fixture)
 command = ["cc", "-std=gnu11", "-g", "-Werror=return-type", "-fsanitize=undefined,bounds", "-fno-sanitize-recover=all",

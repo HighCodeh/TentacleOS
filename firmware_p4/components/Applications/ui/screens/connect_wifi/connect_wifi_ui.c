@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "connect_wifi_ui.h"
+#include "ui_scroll.h"
 #include "esp_attr.h"
 
 #include <stdio.h>
@@ -327,7 +328,7 @@ static void build_join_list(void) {
   lv_obj_set_style_pad_all(col, NET_SIDE_PAD, 0);
   lv_obj_set_style_pad_row(col, NET_ROW_GAP, 0);
   lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_scroll_dir(col, LV_DIR_VER);
+  ui_scroll_vertical(col);
 
   for (int i = 0; i < s_ap_count; i++) {
     lv_obj_t *card = lv_obj_create(col);
@@ -501,7 +502,7 @@ static void connect_wifi_input(const input_event_t *ev, void *ctx) {
       break;
     case INPUT_BTN_BACK:
       if (press)
-        ui_switch_screen(SCREEN_WIFI_SETTINGS);
+        ui_switch_screen(SCREEN_WIFI_MENU);
       break;
     case INPUT_BTN_LEFT:
     case INPUT_BTN_RIGHT:

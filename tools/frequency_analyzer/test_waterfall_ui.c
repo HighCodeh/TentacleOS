@@ -94,7 +94,9 @@ static void ui_chrome_gradient(lv_obj_t *obj, lv_color_t top, lv_color_t bottom,
   lv_obj_set_style_bg_grad_color(obj, bottom, 0);
   lv_obj_set_style_bg_grad_dir(obj, LV_GRAD_DIR_VER, 0);
 }
+#define TAG control_skin_tag
 #include "../../firmware_p4/components/Applications/ui/components/button/control_skin_ui.c"
+#undef TAG
 static void ui_screen_load_owned(lv_obj_t **slot, lv_obj_t *obj) { *slot = obj; lv_screen_load(obj); }
 #define free release_buffer
 #define lv_timer_create create_timer

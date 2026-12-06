@@ -55,7 +55,7 @@ common = r"""
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define UI_CHROME_HEADER_H 42
-#define UI_CHROME_FOOTER_H 22
+#define UI_CHROME_FOOTER_H 32
 #define UI_CONTENT_FADE_MS 120
 #define SCREEN_BLE_MENU 1
 #define SCREEN_DEV_MENU 2
@@ -87,7 +87,7 @@ static lv_event_dsc_t *add_event(lv_obj_t *obj,lv_event_cb_t cb,lv_event_code_t 
 static lv_timer_t *create_timer(lv_timer_cb_t cb,uint32_t ms,void *data) {
   return fail_timer ? NULL : lv_timer_create(cb,ms,data);
 }
-static struct {lv_color_t screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_interface;} current_theme;
+static struct {lv_color_t screen_base,bg_primary,bg_secondary,bg_item_top,bg_item_bot,text_main,text_secondary,border_accent,border_interface,border_inactive;} current_theme;
 static void led_signal_error(void) {++notices;}
 static void led_signal_warning(void) {++notices;}
 static int host_link_sec_get_psk_hex(char *out,size_t cap) {assert(cap==sizeof(PSK));if(psk_error)return -1;memcpy(out,PSK,cap);return ESP_OK;}
@@ -124,7 +124,7 @@ static lv_obj_t *bar(lv_obj_t *parent,const char *text,int h,lv_align_t align) {
   lv_label_set_long_mode(label,LV_LABEL_LONG_SCROLL_CIRCULAR);lv_obj_center(label);return obj;
 }
 static void ui_chrome_header(lv_obj_t *parent,const char *text,const char *icon) {(void)icon;bar(parent,text,42,LV_ALIGN_TOP_MID);}
-static lv_obj_t *ui_chrome_footer(lv_obj_t *parent,const char *text) {return bar(parent,text,22,LV_ALIGN_BOTTOM_MID);}
+static lv_obj_t *ui_chrome_footer(lv_obj_t *parent,const char *text) {return bar(parent,text,32,LV_ALIGN_BOTTOM_MID);}
 static void ui_chrome_footer_set_text(lv_obj_t *footer,const char *text) {lv_label_set_text(lv_obj_get_child(footer,0),text);}
 typedef struct {char hostname[32],volume[32],local_ip[46],public_ip[46];uint16_t cpu,ram,disk;uint32_t ram_used_mib,ram_total_mib,disk_used_mib,disk_total_mib;} host_pc_monitor_snapshot_t;
 static bool host_pc_monitor_get(host_pc_monitor_snapshot_t *out) {
@@ -135,6 +135,7 @@ static bool host_pc_monitor_get(host_pc_monitor_snapshot_t *out) {
 #define lv_obj_add_event_cb add_event
 #define free free_checked
 """
+common += f'#include "{UI}/components/scroll/ui_scroll.c"\n'
 common += f'#include "{UI}/components/psk_qr/psk_qr_ui.c"\n'
 common += r"""
 #undef free
@@ -143,6 +144,13 @@ common += r"""
 #undef TAG
 #define lv_timer_create create_timer
 """
+common += r"""
+static int ui_chrome_gradient(lv_obj_t *o,lv_color_t a,lv_color_t b,int h) {(void)h;lv_obj_set_style_bg_color(o,a,0);lv_obj_set_style_bg_grad_color(o,b,0);return 0;}
+#define TAG skin_tag
+"""
+common += f'#include "{UI}/components/button/control_skin_ui.c"\n'
+common += f'#include "{UI}/components/button/control_glyphs.c"\n'
+common += '#undef TAG\n'
 checks = r"""
 static void flush(lv_display_t *display,const lv_area_t *area,uint8_t *pixels) {(void)area;(void)pixels;lv_display_flush_ready(display);}
 static void tick(void) {lv_tick_inc(1000);lv_timer_handler();}
@@ -213,7 +221,7 @@ int main(int argc,char **argv) {
   for(unsigned rotation=0;rotation<2;rotation++)for(unsigned theme=0;theme<2;theme++) {
     lv_display_set_resolution(display,rotation ? 320 : 240,rotation ? 240 : 320);
     current_theme.screen_base=current_theme.bg_primary=lv_color_hex(theme ? 0xeeeeee : 0x080010);
-    current_theme.bg_secondary=lv_color_hex(theme ? 0xdddddd : 0x180020);
+    current_theme.bg_item_top=current_theme.bg_item_bot=current_theme.bg_secondary=lv_color_hex(theme ? 0xdddddd : 0x180020);
     current_theme.text_main=lv_color_hex(theme ? 0x111111 : 0xffffff);
     current_theme.text_secondary=lv_color_hex(theme ? 0x333333 : 0xaaa0bb);
     current_theme.border_accent=current_theme.border_interface=lv_color_hex(theme ? 0x3050aa : 0xcc00ff);
@@ -221,7 +229,7 @@ int main(int argc,char **argv) {
     lv_obj_t *view=lv_obj_get_child(BODY,0);check_qr(view);
     char path[512];snprintf(path,sizeof(path),"%s-%u-%u.ppm",argv[1],rotation,theme);save_image(path);
     key();lv_obj_update_layout(s_screen);assert(lv_obj_has_flag(lv_obj_get_child(view,QR_SLOT_INDEX),LV_OBJ_FLAG_HIDDEN));
-    lv_area_t bounds={0,42,ui_screen_w()-1,ui_screen_h()-23};inside(view,&bounds);
+    lv_area_t bounds={0,42,ui_screen_w()-1,ui_screen_h()-UI_CHROME_FOOTER_H-1};inside(view,&bounds);
     key();check_qr(view);
     authenticated=true;has_sample=true;update();tick();tick();lv_obj_update_layout(s_screen);
 """
@@ -247,7 +255,7 @@ int main(int argc,char **argv) {
     test = write(kind + ".c", code)
     command = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-fsanitize=undefined,bounds", "-fno-sanitize-recover=all",
                "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-DLV_USE_QRCODE=1", "-I" + str(WORK), "-I" + str(BASE),
-               "-I" + str(UI / "include"), "-I" + str(UI / "components/psk_qr/include"),
+               "-I" + str(UI / "components/button/include"), "-I" + str(UI / "include"), "-I" + str(UI / "components/psk_qr/include"),
                "-I" + str(UI / "screens/bluetooth/include"), "-I" + str(UI / "screens/dev/include"),
                "-I" + str(ROOT / "firmware_p4/managed_components/lvgl__lvgl"), str(test),
                str(ROOT / "firmware_p4/managed_components/lvgl__lvgl/src/libs/qrcode/qrcodegen.c"),

@@ -13,20 +13,8 @@
 # You should have received a copy of the GNU General Public License
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
-# The UI is a mirror of firmware_p4_prototype's screens (stubbed). One recursive
-# glob picks up every screen, component and support file under ui/ (plus
-# ui_manager.c and assets_manager.c at the ui/ root) — new screens compile
-# automatically. INCLUDE_DIRS is the only hand-maintained part; add a screen's
-# include/ dir there when a new screen area is introduced.
-# Globs every ui/**/*.c (e.g. screens/files/usb_storage_ui.c). NOTE: adding a new
-# .c under ui/ needs a CMake reconfigure to re-run this glob.
+# Reconfigure after adding or removing UI sources. Include directories remain explicit.
 file(GLOB_RECURSE UI_SRCS "ui/*.c")
-
-list(REMOVE_ITEM UI_SRCS
-  "${CMAKE_CURRENT_SOURCE_DIR}/ui/screens/games/flappy_ui.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/ui/screens/games/octopet_ui.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/ui/screens/games/motion_ui.c"
-)
 
 # Application (non-UI) sources — the real drivers/services stay in the build.
 file(GLOB_RECURSE SUBGHZ_APP_SRCS "SubGhz/*.c")
@@ -119,13 +107,9 @@ idf_component_register(SRCS
   "ui/components/button/include"
   "ui/components/file_icon/include"
   "ui/components/capture_result/include"
-  "ui/components/chart/include"
   "ui/components/chrome/include"
   "ui/components/dropdown/include"
-  "ui/components/error/include"
   "ui/components/feedback/include"
-  "ui/components/footer/include"
-  "ui/components/hb_viz/include"
   "ui/components/header/include"
   "ui/components/intensity_bar/include"
   "ui/components/keyboard/include"
@@ -138,8 +122,6 @@ idf_component_register(SRCS
   "ui/components/reboot/include"
   "ui/components/page_dots/include"
   "ui/components/sigwave/include"
-  "ui/components/subghz_scope/include"
-  "ui/components/spinner/include"
   "ui/components/terminal/include"
   "ui/components/text_viewer/include"
   "ui/components/toggle/include"

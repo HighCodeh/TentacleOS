@@ -24,6 +24,10 @@
 #include "skimmer_detector.h"
 #include "notify_ui.h"
 #include "ui_chrome.h"
+#include "ui_list.h"
+#include "ui_scroll.h"
+#include "ui_semantic.h"
+#include "control_skin_ui.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
@@ -39,24 +43,17 @@ static const char *TAG = "BLE_SKIMMER_UI";
 #define DETAIL_LEN     48
 #define SUSPECTS_SHOWN 3
 
-#define COL_THREAT 0xFFB300
+#define COL_THREAT UI_COL_WARNING
 
 #define SKIM_ICON "/assets/icons/warning.bin"
 
-#define BODY_W       240
-#define BODY_H       LV_MIN(256, ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H)
-#define BODY_PAD     10
-#define BODY_GAP     8
-#define CARD_W       220
-#define CARD_H       52
 #define BANNER_H     46
 #define CARD_PAD     8
-#define TYPE_Y       2
-#define DETAIL_Y     22
 #define STATUS_Y_OFS 64
 #define SUB_Y_OFS    88
 
 static lv_obj_t *s_screen = NULL;
+static lv_obj_t *s_body;
 static lv_timer_t *s_scan_timer = NULL;
 static bool s_is_showing_results = false;
 
@@ -66,6 +63,7 @@ static void build_scanning_view(void);
 static void build_results_view(void);
 
 void ui_ble_skimmer_stop(void) {
+  s_body = NULL;
   if (s_scan_timer != NULL) {
     lv_timer_delete(s_scan_timer);
     s_scan_timer = NULL;
@@ -75,59 +73,16 @@ void ui_ble_skimmer_stop(void) {
     ESP_LOGW(TAG, "BLE shutdown failed");
 }
 
-static lv_obj_t *body_container(void) {
-  lv_obj_t *body = lv_obj_create(s_screen);
-  lv_obj_set_size(body, lv_pct(100), ui_screen_h() - UI_CHROME_HEADER_H);
-  lv_obj_align(body, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
-  lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(body, 0, 0);
-  lv_obj_set_style_radius(body, 0, 0);
-  lv_obj_set_style_pad_all(body, BODY_PAD, 0);
-  lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(body, BODY_GAP, 0);
-  return body;
-}
-
-static lv_obj_t *lit_card(lv_obj_t *parent, int w, int h) {
-  lv_obj_t *card = lv_obj_create(parent);
-  lv_obj_set_size(card, w, h);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_radius(card, 13, 0);
-  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_border_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_pad_all(card, CARD_PAD, 0);
-  lv_obj_set_style_shadow_width(card, 18, 0);
-  lv_obj_set_style_shadow_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(card, -4, 0);
-  return card;
-}
-
-static void make_suspect_card(lv_obj_t *parent, const char *name, const char *mac, int8_t rssi) {
-  lv_obj_t *card = lit_card(parent, CARD_W, CARD_H);
-
-  lv_obj_t *title = lv_label_create(card);
-  lv_label_set_text(title, name);
-  lv_obj_set_style_text_color(title, current_theme.text_main, 0);
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
-  lv_obj_align(title, LV_ALIGN_TOP_LEFT, 0, TYPE_Y);
-
-  lv_obj_t *detail = lv_label_create(card);
-  char buf[DETAIL_LEN];
-  snprintf(buf, sizeof(buf), "%s   %d dBm", mac, rssi);
-  lv_label_set_text(detail, buf);
-  lv_obj_set_style_text_color(detail, current_theme.text_secondary, 0);
-  lv_obj_set_style_text_font(detail, &lv_font_montserrat_12, 0);
-  lv_obj_align(detail, LV_ALIGN_TOP_LEFT, 0, DETAIL_Y);
+static bool make_suspect_card(lv_obj_t *parent, const char *name, const char *mac, int8_t rssi) {
+  char detail[DETAIL_LEN];
+  snprintf(detail, sizeof(detail), "%s   %d dBm", mac, rssi);
+  ui_list_row_t row = ui_list_row_create(
+      parent, &(ui_list_entry_t){.title = name, .detail = detail, .icon = FILE_ICON_FILE});
+  return row.root != NULL;
 }
 
 static void build_scanning_view(void) {
+  s_body = NULL;
   lv_obj_clean(s_screen);
 
   ui_chrome_header(s_screen, "SKIMMER SCAN", SKIM_ICON);
@@ -151,26 +106,41 @@ static void build_scanning_view(void) {
 }
 
 static void build_results_view(void) {
+  s_body = NULL;
   lv_obj_clean(s_screen);
 
   ui_chrome_header(s_screen, "SKIMMERS", SKIM_ICON);
-  ui_chrome_footer(s_screen, "BACK Back");
+  ui_chrome_footer(s_screen, "UP/DOWN scroll  BACK exit");
 
-  lv_obj_t *body = body_container();
+  lv_obj_t *body = ui_list_create(s_screen);
+  s_body = body;
+  if (body == NULL)
+    return;
 
-  lv_obj_t *banner = lit_card(body, CARD_W, BANNER_H);
+  lv_obj_t *banner = control_skin_card_create(body, lv_pct(100), BANNER_H);
+  if (banner == NULL)
+    return;
+  lv_obj_set_style_pad_all(banner, CARD_PAD, 0);
   lv_obj_set_style_bg_color(banner, lv_color_hex(COL_THREAT), 0);
   lv_obj_set_style_bg_opa(banner, LV_OPA_20, 0);
   lv_obj_set_style_border_color(banner, lv_color_hex(COL_THREAT), 0);
   lv_obj_set_style_shadow_color(banner, lv_color_hex(COL_THREAT), 0);
 
   lv_obj_t *threat = lv_label_create(banner);
+  if (threat == NULL)
+    return;
+  lv_obj_set_width(threat, lv_pct(100));
+  lv_label_set_long_mode(threat, LV_LABEL_LONG_DOT);
   lv_label_set_text(threat, LV_SYMBOL_WARNING "  SKIMMER SIGNATURE");
   lv_obj_set_style_text_color(threat, lv_color_hex(COL_THREAT), 0);
   lv_obj_set_style_text_font(threat, &lv_font_montserrat_14, 0);
   lv_obj_align(threat, LV_ALIGN_LEFT_MID, 0, -8);
 
   lv_obj_t *threat_sub = lv_label_create(banner);
+  if (threat_sub == NULL)
+    return;
+  lv_obj_set_width(threat_sub, lv_pct(100));
+  lv_label_set_long_mode(threat_sub, LV_LABEL_LONG_DOT);
   lv_label_set_text(threat_sub, "Serial BT modules nearby");
   lv_obj_set_style_text_color(threat_sub, current_theme.text_main, 0);
   lv_obj_set_style_text_font(threat_sub, &lv_font_montserrat_12, 0);
@@ -192,7 +162,8 @@ static void build_results_view(void) {
              rec[i].addr[2],
              rec[i].addr[1],
              rec[i].addr[0]);
-    make_suspect_card(body, name, mac, rec[i].rssi);
+    if (!make_suspect_card(body, name, mac, rec[i].rssi))
+      break;
     shown++;
   }
 
@@ -248,6 +219,11 @@ static void poll_cb(lv_timer_t *timer) {
 static void ble_skimmer_input(const input_event_t *ev, void *ctx) {
   (void)ctx;
   const bool press = (ev->action == INPUT_ACTION_PRESS);
+  if (s_body != NULL && (press || ev->action == INPUT_ACTION_REPEAT) &&
+      (ev->button == INPUT_BTN_UP || ev->button == INPUT_BTN_DOWN)) {
+    ui_scroll_move(s_body, ev->button == INPUT_BTN_UP ? -UI_SCROLL_STEP : UI_SCROLL_STEP);
+    return;
+  }
 
   switch (ev->button) {
     case INPUT_BTN_BACK:

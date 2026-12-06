@@ -14,7 +14,10 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "connection_settings_ui.h"
+#include <string.h>
+
 #include "esp_attr.h"
+#include "esp_err.h"
 #include "esp_log.h"
 
 #include "host_link.h"
@@ -33,6 +36,7 @@
 static const char *TAG = "CONNECTION_UI";
 static lv_timer_t *s_usb_timer;
 static bool s_usb_pending;
+static bool s_is_open;
 static bool s_usb_requested;
 
 static lv_obj_t *s_screen_conn = NULL;
@@ -41,29 +45,67 @@ static bool s_usb_no_sleep_held = false;
 
 static void usb_status_cb(lv_timer_t *timer);
 
+static void stop_idle_polling(void) {
+  if (!s_is_open && !s_usb_pending && !s_usb_no_sleep_held && !usb_mux_is_native() &&
+      s_usb_timer != NULL) {
+    lv_timer_delete(s_usb_timer);
+    s_usb_timer = NULL;
+  }
+}
+
+void ui_connection_settings_close(void) {
+  s_is_open = false;
+  stop_idle_polling();
+}
+
+static void on_delete(lv_event_t *event) {
+  if (lv_event_get_target(event) != s_screen_conn)
+    return;
+  ui_connection_settings_close();
+  s_screen_conn = NULL;
+  memset(&s_menu, 0, sizeof(s_menu));
+}
+
 static void connection_settings_input(const input_event_t *ev, void *ctx);
 
 void ui_connection_settings_open(void) {
-  if (s_usb_timer == NULL)
-    s_usb_timer = lv_timer_create(usb_status_cb, USB_STATUS_POLL_MS, NULL);
+  ui_connection_settings_close();
   if (s_screen_conn != NULL) {
     lv_obj_del(s_screen_conn);
     s_screen_conn = NULL;
   }
 
-  s_screen_conn = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen_conn, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(s_screen_conn, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(s_screen_conn, LV_OBJ_FLAG_SCROLLABLE);
+  s_screen_conn = ui_chrome_screen_create();
+  if (s_screen_conn == NULL)
+    goto cleanup;
 
   s_menu = menu_component_create(s_screen_conn, "CONNECTIONS", "/assets/icons/hub.bin");
   menu_component_add_item(&s_menu, "/assets/icons/wifi.bin", "Wi-Fi");
   menu_component_add_item(&s_menu, "/assets/icons/bluetooth.bin", "Bluetooth");
   menu_component_add_toggle(&s_menu, "/assets/icons/usb.bin", "USB NATIVE", usb_mux_is_native());
+  if (s_menu.screen == NULL || s_menu.item_count != IDX_USB_NATIVE + 1)
+    goto cleanup;
+  if (s_usb_timer == NULL)
+    s_usb_timer = lv_timer_create(usb_status_cb, USB_STATUS_POLL_MS, NULL);
+  if (s_usb_timer == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen_conn, on_delete, LV_EVENT_DELETE, NULL);
+  s_is_open = true;
 
   ui_input_set_screen_handler(connection_settings_input, NULL);
 
   ui_screen_load_owned(&s_screen_conn, s_screen_conn);
+  return;
+cleanup:
+  ui_connection_settings_close();
+  if (s_screen_conn != NULL) {
+    lv_obj_delete(s_screen_conn);
+    s_screen_conn = NULL;
+  }
+  memset(&s_menu, 0, sizeof(s_menu));
+  ESP_LOGE(TAG, "Cannot allocate Connections screen");
+  notify(NOTIFY_WARNING, "Connections display unavailable");
+  ui_switch_screen(SCREEN_SETTINGS);
 }
 
 static void usb_status_cb(lv_timer_t *timer) {
@@ -91,9 +133,10 @@ static void usb_status_cb(lv_timer_t *timer) {
       notify(NOTIFY_INFO, native ? "USB: native (serial off)" : "USB: UART bridge");
     }
   }
-  if (s_screen_conn != NULL && lv_obj_is_valid(s_screen_conn) &&
+  if (s_is_open && s_screen_conn != NULL &&
       menu_component_get_toggle(&s_menu, IDX_USB_NATIVE) != native)
     menu_component_toggle_item(&s_menu, IDX_USB_NATIVE);
+  stop_idle_polling();
 }
 
 static void conn_toggle(int sel) {

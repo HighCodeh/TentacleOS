@@ -27,6 +27,8 @@ typedef struct {
   lv_obj_t *dot;
   lv_obj_t *icon;
   lv_obj_t *label;
+  bool is_selected;
+  bool is_dim;
 } button_ui_t;
 
 /**

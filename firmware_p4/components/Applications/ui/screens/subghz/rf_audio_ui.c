@@ -160,10 +160,9 @@ void ui_rf_audio_open(void) {
   s_name = label(card, "Voice / tones / melody");
   s_state = label(card, "Ready");
   lv_obj_set_style_text_color(s_state, current_theme.border_accent, 0);
-  s_bar = lv_bar_create(body);
+  s_bar = control_skin_progress_create(body);
   lv_obj_set_size(s_bar, lv_pct(100), AUDIO_UI_BAR_HEIGHT);
   lv_obj_set_style_bg_color(s_bar, current_theme.screen_base, LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s_bar, current_theme.border_accent, LV_PART_INDICATOR);
   s_detail = label(body, "Start here, then send on Flipper.");
   lv_label_set_long_mode(s_detail, LV_LABEL_LONG_WRAP);
   s_footer = ui_chrome_footer(s_screen, "LEFT Mode   OK Listen   BACK Exit");

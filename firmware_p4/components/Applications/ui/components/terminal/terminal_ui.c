@@ -15,7 +15,12 @@
 
 #include "terminal_ui.h"
 
+#include "esp_log.h"
+
+#include "ui_scroll.h"
 #include "ui_theme.h"
+
+static const char *TAG = "TERMINAL_UI";
 
 lv_obj_t *terminal_ui_create(lv_obj_t *parent,
                              lv_coord_t width,
@@ -24,6 +29,16 @@ lv_obj_t *terminal_ui_create(lv_obj_t *parent,
                              lv_coord_t x_ofs,
                              lv_coord_t y_ofs) {
   lv_obj_t *ta = lv_textarea_create(parent);
+  if (ta == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate terminal");
+    return NULL;
+  }
+  ui_scroll_vertical(ta);
+  lv_textarea_set_cursor_click_pos(ta, false);
+  lv_obj_set_style_anim_duration(ta, 0, LV_PART_CURSOR);
+  lv_obj_set_style_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+  lv_obj_set_style_bg_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+  lv_obj_set_style_border_width(ta, 0, LV_PART_CURSOR);
   lv_obj_set_size(ta, width, height);
   lv_obj_align(ta, align, x_ofs, y_ofs);
   lv_obj_set_style_text_font(ta, &lv_font_montserrat_14, 0);

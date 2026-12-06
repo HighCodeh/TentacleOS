@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ir_controller_ui.h"
+#include "ui_scroll.h"
 
 #include <stdio.h>
 #include <stdatomic.h>
@@ -34,6 +35,9 @@
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_list.h"
+#include "control_skin_ui.h"
+#include "ui_semantic.h"
 
 static const char *TAG = "IR_CTRL_UI";
 
@@ -45,7 +49,8 @@ static const char *TAG = "IR_CTRL_UI";
 #define KEYPAD_Y      44
 #define KEYPAD_H      LV_MIN(250, ui_screen_h() - KEYPAD_Y - UI_CHROME_FOOTER_H)
 
-#define FLASH_MS 150
+#define FLASH_MS           150
+#define BUTTON_LABEL_INSET 8
 
 #define AC_FIELD_COUNT 5
 #define AC_F_POWER     0
@@ -59,19 +64,16 @@ static const char *TAG = "IR_CTRL_UI";
 #define AC_TEMP_DEFAULT   22
 #define AC_MODE_DEFAULT   IR_AC_MODE_COOL
 #define AC_FAN_DEFAULT    IR_AC_FAN_AUTO
-#define AC_ON_COLOR       0x00E676
 #define AC_TX_TASK_STACK  6144
 #define AC_TX_POLL_MS     50
 #define AC_TX_MESSAGE_LEN 80
 
-#define AC_ROW_W      210
-#define AC_ROW_H      42
-#define AC_ROW_GAP    4
-#define AC_ROW_RADIUS 10
-#define AC_ROW_PAD    16
-#define AC_ROW_BORDER 2
-#define AC_ROW_GLOW   14
-#define AC_ROW_SPREAD (-3)
+#define AC_ROW_W         (KEYPAD_W - UI_SCROLL_GUTTER)
+#define AC_ROW_H         42
+#define AC_ROW_GAP       4
+#define AC_VALUE_PERCENT 50
+#define AC_TITLE_INDEX   1
+#define AC_VALUE_INDEX   2
 
 typedef struct {
   const char *text;
@@ -259,27 +261,12 @@ void ui_ir_controller_set_device(ir_device_t dev) {
 }
 
 static void apply_focus_style(lv_obj_t *btn, bool focused) {
-  lv_obj_t *lbl = lv_obj_get_child(btn, 0);
-  lv_obj_set_style_bg_color(btn, current_theme.bg_secondary, 0);
-  if (focused) {
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(btn, current_theme.border_accent, 0);
-    lv_obj_set_style_border_width(btn, 2, 0);
-    lv_obj_set_style_shadow_color(btn, current_theme.border_accent, 0);
-    lv_obj_set_style_shadow_width(btn, 14, 0);
-    lv_obj_set_style_shadow_opa(btn, LV_OPA_50, 0);
-    lv_obj_set_style_shadow_spread(btn, -3, 0);
-    if (lbl)
-      lv_obj_set_style_text_color(lbl, current_theme.border_accent, 0);
-  } else {
-    lv_obj_set_style_bg_opa(btn, LV_OPA_80, 0);
-    lv_obj_set_style_border_color(btn, current_theme.border_inactive, 0);
-    lv_obj_set_style_border_width(btn, 2, 0);
-    lv_obj_set_style_shadow_width(btn, 0, 0);
-    lv_obj_set_style_shadow_opa(btn, LV_OPA_TRANSP, 0);
-    if (lbl)
-      lv_obj_set_style_text_color(lbl, current_theme.text_secondary, 0);
-  }
+  if (btn == NULL)
+    return;
+  control_skin_surface_state(btn, focused ? CONTROL_SKIN_FOCUS : CONTROL_SKIN_REST);
+  lv_obj_t *label = lv_obj_get_child(btn, 0);
+  if (label != NULL)
+    lv_obj_set_style_text_color(label, current_theme.text_main, 0);
 }
 
 static void set_focus(int idx) {
@@ -293,27 +280,10 @@ static void set_focus(int idx) {
 }
 
 static void ac_apply_row_style(lv_obj_t *row, bool focused) {
-  lv_obj_t *name = lv_obj_get_child(row, 0);
-  lv_obj_set_style_bg_color(row, current_theme.bg_secondary, 0);
-  if (focused) {
-    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(row, current_theme.border_accent, 0);
-    lv_obj_set_style_border_width(row, AC_ROW_BORDER, 0);
-    lv_obj_set_style_shadow_color(row, current_theme.border_accent, 0);
-    lv_obj_set_style_shadow_width(row, AC_ROW_GLOW, 0);
-    lv_obj_set_style_shadow_opa(row, LV_OPA_50, 0);
-    lv_obj_set_style_shadow_spread(row, AC_ROW_SPREAD, 0);
-    if (name)
-      lv_obj_set_style_text_color(name, current_theme.text_main, 0);
-  } else {
-    lv_obj_set_style_bg_opa(row, LV_OPA_80, 0);
-    lv_obj_set_style_border_color(row, current_theme.border_inactive, 0);
-    lv_obj_set_style_border_width(row, AC_ROW_BORDER, 0);
-    lv_obj_set_style_shadow_width(row, 0, 0);
-    lv_obj_set_style_shadow_opa(row, LV_OPA_TRANSP, 0);
-    if (name)
-      lv_obj_set_style_text_color(name, current_theme.text_secondary, 0);
-  }
+  ui_list_value_row_focus(row, focused);
+  if (row != NULL)
+    lv_label_set_long_mode(lv_obj_get_child(row, AC_VALUE_INDEX),
+                           focused ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
 }
 
 static void ac_update_values(void) {
@@ -332,7 +302,7 @@ static void ac_update_values(void) {
   lv_color_t idle = current_theme.text_secondary;
   lv_color_t body = s_ac_power ? active : idle;
   lv_obj_set_style_text_color(
-      s_ac_vals[AC_F_POWER], s_ac_power ? lv_color_hex(AC_ON_COLOR) : idle, 0);
+      s_ac_vals[AC_F_POWER], s_ac_power ? lv_color_hex(UI_COL_SUCCESS) : idle, 0);
   lv_obj_set_style_text_color(s_ac_vals[AC_F_MODE], body, 0);
   lv_obj_set_style_text_color(s_ac_vals[AC_F_TEMP], body, 0);
   lv_obj_set_style_text_color(s_ac_vals[AC_F_FAN], body, 0);
@@ -355,66 +325,55 @@ static void flash_restore_cb(lv_timer_t *t) {
 static void flash_focus(void) {
   lv_obj_t *btn = s_btn_objs[s_focus];
   lv_obj_t *lbl = lv_obj_get_child(btn, 0);
-  lv_obj_set_style_bg_color(btn, current_theme.border_accent, 0);
-  lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+  control_skin_surface_state(btn, CONTROL_SKIN_PRESSED);
   if (lbl)
     lv_obj_set_style_text_color(lbl, current_theme.screen_base, 0);
   if (s_flash_timer != NULL)
     lv_timer_delete(s_flash_timer);
   s_flash_timer = lv_timer_create(flash_restore_cb, FLASH_MS, NULL);
-  lv_timer_set_repeat_count(s_flash_timer, 1);
+  if (s_flash_timer != NULL)
+    lv_timer_set_repeat_count(s_flash_timer, 1);
+  else {
+    ESP_LOGE(TAG, "Cannot allocate control feedback timer");
+    flash_restore_cb(NULL);
+  }
 }
 
 static lv_obj_t *ac_make_row(const char *label, lv_obj_t **out_val) {
-  lv_obj_t *row = lv_obj_create(s_keypad);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(
-      row,
-      AC_ROW_W,
-      LV_MIN(AC_ROW_H, (KEYPAD_H - (AC_FIELD_COUNT - 1) * AC_ROW_GAP) / AC_FIELD_COUNT));
-  lv_obj_set_style_radius(row, AC_ROW_RADIUS, 0);
-  lv_obj_set_style_bg_grad_dir(row, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_pad_top(row, 0, 0);
-  lv_obj_set_style_pad_bottom(row, 0, 0);
-  lv_obj_set_style_pad_left(row, AC_ROW_PAD, 0);
-  lv_obj_set_style_pad_right(row, AC_ROW_PAD, 0);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(
-      row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  lv_obj_t *name = lv_label_create(row);
-  lv_label_set_text(name, label);
-  lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
-
-  lv_obj_t *val = lv_label_create(row);
-  lv_obj_set_style_text_font(val, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(val, current_theme.border_accent, 0);
-
+  int height = LV_MIN(AC_ROW_H, (KEYPAD_H - (AC_FIELD_COUNT - 1) * AC_ROW_GAP) / AC_FIELD_COUNT);
+  ui_list_value_row_t row = ui_list_value_row_create(s_keypad, AC_ROW_W, height, NULL, label, "");
+  if (row.root != NULL) {
+    lv_obj_add_flag(row.icon, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_width(row.value, LV_PCT(AC_VALUE_PERCENT));
+  }
   if (out_val != NULL)
-    *out_val = val;
-  return row;
+    *out_val = row.value;
+  return row.root;
 }
 
-static void build_ac_panel(void) {
+static bool build_ac_panel(void) {
   lv_obj_set_flex_flow(s_keypad, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(s_keypad, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_row(s_keypad, AC_ROW_GAP, 0);
 
-  for (int i = 0; i < AC_FIELD_COUNT; i++)
+  for (int i = 0; i < AC_FIELD_COUNT; i++) {
     s_ac_rows[i] = ac_make_row(AC_LABELS[i], &s_ac_vals[i]);
+    if (s_ac_rows[i] == NULL)
+      return false;
+  }
 
   s_ac_sel = 0;
   ac_update_values();
   for (int i = 0; i < AC_FIELD_COUNT; i++)
     ac_apply_row_style(s_ac_rows[i], i == s_ac_sel);
+  return true;
 }
 
 static void ac_flash(void) {
   lv_obj_t *row = s_ac_rows[s_ac_sel];
-  lv_obj_t *name = lv_obj_get_child(row, 0);
-  lv_obj_t *val = lv_obj_get_child(row, 1);
-  lv_obj_set_style_bg_color(row, current_theme.border_accent, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+  lv_obj_t *name = lv_obj_get_child(row, AC_TITLE_INDEX);
+  lv_obj_t *val = s_ac_vals[s_ac_sel];
+  control_skin_surface_state(row, CONTROL_SKIN_PRESSED);
   if (name)
     lv_obj_set_style_text_color(name, current_theme.screen_base, 0);
   if (val)
@@ -422,7 +381,12 @@ static void ac_flash(void) {
   if (s_flash_timer != NULL)
     lv_timer_delete(s_flash_timer);
   s_flash_timer = lv_timer_create(flash_restore_cb, FLASH_MS, NULL);
-  lv_timer_set_repeat_count(s_flash_timer, 1);
+  if (s_flash_timer != NULL)
+    lv_timer_set_repeat_count(s_flash_timer, 1);
+  else {
+    ESP_LOGE(TAG, "Cannot allocate control feedback timer");
+    flash_restore_cb(NULL);
+  }
 }
 
 static void ac_set_sel(int idx) {
@@ -583,14 +547,25 @@ static int neighbor(int dir) {
 
 static lv_obj_t *make_button(const rc_btn_t *def) {
   lv_obj_t *btn = lv_obj_create(s_keypad);
+  if (btn == NULL)
+    return NULL;
   lv_obj_set_size(btn, def->w, def->h);
   lv_obj_align(btn, LV_ALIGN_TOP_MID, def->dx, def->dy);
   lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_radius(btn, (def->w == def->h) ? LV_RADIUS_CIRCLE : 10, 0);
-  lv_obj_set_style_bg_grad_dir(btn, LV_GRAD_DIR_NONE, 0);
+  control_skin_surface_init(btn, def->h);
+  if (def->w == def->h)
+    lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_pad_all(btn, 0, 0);
 
   lv_obj_t *lbl = lv_label_create(btn);
+  if (lbl == NULL) {
+    lv_obj_delete(btn);
+    return NULL;
+  }
+  lv_obj_set_width(lbl, def->w - BUTTON_LABEL_INSET);
+  lv_obj_set_height(lbl, lv_font_get_line_height(&lv_font_montserrat_14));
+  lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
   lv_label_set_text(lbl, def->text);
   lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
   lv_obj_center(lbl);
@@ -599,25 +574,48 @@ static lv_obj_t *make_button(const rc_btn_t *def) {
   return btn;
 }
 
-void ui_ir_controller_open(void) {
+void ui_ir_controller_close(void) {
   ++s_screen_generation;
-  if (s_screen != NULL) {
-    lv_obj_del(s_screen);
-    s_screen = NULL;
-  }
   if (s_flash_timer != NULL) {
     lv_timer_delete(s_flash_timer);
     s_flash_timer = NULL;
+  }
+  if (s_send_timer != NULL) {
+    lv_timer_delete(s_send_timer);
+    s_send_timer = NULL;
+  }
+  ir_file_free(&s_uni);
+  s_uni_loaded = false;
+}
+
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_ir_controller_close();
+    s_screen = NULL;
+    s_keypad = NULL;
+  }
+}
+
+void ui_ir_controller_open(void) {
+  ui_ir_controller_close();
+  if (s_screen != NULL) {
+    lv_obj_del(s_screen);
+    s_screen = NULL;
   }
   s_lay = &LAYOUTS[s_device];
   load_universal(s_device);
 
   s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
 
   ui_chrome_header(s_screen, s_lay->title, "/assets/icons/settings_remote.bin");
 
   s_keypad = lv_obj_create(s_screen);
-  lv_obj_set_scroll_dir(s_keypad, LV_DIR_VER);
+  if (s_keypad == NULL)
+    goto cleanup;
+  ui_scroll_vertical(s_keypad);
   lv_obj_set_size(s_keypad, KEYPAD_W, KEYPAD_H);
   lv_obj_align(s_keypad, LV_ALIGN_TOP_LEFT, KEYPAD_MARGIN, KEYPAD_Y);
   lv_obj_set_style_bg_opa(s_keypad, LV_OPA_TRANSP, 0);
@@ -633,10 +631,14 @@ void ui_ir_controller_open(void) {
     s_ac_temp = AC_TEMP_DEFAULT;
     s_ac_fan = AC_FAN_DEFAULT;
     s_ac_brand = IR_AC_PROTO_UNKNOWN;
-    build_ac_panel();
+    if (!build_ac_panel())
+      goto cleanup;
   } else {
-    for (int i = 0; i < s_lay->count && i < MAX_BTNS; i++)
+    for (int i = 0; i < s_lay->count && i < MAX_BTNS; i++) {
       s_btn_objs[i] = make_button(&s_lay->btns[i]);
+      if (s_btn_objs[i] == NULL)
+        goto cleanup;
+    }
 
     s_focus = (s_lay->start >= 0 && s_lay->start < s_lay->count) ? s_lay->start : 0;
     apply_focus_style(s_btn_objs[s_focus], true);
@@ -651,6 +653,17 @@ void ui_ir_controller_open(void) {
   ui_chrome_footer(s_screen, s_is_ac ? "U/D pick   L/R set   OK send" : "OK Send   BACK Back");
 
   ui_screen_load_owned(&s_screen, s_screen);
+  return;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate remote controls");
+  ui_ir_controller_close();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ui_switch_screen(SCREEN_IR_REMOTE_TYPE);
+  notify(NOTIFY_WARNING, "Remote controls unavailable");
 }
 
 static void ir_controller_input(const input_event_t *ev, void *ctx) {

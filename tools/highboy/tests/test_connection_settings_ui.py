@@ -14,7 +14,7 @@
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 #
 
-"""Exercise connection settings drafts, apply results and lifecycle with real LVGL."""
+"""Exercise connection settings drafts, automatic save results and lifecycle with real LVGL."""
 from pathlib import Path
 import os
 import subprocess
@@ -69,13 +69,14 @@ enum { INPUT_BTN_BACK, INPUT_BTN_UP, INPUT_BTN_DOWN, INPUT_BTN_LEFT, INPUT_BTN_R
 typedef struct { int action, button; } input_event_t;
 static struct {
   lv_color_t screen_base, bg_primary, bg_secondary, border_accent, border_interface;
-  lv_color_t border_inactive, text_main, bg_item_top, bg_item_bot;
+  lv_color_t border_inactive, text_main, text_secondary, bg_item_top, bg_item_bot;
 } current_theme;
 static unsigned backs, notices;
 static lv_image_dsc_t *assets_get(const char *path) { (void)path; return NULL; }
 static int ui_screen_w(void) { return lv_display_get_horizontal_resolution(NULL); }
 static int ui_screen_h(void) { return lv_display_get_vertical_resolution(NULL); }
 static void ui_feedback(int event) { assert(event == UI_FB_NAV); }
+#define UI_CHROME_HEADER_H 42
 #define UI_CHROME_FOOTER_H 32
 static void ui_chrome_footer_set_text(lv_obj_t *obj, const char *text) { lv_label_set_text(lv_obj_get_child(obj, 0), text); }
 static void ui_chrome_gradient(lv_obj_t *obj, lv_color_t a, lv_color_t b, int h) {
@@ -149,11 +150,16 @@ static lv_obj_t *ui_chrome_screen_create(void) {
   lv_obj_set_style_pad_all(root, 0, 0); return root;
 }
 """
-for path in (UI / "components/toggle/toggle_ui.c",
+for path in (UI / "components/button/control_glyphs.c",
+             UI / "components/button/control_skin_ui.c",
+             UI / "components/scroll/ui_scroll.c",
+             UI / "components/file_icon/file_icon_ui.c",
+             UI / "components/list/ui_list.c",
+             UI / "components/toggle/toggle_ui.c",
              UI / "components/intensity_bar/intensity_bar_ui.c",
              UI / "components/menu_component/menu_component_ui.c",
              UI / "screens/connection_settings/connection_radio_ui.c"):
-    code += f'\n#include "{path}"\n'
+    code += f'\n#define TAG fixture_{path.stem}_tag\n#include "{path}"\n#undef TAG\n'
 code += r"""
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *buffer) {
   (void)area; (void)buffer; lv_display_flush_ready(display);
@@ -163,7 +169,7 @@ static void send(int button) {
 }
 static void check_layout(void) {
   lv_obj_update_layout(s_screen);
-  assert(s_menu.item_count == (s_kind == CONNECTION_SETTINGS_WIFI ? 7 : 6));
+  assert(s_menu.item_count == CONNECTION_RADIO_COUNT);
   lv_obj_t *labels[] = {s_menu.items[s_menu.selected], s_menu.hint_label};
   lv_obj_scroll_to_view(s_menu.items[s_menu.selected], LV_ANIM_OFF);
   lv_obj_update_layout(s_screen);
@@ -216,24 +222,24 @@ int main(void) {
       assert(!strcmp(s_wifi.ap.password, "original"));
       send(INPUT_BTN_OK); set_text("another-password");
       assert(strstr(lv_label_get_text(s_menu.val_labels[CONNECTION_RADIO_OPTION]), "another") == NULL);
-      assert(requests == before); select_row(CONNECTION_RADIO_APPLY); send(INPUT_BTN_OK);
+      assert(requests == before); send(INPUT_BTN_BACK);
       assert(requests == before + 1 && mock_status.is_busy);
       select_row(CONNECTION_RADIO_POWER); send(INPUT_BTN_OK); assert(s_wifi.enabled);
       result(false, ESP_FAIL); assert(strstr(lv_label_get_text(s_status_label), "Failed"));
-      select_row(CONNECTION_RADIO_APPLY); send(INPUT_BTN_OK); result(true, ESP_FAIL);
+      send(INPUT_BTN_BACK); result(true, ESP_FAIL);
       assert(s_is_dirty && strstr(lv_label_get_text(s_status_label), "save failed"));
       select_row(CONNECTION_RADIO_STATUS); check_layout();
       lv_obj_update_layout(s_screen); assert(lv_obj_get_height(s_status_label) <= 20);
-      select_row(CONNECTION_RADIO_APPLY); send(INPUT_BTN_OK); result(true, ESP_OK);
-      assert(!s_is_dirty && !strcmp(lv_label_get_text(s_status_label), "Applied and saved"));
+      send(INPUT_BTN_BACK); result(true, ESP_OK);
+      assert(!s_is_dirty && !s_exit_requested);
       send(INPUT_BTN_BACK); close_screen(blank);
-      ui_connection_radio_wifi_open(); assert(s_wifi.enabled); select_row(CONNECTION_RADIO_JOIN); send(INPUT_BTN_OK);
+      ui_connection_radio_wifi_open(); assert(s_wifi.enabled); assert(s_menu.item_count == CONNECTION_RADIO_COUNT);
       close_screen(blank); ui_connection_radio_ble_open(); check_layout();
       select_row(CONNECTION_RADIO_LIMIT); send(INPUT_BTN_RIGHT); assert(s_ble.max_conn == 1);
       select_row(CONNECTION_RADIO_OPTION); send(INPUT_BTN_OK); assert(!s_ble.advertising);
       select_row(CONNECTION_RADIO_NAME); send(INPUT_BTN_OK); assert(editor.max_chars == 29);
-      set_text("My Highboy"); select_row(CONNECTION_RADIO_APPLY); send(INPUT_BTN_OK);
-      send(INPUT_BTN_BACK); close_screen(blank); result(true, ESP_OK);
+      set_text("My Highboy"); send(INPUT_BTN_BACK);
+      close_screen(blank); result(true, ESP_OK);
       ui_connection_radio_ble_open(); assert(!strcmp(s_ble.name, "My Highboy"));
       select_row(CONNECTION_RADIO_NAME); send(INPUT_BTN_OK); close_screen(blank);
       assert(!keyboard_visible); ui_connection_radio_ble_open();
@@ -255,9 +261,9 @@ test = WORK / "test.c"
 test.write_text(NOTICE + code)
 command = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-fsanitize=undefined,bounds", "-fno-sanitize-recover=all",
            "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(WORK), "-I" + str(BASE)]
-for folder in ("screens/connection_settings", "components/keyboard", "components/menu_component", "components/toggle", "components/intensity_bar"):
+for folder in ("screens/connection_settings", "components/keyboard", "components/menu_component", "components/toggle", "components/intensity_bar", "components/button", "components/file_icon"):
     command += ["-I" + str(UI / folder / "include")]
-command += ["-I" + str(SERVICE / "connection_settings/include"),
+command += ["-I" + str(UI / "include"), "-I" + str(SERVICE / "connection_settings/include"),
             "-I" + str(SERVICE / "storage_api/include"),
             "-I" + str(ROOT / "firmware_p4/managed_components/lvgl__lvgl"), str(test),
             str(BASE / "build/lvgl-build/lib/liblvgl.a"), "-lm", "-o", str(WORK / "test")]

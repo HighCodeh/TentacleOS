@@ -21,8 +21,10 @@
 
 #include "esp_err.h"
 #include "lvgl.h"
+#include "esp_log.h"
 #include "st7789.h"
 
+#include "control_skin_ui.h"
 #include "keyboard_ui.h"
 #include "lora_session.h"
 #include "meshcore.h"
@@ -36,6 +38,10 @@
 #include "ui_metrics.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
+#include "ui_scroll.h"
+#include "ui_list.h"
+
+static const char *TAG = "LORA_SECUREDM_UI";
 
 #define HDR_TITLE   "SECURE DM"
 #define HDR_ICON    NULL
@@ -51,12 +57,7 @@
 #define BANNER_PAD_H 8
 #define BANNER_GAP   6
 
-#define LIST_PAD 8
-#define LIST_GAP 6
-
-#define BUBBLE_MAX_W 186
-#define BUBBLE_PAD   7
-#define BUBBLE_RAD   9
+#define BUBBLE_WIDTH_PERCENT 85
 
 #define LOCK_W    12
 #define LOCK_H    14
@@ -75,14 +76,9 @@
 
 #define SCROLL_STEP 36
 
-#define ROW_GAP    8
-#define ROW_GLOW_W 14
-#define POLL_MS    1000
+#define POLL_MS 1000
 
 #define DM_MAX_CONTACTS 32
-
-#define COL_OUTTX 0xF2EEFF
-#define COL_OUTGR 0x2A1F52
 
 typedef enum {
   DM_VIEW_CONTACTS = 0,
@@ -110,6 +106,20 @@ static int s_contact_count = 0;
 static int s_sel = 0;
 static dm_contact_t s_peer;
 static bool s_have_peer = false;
+
+void ui_lora_securedm_close(void) {
+  if (s_poll != NULL) {
+    lv_timer_delete(s_poll);
+    s_poll = NULL;
+  }
+}
+
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_lora_securedm_close();
+    s_screen = NULL;
+  }
+}
 
 static void lora_securedm_input(const input_event_t *ev, void *ctx);
 static void build_screen(void);
@@ -229,6 +239,10 @@ static lv_obj_t *make_lock(lv_obj_t *parent, lv_color_t col) {
 
 static lv_obj_t *make_seal(lv_obj_t *parent, lv_color_t col) {
   lv_obj_t *s = lv_obj_create(parent);
+  if (s == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate message seal");
+    return NULL;
+  }
   lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(s, SEAL_SZ, SEAL_SZ);
   lv_obj_set_style_radius(s, 2, 0);
@@ -285,66 +299,46 @@ static void build_banner(lv_obj_t *parent, const char *name, const char *sub, bo
 }
 
 static void add_bubble(lv_obj_t *list, bool outgoing, const char *text, const char *ts) {
-  lv_obj_t *row = lv_obj_create(list);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_width(row, lv_pct(100));
-  lv_obj_set_height(row, LV_SIZE_CONTENT);
-  lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(row, 0, 0);
-  lv_obj_set_style_pad_all(row, 0, 0);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(row,
-                        outgoing ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START,
-                        LV_FLEX_ALIGN_START,
-                        LV_FLEX_ALIGN_START);
-
-  lv_obj_t *bubble = lv_obj_create(row);
-  lv_obj_remove_flag(bubble, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(bubble, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-  lv_obj_set_style_max_width(bubble, BUBBLE_MAX_W, 0);
-  lv_obj_set_style_pad_all(bubble, BUBBLE_PAD, 0);
-  lv_obj_set_style_radius(bubble, BUBBLE_RAD, 0);
-  lv_obj_set_style_pad_row(bubble, 3, 0);
-  lv_obj_set_flex_flow(bubble, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(bubble, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-  lv_obj_set_style_border_width(bubble, 1, 0);
-  if (outgoing) {
-    lv_obj_set_style_bg_color(bubble, current_theme.border_accent, 0);
-    lv_obj_set_style_bg_grad_color(bubble, lv_color_hex(COL_OUTGR), 0);
-    lv_obj_set_style_bg_grad_dir(bubble, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(bubble, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(bubble, current_theme.border_accent, 0);
-  } else {
-    lv_obj_set_style_bg_color(bubble, current_theme.bg_primary, 0);
-    lv_obj_set_style_bg_grad_dir(bubble, LV_GRAD_DIR_NONE, 0);
-    lv_obj_set_style_bg_opa(bubble, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(bubble, current_theme.border_inactive, 0);
-  }
+  if (list == NULL)
+    return;
+  lv_obj_t *bubble = control_skin_message_create(list, outgoing, LV_PCT(BUBBLE_WIDTH_PERCENT));
+  if (bubble == NULL)
+    return;
+  lv_obj_t *row = lv_obj_get_parent(bubble);
 
   lv_obj_t *body = lv_label_create(bubble);
+  if (body == NULL)
+    goto cleanup;
   lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
-  lv_obj_set_style_max_width(body, BUBBLE_MAX_W - 2 * BUBBLE_PAD, 0);
+  lv_obj_set_width(body, LV_PCT(100));
   lv_label_set_text(body, text);
   lv_obj_set_style_text_font(body, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(
-      body, outgoing ? lv_color_hex(COL_OUTTX) : current_theme.text_main, 0);
+  lv_obj_set_style_text_color(body, current_theme.text_main, 0);
 
-  lv_obj_t *meta = bare_box(bubble, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_t *meta = lv_obj_create(bubble);
+  if (meta == NULL)
+    goto cleanup;
+  lv_obj_remove_style_all(meta);
+  lv_obj_remove_flag(meta, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_size(meta, LV_PCT(100), LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(meta, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(meta, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(meta, 4, 0);
   if (outgoing) {
     lv_obj_set_flex_align(meta, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   } else {
-    make_seal(meta, lv_color_hex(UI_COL_SUCCESS));
+    if (make_seal(meta, lv_color_hex(UI_COL_SUCCESS)) == NULL)
+      goto cleanup;
   }
 
   lv_obj_t *tlbl = lv_label_create(meta);
+  if (tlbl == NULL)
+    goto cleanup;
   if (outgoing) {
     char buf[24];
     lv_snprintf(buf, sizeof(buf), "%s %s%s", ts, LV_SYMBOL_OK, LV_SYMBOL_OK);
     lv_label_set_text(tlbl, buf);
-    lv_obj_set_style_text_color(tlbl, lv_color_hex(COL_OUTTX), 0);
+    lv_obj_set_style_text_color(tlbl, current_theme.text_secondary, 0);
     lv_obj_set_style_text_opa(tlbl, LV_OPA_70, 0);
   } else {
     lv_label_set_text(tlbl, ts);
@@ -352,26 +346,21 @@ static void add_bubble(lv_obj_t *list, bool outgoing, const char *text, const ch
   }
   lv_obj_set_style_text_font(tlbl, &lv_font_montserrat_12, 0);
 
-  lv_obj_scroll_to_view(row, LV_ANIM_ON);
+  ui_scroll_reveal(row);
+  return;
+cleanup:
+  lv_obj_delete(row);
+  ESP_LOGE(TAG, "Cannot complete secure message");
 }
 
 static void build_list_container(lv_obj_t *parent) {
-  s_list = lv_obj_create(parent);
-  lv_obj_set_size(s_list, ui_screen_w(), BODY_BOT - INPUT_H - (BODY_TOP + BANNER_H));
+  s_list = ui_list_create(parent);
+  if (s_list == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate secure message list");
+    return;
+  }
+  lv_obj_set_height(s_list, BODY_BOT - INPUT_H - (BODY_TOP + BANNER_H));
   lv_obj_align(s_list, LV_ALIGN_TOP_MID, 0, BODY_TOP + BANNER_H);
-  lv_obj_set_style_bg_opa(s_list, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(s_list, 0, 0);
-  lv_obj_set_style_pad_all(s_list, LIST_PAD, 0);
-  lv_obj_set_style_pad_row(s_list, LIST_GAP, 0);
-  lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_AUTO);
-  lv_obj_remove_flag(s_list, LV_OBJ_FLAG_SCROLL_ELASTIC);
-  lv_obj_remove_flag(s_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
-  lv_obj_set_style_bg_color(s_list, current_theme.border_accent, LV_PART_SCROLLBAR);
-  lv_obj_set_style_bg_opa(s_list, LV_OPA_COVER, LV_PART_SCROLLBAR);
-  lv_obj_set_style_width(s_list, 4, LV_PART_SCROLLBAR);
-  lv_obj_set_style_radius(s_list, 2, LV_PART_SCROLLBAR);
 }
 
 static void add_placeholder(lv_obj_t *list, const char *txt) {
@@ -384,70 +373,23 @@ static void add_placeholder(lv_obj_t *list, const char *txt) {
   lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
 }
 
-static void make_contact_row(lv_obj_t *list, int i, const dm_contact_t *c) {
-  lv_obj_t *row = lv_obj_create(list);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_width(row, lv_pct(100));
-  lv_obj_set_height(row, LV_SIZE_CONTENT);
-  lv_obj_set_style_bg_color(row, current_theme.bg_primary, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(row, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_radius(row, BUBBLE_RAD, 0);
-  lv_obj_set_style_pad_all(row, BUBBLE_PAD, 0);
-  lv_obj_set_style_pad_column(row, ROW_GAP, 0);
-  lv_obj_set_style_border_width(row, 1, 0);
-  lv_obj_set_style_border_color(row, current_theme.border_inactive, 0);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  make_lock(row, lv_color_hex(UI_COL_SUCCESS));
-
-  lv_obj_t *col = bare_box(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-  lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-  lv_obj_set_style_pad_row(col, 1, 0);
-  lv_obj_set_flex_grow(col, 1);
-
-  lv_obj_t *nm = lv_label_create(col);
-  lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
-  lv_obj_set_width(nm, lv_pct(100));
-  lv_label_set_text(nm, c->name);
-  lv_obj_set_style_text_font(nm, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(nm, current_theme.text_secondary, 0);
-
-  lv_obj_t *fp = lv_label_create(col);
-  char sub[24];
-  lv_snprintf(sub, sizeof(sub), "key %s", c->fp);
-  lv_label_set_text(fp, sub);
-  lv_obj_set_style_text_font(fp, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(fp, lv_color_hex(UI_COL_SUCCESS), 0);
-
-  s_rows[i] = row;
-  s_row_name[i] = nm;
+static void make_contact_row(lv_obj_t *list, int i, const dm_contact_t *contact) {
+  char detail[32];
+  snprintf(detail, sizeof(detail), "Key %s", contact->fp);
+  ui_list_entry_t entry = {.title = contact->name, .detail = detail, .icon = FILE_ICON_FILE};
+  ui_list_row_t row = ui_list_row_create(list, &entry);
+  if (row.root == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate secure contact row");
+    return;
+  }
+  s_rows[i] = row.root;
+  s_row_name[i] = row.title;
 }
 
 static void row_style(int i, bool selected) {
-  lv_obj_t *row = s_rows[i];
-  if (row == NULL)
+  if (i < 0 || i >= s_contact_count || s_rows[i] == NULL)
     return;
-  lv_obj_set_style_bg_color(
-      row, selected ? current_theme.bg_secondary : current_theme.bg_primary, 0);
-  lv_obj_set_style_border_color(
-      row, selected ? current_theme.border_accent : current_theme.border_inactive, 0);
-  lv_obj_set_style_border_width(row, selected ? 2 : 1, 0);
-  if (selected) {
-    lv_obj_set_style_shadow_color(row, current_theme.border_accent, 0);
-    lv_obj_set_style_shadow_width(row, ROW_GLOW_W, 0);
-    lv_obj_set_style_shadow_opa(row, LV_OPA_40, 0);
-    lv_obj_set_style_shadow_spread(row, -2, 0);
-  } else {
-    lv_obj_set_style_shadow_width(row, 0, 0);
-    lv_obj_set_style_shadow_opa(row, LV_OPA_TRANSP, 0);
-  }
-  if (s_row_name[i] != NULL)
-    lv_obj_set_style_text_color(
-        s_row_name[i], selected ? current_theme.text_main : current_theme.text_secondary, 0);
+  ui_list_row_focus(s_rows[i], selected);
 }
 
 static void select_contact(int sel) {
@@ -462,12 +404,14 @@ static void select_contact(int sel) {
     row_style(i, i == sel);
   if (s_list != NULL && s_rows[sel] != NULL) {
     lv_obj_update_layout(s_list);
-    lv_obj_scroll_to_view(s_rows[sel], LV_ANIM_ON);
+    ui_scroll_reveal(s_rows[sel]);
   }
 }
 
 static void build_contacts_list(lv_obj_t *parent) {
   build_list_container(parent);
+  if (s_list == NULL)
+    return;
   if (s_proto == LORA_PROTO_NONE) {
     add_placeholder(s_list, "Start a protocol in LoRa Chat");
     return;
@@ -483,6 +427,8 @@ static void build_contacts_list(lv_obj_t *parent) {
 
 static void build_thread_list(lv_obj_t *parent) {
   build_list_container(parent);
+  if (s_list == NULL)
+    return;
   add_placeholder(s_list, "End-to-end encrypted. OK to write.");
 }
 
@@ -574,6 +520,13 @@ static void build_screen(void) {
   }
 
   s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate LoRa screen");
+    ui_lora_securedm_close();
+    ui_switch_screen(SCREEN_LORA_CHAT);
+    return;
+  }
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
 
   ui_chrome_header(s_screen, HDR_TITLE, HDR_ICON);
 
@@ -645,16 +598,12 @@ static void lora_securedm_input(const input_event_t *ev, void *ctx) {
       break;
     case INPUT_BTN_DOWN:
       if (nav && s_list != NULL) {
-        int32_t sb = lv_obj_get_scroll_bottom(s_list);
-        if (sb > 0)
-          lv_obj_scroll_by(s_list, 0, -(sb < SCROLL_STEP ? sb : SCROLL_STEP), LV_ANIM_ON);
+        ui_scroll_move(s_list, SCROLL_STEP);
       }
       break;
     case INPUT_BTN_UP:
       if (nav && s_list != NULL) {
-        int32_t st = lv_obj_get_scroll_top(s_list);
-        if (st > 0)
-          lv_obj_scroll_by(s_list, 0, (st < SCROLL_STEP ? st : SCROLL_STEP), LV_ANIM_ON);
+        ui_scroll_move(s_list, -SCROLL_STEP);
       }
       break;
     case INPUT_BTN_OK:

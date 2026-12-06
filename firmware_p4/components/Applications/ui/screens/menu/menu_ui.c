@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "menu_ui.h"
+#include "ui_carousel.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -57,14 +58,6 @@ static const char *TAG = "UI_MENU";
 #define FAV_BADGE_Y          34
 #define FAV_ACCENT           0xF5B13D
 #define FAV_HINT_DIM         0x6D7A75
-
-static const int32_t CAROUSEL_PX[] = {-120, -75, 0, 75, 120};
-static const int32_t CAROUSEL_PY[] = {-25, -12, 0, -12, -25};
-static const int32_t CAROUSEL_SC[] = {128, 184, 256, 184, 128};
-static const int32_t CAROUSEL_OP[] = {LV_OPA_40, LV_OPA_70, LV_OPA_COVER, LV_OPA_70, LV_OPA_40};
-static const int32_t CAROUSEL_Z[] = {0, 1, 2, 1, 0};
-#define CAROUSEL_SLOTS  5
-#define CAROUSEL_CENTER 2
 
 typedef struct {
   const char *name;
@@ -210,21 +203,11 @@ static lv_image_decoder_dsc_t *s_decoders;
 static size_t s_decoder_count;
 static size_t s_preload_frame;
 
-static int32_t carousel_slot(size_t item_idx);
 static void load_item_frame(size_t item_idx, int frame);
 static void place_item(size_t item_idx, bool anim);
 static void fix_z_order(void);
 static void update_view(bool anim);
 static void menu_event_cb(lv_event_t *e);
-
-static int32_t carousel_slot(size_t item_idx) {
-  int32_t n = (int32_t)MENU_ITEM_COUNT;
-  int32_t d = ((int32_t)item_idx - (int32_t)s_selected + n) % n;
-  if (d > n / 2)
-    d -= n;
-  int32_t slot = CAROUSEL_CENTER + d;
-  return (slot >= 0 && slot < CAROUSEL_SLOTS) ? slot : -1;
-}
 
 /* Independent, noninteractive mirror of the real carousel. Only its objects
  * and static label
@@ -233,10 +216,10 @@ static int32_t carousel_slot(size_t item_idx) {
  * for the normal menu. */
 struct menu_ui_preview {
   lv_obj_t *root, *label, *badge;
-  lv_obj_t *bases[CAROUSEL_SLOTS], *icons[CAROUSEL_SLOTS];
+  lv_obj_t *bases[UI_CAROUSEL_SLOTS], *icons[UI_CAROUSEL_SLOTS];
   lv_image_dsc_t *icon_dscs[MENU_ITEM_COUNT][MENU_ITEM_FRAME_COUNT];
   lv_image_dsc_t *base_dscs[MENU_ITEM_COUNT][MENU_ITEM_FRAME_COUNT];
-  lv_image_decoder_dsc_t decoded[CAROUSEL_SLOTS * 2];
+  lv_image_decoder_dsc_t decoded[UI_CAROUSEL_SLOTS * 2];
   unsigned decoded_count;
   page_dots_t dots;
   char label_text[96];
@@ -289,9 +272,9 @@ bool menu_ui_preview_select(menu_ui_preview_t *preview, unsigned index) {
       preview->badge, fav ? lv_color_hex(FAV_ACCENT) : current_theme.text_secondary, 0);
   preview_static_dots(&preview->dots, index);
 
-  for (unsigned slot = 0; slot < CAROUSEL_SLOTS; ++slot) {
-    unsigned item = (index + MENU_ITEM_COUNT + slot - CAROUSEL_CENTER) % MENU_ITEM_COUNT;
-    unsigned frame = slot < CAROUSEL_CENTER ? 1 : slot > CAROUSEL_CENTER ? 2 : 0;
+  for (unsigned slot = 0; slot < UI_CAROUSEL_SLOTS; ++slot) {
+    unsigned item = (index + MENU_ITEM_COUNT + slot - UI_CAROUSEL_CENTER) % MENU_ITEM_COUNT;
+    unsigned frame = slot < UI_CAROUSEL_CENTER ? 1 : slot > UI_CAROUSEL_CENTER ? 2 : 0;
     const lv_image_dsc_t *base = preview->base_dscs[item][frame];
     const lv_image_dsc_t *icon = preview->icon_dscs[item][frame];
     if (base == NULL || icon == NULL)
@@ -316,16 +299,17 @@ bool menu_ui_preview_select(menu_ui_preview_t *preview, unsigned index) {
     lv_image_set_src(preview->icons[slot], icon);
     lv_obj_t *objects[] = {preview->bases[slot], preview->icons[slot]};
     for (unsigned n = 0; n < 2; ++n) {
-      lv_obj_align(objects[n], LV_ALIGN_CENTER, CAROUSEL_PX[slot], CAROUSEL_PY[slot]);
-      lv_image_set_scale(objects[n], CAROUSEL_SC[slot]);
-      lv_obj_set_style_opa(objects[n], CAROUSEL_OP[slot], 0);
+      lv_obj_align(
+          objects[n], LV_ALIGN_CENTER, g_ui_carousel_main[slot].x, g_ui_carousel_main[slot].y);
+      lv_image_set_scale(objects[n], g_ui_carousel_main[slot].scale);
+      lv_obj_set_style_opa(objects[n], g_ui_carousel_main[slot].opacity, 0);
       lv_obj_set_style_image_opa(objects[n], LV_OPA_COVER, 0);
     }
   }
   /* Same native z order: distant items, neighbors, selected center. */
-  for (int z = 0; z <= CAROUSEL_Z[CAROUSEL_CENTER]; ++z)
-    for (unsigned slot = 0; slot < CAROUSEL_SLOTS; ++slot)
-      if (CAROUSEL_Z[slot] == z) {
+  for (int z = 0; z <= g_ui_carousel_main[UI_CAROUSEL_CENTER].depth; ++z)
+    for (unsigned slot = 0; slot < UI_CAROUSEL_SLOTS; ++slot)
+      if (g_ui_carousel_main[slot].depth == z) {
         lv_obj_move_foreground(preview->bases[slot]);
         lv_obj_move_foreground(preview->icons[slot]);
       }
@@ -357,7 +341,7 @@ menu_ui_preview_t *menu_ui_preview_create(void) {
   lv_obj_set_style_bg_color(preview->root, lv_color_hex(0x000000), 0);
   lv_obj_set_style_bg_opa(preview->root, LV_OPA_COVER, 0);
   lv_obj_remove_flag(preview->root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-  for (unsigned slot = 0; slot < CAROUSEL_SLOTS; ++slot) {
+  for (unsigned slot = 0; slot < UI_CAROUSEL_SLOTS; ++slot) {
     preview->bases[slot] = lv_image_create(preview->root);
     preview->icons[slot] = lv_image_create(preview->root);
     if (preview->bases[slot] == NULL || preview->icons[slot] == NULL)
@@ -412,7 +396,7 @@ static void place_item(size_t item_idx, bool anim) {
   // Retarget from the current pose, including items leaving the visible slots.
   lv_anim_delete(s_base_imgs[item_idx], NULL);
   lv_anim_delete(s_icon_imgs[item_idx], NULL);
-  int32_t slot = carousel_slot(item_idx);
+  int32_t slot = ui_carousel_slot(item_idx, s_selected, MENU_ITEM_COUNT);
 
   if (slot < 0) {
     lv_obj_set_style_opa(s_base_imgs[item_idx], LV_OPA_TRANSP, 0);
@@ -425,7 +409,7 @@ static void place_item(size_t item_idx, bool anim) {
   lv_obj_remove_flag(s_base_imgs[item_idx], LV_OBJ_FLAG_HIDDEN);
   lv_obj_remove_flag(s_icon_imgs[item_idx], LV_OBJ_FLAG_HIDDEN);
 
-  int frame = (slot < CAROUSEL_CENTER) ? 1 : (slot > CAROUSEL_CENTER) ? 2 : 0;
+  int frame = (slot < UI_CAROUSEL_CENTER) ? 1 : (slot > UI_CAROUSEL_CENTER) ? 2 : 0;
   load_item_frame(item_idx, frame);
 
   if (s_menu_data[item_idx].base_dscs[frame] != NULL)
@@ -433,11 +417,11 @@ static void place_item(size_t item_idx, bool anim) {
   if (s_menu_data[item_idx].icon_dscs[frame] != NULL)
     lv_image_set_src(s_icon_imgs[item_idx], s_menu_data[item_idx].icon_dscs[frame]);
 
-  int32_t tx = CAROUSEL_PX[slot];
-  int32_t ty = CAROUSEL_PY[slot];
-  int32_t ts = CAROUSEL_SC[slot];
-  int32_t to = CAROUSEL_OP[slot];
-  bool is_center = (slot == CAROUSEL_CENTER);
+  int32_t tx = g_ui_carousel_main[slot].x;
+  int32_t ty = g_ui_carousel_main[slot].y;
+  int32_t ts = g_ui_carousel_main[slot].scale;
+  int32_t to = g_ui_carousel_main[slot].opacity;
+  bool is_center = (slot == UI_CAROUSEL_CENTER);
 
   if (is_center) {
     lv_obj_set_style_opa(s_base_imgs[item_idx], LV_OPA_COVER, 0);
@@ -503,14 +487,14 @@ static void fix_z_order(void) {
     int32_t z;
   } z_entry_t;
 
-  z_entry_t visible[CAROUSEL_SLOTS];
+  z_entry_t visible[UI_CAROUSEL_SLOTS];
   size_t count = 0;
 
   for (size_t i = 0; i < MENU_ITEM_COUNT; i++) {
-    int32_t slot = carousel_slot(i);
-    if (slot >= 0 && count < CAROUSEL_SLOTS) {
+    int32_t slot = ui_carousel_slot(i, s_selected, MENU_ITEM_COUNT);
+    if (slot >= 0 && count < UI_CAROUSEL_SLOTS) {
       visible[count].item_idx = i;
-      visible[count].z = CAROUSEL_Z[slot];
+      visible[count].z = g_ui_carousel_main[slot].depth;
       count++;
     }
   }

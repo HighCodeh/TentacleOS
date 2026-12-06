@@ -43,7 +43,25 @@ static bool s_formatting;
 static atomic_bool s_format_done, s_format_cancel;
 static atomic_uint s_format_percent;
 static _Atomic(const char *) s_format_stage;
-static void *s_fmt_cancel_label;
+static void *s_fmt_cancel_label, *s_fmt_overlay, *s_fmt_bar, *s_fmt_status, *s_col;
+typedef struct {void *obj;} button_ui_t;
+static button_ui_t s_act[ACT_COUNT];
+typedef int lv_timer_t;
+static lv_timer_t timer_value, *s_format_poll_timer;
+static int timer_deletes, timer_creates, builds, notices, s_format_result;
+static bool fail_timer;
+#define ESP_OK 0
+#define ESP_LOGE(...) ((void)0)
+#define NOTIFY_SAVED 1
+#define NOTIFY_WARNING 2
+#define FMT_POLL_MS 100
+static void format_done_poll(lv_timer_t *t) {(void)t;}
+static void lv_timer_delete(lv_timer_t *t) {assert(t);++timer_deletes;}
+static lv_timer_t *lv_timer_create(void (*cb)(lv_timer_t *),int period,void *arg) {
+ (void)cb;(void)period;(void)arg;++timer_creates;return fail_timer?NULL:&timer_value;
+}
+static void build_screen(void) {++builds;}
+static void notify(int kind,const char *message) {(void)kind;(void)message;++notices;}
 static int s_sel, screens, actions;
 static void lv_label_set_text(void *label,const char *text) { assert(label); assert(!strcmp(text,"Cancelling...")); }
 static void ui_switch_screen(int screen) { (void)screen; screens++; }
@@ -52,7 +70,8 @@ static void ui_feedback(int kind) { (void)kind; }
 static void fire_action(int index) { (void)index; actions++; }
 """
 for name in ['static void cancel_format(', 'static void cancel_format_event(',
-             'static bool format_progress(', 'static void storage_settings_input(']:
+             'static bool format_progress(', 'static void storage_settings_input(',
+             'void ui_storage_settings_close(', 'void ui_storage_settings_open(']:
     code+=function(name)+'\n'
 code+=r"""
 int main(void) {
@@ -72,10 +91,20 @@ int main(void) {
  s_format_cancel=false; s_format_done=true; cancel_format_event(NULL); assert(!s_format_cancel);
  s_fmt_cancel_label=NULL; s_format_done=false; cancel_format_event(NULL); assert(s_format_cancel);
  s_formatting=false; ev.button=INPUT_BTN_BACK; storage_settings_input(&ev,NULL); assert(screens==1);
+ s_formatting=true;s_format_done=false;s_format_cancel=false;
+ s_format_poll_timer=&timer_value;s_fmt_bar=&timer_value;s_fmt_overlay=&timer_value;
+ ui_storage_settings_close();ui_storage_settings_close();
+ assert(timer_deletes==1 && !s_format_poll_timer && !s_fmt_bar && !s_fmt_overlay);
+ assert(s_formatting && !s_format_cancel);
+ ui_storage_settings_open();assert(timer_creates==1 && builds==1 && s_format_poll_timer);
+ ui_storage_settings_close();s_format_done=true;s_format_result=ESP_OK;
+ ui_storage_settings_open();assert(!s_formatting && builds==2 && notices==1 && !s_format_poll_timer);
+ s_formatting=true;s_format_done=false;fail_timer=true;
+ ui_storage_settings_open();assert(screens==2 && builds==2 && s_formatting && !s_format_poll_timer);
 }
 """
 with tempfile.TemporaryDirectory(prefix='hb-format-ui-') as temporary:
-    work=Path(temporary); (work/'test.c').write_text(code)
+    work=Path(temporary); (work/'test.c').write_text(source.split('#include',1)[0]+code)
     subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(work/'test.c'),'-o',str(work/'test')],check=True)
     subprocess.run([str(work/'test')],check=True)
-print('PASS: format UI cancellation via OK/BACK/touch, no repeated actions, detached overlay')
+print('PASS: format UI cancellation via OK/BACK/touch, no repeated actions, detached overlay, close/reopen during worker, finished result, timer allocation failure')

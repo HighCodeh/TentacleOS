@@ -22,6 +22,8 @@
 #include "lvgl.h"
 
 #include "capture_result_ui.h"
+#include "ui_list.h"
+#include "ui_metrics.h"
 #include "ir.h"
 #include "ir_ac.h"
 #include "ir_store.h"
@@ -37,26 +39,20 @@
 
 static const char *TAG = "IR_RX_UI";
 
-#define HEADER_TITLE_Y     10
-#define HEADER_RULE_Y      32
-#define HEADER_RULE_W      70
-#define HEADER_RULE_H      2
-#define HEADER_RULE_RADIUS 1
-
-#define STATUS_Y 48
-#define DETAIL_Y 66
+#define CONTENT_MARGIN 12
+#define STATUS_Y       (UI_CHROME_HEADER_H + 6)
+#define DETAIL_Y       (STATUS_Y + 18)
+#define CARD_Y         (DETAIL_Y + 24)
+#define WAVES_Y        (DETAIL_Y + 18)
+#define SIGNAL_HEIGHT  40
+#define SIGNAL_GAP     4
+#define WAVES_MAX_SIZE 140
+#define SIGNAL_BOTTOM  (UI_CHROME_FOOTER_H + SIGNAL_GAP)
+#define CONTENT_WIDTH  (ui_screen_w() - CONTENT_MARGIN * 2)
 
 #define POLL_TICK_MS      50
 #define CAPTURE_WINDOW_MS 1500 // one ir_capture_start() window; re-armed while listening
 #define DOT_CYCLE_MS      350
-
-#define CARD_W       162
-#define CARD_H       82
-#define CARD_RADIUS  12
-#define CARD_BORDER  2
-#define CARD_Y_OFS   -28
-#define CARD_RISE_PX 70
-#define CARD_RISE_MS 450
 
 #define IR_ICON "/assets/icons/settings_input_antenna.bin"
 
@@ -115,10 +111,6 @@ static void clear_result(void) {
   capture_result_destroy(&s_cr);
 }
 
-static void card_rise_cb(void *var, int32_t v) {
-  lv_obj_set_style_translate_y((lv_obj_t *)var, v, 0);
-}
-
 static void set_status(const char *text, bool success) {
   if (s_status_label == NULL)
     return;
@@ -135,6 +127,28 @@ static void set_hint(const char *text) {
 static void stop_listening(void) {
   s_listening = false;
   ir_capture_reset();
+}
+
+void ui_ir_receive_close(void) {
+  if (s_tick_timer != NULL) {
+    lv_timer_delete(s_tick_timer);
+    s_tick_timer = NULL;
+  }
+  stop_listening();
+}
+
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_ir_receive_close();
+    s_screen = NULL;
+    s_status_label = NULL;
+    s_detail_label = NULL;
+    s_hint_label = NULL;
+    s_waves = NULL;
+    s_sig = NULL;
+    s_card = NULL;
+    s_cr = (capture_result_t){0};
+  }
 }
 
 static void start_capture(void) {
@@ -174,55 +188,36 @@ static void build_captured_card(void) {
   if (s_detail_label)
     lv_label_set_text(s_detail_label, "");
 
-  s_card = lv_obj_create(s_screen);
-  lv_obj_remove_flag(s_card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(s_card, CARD_W, CARD_H);
-  lv_obj_align(s_card, LV_ALIGN_CENTER, 0, CARD_Y_OFS);
-  lv_obj_set_style_radius(s_card, CARD_RADIUS, 0);
-  lv_obj_set_style_bg_opa(s_card, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(s_card, current_theme.bg_primary, 0);
-  lv_obj_set_style_bg_grad_color(s_card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_grad_dir(s_card, LV_GRAD_DIR_VER, 0);
-  lv_obj_set_style_border_width(s_card, CARD_BORDER, 0);
-  lv_obj_set_style_border_color(s_card, current_theme.border_accent, 0);
-  lv_obj_set_style_pad_all(s_card, 6, 0);
-
-  lv_obj_t *info = lv_label_create(s_card);
+  const char *protocol =
+      s_is_ac ? ir_ac_protocol_name(s_ac.protocol) : ir_protocol_name(s_captured.protocol);
   if (s_is_ac) {
     snprintf(s_card_text,
              sizeof(s_card_text),
-             LV_SYMBOL_OK " %s\n%s %dC  %s  %s",
-             ir_ac_protocol_name(s_ac.protocol),
+             "%s %dC / %s / %s",
              ir_ac_mode_name(s_ac.mode),
              (int)s_ac.temp_c,
              ir_ac_fan_name(s_ac.fan),
              s_ac.power ? "ON" : "OFF");
-    lv_obj_set_style_text_align(info, LV_TEXT_ALIGN_CENTER, 0);
   } else if (s_captured.protocol != IR_PROTO_UNKNOWN) {
     snprintf(s_card_text,
              sizeof(s_card_text),
-             LV_SYMBOL_OK "  %s   0x%02lX / 0x%02lX",
-             ir_protocol_name(s_captured.protocol),
+             "0x%02lX / 0x%02lX",
              (unsigned long)s_captured.address,
              (unsigned long)s_captured.command);
   } else {
-    snprintf(s_card_text, sizeof(s_card_text), LV_SYMBOL_OK "  RAW signal");
+    protocol = "RAW signal";
+    snprintf(s_card_text, sizeof(s_card_text), "Undecoded capture");
   }
-  lv_label_set_text(info, s_card_text);
-  lv_obj_set_style_text_color(info, current_theme.text_main, 0);
-  lv_obj_set_style_text_font(info, &lv_font_montserrat_12, 0);
-  lv_obj_align(info, LV_ALIGN_TOP_MID, 0, 0);
-
-  sigwave_create_static(s_card, LV_ALIGN_BOTTOM_MID, 0, -2);
-
-  lv_anim_t a;
-  lv_anim_init(&a);
-  lv_anim_set_var(&a, s_card);
-  lv_anim_set_exec_cb(&a, card_rise_cb);
-  lv_anim_set_values(&a, CARD_RISE_PX, 0);
-  lv_anim_set_duration(&a, CARD_RISE_MS);
-  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-  lv_anim_start(&a);
+  ui_list_entry_t entry = {.title = protocol, .detail = s_card_text, .icon = FILE_ICON_IR};
+  ui_list_row_t row = ui_list_row_create(s_screen, &entry);
+  s_card = row.root;
+  if (s_card != NULL) {
+    lv_obj_set_width(s_card, CONTENT_WIDTH);
+    lv_obj_align(s_card, LV_ALIGN_TOP_MID, 0, CARD_Y);
+  } else {
+    ESP_LOGE(TAG, "Cannot allocate IR capture card");
+    notify(NOTIFY_WARNING, "Capture preview unavailable");
+  }
 
   s_captured_at = lv_tick_get();
   set_hint(HINT_SHOW);
@@ -327,6 +322,7 @@ static void show_options(void) {
 }
 
 void ui_ir_receive_open(void) {
+  ui_ir_receive_close();
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
@@ -340,10 +336,15 @@ void ui_ir_receive_open(void) {
   s_is_ac = false;
 
   s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
 
   ui_chrome_header(s_screen, "Learn", "/assets/icons/settings_input_antenna.bin");
 
   s_status_label = lv_label_create(s_screen);
+  if (s_status_label == NULL)
+    goto cleanup;
   lv_label_set_text(s_status_label, STATUS_IDLE);
   lv_obj_set_style_text_color(s_status_label, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_status_label, &lv_font_montserrat_14, 0);
@@ -351,24 +352,45 @@ void ui_ir_receive_open(void) {
   lv_obj_align(s_status_label, LV_ALIGN_TOP_MID, 0, STATUS_Y);
 
   s_detail_label = lv_label_create(s_screen);
+  if (s_detail_label == NULL)
+    goto cleanup;
   lv_label_set_text(s_detail_label, "");
   lv_obj_set_style_text_color(s_detail_label, current_theme.border_accent, 0);
   lv_obj_set_style_text_font(s_detail_label, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_align(s_detail_label, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(s_detail_label, LV_ALIGN_TOP_MID, 0, DETAIL_Y);
 
-  s_waves = waves_create(s_screen, LV_ALIGN_CENTER, 0, 12, NULL, IR_ICON);
+  s_waves = waves_create(s_screen, LV_ALIGN_TOP_MID, 0, WAVES_Y, NULL, IR_ICON);
+  if (s_waves == NULL)
+    goto cleanup;
+  int32_t wave_size = ui_screen_h() - SIGNAL_BOTTOM - SIGNAL_HEIGHT - SIGNAL_GAP - WAVES_Y;
+  if (wave_size > WAVES_MAX_SIZE)
+    wave_size = WAVES_MAX_SIZE;
+  lv_obj_set_size(s_waves, wave_size, wave_size);
   lv_obj_set_style_opa(s_waves, WAVES_IDLE_OPA, 0);
-  s_sig = sigwave_create(s_screen, LV_ALIGN_BOTTOM_MID, 0, -28);
+  s_sig = sigwave_create(s_screen, LV_ALIGN_BOTTOM_MID, 0, -SIGNAL_BOTTOM);
+  if (s_sig == NULL)
+    goto cleanup;
   lv_obj_add_flag(s_sig, LV_OBJ_FLAG_HIDDEN);
 
   s_hint_label = ui_chrome_footer(s_screen, HINT_IDLE);
 
   if (s_tick_timer == NULL)
     s_tick_timer = lv_timer_create(ir_receive_tick_cb, POLL_TICK_MS, NULL);
+  if (s_tick_timer == NULL)
+    goto cleanup;
   ui_input_set_screen_handler(ir_receive_input, NULL);
 
   ui_screen_load_owned(&s_screen, s_screen);
+  return;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate IR receive screen");
+  ui_ir_receive_close();
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  ui_switch_screen(SCREEN_IR_MENU);
+  notify(NOTIFY_WARNING, "IR receive screen unavailable");
 }
 
 static void capturing_tick(void) {

@@ -27,6 +27,8 @@
 #include "st7789.h"
 
 #include "audio_i2s.h"
+#include "notify_ui.h"
+#include "ui_semantic.h"
 #include "ui_chrome.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
@@ -241,10 +243,29 @@ static void anim_timer_cb(lv_timer_t *t) {
   }
 }
 
-void ui_spectrum_open(void) {
+void ui_spectrum_close(void) {
   s_running = false;
+  if (s_anim_timer != NULL) {
+    lv_timer_delete(s_anim_timer);
+    s_anim_timer = NULL;
+  }
+}
+
+static void on_delete(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen)
+    ui_spectrum_close();
+}
+
+void ui_spectrum_open(void) {
+  ui_spectrum_close();
   for (int i = 0; i < TASK_STOP_RETRIES && s_task_active; i++)
     vTaskDelay(pdMS_TO_TICKS(TASK_STOP_DELAY_MS));
+  if (s_task_active) {
+    ESP_LOGW(TAG, "Previous spectrum capture is still stopping");
+    notify(NOTIFY_WARNING, "Audio is still stopping");
+    ui_switch_screen(SCREEN_SETTINGS);
+    return;
+  }
 
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
@@ -283,7 +304,7 @@ void ui_spectrum_open(void) {
 
   s_clip_label = lv_label_create(s_screen);
   lv_label_set_text(s_clip_label, "CLIP");
-  lv_obj_set_style_text_color(s_clip_label, lv_color_hex(0xFF5252), 0);
+  lv_obj_set_style_text_color(s_clip_label, lv_color_hex(UI_COL_DANGER), 0);
   lv_obj_set_style_text_font(s_clip_label, &lv_font_montserrat_12, 0);
   lv_obj_align(s_clip_label, LV_ALIGN_TOP_LEFT, 8, band_top + STATUS_ROW_TOP_OFS);
   lv_obj_add_flag(s_clip_label, LV_OBJ_FLAG_HIDDEN);
@@ -321,8 +342,8 @@ void ui_spectrum_open(void) {
     lv_obj_set_style_border_width(bar, 0, 0);
     lv_obj_set_style_pad_all(bar, 0, 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(bar, lv_color_hex(0xFF5252), 0);
-    lv_obj_set_style_bg_grad_color(bar, lv_color_hex(0x00E676), 0);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(UI_COL_DANGER), 0);
+    lv_obj_set_style_bg_grad_color(bar, lv_color_hex(UI_COL_SUCCESS), 0);
     lv_obj_set_style_bg_grad_dir(bar, LV_GRAD_DIR_VER, 0);
     s_bars[i] = bar;
   }
@@ -370,21 +391,27 @@ void ui_spectrum_open(void) {
     lv_obj_set_y(s_caps[i], s_plot_h - CAP_H);
   }
 
-  s_running = true;
-  if (xTaskCreatePinnedToCore(spectrum_task,
-                              "spectrum",
-                              SPECTRUM_TASK_STACK,
-                              NULL,
-                              SPECTRUM_TASK_PRIORITY,
-                              NULL,
-                              SPECTRUM_TASK_CORE) != pdPASS) {
+  s_anim_timer = lv_timer_create(anim_timer_cb, ANIM_TIMER_MS, NULL);
+  s_running = s_anim_timer != NULL;
+  if (!s_running) {
+    ESP_LOGE(TAG, "Cannot allocate spectrum refresh timer");
+    lv_label_set_text(s_db_label, "Not enough memory");
+  }
+  s_task_active = s_running;
+  if (s_running && xTaskCreatePinnedToCore(spectrum_task,
+                                           "spectrum",
+                                           SPECTRUM_TASK_STACK,
+                                           NULL,
+                                           SPECTRUM_TASK_PRIORITY,
+                                           NULL,
+                                           SPECTRUM_TASK_CORE) != pdPASS) {
     ESP_LOGE(TAG, "spectrum task create failed");
-    s_running = false;
+    s_task_active = false;
+    ui_spectrum_close();
+    lv_label_set_text(s_db_label, "Audio could not start");
   }
 
-  if (s_anim_timer == NULL)
-    s_anim_timer = lv_timer_create(anim_timer_cb, ANIM_TIMER_MS, NULL);
-
+  lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
   ui_input_set_screen_handler(spectrum_input, NULL);
 
   ui_screen_load_owned(&s_screen, s_screen);

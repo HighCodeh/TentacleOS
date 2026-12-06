@@ -15,6 +15,8 @@
 
 #include "file_icon_ui.h"
 
+#include "esp_log.h"
+
 #include "ui_theme.h"
 
 #define FILE_ICON_WIDTH     32
@@ -24,6 +26,8 @@
 #define FILE_ICON_LAYERS    2
 
 #include "file_icon_data.inc"
+
+static const char *TAG = "FILE_ICON";
 
 void file_icon_ui_set(lv_obj_t *icon, file_icon_kind_t kind) {
   if (icon == NULL)
@@ -43,15 +47,25 @@ void file_icon_ui_set(lv_obj_t *icon, file_icon_kind_t kind) {
 
 lv_obj_t *file_icon_ui_create(lv_obj_t *parent, file_icon_kind_t kind, int width) {
   lv_obj_t *icon = lv_obj_create(parent);
+  if (icon == NULL)
+    goto cleanup;
   lv_obj_remove_style_all(icon);
   lv_obj_remove_flag(icon, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
   int height = width * FILE_ICON_HEIGHT / FILE_ICON_WIDTH;
   lv_obj_set_size(icon, width, height);
   for (unsigned i = 0; i < FILE_ICON_LAYERS; ++i) {
     lv_obj_t *layer = lv_image_create(icon);
+    if (layer == NULL)
+      goto cleanup;
     lv_obj_set_size(layer, width, height);
     lv_image_set_inner_align(layer, LV_IMAGE_ALIGN_STRETCH);
   }
   file_icon_ui_set(icon, kind);
   return icon;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot create file icon");
+  if (icon != NULL)
+    lv_obj_delete(icon);
+  return NULL;
 }

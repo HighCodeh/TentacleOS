@@ -47,9 +47,13 @@
 #include "ui_metrics.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
+#include "control_skin_ui.h"
+#include "ui_scroll.h"
 #include "waves_ui.h"
 
 static const char *TAG = "LORA_MESH";
+
+#define CHAT_SCROLL_STEP 36
 
 #define HOME_CHAT_INDEX 0
 #define HOME_MQTT_INDEX 9
@@ -186,40 +190,10 @@ static void start_active_proto(lora_proto_t proto) {
   }
 }
 
-static void transy_cb(void *var, int32_t v) {
-  lv_obj_set_style_translate_y((lv_obj_t *)var, v, 0);
-}
-
-static void card_rise(lv_obj_t *o) {
-  lv_anim_t a;
-  lv_anim_init(&a);
-  lv_anim_set_var(&a, o);
-  lv_anim_set_exec_cb(&a, transy_cb);
-  lv_anim_set_values(&a, 26, 0);
-  lv_anim_set_duration(&a, 300);
-  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-  lv_anim_start(&a);
-}
-
-static lv_obj_t *lit_panel(lv_obj_t *parent, int w, int h, lv_color_t accent) {
-  lv_obj_t *p = lv_obj_create(parent);
-  lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(p, w, h);
-  lv_obj_set_style_radius(p, 13, 0);
-  lv_obj_set_style_bg_color(p, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(p, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(p, 1, 0);
-  lv_obj_set_style_border_color(p, accent, 0);
-  lv_obj_set_style_shadow_color(p, accent, 0);
-  lv_obj_set_style_shadow_width(p, 14, 0);
-  lv_obj_set_style_shadow_opa(p, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(p, -3, 0);
-  return p;
-}
-
 static lv_obj_t *make_badge(lv_obj_t *parent, const char *path, lv_color_t accent) {
   lv_obj_t *badge = lv_obj_create(parent);
+  if (badge == NULL)
+    return NULL;
   lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(badge, BADGE_SIZE, BADGE_SIZE);
   lv_obj_set_style_radius(badge, 8, 0);
@@ -232,6 +206,10 @@ static lv_obj_t *make_badge(lv_obj_t *parent, const char *path, lv_color_t accen
   lv_image_dsc_t *dsc = assets_get(path);
   if (dsc != NULL) {
     lv_obj_t *img = lv_image_create(badge);
+    if (img == NULL) {
+      lv_obj_delete(badge);
+      return NULL;
+    }
     lv_image_set_src(img, dsc);
     int32_t longest = dsc->header.w > dsc->header.h ? dsc->header.w : dsc->header.h;
     if (longest > 0)
@@ -356,15 +334,20 @@ static void build_configs_view(void) {
 
 static lv_obj_t *make_companion_card(lv_obj_t *parent, bool linked, lv_color_t accent) {
   lv_color_t edge = linked ? lv_color_hex(UI_COL_SUCCESS) : accent;
-  lv_obj_t *card = lit_panel(parent, 200, 60, edge);
+  lv_obj_t *card = control_skin_card_create(parent, ui_screen_w() - 24, 60);
+  if (card == NULL)
+    return NULL;
   lv_obj_set_style_pad_all(card, 8, 0);
   lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(card, 8, 0);
 
-  make_badge(card, "/assets/icons/bluetooth.bin", edge);
+  if (make_badge(card, "/assets/icons/bluetooth.bin", edge) == NULL)
+    goto cleanup;
 
   lv_obj_t *txt = lv_obj_create(card);
+  if (txt == NULL)
+    goto cleanup;
   lv_obj_remove_flag(txt, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(txt, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
   lv_obj_set_style_bg_opa(txt, LV_OPA_TRANSP, 0);
@@ -374,11 +357,19 @@ static lv_obj_t *make_companion_card(lv_obj_t *parent, bool linked, lv_color_t a
   lv_obj_set_flex_grow(txt, 1);
 
   lv_obj_t *nm = lv_label_create(txt);
-  lv_label_set_text(nm, "HighBoy Companion");
+  if (nm == NULL)
+    goto cleanup;
+  lv_obj_set_width(nm, ui_screen_w() - 24 - BADGE_SIZE - 56);
+  lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
+  lv_label_set_text(nm, "Companion");
   lv_obj_set_style_text_color(nm, current_theme.text_main, 0);
   lv_obj_set_style_text_font(nm, &lv_font_montserrat_14, 0);
 
   lv_obj_t *sub = lv_label_create(txt);
+  if (sub == NULL)
+    goto cleanup;
+  lv_obj_set_width(sub, ui_screen_w() - 24 - BADGE_SIZE - 56);
+  lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
   lv_label_set_text(sub, linked ? "Linked  \xC2\xB7  BLE" : "v1.2  \xC2\xB7  BLE");
   lv_obj_set_style_text_color(
       sub, linked ? lv_color_hex(UI_COL_SUCCESS) : current_theme.text_secondary, 0);
@@ -386,11 +377,17 @@ static lv_obj_t *make_companion_card(lv_obj_t *parent, bool linked, lv_color_t a
 
   if (linked) {
     lv_obj_t *chk = lv_label_create(card);
+    if (chk == NULL)
+      goto cleanup;
     lv_label_set_text(chk, LV_SYMBOL_OK);
     lv_obj_set_style_text_color(chk, lv_color_hex(UI_COL_SUCCESS), 0);
     lv_obj_set_style_text_font(chk, &lv_font_montserrat_14, 0);
   }
   return card;
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate LoRa Companion card");
+  lv_obj_delete(card);
+  return NULL;
 }
 
 static void conn_dots_cb(void *var, int32_t v) {
@@ -430,9 +427,9 @@ static void build_connect(void) {
   s_linked = lora_session_app_connected();
 
   if (!s_linked) {
-    lora_session_app_connect();
-
     s_status_label = lv_label_create(s_screen);
+    if (s_status_label == NULL)
+      goto cleanup;
     lv_label_set_text(s_status_label, "Waiting for app");
     lv_obj_set_style_text_color(s_status_label, current_theme.text_main, 0);
     lv_obj_set_style_text_font(s_status_label, &lv_font_montserrat_14, 0);
@@ -440,6 +437,8 @@ static void build_connect(void) {
 
     if (proto_for_sel(s_proto) == LORA_PROTO_MESHCORE) {
       lv_obj_t *pin_lbl = lv_label_create(s_screen);
+      if (pin_lbl == NULL)
+        goto cleanup;
       lv_label_set_text_fmt(
           pin_lbl, "Pairing PIN  %06lu", (unsigned long)meshcore_phoneapi_get_pin());
       lv_obj_set_style_text_color(pin_lbl, accent, 0);
@@ -456,17 +455,32 @@ static void build_connect(void) {
     lv_anim_set_repeat_count(&ad, LV_ANIM_REPEAT_INFINITE);
     lv_anim_start(&ad);
 
-    waves_create(
-        s_screen, LV_ALIGN_CENTER, 0, -18, LV_SYMBOL_BLUETOOTH, "/assets/icons/bluetooth.bin");
+    int wave_size = LV_MIN(140, ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H - 118);
+    lv_obj_t *waves = waves_create(s_screen,
+                                   LV_ALIGN_TOP_MID,
+                                   0,
+                                   UI_CHROME_HEADER_H + 50,
+                                   LV_SYMBOL_BLUETOOTH,
+                                   "/assets/icons/bluetooth.bin");
+    if (waves == NULL)
+      goto cleanup;
+    lv_obj_set_size(waves, wave_size, wave_size);
 
     lv_obj_t *card = make_companion_card(s_screen, false, accent);
-    lv_obj_align(card, LV_ALIGN_CENTER, 0, 86);
+    if (card == NULL)
+      goto cleanup;
+    lv_obj_align(card, LV_ALIGN_BOTTOM_MID, 0, -(UI_CHROME_FOOTER_H + 6));
 
     s_connect_timer = lv_timer_create(connect_poll_cb, CONNECT_POLL_MS, NULL);
+    if (s_connect_timer == NULL)
+      goto cleanup;
+    lora_session_app_connect();
 
     ui_chrome_footer(s_screen, "BACK to cancel");
   } else {
     lv_obj_t *st = lv_label_create(s_screen);
+    if (st == NULL)
+      goto cleanup;
     lv_label_set_text(st, "Companion linked!");
     lv_obj_set_style_text_color(st, lv_color_hex(UI_COL_SUCCESS), 0);
     lv_obj_set_style_text_font(st, &lv_font_montserrat_14, 0);
@@ -474,17 +488,27 @@ static void build_connect(void) {
     lv_obj_fade_in(st, ENTRY_MS, 0);
 
     lv_obj_t *card = make_companion_card(s_screen, true, accent);
+    if (card == NULL)
+      goto cleanup;
     lv_obj_align(card, LV_ALIGN_CENTER, 0, 6);
     lv_obj_fade_in(card, ENTRY_MS, 0);
-    card_rise(card);
 
     ui_chrome_footer(s_screen, "BACK = Exit");
   }
+  return;
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate LoRa Companion display");
+  ui_chrome_footer(s_screen, "BACK to exit");
+  notify(NOTIFY_WARNING, "Companion display unavailable");
 }
 
 static lv_obj_t *
 chat_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lv_color_t color) {
   lv_obj_t *label = lv_label_create(parent);
+  if (label == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate chat label");
+    return NULL;
+  }
   lv_label_set_text(label, text);
   lv_obj_set_style_text_font(label, font, 0);
   lv_obj_set_style_text_color(label, color, 0);
@@ -494,51 +518,13 @@ chat_label(lv_obj_t *parent, const char *text, const lv_font_t *font, lv_color_t
 static void add_bubble(const lora_msg_t *message) {
   if (s_chat_list == NULL)
     return;
-  if (s_chat_empty != NULL) {
-    lv_obj_delete(s_chat_empty);
-    s_chat_empty = NULL;
-  }
   const bool outgoing = message->outgoing;
   const lv_color_t accent = ui_theme_get_accent();
   const int width = LV_MIN(ui_screen_w() - 40, 260);
-  if (lv_obj_get_child_count(s_chat_list) >= CHAT_ROWS_MAX) {
-    lv_obj_t *oldest = lv_obj_get_child(s_chat_list, 0);
-    lv_obj_update_layout(s_chat_list);
-    int32_t removed = lv_obj_get_height(oldest) + 10;
-    int32_t scroll = lv_obj_get_scroll_y(s_chat_list);
-    lv_obj_delete(oldest);
-    lv_obj_update_layout(s_chat_list);
-    if (!s_chat_follow)
-      lv_obj_scroll_to_y(s_chat_list, LV_MAX(0, scroll - removed), LV_ANIM_OFF);
-  }
-  lv_obj_t *row = lv_obj_create(s_chat_list);
-  lv_obj_remove_style_all(row);
-  lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(row,
-                        outgoing ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_START,
-                        LV_FLEX_ALIGN_START,
-                        LV_FLEX_ALIGN_START);
-
-  lv_obj_t *bubble = lv_obj_create(row);
-  lv_obj_remove_flag(bubble, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(bubble, width, LV_SIZE_CONTENT);
-  lv_obj_set_style_pad_all(bubble, 9, 0);
-  lv_obj_set_style_pad_row(bubble, 4, 0);
-  lv_obj_set_style_radius(bubble, 13, 0);
-  lv_obj_set_style_bg_opa(bubble, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(bubble,
-                            outgoing ? lv_color_mix(accent, current_theme.bg_primary, 45)
-                                     : current_theme.bg_secondary,
-                            0);
-  lv_obj_set_style_bg_grad_dir(bubble, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(bubble, 1, 0);
-  lv_obj_set_style_border_color(bubble,
-                                outgoing ? lv_color_mix(accent, current_theme.bg_primary, 140)
-                                         : current_theme.border_inactive,
-                                0);
-  lv_obj_set_flex_flow(bubble, LV_FLEX_FLOW_COLUMN);
+  lv_obj_t *bubble = control_skin_message_create(s_chat_list, outgoing, width);
+  if (bubble == NULL)
+    return;
+  lv_obj_t *row = lv_obj_get_parent(bubble);
 
   lv_obj_t *sender =
       chat_label(bubble,
@@ -546,10 +532,14 @@ static void add_bubble(const lora_msg_t *message) {
                           : message->who,
                  &lv_font_montserrat_12,
                  accent);
+  if (sender == NULL)
+    goto cleanup;
   lv_obj_set_width(sender, LV_PCT(100));
   lv_label_set_long_mode(sender, LV_LABEL_LONG_DOT);
   lv_obj_t *body =
       chat_label(bubble, message->text, &lv_font_montserrat_14, current_theme.text_main);
+  if (body == NULL)
+    goto cleanup;
   lv_obj_set_width(body, LV_PCT(100));
   lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_line_space(body, 2, 0);
@@ -564,8 +554,24 @@ static void add_bubble(const lora_msg_t *message) {
              outgoing ? "Submitted to radio" : "Received / no RF data");
   lv_obj_t *meta =
       chat_label(bubble, metadata, &lv_font_montserrat_12, current_theme.text_secondary);
+  if (meta == NULL)
+    goto cleanup;
   lv_obj_set_width(meta, LV_PCT(100));
   lv_label_set_long_mode(meta, LV_LABEL_LONG_WRAP);
+  if (s_chat_empty != NULL) {
+    lv_obj_delete(s_chat_empty);
+    s_chat_empty = NULL;
+  }
+  if (lv_obj_get_child_count(s_chat_list) > CHAT_ROWS_MAX) {
+    lv_obj_t *oldest = lv_obj_get_child(s_chat_list, 0);
+    lv_obj_update_layout(s_chat_list);
+    int32_t removed = lv_obj_get_height(oldest) + 10;
+    int32_t scroll = lv_obj_get_scroll_y(s_chat_list);
+    lv_obj_delete(oldest);
+    lv_obj_update_layout(s_chat_list);
+    if (!s_chat_follow)
+      lv_obj_scroll_to_y(s_chat_list, LV_MAX(0, scroll - removed), LV_ANIM_OFF);
+  }
   if (s_chat_follow) {
     lv_obj_update_layout(s_chat_list);
     lv_obj_scroll_to_view(row, LV_ANIM_OFF);
@@ -573,6 +579,10 @@ static void add_bubble(const lora_msg_t *message) {
   } else if (s_chat_new < UINT16_MAX) {
     s_chat_new++;
   }
+  return;
+cleanup:
+  lv_obj_delete(row);
+  ESP_LOGE(TAG, "Cannot complete chat message");
 }
 
 static void chat_drain(void) {
@@ -674,12 +684,8 @@ static void build_chat(void) {
   lv_obj_set_style_pad_all(s_chat_list, 8, 0);
   lv_obj_set_style_pad_row(s_chat_list, 10, 0);
   lv_obj_set_flex_flow(s_chat_list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_scroll_dir(s_chat_list, LV_DIR_VER);
+  ui_scroll_vertical(s_chat_list);
   lv_obj_remove_flag(s_chat_list, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_MOMENTUM);
-  lv_obj_set_scrollbar_mode(s_chat_list, LV_SCROLLBAR_MODE_AUTO);
-  lv_obj_set_style_bg_color(s_chat_list, ui_theme_get_accent(), LV_PART_SCROLLBAR);
-  lv_obj_set_style_width(s_chat_list, 3, LV_PART_SCROLLBAR);
-
   s_chat_empty = lv_obj_create(s_chat_list);
   lv_obj_remove_style_all(s_chat_empty);
   lv_obj_remove_flag(s_chat_empty, LV_OBJ_FLAG_SCROLLABLE);
@@ -1007,9 +1013,7 @@ static void lora_chat_input(const input_event_t *ev, void *ctx) {
       switch (ev->button) {
         case INPUT_BTN_DOWN:
           if (nav && s_chat_list) {
-            int32_t sb = lv_obj_get_scroll_bottom(s_chat_list);
-            if (sb > 0)
-              lv_obj_scroll_by(s_chat_list, 0, -(sb < 36 ? sb : 36), LV_ANIM_OFF);
+            ui_scroll_move(s_chat_list, CHAT_SCROLL_STEP);
             s_chat_follow = lv_obj_get_scroll_bottom(s_chat_list) <= 4;
             if (s_chat_follow)
               s_chat_new = 0;
@@ -1017,9 +1021,7 @@ static void lora_chat_input(const input_event_t *ev, void *ctx) {
           break;
         case INPUT_BTN_UP:
           if (nav && s_chat_list) {
-            int32_t st = lv_obj_get_scroll_top(s_chat_list);
-            if (st > 0)
-              lv_obj_scroll_by(s_chat_list, 0, (st < 36 ? st : 36), LV_ANIM_OFF);
+            ui_scroll_move(s_chat_list, -CHAT_SCROLL_STEP);
             s_chat_follow = false;
           }
           break;

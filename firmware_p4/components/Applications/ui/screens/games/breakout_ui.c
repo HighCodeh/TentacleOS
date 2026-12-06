@@ -18,16 +18,23 @@
 #include <stdio.h>
 
 #include "esp_random.h"
+#include "esp_log.h"
 #include "lvgl.h"
 #include "nvs.h"
 
 #include "buttons_gpio.h"
 #include "game_fx.h"
+#include "control_skin_ui.h"
+#include "notify_ui.h"
 #include "ui_metrics.h"
 #include "st7789.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
 
+static const char *TAG = "BREAKOUT_UI";
+
+#define MESSAGE_MARGIN  60
+#define MESSAGE_PAD     14
 #define TICK_MS         33
 #define TOPBAR          26
 #define BRICK_COLS      7
@@ -289,6 +296,10 @@ static void tick_cb(lv_timer_t *t) {
 
 static lv_obj_t *make_rect(uint32_t color) {
   lv_obj_t *o = lv_obj_create(s_screen);
+  if (o == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate game object");
+    return NULL;
+  }
   lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_style_radius(o, 3, 0);
@@ -306,6 +317,13 @@ void ui_breakout_stop(void) {
   }
 }
 
+static void on_delete(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_breakout_stop();
+    s_screen = NULL;
+  }
+}
+
 void ui_breakout_open(void) {
   ui_breakout_stop();
   if (s_screen != NULL) {
@@ -316,6 +334,8 @@ void ui_breakout_open(void) {
   s_best = load_best();
 
   s_screen = lv_obj_create(NULL);
+  if (s_screen == NULL)
+    goto cleanup;
   lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
   lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
@@ -327,33 +347,38 @@ void ui_breakout_open(void) {
 
   for (int i = 0; i < BRICK_N; i++) {
     s_brick[i] = make_rect(ROW_COLORS[0]);
+    if (s_brick[i] == NULL)
+      goto cleanup;
     lv_obj_add_flag(s_brick[i], LV_OBJ_FLAG_HIDDEN);
   }
 
   s_paddle = make_rect(COL_PADDLE);
+  if (s_paddle == NULL)
+    goto cleanup;
   lv_obj_set_size(s_paddle, PADDLE_W, PADDLE_H);
   lv_obj_set_style_radius(s_paddle, 4, 0);
 
   s_ball = make_rect(COL_BALL);
+  if (s_ball == NULL)
+    goto cleanup;
   lv_obj_set_size(s_ball, BALL_SZ, BALL_SZ);
   lv_obj_set_style_radius(s_ball, LV_RADIUS_CIRCLE, 0);
 
   s_score_lbl = lv_label_create(s_screen);
+  if (s_score_lbl == NULL)
+    goto cleanup;
   lv_obj_set_style_text_color(s_score_lbl, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_score_lbl, &lv_font_montserrat_14, 0);
   lv_obj_align(s_score_lbl, LV_ALIGN_TOP_MID, 0, 5);
 
-  s_msg_panel = lv_obj_create(s_screen);
-  lv_obj_remove_flag(s_msg_panel, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(s_msg_panel, s_w - 60, LV_SIZE_CONTENT);
-  lv_obj_align(s_msg_panel, LV_ALIGN_CENTER, 0, 0);
-  lv_obj_set_style_radius(s_msg_panel, 14, 0);
-  lv_obj_set_style_bg_color(s_msg_panel, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(s_msg_panel, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(s_msg_panel, 2, 0);
-  lv_obj_set_style_border_color(s_msg_panel, ui_theme_get_accent(), 0);
-  lv_obj_set_style_pad_all(s_msg_panel, 14, 0);
+  s_msg_panel = control_skin_card_create(s_screen, ui_screen_w() - MESSAGE_MARGIN, LV_SIZE_CONTENT);
+  if (s_msg_panel == NULL)
+    goto cleanup;
+  lv_obj_center(s_msg_panel);
+  lv_obj_set_style_pad_all(s_msg_panel, MESSAGE_PAD, 0);
   s_msg_lbl = lv_label_create(s_msg_panel);
+  if (s_msg_lbl == NULL)
+    goto cleanup;
   lv_obj_set_style_text_color(s_msg_lbl, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_msg_lbl, &lv_font_montserrat_14, 0);
   lv_obj_set_width(s_msg_lbl, lv_pct(100));
@@ -368,6 +393,17 @@ void ui_breakout_open(void) {
     lv_obj_remove_flag(s_msg_panel, LV_OBJ_FLAG_HIDDEN);
   }
 
+  lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
   ui_input_set_screen_handler(handle_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
+  return;
+cleanup:
+  ui_breakout_stop();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ESP_LOGE(TAG, "Cannot allocate game screen");
+  notify(NOTIFY_WARNING, "Game display unavailable");
+  ui_switch_screen(SCREEN_GAMES_MENU);
 }

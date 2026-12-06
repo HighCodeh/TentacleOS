@@ -260,7 +260,7 @@ static void rebuild(void) {
              s_count ? (s_count + PAGE_ROWS - 1) / PAGE_ROWS : 1);
     s_menu = menu_component_create(s_screen, title, "/assets/icons/folder.bin");
     for (int i = s_page * PAGE_ROWS; i < s_count && i < (s_page + 1) * PAGE_ROWS; ++i)
-      menu_component_add_item(&s_menu, NULL, s_files[i]);
+      menu_component_add_file(&s_menu, FILE_ICON_IMAGE, s_files[i], "Wallpaper");
     if (s_count == 0) {
       lv_obj_t *empty = lv_label_create(s_screen);
       lv_label_set_text(empty, "Copy PNG, JPG, GIF or HWP\nto /wallpapers on microSD");

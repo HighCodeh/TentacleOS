@@ -14,21 +14,27 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ble_radio_ui.h"
+#include "ui_scroll.h"
 
 #include <stdio.h>
 
 #include "lvgl.h"
+#include "esp_log.h"
 #include "st7789.h"
 
 #include "bluetooth_service.h"
 #include "notify_ui.h"
 #include "ui_chrome.h"
+#include "control_skin_ui.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_list.h"
 #include "esp_attr.h"
 #include "menu_component_ui.h"
+
+static const char *TAG = "BLE_RADIO_UI";
 
 #define RADIO_ICON "/assets/icons/bluetooth.bin"
 
@@ -68,7 +74,6 @@ static EXT_RAM_BSS_ATTR menu_component_t s_actions;
 static lv_obj_t *s_card_mac = NULL;
 static lv_obj_t *s_card_conn = NULL;
 static lv_obj_t *s_row[R_COUNT];
-static lv_obj_t *s_icon_lbl[R_COUNT];
 static lv_obj_t *s_val_lbl[R_COUNT];
 
 static char s_mac[18];
@@ -106,37 +111,16 @@ static void update_values(void) {
 }
 
 static void refresh_selection(void) {
-  const lv_color_t accent = current_theme.border_accent;
-  const lv_color_t dim = current_theme.text_secondary;
-  for (int i = 0; i < R_COUNT; i++) {
-    bool sel = (i == s_sel);
-    lv_obj_set_style_border_color(s_row[i], sel ? accent : current_theme.border_inactive, 0);
-    lv_obj_set_style_border_opa(s_row[i], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_color(
-        s_row[i], sel ? current_theme.bg_primary : current_theme.bg_secondary, 0);
-    lv_obj_set_style_shadow_width(s_row[i], sel ? 16 : 0, 0);
-    lv_obj_set_style_shadow_color(s_row[i], accent, 0);
-    lv_obj_set_style_shadow_spread(s_row[i], sel ? -3 : 0, 0);
-    lv_obj_set_style_text_color(s_icon_lbl[i], sel ? accent : dim, 0);
-    lv_obj_set_style_text_color(s_val_lbl[i], sel ? accent : dim, 0);
-  }
+  for (int i = 0; i < R_COUNT; i++)
+    ui_list_value_row_focus(s_row[i], i == s_sel);
   menu_component_scroll_to_item(&s_actions, s_row[s_sel]);
 }
 
-static lv_obj_t *lit_card(lv_obj_t *parent) {
-  lv_obj_t *card = lv_obj_create(parent);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(card, CONTENT_W, CARD_H);
+static lv_obj_t *radio_card(lv_obj_t *parent) {
+  lv_obj_t *card = control_skin_card_create(parent, CONTENT_W, CARD_H);
+  if (card == NULL)
+    return NULL;
   lv_obj_align(card, LV_ALIGN_TOP_MID, 0, CARD_Y);
-  lv_obj_set_style_radius(card, 13, 0);
-  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_border_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(card, 18, 0);
-  lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(card, -4, 0);
   lv_obj_set_style_pad_hor(card, 12, 0);
   lv_obj_set_style_pad_ver(card, 8, 0);
   lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
@@ -146,41 +130,12 @@ static lv_obj_t *lit_card(lv_obj_t *parent) {
 }
 
 static lv_obj_t *make_row(lv_obj_t *parent, int i) {
-  lv_obj_t *row = lv_obj_create(parent);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(row, CONTENT_W - 14, ROW_H);
-  lv_obj_align(row, LV_ALIGN_TOP_LEFT, 0, i * ROW_STEP);
-  lv_obj_set_style_radius(row, 10, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(row, 2, 0);
-  lv_obj_set_style_pad_left(row, 12, 0);
-  lv_obj_set_style_pad_right(row, 12, 0);
-  lv_obj_set_style_pad_ver(row, 0, 0);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  lv_obj_t *ic = lv_label_create(row);
-  lv_label_set_text(ic, ROW_DEFS[i].sym);
-  lv_obj_set_style_text_font(ic, &lv_font_montserrat_16, 0);
-  lv_obj_set_width(ic, 22);
-
-  lv_obj_t *name = lv_label_create(row);
-  lv_label_set_text(name, ROW_DEFS[i].name);
-  lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(name, current_theme.text_main, 0);
-  lv_obj_set_style_pad_left(name, 8, 0);
-  lv_obj_set_width(name, 0);
-  lv_label_set_long_mode(name, LV_LABEL_LONG_SCROLL_CIRCULAR);
-  lv_obj_set_flex_grow(name, 1);
-
-  lv_obj_t *val = lv_label_create(row);
-  lv_label_set_text(val, "");
-  lv_obj_set_style_text_font(val, &lv_font_montserrat_14, 0);
-
-  s_icon_lbl[i] = ic;
-  s_val_lbl[i] = val;
-  return row;
+  ui_list_value_row_t row = ui_list_value_row_create(
+      parent, CONTENT_W - 14, ROW_H, ROW_DEFS[i].sym, ROW_DEFS[i].name, "");
+  s_val_lbl[i] = row.value;
+  if (row.root != NULL)
+    lv_obj_align(row.root, LV_ALIGN_TOP_LEFT, 0, i * ROW_STEP);
+  return row.root;
 }
 
 static void do_action(int idx) {
@@ -234,7 +189,13 @@ void ui_ble_radio_open(void) {
   ui_chrome_header(s_screen, "BLE RADIO", RADIO_ICON);
   ui_chrome_footer(s_screen, LV_SYMBOL_UP LV_SYMBOL_DOWN " Select  OK Run  BACK");
 
-  lv_obj_t *card = lit_card(s_screen);
+  lv_obj_t *card = radio_card(s_screen);
+  if (card == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate Bluetooth card");
+    notify(NOTIFY_WARNING, "Bluetooth screen unavailable");
+    ui_switch_screen(SCREEN_BLE_MENU);
+    return;
+  }
 
   s_card_mac = lv_label_create(card);
   lv_obj_set_style_text_color(s_card_mac, current_theme.border_accent, 0);
@@ -248,8 +209,7 @@ void ui_ble_radio_open(void) {
   lv_obj_remove_style_all(list);
   lv_obj_set_size(list, CONTENT_W - 14, ui_screen_h() - ROWS_Y - UI_CHROME_FOOTER_H - 4);
   lv_obj_align(list, LV_ALIGN_TOP_LEFT, MX, ROWS_Y);
-  lv_obj_set_scroll_dir(list, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+  ui_scroll_vertical(list);
   menu_component_attach_scroll(&s_actions, s_screen, list);
   for (int i = 0; i < R_COUNT; i++)
     s_row[i] = make_row(list, i);

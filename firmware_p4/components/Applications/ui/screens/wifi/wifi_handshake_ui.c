@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "wifi_handshake_ui.h"
+#include "ui_scroll.h"
 #include "esp_attr.h"
 
 #include <stdatomic.h>
@@ -31,8 +32,10 @@
 #include "sys_prio.h"
 
 #include "ui_chrome.h"
+#include "control_skin_ui.h"
 #include "menu_component_ui.h"
 #include "ui_feedback.h"
+#include "notify_ui.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_semantic.h"
@@ -57,7 +60,6 @@ static const char *TAG = "WIFI_HANDSHAKE_UI";
 #define CONTENT_GAP           8
 #define LOG_BUFFER_SIZE       2048
 #define SCROLL_STEP           60
-#define CARD_RADIUS           10
 #define CARD_PADDING          10
 #define CARD_GAP              4
 #define COUNTER_WIDTH_PERCENT 48
@@ -118,7 +120,7 @@ static void publish_snapshot(const wifi_sniffer_stats_t *stats) {
 static void capture_stopped_cb(void *param) {
   if ((uint32_t)(uintptr_t)param == atomic_load(&s_generation) &&
       ui_current_screen() == SCREEN_WIFI_HANDSHAKE && s_is_exit_requested)
-    ui_switch_screen(SCREEN_WIFI_MENU);
+    ui_switch_screen(SCREEN_WIFI_PACKETS_MENU);
 }
 
 static void state_ready_cb(void *param) {
@@ -277,7 +279,11 @@ static void screen_deleted(lv_event_t *event) {
 }
 
 static lv_obj_t *make_label(lv_obj_t *parent, const char *text, lv_color_t color) {
+  if (parent == NULL)
+    return NULL;
   lv_obj_t *label = lv_label_create(parent);
+  if (label == NULL)
+    return NULL;
   lv_obj_set_width(label, LV_PCT(100));
   lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_font(label, &lv_font_montserrat_12, 0);
@@ -287,15 +293,10 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text, lv_color_t color
 }
 
 static lv_obj_t *make_card(lv_obj_t *parent, bool is_accent) {
-  lv_obj_t *card = lv_obj_create(parent);
-  lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_radius(card, CARD_RADIUS, 0);
-  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_border_color(
-      card, is_accent ? current_theme.border_accent : current_theme.border_inactive, 0);
+  lv_obj_t *card = control_skin_card_create(parent, LV_PCT(100), LV_SIZE_CONTENT);
+  if (card == NULL)
+    return NULL;
+  control_skin_surface_state(card, is_accent ? CONTROL_SKIN_FOCUS : CONTROL_SKIN_REST);
   lv_obj_set_style_pad_all(card, CARD_PADDING, 0);
   lv_obj_set_style_pad_row(card, CARD_GAP, 0);
   lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
@@ -303,7 +304,11 @@ static lv_obj_t *make_card(lv_obj_t *parent, bool is_accent) {
 }
 
 static lv_obj_t *make_pair_row(lv_obj_t *parent) {
+  if (parent == NULL)
+    return NULL;
   lv_obj_t *row = lv_obj_create(parent);
+  if (row == NULL)
+    return NULL;
   lv_obj_remove_style_all(row);
   lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
   lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
@@ -323,7 +328,7 @@ static void wifi_handshake_input(const input_event_t *ev, void *ctx) {
       lv_label_set_text(s_status, "Finishing SD writes...");
     } else {
       ui_wifi_handshake_stop();
-      ui_switch_screen(SCREEN_WIFI_MENU);
+      ui_switch_screen(SCREEN_WIFI_PACKETS_MENU);
     }
   } else if (ev->button == INPUT_BTN_UP) {
     menu_component_scroll_content(&s_scroll, -SCROLL_STEP);
@@ -339,16 +344,15 @@ void ui_wifi_handshake_open(void) {
     s_screen = NULL;
   }
   s_is_exit_requested = false;
-  s_screen = lv_obj_create(NULL);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
   lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
-  lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_border_width(s_screen, 0, 0);
-  lv_obj_set_style_pad_all(s_screen, 0, 0);
   ui_chrome_header(s_screen, "HANDSHAKE CAPTURE", NULL);
   ui_chrome_footer(s_screen, "UP/DOWN: Scroll | BACK: Exit");
   s_body = lv_obj_create(s_screen);
+  if (s_body == NULL)
+    goto cleanup;
   lv_obj_set_size(s_body,
                   ui_screen_w() - CONTENT_MARGIN - SCROLL_GUTTER,
                   ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
@@ -357,40 +361,82 @@ void ui_wifi_handshake_open(void) {
   lv_obj_set_style_border_width(s_body, 0, 0);
   lv_obj_set_style_pad_all(s_body, CONTENT_MARGIN, 0);
   lv_obj_set_style_pad_row(s_body, CONTENT_GAP, 0);
-  lv_obj_set_scroll_dir(s_body, LV_DIR_VER);
+  ui_scroll_vertical(s_body);
   lv_obj_set_flex_flow(s_body, LV_FLEX_FLOW_COLUMN);
   lv_obj_t *live = make_card(s_body, true);
+  if (live == NULL)
+    goto cleanup;
   s_channel_label = make_label(live, LV_SYMBOL_WIFI "  AUTO CAPTURE", current_theme.border_accent);
+  if (s_channel_label == NULL)
+    goto cleanup;
   s_status = make_label(live, "Starting capture...", current_theme.text_main);
+  if (s_status == NULL)
+    goto cleanup;
   lv_obj_t *counters = make_pair_row(s_body);
+  if (counters == NULL)
+    goto cleanup;
   lv_obj_t *received = make_card(counters, false);
+  if (received == NULL)
+    goto cleanup;
   lv_obj_set_width(received, LV_PCT(COUNTER_WIDTH_PERCENT));
-  make_label(received, LV_SYMBOL_DOWNLOAD "  RECEIVED", current_theme.text_secondary);
+  if (make_label(received, LV_SYMBOL_DOWNLOAD "  RECEIVED", current_theme.text_secondary) == NULL)
+    goto cleanup;
   s_summary = make_label(received, "0", current_theme.text_main);
+  if (s_summary == NULL)
+    goto cleanup;
   lv_obj_set_style_text_font(s_summary, &lv_font_montserrat_16, 0);
-  make_label(received, "packets", current_theme.text_secondary);
+  if (make_label(received, "packets", current_theme.text_secondary) == NULL)
+    goto cleanup;
   lv_obj_t *saved = make_card(counters, false);
+  if (saved == NULL)
+    goto cleanup;
   lv_obj_set_width(saved, LV_PCT(COUNTER_WIDTH_PERCENT));
-  make_label(saved, LV_SYMBOL_SAVE "  SAVED", current_theme.text_secondary);
+  if (make_label(saved, LV_SYMBOL_SAVE "  SAVED", current_theme.text_secondary) == NULL)
+    goto cleanup;
   s_saved_count = make_label(saved, "0", current_theme.border_accent);
+  if (s_saved_count == NULL)
+    goto cleanup;
   lv_obj_set_style_text_font(s_saved_count, &lv_font_montserrat_16, 0);
   s_saved_size = make_label(saved, "0 bytes on SD", current_theme.text_secondary);
+  if (s_saved_size == NULL)
+    goto cleanup;
   lv_obj_t *observed = make_card(s_body, false);
+  if (observed == NULL)
+    goto cleanup;
   lv_obj_t *badges = make_pair_row(observed);
+  if (badges == NULL)
+    goto cleanup;
   s_pair_badge = make_label(badges, "-- PAIR", current_theme.text_secondary);
+  if (s_pair_badge == NULL)
+    goto cleanup;
   lv_obj_set_width(s_pair_badge, LV_PCT(COUNTER_WIDTH_PERCENT));
   s_pmkid_badge = make_label(badges, "-- PMKID", current_theme.text_secondary);
+  if (s_pmkid_badge == NULL)
+    goto cleanup;
   lv_obj_set_width(s_pmkid_badge, LV_PCT(COUNTER_WIDTH_PERCENT));
   s_observed = make_label(observed, "Waiting for authentication", current_theme.text_secondary);
-  make_label(s_body, "RECENT CAPTURES", current_theme.border_accent);
+  if (s_observed == NULL)
+    goto cleanup;
+  if (make_label(s_body, "RECENT CAPTURES", current_theme.border_accent) == NULL)
+    goto cleanup;
   s_log = make_label(s_body, "No files saved yet.", current_theme.text_main);
+  if (s_log == NULL)
+    goto cleanup;
   lv_obj_t *storage = make_card(s_body, false);
-  make_label(storage, LV_SYMBOL_DIRECTORY "  PCAP STORAGE", current_theme.border_accent);
-  make_label(storage, "/sdcard/wifi/loot/handshakes/", current_theme.text_secondary);
+  if (storage == NULL)
+    goto cleanup;
+  if (make_label(storage, LV_SYMBOL_DIRECTORY "  PCAP STORAGE", current_theme.border_accent) ==
+      NULL)
+    goto cleanup;
+  if (make_label(storage, "/sdcard/wifi/loot/handshakes/", current_theme.text_secondary) == NULL)
+    goto cleanup;
   s_queue_status = make_label(storage, "Queue: 0/64 | Lost: 0", current_theme.text_secondary);
-  make_label(storage,
-             "Saved EAPOL may be partial. Badges show C5 observations.",
-             current_theme.text_secondary);
+  if (s_queue_status == NULL)
+    goto cleanup;
+  if (make_label(storage,
+                 "Saved EAPOL may be partial. Badges show C5 observations.",
+                 current_theme.text_secondary) == NULL)
+    goto cleanup;
   memset(&s_scroll, 0, sizeof(s_scroll));
   menu_component_attach_scroll(&s_scroll, s_screen, s_body);
   menu_component_scroll_content(&s_scroll, 0);
@@ -428,4 +474,14 @@ void ui_wifi_handshake_open(void) {
     led_signal_warning();
   }
   ui_screen_load_owned(&s_screen, s_screen);
+  return;
+cleanup:
+  ui_wifi_handshake_stop();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ESP_LOGE(TAG, "Cannot allocate capture screen");
+  ui_switch_screen(SCREEN_WIFI_PACKETS_MENU);
+  notify(NOTIFY_WARNING, "Capture screen unavailable");
 }

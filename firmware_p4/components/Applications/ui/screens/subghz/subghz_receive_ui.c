@@ -33,6 +33,7 @@
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_scroll.h"
 
 static const char *TAG = "SUBGHZ_READ";
 
@@ -45,7 +46,6 @@ static const char *TAG = "SUBGHZ_READ";
 #define SCROLL_GUTTER             12
 #define ROW_KEY_Y                 23
 #define BADGE_WIDTH               40
-#define SCROLL_WIDTH              3
 #define DETAIL_SCROLL_STEP        32
 #define ACTION_HEIGHT             28
 #define HEADING_HEIGHT            24
@@ -197,13 +197,8 @@ static void container(lv_obj_t *object, bool can_scroll) {
   lv_obj_set_style_pad_row(object, CONTENT_GAP, 0);
   lv_obj_set_flex_flow(object, LV_FLEX_FLOW_COLUMN);
   if (can_scroll) {
-    lv_obj_set_scroll_dir(object, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(object, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(object, SCROLL_WIDTH, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(object, current_theme.border_accent, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(object, LV_OPA_TRANSP, LV_PART_SCROLLBAR);
-    lv_obj_set_style_border_width(object, 1, LV_PART_SCROLLBAR);
-    lv_obj_set_style_border_color(object, current_theme.text_secondary, LV_PART_SCROLLBAR);
+    ui_scroll_vertical(object);
+
   } else {
     lv_obj_remove_flag(object, LV_OBJ_FLAG_SCROLLABLE);
   }
@@ -655,10 +650,8 @@ static void input(const input_event_t *event, void *context) {
   }
   if (s_view == RECEIVE_DETAIL || s_view == RECEIVE_INFO) {
     if (event->button == INPUT_BTN_UP || event->button == INPUT_BTN_DOWN) {
-      lv_obj_scroll_by(s_detail,
-                       0,
-                       event->button == INPUT_BTN_UP ? DETAIL_SCROLL_STEP : -DETAIL_SCROLL_STEP,
-                       LV_ANIM_OFF);
+      ui_scroll_move(s_detail,
+                     event->button == INPUT_BTN_UP ? -DETAIL_SCROLL_STEP : DETAIL_SCROLL_STEP);
     } else if (is_press && s_view == RECEIVE_INFO && event->button == INPUT_BTN_OK) {
       render_detail();
     } else if (is_press && s_view == RECEIVE_DETAIL) {

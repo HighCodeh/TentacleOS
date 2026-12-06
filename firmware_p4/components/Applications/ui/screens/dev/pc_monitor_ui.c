@@ -14,6 +14,8 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "pc_monitor_ui.h"
+#include "control_skin_ui.h"
+#include "ui_scroll.h"
 
 #include "esp_log.h"
 #include "lvgl.h"
@@ -78,6 +80,7 @@ void pc_monitor_ui_open(void) {
   bool has_psk = host_link_sec_get_psk_hex(psk, sizeof(psk)) == ESP_OK;
   psk_qr_ui_create(s_content, has_psk ? psk : NULL, "Waiting for PC...");
   s_metrics = lv_obj_create(s_content);
+  ui_scroll_vertical(s_metrics);
   lv_obj_set_size(s_metrics, lv_pct(100), lv_pct(100));
   lv_obj_set_style_bg_opa(s_metrics, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(s_metrics, 0, 0);
@@ -88,7 +91,7 @@ void pc_monitor_ui_open(void) {
   static const char *const TITLES[METRIC_COUNT] = {"CPU --", "RAM --", "DISK --"};
   for (size_t i = 0; i < METRIC_COUNT; i++) {
     s_values[i] = make_label(TITLES[i]);
-    s_bars[i] = lv_bar_create(s_metrics);
+    s_bars[i] = control_skin_progress_create(s_metrics);
     lv_obj_set_size(s_bars[i], lv_pct(100), BAR_HEIGHT);
     lv_bar_set_range(s_bars[i], 0, HOST_PC_MONITOR_PERCENT_MAX);
     lv_obj_set_style_bg_color(s_bars[i], current_theme.border_accent, LV_PART_INDICATOR);
@@ -195,8 +198,7 @@ static void handle_input(const input_event_t *event, void *ctx) {
     return;
   if ((event->button == INPUT_BTN_UP || event->button == INPUT_BTN_DOWN) &&
       host_link_sec_is_authenticated()) {
-    lv_obj_scroll_by(
-        s_metrics, 0, event->button == INPUT_BTN_UP ? SCROLL_STEP : -SCROLL_STEP, LV_ANIM_OFF);
+    ui_scroll_move(s_metrics, event->button == INPUT_BTN_UP ? -SCROLL_STEP : SCROLL_STEP);
   } else if (event->action == INPUT_ACTION_PRESS && event->button == INPUT_BTN_BACK) {
     ui_switch_screen(SCREEN_DEV_MENU);
   } else if (event->action == INPUT_ACTION_PRESS && event->button == INPUT_BTN_OK) {

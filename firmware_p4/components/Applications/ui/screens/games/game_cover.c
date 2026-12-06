@@ -18,8 +18,10 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 
 #define COVER_ROOT "/sdcard/games/covers/"
+static const char *TAG = "GAME_COVER";
 static lv_obj_t *s_owner;
 static lv_image_dsc_t s_descriptor;
 static uint8_t *s_pixels;
@@ -47,6 +49,10 @@ static void image_deleted(lv_event_t *event) {
 
 lv_obj_t *game_cover_create(lv_obj_t *parent) {
   lv_obj_t *image = lv_image_create(parent);
+  if (image == NULL) {
+    ESP_LOGE(TAG, "Cannot create cover image");
+    return NULL;
+  }
   lv_obj_add_flag(image, LV_OBJ_FLAG_HIDDEN);
   lv_image_set_antialias(image, false);
   lv_obj_add_event_cb(image, image_deleted, LV_EVENT_DELETE, NULL);

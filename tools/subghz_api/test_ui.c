@@ -27,6 +27,8 @@ enum { INPUT_ACTION_PRESS, INPUT_ACTION_REPEAT, INPUT_ACTION_LONG_PRESS, INPUT_A
 enum { INPUT_BTN_BACK, INPUT_BTN_UP, INPUT_BTN_DOWN, INPUT_BTN_LEFT, INPUT_BTN_RIGHT, INPUT_BTN_OK };
 enum { SUBGHZ_SEND_LIST, SUBGHZ_SEND_DETAIL };
 #define SCREEN_SUBGHZ_MENU 1
+#define SCREEN_SUBGHZ_READ_CONTINUOUS 2
+static bool s_return_to_continuous;
 #define UI_FB_NAV 1
 static const char *TAG = "TEST";
 static int s_screen_storage, s_timer_storage, s_status_storage;
@@ -66,9 +68,9 @@ static void ui_switch_screen(int screen) { assert(screen == SCREEN_SUBGHZ_MENU);
 #define DETAIL_SCROLL_STEP 24
 #define LV_ANIM_OFF 0
 static void *s_details;
-static void lv_obj_scroll_by(void *object, int x, int y, int animation) {
-  assert(object == s_details && x == 0 && animation == LV_ANIM_OFF);
-  assert(y == DETAIL_SCROLL_STEP || y == -DETAIL_SCROLL_STEP);
+static void ui_scroll_move(void *object, int direction) {
+  assert(object == s_details);
+  assert(direction == 1 || direction == -1);
 }
 /* CALLBACK */
 static void event(int action, int button) {

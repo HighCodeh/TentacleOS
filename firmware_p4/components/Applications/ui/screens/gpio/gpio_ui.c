@@ -14,19 +14,28 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "gpio_ui.h"
+#include "ui_scroll.h"
 
 #include <stdio.h>
+#include <string.h>
+
+#include "esp_log.h"
 
 #include "lvgl.h"
 #include "st7789.h"
 
+#include "control_skin_ui.h"
 #include "gpio_header.h"
+#include "ui_list.h"
+#include "ui_semantic.h"
 #include "notify_ui.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
 #include "ui_metrics.h"
+
+static const char *TAG = "GPIO_UI";
 
 #define HDR_ICON  "/assets/icons/developer_board.bin"
 #define GPIO_HINT LV_SYMBOL_LEFT LV_SYMBOL_RIGHT " mode   " LV_SYMBOL_OK " act   BACK exit"
@@ -37,18 +46,7 @@
 
 #define ROW_H    40
 #define CHIP_H   18
-#define LIST_PAD 6
-#define ROW_GAP  5
-#define SEL_GLOW 8
 #define WARN_LEN 48
-
-#define COL_FREE   0x00E676
-#define COL_PERIPH 0xFF8A3D
-#define COL_SPI    0x3B9EFF
-#define COL_I2C    0x17C7A6
-#define COL_LOCKED 0xFF4D4D
-#define COL_POWER  0xFFB020
-#define COL_GND    0x55636F
 
 typedef struct {
   lv_obj_t *row;
@@ -65,31 +63,12 @@ static lv_timer_t *s_poll = NULL;
 static row_t s_rows[GPIO_HEADER_COUNT];
 static int s_row_count = 0;
 static int s_sel = 0;
+static bool s_is_header_owned = false;
 static int s_row_lvl[GPIO_HEADER_COUNT];
 
 static const gpio_hdr_mode_t MODE_SEQ[] = {
     GPIO_HDR_MODE_INPUT, GPIO_HDR_MODE_OUTPUT, GPIO_HDR_MODE_PWM, GPIO_HDR_MODE_HIZ};
 #define MODE_SEQ_LEN 4
-
-static lv_color_t class_bar(gpio_hdr_class_t k) {
-  switch (k) {
-    case GPIO_HDR_FREE:
-      return lv_color_hex(COL_FREE);
-    case GPIO_HDR_PERIPH:
-      return lv_color_hex(COL_PERIPH);
-    case GPIO_HDR_SPI_BUS:
-      return lv_color_hex(COL_SPI);
-    case GPIO_HDR_I2C_BUS:
-      return lv_color_hex(COL_I2C);
-    case GPIO_HDR_CONSOLE:
-    case GPIO_HDR_LOCKED:
-      return lv_color_hex(COL_LOCKED);
-    case GPIO_HDR_POWER:
-      return lv_color_hex(COL_POWER);
-    default:
-      return lv_color_hex(COL_GND);
-  }
-}
 
 static const char *mode_short(gpio_hdr_mode_t m) {
   switch (m) {
@@ -105,7 +84,10 @@ static const char *mode_short(gpio_hdr_mode_t m) {
 }
 
 static lv_obj_t *make_chip(lv_obj_t *parent, lv_obj_t **out_lbl) {
+  *out_lbl = NULL;
   lv_obj_t *c = lv_obj_create(parent);
+  if (c == NULL)
+    return NULL;
   lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_height(c, CHIP_H);
   lv_obj_set_width(c, LV_SIZE_CONTENT);
@@ -117,6 +99,10 @@ static lv_obj_t *make_chip(lv_obj_t *parent, lv_obj_t **out_lbl) {
   lv_obj_set_style_pad_left(c, 6, 0);
   lv_obj_set_style_pad_right(c, 6, 0);
   lv_obj_t *l = lv_label_create(c);
+  if (l == NULL) {
+    lv_obj_delete(c);
+    return NULL;
+  }
   lv_obj_center(l);
   lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
   *out_lbl = l;
@@ -155,7 +141,7 @@ static void update_row(int i) {
     hide_chip(r);
     gpio_hdr_class_t k = gpio_header_info(r->hdr)->klass;
     if (k == GPIO_HDR_LOCKED || k == GPIO_HDR_CONSOLE)
-      set_pill(r, "LOCK", lv_color_hex(COL_LOCKED), lv_color_hex(COL_LOCKED), false);
+      set_pill(r, "LOCK", lv_color_hex(UI_COL_DANGER), lv_color_hex(UI_COL_DANGER), false);
     else
       hide_pill(r);
     return;
@@ -196,38 +182,26 @@ static void apply_selection(void) {
     row_t *r = &s_rows[i];
     bool is_act = gpio_header_is_actionable(r->hdr);
     bool is_sel = (i == s_sel);
-    lv_obj_set_style_bg_color(
-        r->row, is_sel ? current_theme.bg_item_top : current_theme.bg_secondary, 0);
-    lv_obj_set_style_opa(r->row, is_act ? LV_OPA_COVER : LV_OPA_60, 0);
-    if (is_sel) {
-      lv_obj_set_style_shadow_color(r->row, current_theme.border_accent, 0);
-      lv_obj_set_style_shadow_width(r->row, SEL_GLOW, 0);
-      lv_obj_set_style_shadow_opa(r->row, LV_OPA_40, 0);
-      lv_obj_set_style_shadow_spread(r->row, -2, 0);
-    } else {
-      lv_obj_set_style_shadow_width(r->row, 0, 0);
-      lv_obj_set_style_shadow_opa(r->row, LV_OPA_TRANSP, 0);
-    }
+    control_skin_surface_state(r->row, is_sel ? CONTROL_SKIN_FOCUS : CONTROL_SKIN_REST);
+    if (!is_act)
+      lv_obj_set_style_opa(r->row, LV_OPA_60, 0);
   }
   if (s_row_count > 0)
-    lv_obj_scroll_to_view(s_rows[s_sel].row, LV_ANIM_ON);
+    ui_scroll_reveal(s_rows[s_sel].row);
 }
 
-static void make_row(int hdr) {
+static bool make_row(int hdr) {
   const gpio_hdr_info_t *inf = gpio_header_info(hdr);
   bool is_act = gpio_header_is_actionable(hdr);
   int i = s_row_count;
 
   lv_obj_t *row = lv_obj_create(s_list);
+  if (row == NULL)
+    goto cleanup;
   lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_width(row, lv_pct(100));
   lv_obj_set_height(row, ROW_H);
-  lv_obj_set_style_radius(row, 8, 0);
-  lv_obj_set_style_bg_color(row, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(row, 3, 0);
-  lv_obj_set_style_border_color(row, class_bar(inf->klass), 0);
-  lv_obj_set_style_border_side(row, LV_BORDER_SIDE_LEFT, 0);
+  control_skin_surface_init(row, ROW_H);
   lv_obj_set_style_pad_top(row, 0, 0);
   lv_obj_set_style_pad_bottom(row, 0, 0);
   lv_obj_set_style_pad_left(row, 10, 0);
@@ -237,6 +211,9 @@ static void make_row(int hdr) {
   lv_obj_set_style_pad_column(row, 6, 0);
 
   lv_obj_t *txt = lv_obj_create(row);
+  if (txt == NULL)
+    goto cleanup;
+  lv_obj_set_width(txt, 0);
   lv_obj_remove_flag(txt, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_bg_opa(txt, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(txt, 0, 0);
@@ -247,17 +224,23 @@ static void make_row(int hdr) {
   lv_obj_set_flex_flow(txt, LV_FLEX_FLOW_COLUMN);
 
   lv_obj_t *title = lv_label_create(txt);
+  if (title == NULL)
+    goto cleanup;
   lv_obj_set_style_text_font(title, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(
       title, is_act ? current_theme.text_main : current_theme.text_secondary, 0);
   lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(title, lv_font_get_line_height(&lv_font_montserrat_14));
   lv_obj_set_width(title, lv_pct(100));
   lv_label_set_text(title, inf->label);
 
   lv_obj_t *sub = lv_label_create(txt);
+  if (sub == NULL)
+    goto cleanup;
   lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(sub, current_theme.text_secondary, 0);
   lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
+  lv_obj_set_height(sub, lv_font_get_line_height(&lv_font_montserrat_12));
   lv_obj_set_width(sub, lv_pct(100));
   lv_label_set_text_fmt(sub, "pin %u  %s", inf->pin, inf->func);
 
@@ -265,6 +248,8 @@ static void make_row(int hdr) {
   lv_obj_t *pill_lbl = NULL;
   lv_obj_t *chip = make_chip(row, &chip_lbl);
   lv_obj_t *pill = make_chip(row, &pill_lbl);
+  if (chip == NULL || pill == NULL)
+    goto cleanup;
 
   s_rows[i].row = row;
   s_rows[i].chip = chip;
@@ -275,12 +260,21 @@ static void make_row(int hdr) {
   s_row_count = i + 1;
 
   update_row(i);
+  return true;
+
+cleanup:
+  if (row != NULL)
+    lv_obj_delete(row);
+  ESP_LOGE(TAG, "Cannot allocate GPIO row");
+  return false;
 }
 
-static void build_list(void) {
+static bool build_list(void) {
   s_row_count = 0;
   for (int hdr = 0; hdr < gpio_header_count(); hdr++)
-    make_row(hdr);
+    if (!make_row(hdr))
+      return false;
+  return true;
 }
 
 static void warn_risky(const gpio_hdr_info_t *inf) {
@@ -406,39 +400,47 @@ static void poll_cb(lv_timer_t *t) {
   poll_live();
 }
 
-static void on_delete(lv_event_t *e) {
-  (void)e;
-  if (s_poll) {
+void ui_gpio_close(void) {
+  if (s_poll != NULL) {
     lv_timer_delete(s_poll);
     s_poll = NULL;
   }
-  gpio_header_restore_all();
+  if (s_is_header_owned) {
+    gpio_header_restore_all();
+    s_is_header_owned = false;
+  }
+}
+
+static void on_delete(lv_event_t *event) {
+  if (lv_event_get_target(event) != s_screen)
+    return;
+  ui_gpio_close();
+  s_screen = NULL;
+  s_list = NULL;
+  s_row_count = 0;
+  memset(s_rows, 0, sizeof(s_rows));
 }
 
 void ui_gpio_open(void) {
+  ui_gpio_close();
   gpio_header_begin();
+  s_is_header_owned = true;
   s_sel = 0;
   s_row_count = 0;
 
   s_screen = lv_obj_create(NULL);
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
   lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
   lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
 
   ui_chrome_header(s_screen, "GPIO", HDR_ICON);
 
-  s_list = lv_obj_create(s_screen);
-  lv_obj_set_size(s_list, ui_screen_w(), ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
-  lv_obj_align(s_list, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
-  lv_obj_set_style_bg_opa(s_list, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(s_list, 0, 0);
-  lv_obj_set_style_pad_all(s_list, LIST_PAD, 0);
-  lv_obj_set_style_pad_row(s_list, ROW_GAP, 0);
-  lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
-  lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
-
-  build_list();
+  s_list = ui_list_create(s_screen);
+  if (s_list == NULL || !build_list())
+    goto cleanup;
   for (int i = 0; i < s_row_count; i++)
     if (gpio_header_is_actionable(s_rows[i].hdr)) {
       s_sel = i;
@@ -449,7 +451,17 @@ void ui_gpio_open(void) {
   ui_chrome_footer(s_screen, GPIO_HINT);
 
   s_poll = lv_timer_create(poll_cb, POLL_MS, NULL);
-  lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
+  if (s_poll == NULL)
+    goto cleanup;
   ui_input_set_screen_handler(gpio_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
+  return;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot initialize GPIO screen");
+  ui_gpio_close();
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  ui_switch_screen(SCREEN_MENU);
+  notify(NOTIFY_WARNING, "GPIO screen unavailable");
 }

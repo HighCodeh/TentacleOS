@@ -198,10 +198,15 @@ static lv_obj_t *ui_chrome_screen_create(void) {
   lv_obj_set_style_pad_all(root,0,0); return root;
 }
 """
-for path in (UI / "components/toggle/toggle_ui.c",
+for path in (UI / "components/button/control_glyphs.c",
+             UI / "components/button/control_skin_ui.c",
+             UI / "components/scroll/ui_scroll.c",
+             UI / "components/file_icon/file_icon_ui.c",
+             UI / "components/list/ui_list.c",
+             UI / "components/toggle/toggle_ui.c",
              UI / "components/intensity_bar/intensity_bar_ui.c",
              UI / "components/menu_component/menu_component_ui.c"):
-    code += f'\n#include "{path}"\n'
+    code += f'\n#define TAG fixture_{path.stem}_tag\n#include "{path}"\n#undef TAG\n'
 code += r"""
 static lv_timer_t *maybe_timer(lv_timer_cb_t callback, uint32_t period, void *context) {
   return timer_fails ? NULL : lv_timer_create(callback, period, context);
@@ -452,9 +457,9 @@ test = WORK / "test.c"
 test.write_text(NOTICE + code)
 command = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-fsanitize=undefined,bounds", "-fno-sanitize-recover=all",
            "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(WORK), "-I" + str(BASE)]
-for folder in ("screens/wifi", "components/keyboard", "components/menu_component", "components/toggle", "components/intensity_bar"):
+for folder in ("screens/wifi", "components/keyboard", "components/menu_component", "components/toggle", "components/intensity_bar", "components/button", "components/file_icon"):
     command += ["-I" + str(UI / folder / "include")]
-command += ["-I" + str(SERVICE / "port_scanner/include"),
+command += ["-I" + str(UI / "include"), "-I" + str(SERVICE / "port_scanner/include"),
             "-I" + str(ROOT / "firmware_p4/components/Applications/wifi/include"),
             "-I" + str(ROOT / "firmware_p4/managed_components/lvgl__lvgl"), str(test),
             str(BASE / "build/lvgl-build/lib/liblvgl.a"), "-lm", "-o", str(WORK / "test")]

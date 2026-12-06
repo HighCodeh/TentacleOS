@@ -42,8 +42,6 @@
 #include "wifi_service.h"
 #include "wifi_live_scan_ui.h"
 
-#include "hb_spectrum.h"
-
 static const char *TAG = "WIFI_SURVEY_UI";
 
 #define SURVEY_MAX_APS       WIFI_LIVE_SCAN_MAX_APS

@@ -52,17 +52,18 @@ code = r"""
 static int last_screen;
 #define UI_FB_NAV 1
 #define NOTIFY_WARNING 1
-#define UI_CHROME_HEADER_H 46
-#define UI_CHROME_FOOTER_H 22
+#define UI_CHROME_HEADER_H 42
+#define UI_CHROME_FOOTER_H 32
 enum { INPUT_ACTION_PRESS, INPUT_ACTION_REPEAT, INPUT_ACTION_RELEASE, INPUT_ACTION_LONG_PRESS };
 enum { INPUT_BTN_BACK, INPUT_BTN_UP, INPUT_BTN_DOWN, INPUT_BTN_LEFT, INPUT_BTN_RIGHT, INPUT_BTN_OK };
 typedef struct { int action, button; } input_event_t;
 static struct {
   lv_color_t screen_base, bg_primary, bg_secondary, border_accent;
-  lv_color_t border_inactive, text_main, text_secondary;
+  lv_color_t border_inactive, text_main, text_secondary, bg_item_top, bg_item_bot;
 } current_theme;
 static unsigned sends, stops, loads, frees;
-static bool fail_load;
+static bool fail_load, fail_screen;
+static unsigned notices;
 static bool input_is_down(int button) { assert(button == INPUT_BTN_OK); return false; }
 static int32_t pulses[] = {350, -1000};
 static lv_image_dsc_t *assets_get(const char *path) { (void)path; return NULL; }
@@ -70,6 +71,7 @@ static int ui_screen_w(void) { return lv_display_get_horizontal_resolution(NULL)
 static int ui_screen_h(void) { return lv_display_get_vertical_resolution(NULL); }
 static void ui_feedback(int event) { assert(event == UI_FB_NAV); }
 static lv_obj_t *ui_chrome_screen_create(void) {
+  if (fail_screen) return NULL;
   lv_obj_t *screen = lv_obj_create(NULL);
   lv_obj_set_style_bg_color(screen, current_theme.screen_base, 0);
   lv_obj_set_style_pad_all(screen, 0, 0); lv_obj_set_style_border_width(screen, 0, 0);
@@ -96,7 +98,7 @@ static void ui_screen_load_owned(lv_obj_t **slot, lv_obj_t *root) {
 }
 static void ui_switch_screen(int screen) { assert(screen == SCREEN_SUBGHZ_MENU || screen == SCREEN_SUBGHZ_READ_CONTINUOUS); last_screen=screen; }
 static void led_signal_error(void) { assert(fail_load); }
-static void notify(int type, const char *message) { (void)type; (void)message; assert(false); }
+static void notify(int type, const char *message) { (void)type; (void)message; assert(fail_screen); ++notices; }
 static void octobit_create(lv_obj_t *root, const char *text) { (void)root; (void)text; }
 esp_err_t subghz_replay_load(const char *name, subghz_replay_t *out) {
   assert(strlen(name) != 0); ++loads;
@@ -138,6 +140,14 @@ int subghz_storage_list(subghz_storage_entry_t *out, int capacity) {
   strcpy(out->name, "Garage remote 315MHz"); strcpy(out->protocol, "Princeton"); return 1;
 }
 """
+code += r"""
+static void ui_chrome_gradient(lv_obj_t *obj,lv_color_t top,lv_color_t bottom,int height) {
+ (void)bottom;(void)height;lv_obj_set_style_bg_color(obj,top,0);
+}
+"""
+for component in ("button/control_glyphs.c", "button/control_skin_ui.c", "scroll/ui_scroll.c",
+                  "file_icon/file_icon_ui.c", "list/ui_list.c"):
+    code += f'\n#define TAG fixture_{Path(component).stem}_tag\n#include "{UI}/components/{component}"\n#undef TAG\n'
 code += f'\n#include "{UI / "screens/subghz/subghz_send_ui.c"}"\n'
 code += r"""
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *buffer) {
@@ -214,6 +224,15 @@ int main(void) {
   start_frame(); assert(sends == previous_sends + 1);
   ui_subghz_send_stop(); lv_screen_load(blank); delete_screen();
   assert(raw_refs == 0);
+  fail_screen = true;
+  previous_sends = sends;
+  ui_subghz_send_open();
+  assert(!s_screen && !s_refresh_timer && notices == 1 && last_screen == SCREEN_SUBGHZ_MENU);
+  ui_subghz_send_select("Signal"); ui_subghz_send_open();
+  assert(!s_screen && !s_refresh_timer && !s_replay.pulses && notices == 2);
+  assert(sends == previous_sends && !s_pending_name[0]);
+  fail_screen = false;
+  puts("PASS: root allocation failures unwind list/detail without starting transmission");
   puts("PASS: pending SD RAW handoff, stream-only Send and final reference release");
   puts("PASS: complete send screen, names/metadata, no send on entry, cleanup and errors; light/dark, portrait/landscape");
 }
@@ -222,7 +241,7 @@ test = WORK / "test.c"
 test.write_text(NOTICE + code)
 command = ["cc", "-std=gnu11", "-g", "-fsanitize=undefined,bounds", "-fno-sanitize-recover=all",
            "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(WORK), "-I" + str(BASE)]
-for folder in (UI / "screens/subghz/include", APPS / "include", APPS / "protocols/include",
+for folder in (UI / "include", UI / "components/button/include", UI / "components/file_icon/include", UI / "screens/subghz/include", APPS / "include", APPS / "protocols/include",
                ROOT / "firmware_p4/components/Drivers/cc1101/include",
                ROOT / "firmware_p4/managed_components/lvgl__lvgl"):
     command += ["-I" + str(folder)]

@@ -29,6 +29,9 @@
 
 static const char *TAG = "NFC_UI_COMMON";
 
+#define FILE_ROW_DETAIL_SIZE 128
+#define FILE_ROW_UID_SIZE    32
+
 #define RING_MIN    26
 #define RING_MAX    116
 #define RING_PERIOD 1500
@@ -72,6 +75,18 @@ void nfc_ui_play_sound(nfc_ui_sound_t kind) {
                               NULL,
                               SYS_CORE_UI) != pdPASS)
     s_snd_busy = false;
+}
+
+ui_list_row_t nfc_ui_file_row(lv_obj_t *parent, const nfc_sim_card_t *card, const char *filename) {
+  if (card == NULL)
+    return (ui_list_row_t){0};
+  char uid[FILE_ROW_UID_SIZE];
+  char detail[FILE_ROW_DETAIL_SIZE];
+  nfc_sim_format_uid(card, uid, sizeof(uid));
+  snprintf(detail, sizeof(detail), "%s / UID %s", card->type, uid);
+  ui_list_entry_t entry = {
+      .title = filename != NULL ? filename : card->name, .detail = detail, .icon = FILE_ICON_NFC};
+  return ui_list_row_create(parent, &entry);
 }
 
 lv_obj_t *nfc_ui_header(lv_obj_t *parent, const char *title) {

@@ -122,11 +122,12 @@ for signature in ("static void apply_active_tint(", "static void header_set_cloc
 code += "static bool s_status_enabled=false;\nstatic void header_ui_create(lv_obj_t *root){header_ui_create_snapshot(root); }\n"
 code += "static void ui_chrome_compose_title(char *out,size_t n,const char *title){snprintf(out,n,\"%s\",title); }\n"
 chrome = (UI / "components/chrome/ui_chrome.c").read_text()
+code += '\n#include "esp_log.h"\n'
 for signature in ("lv_obj_t *ui_chrome_light_title(", "static lv_obj_t *make_header_container(", "lv_obj_t *ui_chrome_header("):
-    code += function(chrome, signature)
+    code += function(chrome, signature).replace("TAG", '"UI_CHROME"')
 code += '\n#include "esp_log.h"\n#include "src/misc/cache/instance/lv_image_cache.h"\n#define MALLOC_CAP_SPIRAM 1\n#define MALLOC_CAP_8BIT 2\n#define heap_caps_calloc(n, size, caps) calloc(n, size)\n'
 code += "#define GRADIENT_TILE_W" + (UI / "components/chrome/ui_chrome.c").read_text().split("#define GRADIENT_TILE_W", 1)[1]
-code += f'\n#include "{UI / "components/button/control_skin_ui.c"}"\n'
+code += f'\n#define TAG control_skin_tag\n#include "{UI / "components/button/control_skin_ui.c"}"\n#undef TAG\n'
 code += f'\n#include "{UI / "screens/lora/lora_nodes_ui.c"}"\n'
 code += r'''
 static void flush(lv_display_t *display,const lv_area_t *area,uint8_t *buffer){lv_display_flush_ready(display);}

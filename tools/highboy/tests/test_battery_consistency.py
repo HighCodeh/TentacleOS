@@ -54,13 +54,23 @@ code = r'''
 #define ESP_OK 0
 #define CHARGE_STATUS_CHARGE_DONE 3
 #define ACT_CHARGE 0
-#define ACT_SAVER 1
-#define ACT_SCAN 2
-#define ACT_REGS 3
-#define ACT_OFF 4
+#define ACT_LIMIT 1
+#define ACT_CURRENT 2
+#define ACT_SAVER 3
+#define ACT_SLEEP 4
+#define ACT_DETAILS 8
+#define POWER_DETAILS_LENGTH 256
+#define NOTIFY_WARNING 1
+#define ACT_SCAN 5
+#define ACT_REGS 6
+#define ACT_OFF 7
+#define SCREEN_DEEP_SLEEP 1
+static void ui_switch_screen(int s){(void)s;}
+static void change_limit(bool f){(void)f;}
+static uint16_t battery_service_charge_limit(void){return 900;}
 typedef struct {uint32_t sample_id;int soc,vbat_mv;bool valid,present,charging,vbus_present,low,is_soc_estimated;} battery_snapshot_t;
-typedef struct {int soc,vbat_mv,vbus_mv,vbus,chg;bool power_good,charging;} bq25896_telem_t;
-typedef struct {bool gauge_valid,requested,voltage_valid;int soc;uint16_t battery_voltage_mv;bq25896_telem_t charger;} battery_charge_snapshot_t;
+typedef struct {int soc,vbat_mv,vbus_mv,vbus,chg,input_current_limit_ma;bool power_good,charging;} bq25896_telem_t;
+typedef struct {bool current_valid;int battery_current_ma;bool gauge_valid,requested,voltage_valid;const char *status;int soc;uint16_t battery_voltage_mv;bq25896_telem_t charger;} battery_charge_snapshot_t;
 typedef struct {char text[96];int frame,width,tint;} lv_obj_t;
 static struct {int text_secondary;} current_theme;
 static int frames[]={0,1,2,3};
@@ -72,7 +82,7 @@ static int tos_config_set_power_saving(bool enabled){g_config_system.power_savin
 static void led_signal_info(void){}
 #define ESP_LOGI(tag,...) ((void)(tag))
 static lv_obj_t *s_pct=&pct,*s_volt=&volt,*s_src=&src,*s_state=&state;
-static lv_obj_t *s_row_val[]={&row,&saver},*bat_chip_val=&label,*bat_chip_fill=&fill;
+static lv_obj_t *s_row_val[]={&row,&saver,&saver,&saver},*bat_chip_val=&label,*bat_chip_fill=&fill;
 static battery_snapshot_t battery;
 static battery_snapshot_t s_battery_last_valid;
 static int64_t s_battery_last_valid_us, now_us;

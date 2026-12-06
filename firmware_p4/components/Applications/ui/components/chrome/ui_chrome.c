@@ -30,10 +30,16 @@
 #include "ui_theme.h"
 #include "control_skin_ui.h"
 
+static const char *TAG = "UI_CHROME";
+
 // Keep this shared setup out of individual screen builders: many routes use
 // the same root style, and repeating it wastes scarce OTA application space.
 __attribute__((noinline)) lv_obj_t *ui_chrome_screen_create(void) {
   lv_obj_t *screen = lv_obj_create(NULL);
+  if (screen == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate screen");
+    return NULL;
+  }
   lv_obj_set_style_bg_color(screen, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
   lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
@@ -87,6 +93,10 @@ lv_obj_t *ui_chrome_light_title(lv_obj_t *container, const char *title) {
   if (!s_status_enabled)
     return NULL;
   lv_obj_t *lbl = lv_label_create(container);
+  if (lbl == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate title");
+    return NULL;
+  }
   lv_label_set_text(lbl, title ? title : "");
   lv_obj_set_style_text_color(lbl, current_theme.border_accent, 0);
   lv_obj_set_style_text_opa(lbl, LV_OPA_80, 0);
@@ -101,6 +111,10 @@ lv_obj_t *ui_chrome_light_title(lv_obj_t *container, const char *title) {
 // still starts at UI_CHROME_HEADER_H and no per-screen layout changes are needed.
 static lv_obj_t *make_header_container(lv_obj_t *parent) {
   lv_obj_t *hdr = lv_obj_create(parent);
+  if (hdr == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate header");
+    return NULL;
+  }
   lv_obj_set_size(hdr, lv_pct(100), UI_CHROME_HEADER_H);
   lv_obj_align(hdr, LV_ALIGN_TOP_LEFT, 0, 0);
   lv_obj_remove_flag(hdr, LV_OBJ_FLAG_SCROLLABLE);
@@ -117,7 +131,8 @@ lv_obj_t *ui_chrome_header(lv_obj_t *parent, const char *title, const char *icon
   char composed[48];
   ui_chrome_compose_title(composed, sizeof(composed), title);
   lv_obj_t *hdr = make_header_container(parent);
-  ui_chrome_light_title(hdr, composed);
+  if (hdr != NULL)
+    ui_chrome_light_title(hdr, composed);
   return hdr;
 }
 
@@ -128,12 +143,17 @@ lv_obj_t *ui_chrome_header_overlay(lv_obj_t *parent, const char *title, const ch
   // globals, no timers, no letreiro), so tearing the overlay down never dangles
   // the dynamic header of the screen underneath.
   lv_obj_t *hdr = make_header_container(parent);
-  header_ui_create_snapshot(hdr);
+  if (hdr != NULL)
+    header_ui_create_snapshot(hdr);
   return hdr;
 }
 
 lv_obj_t *ui_chrome_footer(lv_obj_t *parent, const char *hint) {
   lv_obj_t *footer = lv_obj_create(parent);
+  if (footer == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate footer");
+    return NULL;
+  }
   lv_obj_set_size(footer, lv_pct(100), UI_CHROME_FOOTER_H);
   lv_obj_align(footer, LV_ALIGN_BOTTOM_LEFT, 0, 0);
   lv_obj_remove_flag(footer, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
@@ -144,9 +164,19 @@ lv_obj_t *ui_chrome_footer(lv_obj_t *parent, const char *hint) {
   lv_obj_set_style_border_width(footer, 0, 0);
   // Keep the original hint for change detection and accessibility, not display.
   lv_obj_t *source = lv_label_create(footer);
+  if (source == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate footer text");
+    lv_obj_delete(footer);
+    return NULL;
+  }
   lv_obj_add_flag(source, LV_OBJ_FLAG_HIDDEN);
   lv_label_set_text(source, "");
   ui_chrome_footer_set_text(footer, hint);
+  if (hint != NULL && strcmp(lv_label_get_text(source), hint) != 0) {
+    ESP_LOGE(TAG, "Cannot allocate footer controls");
+    lv_obj_delete(footer);
+    return NULL;
+  }
   return footer;
 }
 
@@ -159,9 +189,11 @@ void ui_chrome_footer_set_text(lv_obj_t *footer, const char *hint) {
       strcmp(lv_label_get_text(source), text) == 0)
     return;
   // Build before replacing the source label: callers may pass its current text.
-  if (lv_obj_get_child_count(footer) > 1)
-    lv_obj_delete(lv_obj_get_child(footer, 1));
-  control_skin_hint_create(footer, text);
+  lv_obj_t *previous = lv_obj_get_child_count(footer) > 1 ? lv_obj_get_child(footer, 1) : NULL;
+  if (control_skin_hint_create(footer, text) == NULL)
+    return;
+  if (previous != NULL)
+    lv_obj_delete(previous);
   lv_label_set_text(source, text);
 }
 

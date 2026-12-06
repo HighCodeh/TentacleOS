@@ -22,6 +22,7 @@ extern "C" {
 
 /** @brief Open the SD health screen (card detail, capacity bar, R/W tiles). */
 void ui_sd_health_open(void);
+void ui_sd_health_close(void);
 
 #ifdef __cplusplus
 }

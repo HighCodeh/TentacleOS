@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "wifi_port_scan_ui.h"
+#include "control_skin_ui.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -762,7 +763,7 @@ static bool build_execution(lv_obj_t *root) {
   s_run_ip = run_label(body, RUN_IP_Y, width, &lv_font_montserrat_16);
   s_run_progress = run_label(body, RUN_PROGRESS_Y, width, &lv_font_montserrat_12);
   s_run_storage = run_label(body, RUN_STORAGE_Y, width, &lv_font_montserrat_12);
-  s_run_bar = lv_bar_create(body);
+  s_run_bar = control_skin_progress_create(body);
   if (s_run_phase == NULL || s_run_ip == NULL || s_run_progress == NULL || s_run_storage == NULL ||
       s_run_bar == NULL)
     return false;
@@ -770,8 +771,6 @@ static bool build_execution(lv_obj_t *root) {
   lv_obj_set_style_text_color(s_run_storage, current_theme.text_secondary, 0);
   lv_obj_set_pos(s_run_bar, 0, RUN_BAR_Y);
   lv_obj_set_size(s_run_bar, width, RUN_BAR_HEIGHT);
-  lv_obj_set_style_bg_color(s_run_bar, current_theme.bg_secondary, LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s_run_bar, current_theme.border_accent, LV_PART_INDICATOR);
   lv_bar_set_range(s_run_bar, 0, RUN_BAR_MAX);
   int32_t available = height - RUN_META_HEIGHT;
   s_run_rows = available / RUN_ROW_HEIGHT;

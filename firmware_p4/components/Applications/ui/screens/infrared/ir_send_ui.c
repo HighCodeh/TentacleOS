@@ -22,10 +22,10 @@
 #include "esp_log.h"
 #include "lvgl.h"
 
-#include "assets_manager.h"
+#include "ui_list.h"
 #include "capture_result_ui.h"
 #include "ir_store.h"
-#include "menu_component_ui.h"
+#include "ui_scroll.h"
 #include "notify_ui.h"
 #include "sigwave_ui.h"
 #include "ui_chrome.h"
@@ -39,16 +39,18 @@ static const char *TAG = "IR_SEND_UI";
 
 #define IR_ICON "/assets/icons/podcasts.bin"
 
+#define FILE_ROWS 3
+
 #define TICK_MS      50
 #define SENDING_MS   1600
 #define DOT_CYCLE_MS 350
 #define REVEAL_MS    2600
 
-#define STATUS_Y   50
-#define CARD_W     210
-#define CARD_H     64
-#define CARD_Y_OFS -30
-#define SIG_Y_OFS  44
+#define CONTENT_MARGIN 12
+#define STATUS_Y       (UI_CHROME_HEADER_H + 8)
+#define CARD_Y         (STATUS_Y + 26)
+#define CARD_W         (ui_screen_w() - CONTENT_MARGIN * 2)
+#define SIG_Y          (CARD_Y + UI_LIST_ROW_HEIGHT + 12)
 
 #define STATUS_SENDING "Sending"
 #define STATUS_SENT    "Signal sent!"
@@ -66,7 +68,9 @@ typedef enum {
 } send_view_t;
 
 static lv_obj_t *s_screen = NULL;
-EXT_RAM_BSS_ATTR static menu_component_t s_menu;
+static lv_obj_t *s_list;
+static ui_list_row_t s_rows[FILE_ROWS];
+static ui_list_window_t s_window;
 static send_view_t s_view = VIEW_LIST;
 static int s_sel = 0;
 
@@ -87,8 +91,8 @@ static uint32_t s_sent_at = 0;
 
 static void ir_send_tick_cb(lv_timer_t *t);
 static void ir_send_input(const input_event_t *ev, void *ctx);
-static void build_list(void);
-static void build_sending(void);
+static bool build_list(void);
+static bool build_sending(void);
 static void send_done_cb(lv_timer_t *t);
 
 static const char *sel_name(void) {
@@ -106,46 +110,61 @@ static void stop_send_timer(void) {
   }
 }
 
-static lv_obj_t *new_screen(void) {
-  lv_obj_t *screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(screen, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_border_width(screen, 0, 0);
-  lv_obj_set_style_pad_all(screen, 0, 0);
-  return screen;
+void ui_ir_send_close(void) {
+  stop_send_timer();
+  if (s_tick_timer != NULL) {
+    lv_timer_delete(s_tick_timer);
+    s_tick_timer = NULL;
+  }
 }
 
-static void transy_cb(void *var, int32_t v) {
-  lv_obj_set_style_translate_y((lv_obj_t *)var, v, 0);
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_ir_send_close();
+    s_screen = NULL;
+    s_list = NULL;
+    s_status_label = NULL;
+    s_hint_label = NULL;
+    s_card = NULL;
+    s_sig = NULL;
+    s_cr = (capture_result_t){0};
+    s_window = (ui_list_window_t){0};
+    for (int index = 0; index < FILE_ROWS; ++index)
+      s_rows[index] = (ui_list_row_t){0};
+  }
 }
 
-static void card_rise(lv_obj_t *o) {
-  lv_anim_t a;
-  lv_anim_init(&a);
-  lv_anim_set_var(&a, o);
-  lv_anim_set_exec_cb(&a, transy_cb);
-  lv_anim_set_values(&a, 26, 0);
-  lv_anim_set_duration(&a, 300);
-  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-  lv_anim_start(&a);
+static void refresh_list(void) {
+  int first = s_sel > 0 ? s_sel - 1 : 0;
+  int maximum_first = s_count > FILE_ROWS ? s_count - FILE_ROWS : 0;
+  if (first > maximum_first)
+    first = maximum_first;
+  int visible = s_count - first;
+  if (visible > FILE_ROWS)
+    visible = FILE_ROWS;
+  for (int row = 0; row < FILE_ROWS; ++row) {
+    if (row >= visible) {
+      lv_obj_add_flag(s_rows[row].root, LV_OBJ_FLAG_HIDDEN);
+      continue;
+    }
+    int index = first + row;
+    lv_obj_remove_flag(s_rows[row].root, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(s_rows[row].title, s_entries[index].name);
+    lv_label_set_text(s_rows[row].detail, s_entries[index].proto);
+    ui_list_row_focus(s_rows[row].root, index == s_sel);
+  }
+  ui_list_window_set(&s_window, s_count, first, visible);
+  if (visible > 0)
+    ui_scroll_reveal(s_rows[s_sel - first].root);
 }
 
-static lv_obj_t *lit_panel(lv_obj_t *parent, int w, int h) {
-  lv_obj_t *p = lv_obj_create(parent);
-  lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(p, w, h);
-  lv_obj_set_style_radius(p, 13, 0);
-  lv_obj_set_style_bg_color(p, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(p, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(p, 1, 0);
-  lv_obj_set_style_border_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(p, 16, 0);
-  lv_obj_set_style_shadow_opa(p, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(p, -4, 0);
-  return p;
+static void allocation_failed(void) {
+  ESP_LOGE(TAG, "Cannot allocate IR screen");
+  ui_ir_send_close();
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  ui_switch_screen(SCREEN_IR_MENU);
+  notify(NOTIFY_WARNING, "IR screen unavailable");
 }
 
 static void set_status(const char *text, bool success) {
@@ -162,102 +181,61 @@ static void set_hint(const char *text) {
 }
 
 static lv_obj_t *build_cartridge(lv_obj_t *parent) {
-  lv_obj_t *card = lit_panel(parent, CARD_W, CARD_H);
-  lv_obj_align(card, LV_ALIGN_CENTER, 0, CARD_Y_OFS);
-  lv_obj_set_style_pad_all(card, 10, 0);
-  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_column(card, 10, 0);
-
-  lv_obj_t *well = lv_obj_create(card);
-  lv_obj_remove_flag(well, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(well, 40, 40);
-  lv_obj_set_style_radius(well, 10, 0);
-  lv_obj_set_style_bg_color(well, current_theme.bg_primary, 0);
-  lv_obj_set_style_bg_opa(well, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(well, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(well, 0, 0);
-  lv_obj_set_style_pad_all(well, 0, 0);
-
-  lv_image_dsc_t *dsc = assets_get(IR_ICON);
-  if (dsc != NULL) {
-    lv_obj_t *img = lv_image_create(well);
-    lv_image_set_src(img, dsc);
-    lv_obj_center(img);
-    lv_obj_set_style_image_recolor(img, current_theme.text_main, 0);
-    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
+  ui_list_entry_t entry = {.title = sel_name(), .detail = sel_proto(), .icon = FILE_ICON_IR};
+  ui_list_row_t row = ui_list_row_create(parent, &entry);
+  if (row.root != NULL) {
+    lv_obj_set_width(row.root, CARD_W);
+    lv_obj_align(row.root, LV_ALIGN_TOP_MID, 0, CARD_Y);
   }
-
-  lv_obj_t *col = lv_obj_create(card);
-  lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_height(col, LV_SIZE_CONTENT);
-  lv_obj_set_flex_grow(col, 1);
-  lv_obj_set_style_bg_opa(col, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(col, 0, 0);
-  lv_obj_set_style_pad_all(col, 0, 0);
-  lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-  lv_obj_set_style_pad_row(col, 3, 0);
-
-  lv_obj_t *name = lv_label_create(col);
-  lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-  lv_obj_set_width(name, lv_pct(100));
-  lv_label_set_text(name, sel_name());
-  lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(name, current_theme.text_main, 0);
-
-  lv_obj_t *sub = lv_label_create(col);
-  lv_label_set_text_fmt(sub, "Transmitting %s", sel_proto());
-  lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(sub, current_theme.border_accent, 0);
-
-  return card;
+  return row.root;
 }
 
-static void build_list(void) {
-  if (s_screen != NULL) {
-    lv_obj_del(s_screen);
-    s_screen = NULL;
-  }
-  s_status_label = NULL;
-  s_hint_label = NULL;
-  s_card = NULL;
-  s_sig = NULL;
-  s_cr = (capture_result_t){0};
+static bool build_list(void) {
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
   s_options = false;
-
   s_count = ir_store_list(s_entries, IR_STORE_MAX_ENTRIES);
   if (s_count < 0)
     s_count = 0;
-  if (s_count > MENU_COMP_MAX_ITEMS) {
-    // menu_component holds at most MENU_COMP_MAX_ITEMS rows — don't let extra
-    // files silently fall off the end (selection math would desync). Browse/Burst
-    // still reach the rest.
-    ESP_LOGW(TAG, "%d IR files; showing first %d", s_count, MENU_COMP_MAX_ITEMS);
-    s_count = MENU_COMP_MAX_ITEMS;
-  }
   if (s_sel >= s_count)
-    s_sel = (s_count > 0) ? s_count - 1 : 0;
+    s_sel = s_count > 0 ? s_count - 1 : 0;
 
-  s_screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
-
-  s_menu = menu_component_create(s_screen, "IR SEND", IR_ICON);
-  if (s_count == 0) {
-    menu_component_add_item(&s_menu, "/assets/icons/graphic_eq.bin", EMPTY_NAME);
-  } else {
-    for (int i = 0; i < s_count; i++)
-      menu_component_add_item(&s_menu, "/assets/icons/graphic_eq.bin", s_entries[i].name);
-    if (s_sel > 0 && s_sel < s_count)
-      menu_component_select(&s_menu, s_sel);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
+  ui_chrome_header(s_screen, "IR SEND", IR_ICON);
+  ui_chrome_footer(s_screen, "UP/DOWN choose   OK send   BACK exit");
+  s_list = ui_list_create(s_screen);
+  if (s_list == NULL)
+    goto cleanup;
+  s_window = ui_list_window_create(s_list);
+  if (s_window.before == NULL || s_window.after == NULL)
+    goto cleanup;
+  for (int index = 0; index < FILE_ROWS; ++index) {
+    ui_list_entry_t entry = {.title = "", .detail = "", .icon = FILE_ICON_IR};
+    s_rows[index] = ui_list_row_create(s_list, &entry);
+    if (s_rows[index].root == NULL)
+      goto cleanup;
   }
-
+  refresh_list();
+  if (s_count == 0) {
+    lv_obj_t *empty = lv_label_create(s_list);
+    if (empty == NULL)
+      goto cleanup;
+    lv_obj_set_width(empty, LV_PCT(100));
+    lv_label_set_text(empty, EMPTY_NAME);
+    lv_obj_set_style_text_color(empty, current_theme.text_main, 0);
+  }
   ui_screen_load_owned(&s_screen, s_screen);
+  return true;
+
+cleanup:
+  allocation_failed();
+  return false;
 }
 
-static void build_sending(void) {
+static bool build_sending(void) {
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
@@ -265,10 +243,15 @@ static void build_sending(void) {
   s_cr = (capture_result_t){0};
   s_options = false;
 
-  s_screen = new_screen();
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
   ui_chrome_header(s_screen, "Send", IR_ICON);
 
   s_status_label = lv_label_create(s_screen);
+  if (s_status_label == NULL)
+    goto cleanup;
   lv_label_set_text(s_status_label, STATUS_SENDING);
   lv_obj_set_style_text_color(s_status_label, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_status_label, &lv_font_montserrat_14, 0);
@@ -276,11 +259,23 @@ static void build_sending(void) {
   lv_obj_align(s_status_label, LV_ALIGN_TOP_MID, 0, STATUS_Y);
 
   s_card = build_cartridge(s_screen);
-  s_sig = sigwave_create(s_screen, LV_ALIGN_CENTER, 0, SIG_Y_OFS);
+  if (s_card == NULL)
+    goto cleanup;
+  s_sig = sigwave_create(s_screen, LV_ALIGN_TOP_MID, 0, SIG_Y);
+  if (s_sig == NULL)
+    goto cleanup;
 
   s_hint_label = ui_chrome_footer(s_screen, HINT_SENDING);
 
+  s_tick_timer = lv_timer_create(ir_send_tick_cb, TICK_MS, NULL);
+  if (s_tick_timer == NULL)
+    goto cleanup;
   ui_screen_load_owned(&s_screen, s_screen);
+  return true;
+
+cleanup:
+  allocation_failed();
+  return false;
 }
 
 static void show_options(void) {
@@ -331,11 +326,18 @@ static void start_send(void) {
   stop_send_timer();
   s_view = VIEW_SENDING;
   s_send_start = lv_tick_get();
-  transmit_selected();
-  build_sending();
-  ui_feedback(UI_FB_SELECT);
+  if (!build_sending())
+    return;
   s_send_timer = lv_timer_create(send_done_cb, SENDING_MS, NULL);
+  if (s_send_timer == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate IR send feedback timer");
+    ui_switch_screen(SCREEN_IR_MENU);
+    notify(NOTIFY_WARNING, "IR sending screen unavailable");
+    return;
+  }
   lv_timer_set_repeat_count(s_send_timer, 1);
+  transmit_selected();
+  ui_feedback(UI_FB_SELECT);
 }
 
 static void send_done_cb(lv_timer_t *t) {
@@ -352,11 +354,10 @@ static void send_done_cb(lv_timer_t *t) {
     lv_obj_del(s_sig);
     s_sig = NULL;
   }
-  s_sig = sigwave_create_static(s_screen, LV_ALIGN_CENTER, 0, SIG_Y_OFS);
+  s_sig = sigwave_create_static(s_screen, LV_ALIGN_TOP_MID, 0, SIG_Y);
 
   if (s_card != NULL) {
     lv_obj_fade_in(s_card, UI_CONTENT_FADE_MS, 0);
-    card_rise(s_card);
   }
 
   s_sent_at = lv_tick_get();
@@ -404,13 +405,19 @@ static void ir_send_input(const input_event_t *ev, void *ctx) {
       switch (ev->button) {
         case INPUT_BTN_DOWN:
           if (nav) {
-            menu_component_next(&s_menu);
+            if (s_count > 0) {
+              s_sel = (s_sel + 1) % s_count;
+              refresh_list();
+            }
             ui_feedback(UI_FB_NAV);
           }
           break;
         case INPUT_BTN_UP:
           if (nav) {
-            menu_component_prev(&s_menu);
+            if (s_count > 0) {
+              s_sel = (s_sel + s_count - 1) % s_count;
+              refresh_list();
+            }
             ui_feedback(UI_FB_NAV);
           }
           break;
@@ -420,7 +427,6 @@ static void ir_send_input(const input_event_t *ev, void *ctx) {
             if (s_count <= 0) {
               notify(NOTIFY_INFO, "Capture a signal in Learn first");
             } else {
-              s_sel = menu_component_get_selected(&s_menu);
               start_send();
             }
           }
@@ -502,7 +508,7 @@ static void ir_send_input(const input_event_t *ev, void *ctx) {
 }
 
 void ui_ir_send_open(void) {
-  stop_send_timer();
+  ui_ir_send_close();
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
@@ -516,9 +522,6 @@ void ui_ir_send_open(void) {
   s_view = VIEW_LIST;
   s_sel = 0;
 
-  build_list();
-
-  ui_input_set_screen_handler(ir_send_input, NULL);
-  if (s_tick_timer == NULL)
-    s_tick_timer = lv_timer_create(ir_send_tick_cb, TICK_MS, NULL);
+  if (build_list())
+    ui_input_set_screen_handler(ir_send_input, NULL);
 }

@@ -27,6 +27,7 @@ extern "C" {
  *        bottom. UP/DOWN scroll the thread, OK opens the composer, BACK exits.
  */
 void ui_lora_securedm_open(void);
+void ui_lora_securedm_close(void);
 
 #ifdef __cplusplus
 }

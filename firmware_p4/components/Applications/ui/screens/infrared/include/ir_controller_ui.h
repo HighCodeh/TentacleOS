@@ -41,6 +41,9 @@ void ui_ir_controller_set_device(ir_device_t dev);
  */
 void ui_ir_controller_open(void);
 
+/** Release controls and queued universal codes; an in-flight AC send finishes independently. */
+void ui_ir_controller_close(void);
+
 #ifdef __cplusplus
 }
 #endif

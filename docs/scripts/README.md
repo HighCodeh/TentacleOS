@@ -25,7 +25,10 @@ do not need packaging, signing or compilation on a computer.
 Copy the [JavaScript](../../tools/scripts/examples/hello.js) and
 [Lua](../../tools/scripts/examples/hello.lua) examples into `/sdcard/scripts`, then
 open Scripts, select a file and press OK. Output and real execution errors appear
-on screen. OK stops a running script; BACK returns to the list and requests stop.
+on screen. Output uses the shared header/footer and scroll component; UP/DOWN
+scrolls the text between a bounded status and footer. The output view is allocated
+before starting execution, and leaving the screen stops its UI refresh timer.
+OK stops a running script; BACK returns to the list and requests stop.
 Leaving the Scripts screen also requests stop, except when the script takes over
 the display through its ABI. Navigating away from that display revokes its lease
 and requests stop. Closing the script display returns to Scripts. A second script cannot start until

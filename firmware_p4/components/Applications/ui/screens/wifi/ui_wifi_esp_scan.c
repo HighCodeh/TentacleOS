@@ -23,6 +23,8 @@
 #include "button_ui.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
+#include "ui_chrome.h"
+#include "ui_theme.h"
 #include "waves_ui.h"
 #include "wifi_scan_view.h"
 #include "wifi_live_scan_ui.h"
@@ -31,35 +33,26 @@
 #define SCAN_REFRESH_MS          500
 #define SCAN_MAX_RECORDS         128
 #define SCAN_PADDING             12
-#define SCAN_TITLE_Y             12
-#define SCAN_SSID_Y              40
-#define SCAN_CENTER_OFFSET       (-8)
+#define SCAN_TITLE_Y             (UI_CHROME_HEADER_H + SCAN_DATA_GAP)
+#define SCAN_SSID_Y              (SCAN_TITLE_Y + SCAN_LINE_HEIGHT + SCAN_DATA_GAP)
 #define SCAN_RING_MAX            128
-#define SCAN_RING_MARGIN         24
 #define SCAN_RING_WIDTH          7
 #define SCAN_FULL_CIRCLE         360
 #define SCAN_ROTATION            270
 #define SCAN_MAX_SCORE           100
 #define SCAN_DATA_GAP            8
 #define SCAN_LINE_HEIGHT         14
-#define SCAN_FOOTER_OFFSET       16
 #define SCAN_BUTTON_WIDTH_MARGIN 40
 #define SCAN_BUTTON_HEIGHT       44
 #define SCAN_READY_TITLE_OFFSET  (-52)
-#define SCAN_READY_HINT_OFFSET   50
 #define SCAN_WAVES_OFFSET        (-14)
 #define SCAN_CAPTION_OFFSET      74
-#define SCAN_FONT_SCALE          448
-#define SCAN_PERCENT_WIDTH       60
-#define SCAN_PERCENT_X_OFFSET    (-23)
 #define SCAN_PERCENT_Y_OFFSET    16
 #define SCAN_TEXT_SIZE           160
-#define SCAN_WHITE               0xF1F5F9
-#define SCAN_DIM                 0x94A3B8
-#define SCAN_CYAN                0x38BDF8
-#define SCAN_AMBER               0xFBBF24
-#define SCAN_GREEN               0x4ADE80
-#define SCAN_TRACK               0x1E293B
+#define SCAN_WHITE               current_theme.text_main
+#define SCAN_DIM                 current_theme.text_secondary
+#define SCAN_CYAN                current_theme.border_accent
+#define SCAN_TRACK               current_theme.bg_secondary
 
 typedef enum {
   UI_WIFI_ESP_SCAN_READY,
@@ -84,7 +77,7 @@ static void collect_results(void);
 static void start_scan(void);
 static void refresh(lv_timer_t *timer);
 static void on_input(const input_event_t *event, void *ctx);
-static lv_obj_t *add_text(const char *text, int32_t y, uint32_t color, const lv_font_t *font);
+static lv_obj_t *add_text(const char *text, int32_t y, lv_color_t color, const lv_font_t *font);
 static void show_result(void);
 
 void ui_wifi_esp_scan_open(void) {
@@ -92,9 +85,12 @@ void ui_wifi_esp_scan_open(void) {
   ui_wifi_esp_scan_stop();
   if (s_screen != NULL)
     lv_obj_delete(s_screen);
-  s_screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen, lv_color_black(), 0);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL) {
+    ESP_LOGE(TAG, "Cannot create ESP scan screen");
+    ui_switch_screen(SCREEN_WIFI_MENU);
+    return;
+  }
   wifi_scan_view_status_t status;
   wifi_scan_view_get_status(&status);
   s_phase = status.is_busy ? UI_WIFI_ESP_SCAN_SEARCHING : UI_WIFI_ESP_SCAN_READY;
@@ -113,13 +109,13 @@ void ui_wifi_esp_scan_stop(void) {
   }
 }
 
-static lv_obj_t *add_text(const char *text, int32_t y, uint32_t color, const lv_font_t *font) {
+static lv_obj_t *add_text(const char *text, int32_t y, lv_color_t color, const lv_font_t *font) {
   lv_obj_t *label = lv_label_create(s_screen);
   lv_label_set_text(label, text);
   lv_obj_set_width(label, s_width - SCAN_PADDING * 2);
   lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_font(label, font, 0);
-  lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+  lv_obj_set_style_text_color(label, color, 0);
   lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
   return label;
@@ -160,8 +156,11 @@ static void show_result(void) {
                SCAN_CYAN,
                &lv_font_montserrat_14);
   lv_label_set_long_mode(ssid, LV_LABEL_LONG_SCROLL_CIRCULAR);
-  int32_t diameter = LV_MIN(SCAN_RING_MAX, s_height / 2 - SCAN_RING_MARGIN);
-  int32_t center = s_height / 2 + SCAN_CENTER_OFFSET;
+  int32_t ring_top = SCAN_SSID_Y + SCAN_LINE_HEIGHT + SCAN_DATA_GAP;
+  int32_t diameter =
+      LV_MIN(SCAN_RING_MAX,
+             s_height - UI_CHROME_FOOTER_H - ring_top - SCAN_DATA_GAP - SCAN_LINE_HEIGHT * 4);
+  int32_t center = ring_top + diameter / 2;
   lv_obj_t *arc = lv_arc_create(s_screen);
   lv_obj_set_size(arc, diameter, diameter);
   lv_obj_align(arc, LV_ALIGN_TOP_MID, 0, center - diameter / 2);
@@ -172,20 +171,19 @@ static void show_result(void) {
   lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_remove_style(arc, NULL, LV_PART_KNOB);
   lv_obj_set_style_arc_width(arc, SCAN_RING_WIDTH, LV_PART_MAIN);
-  lv_obj_set_style_arc_color(arc, lv_color_hex(SCAN_TRACK), LV_PART_MAIN);
+  lv_obj_set_style_arc_color(arc, SCAN_TRACK, LV_PART_MAIN);
   lv_obj_set_style_arc_width(arc, SCAN_RING_WIDTH, LV_PART_INDICATOR);
-  lv_obj_set_style_arc_color(arc, lv_color_hex(SCAN_CYAN), LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(arc, SCAN_CYAN, LV_PART_INDICATOR);
   snprintf(text, sizeof(text), "%u%%", record.score);
   lv_obj_t *value =
       add_text(text, center - SCAN_PERCENT_Y_OFFSET, SCAN_WHITE, &lv_font_montserrat_16);
-  lv_obj_set_width(value, SCAN_PERCENT_WIDTH);
-  lv_obj_align(value, LV_ALIGN_TOP_MID, SCAN_PERCENT_X_OFFSET, center - SCAN_PERCENT_Y_OFFSET);
-  lv_obj_set_style_transform_scale(value, SCAN_FONT_SCALE, 0);
+  lv_obj_set_width(value, diameter);
+  lv_obj_align(value, LV_ALIGN_TOP_MID, 0, center - SCAN_LINE_HEIGHT / 2);
   int32_t y = center + diameter / 2 + SCAN_DATA_GAP;
   snprintf(text,
            sizeof(text),
-           "MAC %02X:%02X:%02X:%02X:%02X:%02X\n#38BDF8 OUI %02X:%02X:%02X#\n"
-           "#FBBF24 %.19s#\n#4ADE80 RSSI %d dBm#",
+           "MAC %02X:%02X:%02X:%02X:%02X:%02X\nOUI %02X:%02X:%02X\n"
+           "%.19s\nRSSI %d dBm",
            record.mac[0],
            record.mac[1],
            record.mac[2],
@@ -198,7 +196,7 @@ static void show_result(void) {
            record.vendor,
            record.rssi_avg);
   lv_obj_t *details = add_text(text, y, SCAN_WHITE, &lv_font_montserrat_12);
-  lv_label_set_recolor(details, true);
+  lv_obj_set_height(details, SCAN_LINE_HEIGHT * 4);
 }
 
 static void build(void) {
@@ -208,15 +206,17 @@ static void build(void) {
   s_width = ui_screen_w();
   s_height = ui_screen_h();
   lv_obj_clean(s_screen);
+  ui_chrome_header(s_screen, "ESP SCAN", SCAN_ICON);
   const char *hint = "< > rede | ^ filtro | BACK";
   if (s_phase == UI_WIFI_ESP_SCAN_RESULT) {
     show_result();
   } else {
-    add_text("ESP SCAN", SCAN_TITLE_Y, SCAN_CYAN, &lv_font_montserrat_16);
     if (s_phase == UI_WIFI_ESP_SCAN_SEARCHING) {
       waves_create(s_screen, LV_ALIGN_CENTER, 0, SCAN_WAVES_OFFSET, LV_SYMBOL_WIFI, SCAN_ICON);
       add_text(s_is_cancelling ? "Cancelando" : "Buscando...",
-               s_height / 2 + SCAN_CAPTION_OFFSET,
+               LV_MIN(s_height / 2 + SCAN_CAPTION_OFFSET,
+                      s_height - UI_CHROME_FOOTER_H - SCAN_DATA_GAP -
+                          lv_font_get_line_height(&lv_font_montserrat_14)),
                SCAN_WHITE,
                &lv_font_montserrat_14);
       hint = "BACK cancelar";
@@ -232,22 +232,25 @@ static void build(void) {
                                             "INICIAR SCAN",
                                             NULL,
                                             NULL);
-      lv_obj_set_style_bg_color(button.obj, lv_color_black(), 0);
-      lv_obj_set_style_border_color(button.obj, lv_color_hex(SCAN_CYAN), 0);
-      lv_obj_set_style_text_color(button.label, lv_color_hex(SCAN_WHITE), 0);
-      lv_obj_align(button.obj, LV_ALIGN_CENTER, 0, 0);
+      if (button.obj != NULL) {
+        button_ui_set_selected(&button, true);
+        lv_obj_align(button.obj, LV_ALIGN_CENTER, 0, 0);
+      }
       hint = "OK scan | ^ filtro | BACK";
     }
   }
-  add_text(hint, s_height - SCAN_FOOTER_OFFSET, SCAN_DIM, &lv_font_montserrat_12);
+  ui_chrome_footer(s_screen, hint);
 }
 
 static void live_scan_done(void *ctx) {
   (void)ctx;
   (void)wifi_scan_view_load_live_results();
-  s_screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen, lv_color_black(), 0);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL) {
+    ESP_LOGE(TAG, "Cannot create ESP scan screen");
+    ui_switch_screen(SCREEN_WIFI_MENU);
+    return;
+  }
   collect_results();
   s_phase = UI_WIFI_ESP_SCAN_RESULT;
   s_is_cancelling = false;

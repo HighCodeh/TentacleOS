@@ -134,6 +134,7 @@ static void keyboard_open_filename(const char *prompt, const char *name, size_t 
 }
 
 """
+code += f'\n#include "{UI / "components/scroll/ui_scroll.c"}"\n'
 code += f'\n#define TAG CAPTURE_TAG\n#include "{UI / "components/capture_result/capture_result_ui.c"}"\n#undef TAG\n'
 code += f'\n#include "{UI / "screens/subghz/subghz_single_read_ui.c"}"\n'
 code += r"""
@@ -256,7 +257,7 @@ test = WORK / "test.c"
 test.write_text(NOTICE + code)
 command = ["cc", "-std=gnu11", "-g", "-fsanitize=undefined,bounds", "-fno-sanitize-recover=all",
            "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(WORK), "-I" + str(BASE)]
-for folder in (UI / "screens/subghz/include", UI / "components/capture_result/include", APPS / "include", APPS / "protocols/include",
+for folder in (UI / "include", UI / "screens/subghz/include", UI / "components/capture_result/include", APPS / "include", APPS / "protocols/include",
                ROOT / "firmware_p4/components/Drivers/cc1101/include",
                ROOT / "firmware_p4/managed_components/lvgl__lvgl"):
     command += ["-I" + str(folder)]

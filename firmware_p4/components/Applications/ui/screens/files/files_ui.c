@@ -24,10 +24,12 @@
 #include <sys/stat.h>
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "lvgl.h"
 #include "st7789.h"
 
 #include "assets_manager.h"
+#include "notify_ui.h"
 #include "storage_assets.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
@@ -38,43 +40,33 @@
 #include "wav_player_ui.h"
 #include "text_viewer_ui.h"
 #include "ui_theme.h"
+#include "ui_list.h"
+#include "ui_scroll.h"
+#include "control_skin_ui.h"
 #include "vfs_sdcard.h"
 
 static const char *TAG = "FILES_UI";
 
-#define HEADER_H  36
+#define HEADER_H  UI_CHROME_HEADER_H
 #define PATH_H    18
-#define FOOTER_H  22
+#define FOOTER_H  UI_CHROME_FOOTER_H
 #define PEEK_H    72
 #define CONTENT_Y (HEADER_H + PATH_H)
-#define ROW_H     31
-#define ROW_GAP   3
-#define ROW_STEP  (ROW_H + ROW_GAP)
-#define LIST_VIS  4
+#define ROW_POOL  4
 #define TILE_W    68
 #define TILE_H    64
 #define GLABEL_H  28
 
-#define ROW_CONTENT_W   (ui_screen_w() - 16)
-#define ROW_NAME_X      36
-#define ROW_NAME_W_FILE (ROW_CONTENT_W - ROW_NAME_X - 52)
-#define ROW_NAME_W_DIR  (ROW_CONTENT_W - ROW_NAME_X - 24)
-
 #define HOLD_TICK_MS 50
 #define OK_LONG_MS   450
 #define SCROLL_STEP  36
-
-#define COL_RAISE 0x170A28
-#define COL_DIRNM 0xF0E6FF
 
 #define MAX_ENTRIES   96
 #define MAX_DEPTH     10
 #define MAX_PATH      256
 #define MAX_NAME      64
 #define PREVIEW_MAX   2048
-#define GUTTER_MAX    512
 #define FULL_PATH     (MAX_PATH + MAX_NAME)
-#define ROW_POOL      LIST_VIS
 #define GRID_COLS_MAX 4
 #define GRID_ROWS_MAX 3
 #define GRID_POOL     (GRID_COLS_MAX * GRID_ROWS_MAX)
@@ -107,20 +99,6 @@ static const char *ICON_OF[] = {
     [FT_LOG] = "/assets/icons/description.bin",
 };
 
-static lv_color_t color_of(uint8_t t) {
-  switch (t) {
-    case FT_DIR:
-      return lv_color_hex(0xFFC400);
-    case FT_IR:
-      return lv_color_hex(0xFF5470);
-    case FT_SUB:
-      return lv_color_hex(0x00E676);
-    case FT_NFC:
-      return lv_color_hex(0x00BCD4);
-    default:
-      return lv_color_hex(0x9A93A6);
-  }
-}
 static const char *tag_of(uint8_t t) {
   switch (t) {
     case FT_DIR:
@@ -170,6 +148,8 @@ static view_t s_view = VIEW_LIST;
 static int s_grid_cols = 2;
 static int s_grid_rows = 3;
 
+static int s_list_visible;
+static ui_list_window_t s_list_window;
 static lv_obj_t *s_row[ROW_POOL];
 static lv_obj_t *s_row_icon[ROW_POOL];
 static lv_obj_t *s_row_name[ROW_POOL];
@@ -189,7 +169,6 @@ static bool s_ok_long_fired = false;
 static bool s_ok_armed = false;
 
 static char *s_vbuf = NULL;
-static char *s_gbuf = NULL;
 
 static void files_hold_tick_cb(lv_timer_t *t);
 static void files_input(const input_event_t *ev, void *ctx);
@@ -197,11 +176,10 @@ static void build_screen(void);
 static void screen_deleted(lv_event_t *event);
 
 static bool files_alloc(void) {
-  s_entries = malloc(sizeof(entry_t) * MAX_ENTRIES);
-  s_vol_idx = malloc(sizeof(int) * MAX_ENTRIES);
-  s_vbuf = malloc(PREVIEW_MAX);
-  s_gbuf = malloc(GUTTER_MAX);
-  return s_entries != NULL && s_vol_idx != NULL && s_vbuf != NULL && s_gbuf != NULL;
+  s_entries = heap_caps_malloc(sizeof(entry_t) * MAX_ENTRIES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  s_vol_idx = heap_caps_malloc(sizeof(int) * MAX_ENTRIES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  s_vbuf = heap_caps_malloc(PREVIEW_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return s_entries != NULL && s_vol_idx != NULL && s_vbuf != NULL;
 }
 
 static void files_free(void) {
@@ -211,8 +189,6 @@ static void files_free(void) {
   s_vol_idx = NULL;
   free(s_vbuf);
   s_vbuf = NULL;
-  free(s_gbuf);
-  s_gbuf = NULL;
 }
 
 static void copy_str(char *dst, size_t n, const char *src) {
@@ -253,12 +229,8 @@ static const char *entry_icon(int idx) {
 }
 
 static lv_color_t entry_color(int idx) {
-  if (s_depth == 0) {
-    if (s_vol_idx[idx] == ENTRY_USB_MSC)
-      return lv_color_hex(0x00E676);
-    return (s_vol_idx[idx] == VOL_SD) ? lv_color_hex(0x00BCD4) : lv_color_hex(0xFFC400);
-  }
-  return color_of(s_entries[idx].type);
+  (void)idx;
+  return current_theme.border_accent;
 }
 
 static void fmt_size(char *out, size_t n, long bytes) {
@@ -340,12 +312,8 @@ static const char *cur_name(void) {
 }
 
 static void style_item(lv_obj_t *o, lv_color_t c, bool sel) {
-  lv_obj_set_style_border_color(o, sel ? c : current_theme.border_inactive, 0);
-  lv_obj_set_style_border_opa(o, sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-  lv_obj_set_style_bg_color(o, sel ? lv_color_hex(COL_RAISE) : current_theme.bg_secondary, 0);
-  lv_obj_set_style_shadow_width(o, sel ? 14 : 0, 0);
-  lv_obj_set_style_shadow_color(o, c, 0);
-  lv_obj_set_style_shadow_spread(o, sel ? -3 : 0, 0);
+  (void)c;
+  control_skin_surface_state(o, sel ? CONTROL_SKIN_FOCUS : CONTROL_SKIN_REST);
 }
 
 static void fill_peek_empty(void) {
@@ -409,10 +377,14 @@ static void fill_glabel(int idx) {
 }
 
 static void hide_obj(lv_obj_t *o) {
+  if (o == NULL)
+    return;
   lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
   lv_obj_add_flag(o, LV_OBJ_FLAG_IGNORE_LAYOUT);
 }
 static void show_obj(lv_obj_t *o) {
+  if (o == NULL)
+    return;
   lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
   lv_obj_remove_flag(o, LV_OBJ_FLAG_IGNORE_LAYOUT);
 }
@@ -420,30 +392,35 @@ static void show_obj(lv_obj_t *o) {
 static void populate_row(int j) {
   int idx = s_top + j;
   lv_obj_t *row = s_row[j];
-  if (idx >= s_count) {
+  if (row == NULL)
+    return;
+  if (j >= s_list_visible || idx >= s_count) {
     hide_obj(row);
     return;
   }
   show_obj(row);
   const entry_t *e = &s_entries[idx];
-  lv_image_dsc_t *ic = assets_get(entry_icon(idx));
-  if (ic) {
-    lv_image_set_src(s_row_icon[j], ic);
-  }
-  lv_obj_set_width(s_row_name[j], e->is_dir ? ROW_NAME_W_DIR : ROW_NAME_W_FILE);
+  file_icon_kind_t kind = FILE_ICON_FILE;
+  if (e->is_dir)
+    kind = FILE_ICON_FOLDER;
+  else if (e->type == FT_IR)
+    kind = FILE_ICON_IR;
+  else if (e->type == FT_SUB)
+    kind = FILE_ICON_SUBGHZ;
+  else if (e->type == FT_NFC)
+    kind = FILE_ICON_NFC;
+  else
+    kind = FILE_ICON_TEXT;
+  file_icon_ui_set(s_row_icon[j], kind);
   lv_label_set_text(s_row_name[j], e->name);
-  lv_obj_set_style_text_color(
-      s_row_name[j], e->is_dir ? lv_color_hex(COL_DIRNM) : current_theme.text_main, 0);
+  char detail[32];
   if (e->is_dir) {
-    lv_label_set_text(s_row_right[j], LV_SYMBOL_RIGHT);
-    lv_obj_set_style_text_color(s_row_right[j], entry_color(idx), 0);
+    snprintf(detail, sizeof(detail), "%s", s_depth == 0 ? "Volume" : "Folder");
   } else {
-    char sz[16];
-    fmt_size(sz, sizeof(sz), e->size);
-    lv_label_set_text(s_row_right[j], sz);
-    lv_obj_set_style_text_color(s_row_right[j], current_theme.text_secondary, 0);
+    fmt_size(detail, sizeof(detail), e->size);
   }
-  style_item(row, entry_color(idx), idx == s_sel);
+  lv_label_set_text(s_row_right[j], detail);
+  ui_list_row_focus(row, idx == s_sel);
 }
 
 static void populate_tile(int j) {
@@ -460,8 +437,7 @@ static void populate_tile(int j) {
     lv_image_set_src(s_tile_icon[j], ic);
   }
   lv_label_set_text(s_tile_name[j], e->name);
-  lv_obj_set_style_text_color(
-      s_tile_name[j], e->is_dir ? lv_color_hex(COL_DIRNM) : current_theme.text_main, 0);
+  lv_obj_set_style_text_color(s_tile_name[j], current_theme.text_main, 0);
   style_item(tile, entry_color(idx), idx == s_sel);
 }
 
@@ -490,10 +466,10 @@ static void refresh_selection(void) {
     if (s_sel < s_top) {
       s_top = s_sel;
     }
-    if (s_sel >= s_top + LIST_VIS) {
-      s_top = s_sel - LIST_VIS + 1;
+    if (s_sel >= s_top + s_list_visible) {
+      s_top = s_sel - s_list_visible + 1;
     }
-    int maxtop = s_count - LIST_VIS;
+    int maxtop = s_count - s_list_visible;
     if (maxtop < 0) {
       maxtop = 0;
     }
@@ -506,6 +482,7 @@ static void refresh_selection(void) {
     for (int j = 0; j < ROW_POOL; j++) {
       populate_row(j);
     }
+    ui_list_window_set(&s_list_window, s_count, s_top, s_list_visible);
     fill_peek(s_sel);
   } else {
     int row = s_sel / s_grid_cols;
@@ -538,55 +515,8 @@ static lv_obj_t *plain(lv_obj_t *parent) {
   return o;
 }
 
-static void flex_spacer(lv_obj_t *parent) {
-  lv_obj_t *sp = lv_obj_create(parent);
-  lv_obj_remove_style_all(sp);
-  lv_obj_set_height(sp, 1);
-  lv_obj_set_flex_grow(sp, 1);
-}
-
 static void build_header(void) {
-  lv_obj_t *hdr = lv_obj_create(s_screen);
-  lv_obj_remove_flag(hdr, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(hdr, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(hdr, ui_screen_w(), HEADER_H);
-  lv_obj_align(hdr, LV_ALIGN_TOP_LEFT, 0, 0);
-  lv_obj_set_style_radius(hdr, 0, 0);
-  lv_obj_set_style_bg_color(hdr, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(hdr, LV_OPA_COVER, 0);
-  lv_obj_set_style_pad_hor(hdr, 8, 0);
-  lv_obj_set_style_pad_ver(hdr, 0, 0);
-  lv_obj_set_style_border_width(hdr, 2, 0);
-  lv_obj_set_style_border_color(hdr, current_theme.border_accent, 0);
-  lv_obj_set_style_border_side(hdr, LV_BORDER_SIDE_BOTTOM, 0);
-  lv_obj_set_flex_flow(hdr, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(hdr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  lv_obj_t *chev = lv_label_create(hdr);
-  lv_label_set_text(chev, LV_SYMBOL_LEFT);
-  lv_obj_set_style_text_font(chev, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(
-      chev, s_depth > 0 ? current_theme.border_accent : current_theme.border_inactive, 0);
-
-  lv_obj_t *name = lv_label_create(hdr);
-  lv_label_set_text(name, cur_name());
-  lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-  lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(name, current_theme.border_accent, 0);
-  lv_obj_set_style_pad_left(name, 6, 0);
-  lv_obj_set_flex_grow(name, 1);
-
-  lv_obj_t *vw = lv_label_create(hdr);
-  lv_label_set_text(vw, s_view == VIEW_LIST ? "LIST" : "GRID");
-  lv_obj_set_style_text_font(vw, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(vw, current_theme.border_accent, 0);
-  lv_obj_set_style_bg_color(vw, current_theme.bg_primary, 0);
-  lv_obj_set_style_bg_opa(vw, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(vw, 1, 0);
-  lv_obj_set_style_border_color(vw, current_theme.border_interface, 0);
-  lv_obj_set_style_radius(vw, 6, 0);
-  lv_obj_set_style_pad_hor(vw, 6, 0);
-  lv_obj_set_style_pad_ver(vw, 1, 0);
+  ui_chrome_header(s_screen, cur_name(), "/assets/icons/folder.bin");
 }
 
 static void build_pathbar(void) {
@@ -596,7 +526,7 @@ static void build_pathbar(void) {
   lv_obj_set_size(bar, ui_screen_w(), PATH_H);
   lv_obj_align(bar, LV_ALIGN_TOP_LEFT, 0, HEADER_H);
   lv_obj_set_style_radius(bar, 0, 0);
-  lv_obj_set_style_bg_color(bar, lv_color_hex(0x0A0710), 0);
+  lv_obj_set_style_bg_color(bar, current_theme.bg_secondary, 0);
   lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(bar, 0, 0);
   lv_obj_set_style_pad_hor(bar, 10, 0);
@@ -609,12 +539,19 @@ static void build_pathbar(void) {
   lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(lbl, current_theme.text_secondary, 0);
+  lv_obj_set_width(lbl, 0);
+  lv_obj_set_height(lbl, lv_font_get_line_height(&lv_font_montserrat_12));
   lv_obj_set_flex_grow(lbl, 1);
+
+  lv_obj_t *mode = lv_label_create(bar);
+  lv_label_set_text(mode, s_view == VIEW_LIST ? "LIST" : "GRID");
+  lv_obj_set_style_text_font(mode, &lv_font_montserrat_12, 0);
+  lv_obj_set_style_text_color(mode, current_theme.text_main, 0);
 
   lv_obj_t *dots = plain(bar);
   lv_obj_set_size(dots, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(dots, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(dots, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_flex_align(dots, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(dots, 3, 0);
   for (int k = 0; k < 4; k++) {
     lv_obj_t *dot = plain(dots);
@@ -638,44 +575,37 @@ static lv_obj_t *type_icon(lv_obj_t *parent, const char *path, int cell) {
 }
 
 static lv_obj_t *make_row_pool(lv_obj_t *parent, int j) {
-  lv_obj_t *row = lv_obj_create(parent);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(row, lv_pct(100), ROW_H);
-  lv_obj_set_style_radius(row, 8, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(row, 2, 0);
-  lv_obj_set_style_pad_all(row, 0, 0);
-
-  s_row_icon[j] = type_icon(row, ICON_OF[FT_LOG], 20);
-  lv_obj_align(s_row_icon[j], LV_ALIGN_LEFT_MID, 8, 0);
-
-  s_row_name[j] = lv_label_create(row);
-  lv_obj_set_width(s_row_name[j], ROW_NAME_W_FILE);
-  lv_label_set_long_mode(s_row_name[j], LV_LABEL_LONG_SCROLL_CIRCULAR);
-  lv_obj_set_style_text_font(s_row_name[j], &lv_font_montserrat_14, 0);
-  lv_obj_align(s_row_name[j], LV_ALIGN_LEFT_MID, ROW_NAME_X, 0);
-
-  s_row_right[j] = lv_label_create(row);
-  lv_obj_set_style_text_font(s_row_right[j], &lv_font_montserrat_12, 0);
-  lv_obj_align(s_row_right[j], LV_ALIGN_RIGHT_MID, -8, 0);
-
-  return row;
+  ui_list_entry_t entry = {.title = "", .detail = "", .icon = FILE_ICON_FILE};
+  ui_list_row_t row = ui_list_row_create(parent, &entry);
+  if (row.root == NULL)
+    return NULL;
+  s_row_icon[j] = lv_obj_get_child(row.root, 0);
+  s_row_name[j] = row.title;
+  s_row_right[j] = row.detail;
+  return row.root;
 }
 
 static void build_list(void) {
   int list_h = ui_screen_h() - CONTENT_Y - FOOTER_H - PEEK_H - 8;
 
   lv_obj_t *wrap = lv_obj_create(s_screen);
-  lv_obj_remove_flag(wrap, LV_OBJ_FLAG_SCROLLABLE);
+  if (wrap == NULL) {
+    ESP_LOGE(TAG, "Cannot create file list");
+    return;
+  }
+  ui_list_style(wrap);
+  s_list_window = ui_list_window_create(wrap);
+  s_list_visible =
+      (list_h - 2 * UI_LIST_SIDE_PAD + UI_LIST_ROW_GAP) / (UI_LIST_ROW_HEIGHT + UI_LIST_ROW_GAP);
+  if (s_list_visible < 1)
+    s_list_visible = 1;
+  if (s_list_visible > ROW_POOL)
+    s_list_visible = ROW_POOL;
   lv_obj_remove_flag(wrap, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_size(wrap, ui_screen_w(), list_h);
   lv_obj_align(wrap, LV_ALIGN_TOP_LEFT, 0, CONTENT_Y);
   lv_obj_set_style_bg_opa(wrap, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(wrap, 0, 0);
-  lv_obj_set_style_pad_hor(wrap, 8, 0);
-  lv_obj_set_style_pad_ver(wrap, 4, 0);
-  lv_obj_set_style_pad_row(wrap, ROW_GAP, 0);
   lv_obj_set_style_clip_corner(wrap, true, 0);
   lv_obj_set_flex_flow(wrap, LV_FLEX_FLOW_COLUMN);
 
@@ -689,7 +619,7 @@ static lv_obj_t *make_tile_pool(lv_obj_t *parent, int j) {
   lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_remove_flag(tile, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_size(tile, TILE_W, TILE_H);
-  lv_obj_set_style_radius(tile, 11, 0);
+  control_skin_surface_init(tile, TILE_H);
   lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(tile, 2, 0);
   lv_obj_set_style_pad_all(tile, 4, 0);
@@ -750,12 +680,11 @@ static void build_grid(void) {
   lv_obj_set_flex_align(gl, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   s_gl_name = lv_label_create(gl);
-  lv_obj_set_width(s_gl_name, 128);
+  lv_obj_set_width(s_gl_name, 0);
+  lv_obj_set_flex_grow(s_gl_name, 1);
   lv_label_set_long_mode(s_gl_name, LV_LABEL_LONG_SCROLL_CIRCULAR);
   lv_obj_set_style_text_font(s_gl_name, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(s_gl_name, current_theme.text_main, 0);
-
-  flex_spacer(gl);
 
   s_gl_type = lv_label_create(gl);
   lv_obj_set_style_text_font(s_gl_type, &lv_font_montserrat_12, 0);
@@ -769,7 +698,7 @@ static void build_peek(void) {
   lv_obj_set_size(pk, ui_screen_w() - 16, PEEK_H);
   lv_obj_align(pk, LV_ALIGN_BOTTOM_MID, 0, -(FOOTER_H + 4));
   lv_obj_set_style_radius(pk, 11, 0);
-  lv_obj_set_style_bg_color(pk, lv_color_hex(COL_RAISE), 0);
+  lv_obj_set_style_bg_color(pk, current_theme.bg_secondary, 0);
   lv_obj_set_style_bg_grad_color(pk, current_theme.bg_secondary, 0);
   lv_obj_set_style_bg_grad_dir(pk, LV_GRAD_DIR_VER, 0);
   lv_obj_set_style_bg_opa(pk, LV_OPA_COVER, 0);
@@ -790,12 +719,11 @@ static void build_peek(void) {
   s_pk_icon = type_icon(hrow, ICON_OF[FT_LOG], 16);
 
   s_pk_name = lv_label_create(hrow);
-  lv_obj_set_width(s_pk_name, 118);
+  lv_obj_set_width(s_pk_name, 0);
+  lv_obj_set_flex_grow(s_pk_name, 1);
   lv_label_set_long_mode(s_pk_name, LV_LABEL_LONG_SCROLL_CIRCULAR);
   lv_obj_set_style_text_font(s_pk_name, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(s_pk_name, current_theme.text_main, 0);
-
-  flex_spacer(hrow);
 
   s_pk_tag = lv_label_create(hrow);
   lv_obj_set_style_text_font(s_pk_tag, &lv_font_montserrat_12, 0);
@@ -806,37 +734,21 @@ static void build_peek(void) {
   s_pk_meta = lv_label_create(pk);
   lv_label_set_long_mode(s_pk_meta, LV_LABEL_LONG_DOT);
   lv_obj_set_width(s_pk_meta, lv_pct(100));
+  lv_obj_set_height(s_pk_meta, lv_font_get_line_height(&lv_font_montserrat_12));
   lv_obj_set_style_text_font(s_pk_meta, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s_pk_meta, current_theme.text_secondary, 0);
 
   s_pk_snip = lv_label_create(pk);
   lv_label_set_long_mode(s_pk_snip, LV_LABEL_LONG_DOT);
   lv_obj_set_width(s_pk_snip, lv_pct(100));
+  lv_obj_set_height(s_pk_snip, lv_font_get_line_height(&lv_font_montserrat_12));
   lv_obj_set_style_text_font(s_pk_snip, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s_pk_snip, current_theme.text_main, 0);
   lv_obj_set_style_text_opa(s_pk_snip, LV_OPA_60, 0);
 }
 
 static void build_footer(const char *hint) {
-  lv_obj_t *ft = lv_obj_create(s_screen);
-  lv_obj_remove_flag(ft, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(ft, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(ft, ui_screen_w(), FOOTER_H);
-  lv_obj_align(ft, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-  lv_obj_set_style_radius(ft, 0, 0);
-  lv_obj_set_style_bg_color(ft, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(ft, LV_OPA_COVER, 0);
-  lv_obj_set_style_pad_all(ft, 0, 0);
-  lv_obj_set_style_border_width(ft, 2, 0);
-  lv_obj_set_style_border_color(ft, current_theme.border_interface, 0);
-  lv_obj_set_style_border_side(ft, LV_BORDER_SIDE_TOP, 0);
-
-  lv_obj_t *lbl = lv_label_create(ft);
-  lv_label_set_text(lbl, hint);
-  lv_obj_set_style_text_color(lbl, current_theme.text_main, 0);
-  lv_obj_set_style_text_opa(lbl, LV_OPA_70, 0);
-  lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
-  lv_obj_center(lbl);
+  ui_chrome_footer(s_screen, hint);
 }
 
 static void load_preview(const char *path) {
@@ -919,6 +831,7 @@ static void build_screen(void) {
     s_screen = NULL;
   }
   s_vbody = NULL;
+  s_list_window = (ui_list_window_t){0};
   s_pk_icon = s_pk_name = s_pk_tag = s_pk_meta = s_pk_snip = NULL;
   s_gl_name = s_gl_type = NULL;
   for (int j = 0; j < ROW_POOL; j++) {
@@ -1151,11 +1064,11 @@ static void files_input(const input_event_t *ev, void *ctx) {
     switch (ev->button) {
       case INPUT_BTN_DOWN:
         if (nav && s_vbody)
-          lv_obj_scroll_by_bounded(s_vbody, 0, -SCROLL_STEP, LV_ANIM_ON);
+          ui_scroll_move(s_vbody, SCROLL_STEP);
         break;
       case INPUT_BTN_UP:
         if (nav && s_vbody)
-          lv_obj_scroll_by_bounded(s_vbody, 0, SCROLL_STEP, LV_ANIM_ON);
+          ui_scroll_move(s_vbody, -SCROLL_STEP);
         break;
       case INPUT_BTN_BACK:
         if (press)
@@ -1227,14 +1140,17 @@ static void screen_deleted(lv_event_t *event) {
 }
 
 void ui_files_close(void) {
-  s_resume_name[0] = '\0';
-  if (s_entries != NULL && s_sel >= 0 && s_sel < s_count)
-    snprintf(s_resume_name, sizeof(s_resume_name), "%s", s_entries[s_sel].name);
+  if (s_entries != NULL) {
+    s_resume_name[0] = '\0';
+    if (s_sel >= 0 && s_sel < s_count)
+      snprintf(s_resume_name, sizeof(s_resume_name), "%s", s_entries[s_sel].name);
+  }
   if (s_timer != NULL) {
     lv_timer_delete(s_timer);
     s_timer = NULL;
   }
   s_vbody = NULL;
+  files_free();
 }
 
 void ui_files_open(void) {
@@ -1243,6 +1159,9 @@ void ui_files_open(void) {
   if (!files_alloc()) {
     ESP_LOGE(TAG, "files: out of memory");
     files_free();
+    ui_switch_screen(SCREEN_MENU);
+    notify(NOTIFY_WARNING, "File browser unavailable");
+    return;
   }
 
   s_in_viewer = false;

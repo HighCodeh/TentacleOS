@@ -29,6 +29,8 @@ extern "C" {
  *        activity.
  *
  * Creates a self-contained container positioned in `parent` via align/offset.
+ * The ring animation follows resized container bounds; keep at least 46 pixels
+ * per side for the central node. Returns NULL on allocation failure.
  * Delete it (or its parent) to stop — the looping animations are removed with
  * the objects automatically.
  *

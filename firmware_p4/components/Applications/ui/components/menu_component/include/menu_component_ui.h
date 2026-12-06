@@ -22,6 +22,7 @@ extern "C" {
 
 #include "lvgl.h"
 #include "ui_chrome.h"
+#include "file_icon_ui.h"
 
 #include "toggle_ui.h"
 #include "intensity_bar_ui.h"
@@ -41,18 +42,15 @@ typedef struct {
   lv_obj_t *title_label;
   lv_obj_t *items_cont;
   lv_obj_t *items[MENU_COMP_MAX_ITEMS];
-  lv_obj_t *scroll_track;
-  lv_obj_t *scroll_bar;
   lv_obj_t *footer;     ///< persistent action/hint bar at the bottom
   lv_obj_t *hint_label; ///< hidden original hint; update through menu_component_set_hint
   lv_obj_t *sel_dots[MENU_COMP_MAX_ITEMS];
   lv_obj_t *val_labels[MENU_COMP_MAX_ITEMS];
   toggle_ui_t toggles[MENU_COMP_MAX_ITEMS];
+  bool is_file[MENU_COMP_MAX_ITEMS];
   bool has_toggle[MENU_COMP_MAX_ITEMS];
   intensity_bar_t intensities[MENU_COMP_MAX_ITEMS];
   bool has_intensity[MENU_COMP_MAX_ITEMS];
-  int track_y_start;
-  int track_h;
   int item_count;
   int selected;
 } menu_component_t;
@@ -60,18 +58,24 @@ typedef struct {
 /** True only for the active, responsive full-menu component. */
 bool menu_component_supports_rotation(void);
 
-/** Attach the menu track/thumb to a custom content panel. State lives with the screen. */
+/** Attach the shared scrollbar to a custom content panel. State lives with the screen. */
 void menu_component_attach_scroll(menu_component_t *menu, lv_obj_t *parent, lv_obj_t *content);
 
 /** Scroll custom content by pixels, clamped to its live bounds; zero refreshes the bounds. */
 void menu_component_scroll_content(menu_component_t *menu, int32_t delta_y);
 
-/** Bring a selected grid/list item into view and synchronize the custom thumb. */
+/** Bring a selected grid/list item into view and update the shared scrollbar. */
 void menu_component_scroll_to_item(menu_component_t *menu, lv_obj_t *item);
 
-/** @brief Create the full menu screen layout with title and scrollbar. */
+/** Create a full menu; returns an empty handle after required allocation failure. */
 menu_component_t
 menu_component_create(lv_obj_t *parent, const char *title, const char *title_icon_path);
+
+/** Files and directories share the same rows as standalone libraries. */
+lv_obj_t *menu_component_add_file(menu_component_t *menu,
+                                  file_icon_kind_t kind,
+                                  const char *title,
+                                  const char *detail);
 
 /** @brief Add a menu item. Returns the item object for customization. */
 lv_obj_t *menu_component_add_item(menu_component_t *menu, const char *icon_path, const char *label);

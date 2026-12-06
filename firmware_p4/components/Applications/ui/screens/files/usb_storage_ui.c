@@ -28,6 +28,10 @@
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_chrome.h"
+#include "ui_semantic.h"
+#include "control_skin_ui.h"
+#include "notify_ui.h"
 #include "usb_msc.h"
 
 static const char *TAG = "USB_STORAGE_UI";
@@ -35,9 +39,14 @@ static const char *TAG = "USB_STORAGE_UI";
 #define VIEW_W ui_screen_w()
 #define VIEW_H ui_screen_h()
 
-#define COL_READY     lv_color_hex(0x00BCD4)
-#define COL_CONNECTED lv_color_hex(0x00E676)
-#define COL_ERROR     lv_color_hex(0xFF5252)
+#define COL_READY     current_theme.border_accent
+#define COL_CONNECTED lv_color_hex(UI_COL_SUCCESS)
+#define COL_ERROR     lv_color_hex(UI_COL_DANGER)
+
+#define CARD_MARGIN 6
+#define CARD_PAD    8
+#define CARD_GAP    6
+#define ICON_SIZE   32
 
 #define USB_MSC_TASK_STACK   8192
 #define REFRESH_PERIOD_MS    200
@@ -173,7 +182,15 @@ static void usb_storage_input(const input_event_t *ev, void *ctx) {
   }
 }
 
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) != s_screen)
+    return;
+  ui_usb_storage_stop();
+  s_screen = NULL;
+}
+
 void ui_usb_storage_open(void) {
+  ui_usb_storage_stop();
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
@@ -183,44 +200,42 @@ void ui_usb_storage_open(void) {
   s_confirm_exit = false;
   s_host_ejected_at = 0;
 
-  s_screen = lv_obj_create(NULL);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_bg_color(s_screen, current_theme.bg_primary, 0);
-  lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
-  lv_obj_set_style_pad_all(s_screen, 0, 0);
-  lv_obj_set_style_border_width(s_screen, 0, 0);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto unavailable;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
+  if (ui_chrome_header(s_screen, "USB STORAGE", "/assets/icons/usb.bin") == NULL ||
+      ui_chrome_footer(s_screen, "BACK options") == NULL)
+    goto unavailable;
 
-  lv_obj_t *card = lv_obj_create(s_screen);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(card, VIEW_W - 36, 236);
-  lv_obj_center(card);
-  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_radius(card, 18, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_border_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(card, 24, 0);
-  lv_obj_set_style_shadow_opa(card, LV_OPA_30, 0);
-  lv_obj_set_style_shadow_color(card, lv_color_black(), 0);
-  lv_obj_set_style_pad_all(card, 16, 0);
+  lv_obj_t *card =
+      control_skin_card_create(s_screen,
+                               VIEW_W - CARD_MARGIN * 2,
+                               VIEW_H - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H - CARD_MARGIN * 2);
+  if (card == NULL)
+    goto unavailable;
+  lv_obj_align(card, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H + CARD_MARGIN);
+  lv_obj_set_style_pad_all(card, CARD_PAD, 0);
   lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(card, 10, 0);
+  lv_obj_set_style_pad_row(card, CARD_GAP, 0);
 
   lv_image_dsc_t *ic = assets_get("/assets/icons/usb.bin");
   if (ic != NULL) {
     lv_obj_t *img = lv_image_create(card);
+    if (img == NULL)
+      goto unavailable;
     lv_image_set_src(img, ic);
-    lv_image_set_scale(img, 384);
+    lv_obj_set_size(img, ICON_SIZE, ICON_SIZE);
+    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
+    lv_obj_set_style_image_recolor(img, current_theme.text_main, 0);
+    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
   }
 
-  lv_obj_t *title = lv_label_create(card);
-  lv_label_set_text(title, "USB Storage");
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
-  lv_obj_set_style_text_color(title, current_theme.text_main, 0);
-
   s_status = lv_label_create(card);
-  lv_obj_set_width(s_status, VIEW_W - 80);
+  if (s_status == NULL)
+    goto unavailable;
+  lv_obj_set_width(s_status, lv_pct(100));
   lv_label_set_long_mode(s_status, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_style_text_font(s_status, &lv_font_montserrat_14, 0);
@@ -228,7 +243,9 @@ void ui_usb_storage_open(void) {
   lv_obj_set_style_text_color(s_status, current_theme.text_secondary, 0);
 
   s_hint = lv_label_create(card);
-  lv_obj_set_width(s_hint, VIEW_W - 72);
+  if (s_hint == NULL)
+    goto unavailable;
+  lv_obj_set_width(s_hint, lv_pct(100));
   lv_label_set_long_mode(s_hint, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(s_hint, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_style_text_font(s_hint, &lv_font_montserrat_12, 0);
@@ -237,6 +254,8 @@ void ui_usb_storage_open(void) {
 
   ui_input_set_screen_handler(usb_storage_input, NULL);
   s_timer = lv_timer_create(refresh_cb, REFRESH_PERIOD_MS, NULL);
+  if (s_timer == NULL)
+    goto unavailable;
   ui_screen_load_owned(&s_screen, s_screen);
 
   if (xTaskCreatePinnedToCore(enter_task,
@@ -248,10 +267,28 @@ void ui_usb_storage_open(void) {
                               SYS_CORE_RADIO) != pdPASS) {
     s_task_failed = true;
     ESP_LOGE(TAG, "Could not create USB entry worker");
+    notify(NOTIFY_WARNING, "USB storage unavailable");
   }
+  return;
+
+unavailable:
+  s_task_failed = true;
+  ESP_LOGE(TAG, "Cannot allocate USB storage screen");
+  notify(NOTIFY_WARNING, "USB storage unavailable");
+  set_texts("Screen unavailable", COL_ERROR, "BACK returns to files.");
+  if (s_screen == NULL) {
+    ui_switch_screen(SCREEN_FILES);
+    return;
+  }
+  ui_input_set_screen_handler(usb_storage_input, NULL);
+  ui_screen_load_owned(&s_screen, s_screen);
 }
 
 void ui_usb_storage_stop(void) {
+  if (s_timer != NULL) {
+    lv_timer_delete(s_timer);
+    s_timer = NULL;
+  }
   s_status = NULL;
   s_hint = NULL;
   if (usb_msc_get_state() == USB_MSC_ACTIVE)

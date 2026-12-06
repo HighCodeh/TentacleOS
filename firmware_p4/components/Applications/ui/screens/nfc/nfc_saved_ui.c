@@ -33,7 +33,8 @@
 #include "nfc_ui_common.h"
 #include "notify_ui.h"
 #include "led_control.h"
-#include "page_dots_ui.h"
+#include "ui_list.h"
+#include "ui_scroll.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
@@ -42,8 +43,6 @@
 
 static const char *TAG = "NFC_SAVED_UI";
 
-#define CARD_H            122
-#define PEEK              60
 #define SAVED_ICON        "/assets/icons/bookmarks.bin"
 #define CARD_ICON         "/assets/icons/nfc.bin"
 #define UID_VAL_LEN       40
@@ -54,8 +53,6 @@ enum { DT_NONE, DT_VIEW };
 static lv_obj_t *s_screen = NULL;
 static lv_obj_t *s_cont = NULL;
 static lv_obj_t *s_cards[NFC_SIM_MAX_SAVED];
-static page_dots_t s_dots;
-static bool s_has_dots = false;
 static int s_count = 0;
 static int s_sel = 0;
 static bool s_empty = false;
@@ -77,77 +74,16 @@ static void rebuild_async(void *p) {
   ui_nfc_saved_open();
 }
 
-static lv_obj_t *lit_panel(lv_obj_t *parent, int w, int h) {
-  lv_obj_t *p = lv_obj_create(parent);
-  lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(p, w, h);
-  lv_obj_set_style_radius(p, 13, 0);
-  lv_obj_set_style_bg_color(p, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(p, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(p, 1, 0);
-  lv_obj_set_style_border_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(p, 16, 0);
-  lv_obj_set_style_shadow_opa(p, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(p, -4, 0);
-  return p;
-}
-
 static void build_empty(void) {
-  lv_obj_t *card = lit_panel(s_screen, 200, 104);
-  lv_obj_align(card, LV_ALIGN_CENTER, 0, 6);
-  lv_obj_set_style_pad_all(card, 10, 0);
-  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(card, 6, 0);
-
-  lv_image_dsc_t *dsc = assets_get(SAVED_ICON);
-  if (dsc != NULL) {
-    lv_obj_t *img = lv_image_create(card);
-    lv_image_set_src(img, dsc);
-    lv_obj_set_style_image_recolor(img, current_theme.text_main, 0);
-    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
-  }
-  lv_obj_t *t = lv_label_create(card);
-  lv_label_set_text(t, "No saved cards");
-  lv_obj_set_style_text_font(t, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(t, current_theme.text_main, 0);
-  lv_obj_t *s = lv_label_create(card);
-  lv_label_set_text(s, "Read a tag first");
-  lv_obj_set_style_text_font(s, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(s, current_theme.text_secondary, 0);
+  if (ui_list_empty_create(s_screen, "No saved cards", "Read a tag first", FILE_ICON_NFC) == NULL)
+    notify(NOTIFY_WARNING, "Empty state unavailable");
 }
 
 static void relayout(void) {
-  for (int i = 0; i < s_count; i++) {
-    int y = i * PEEK;
-    if (i > s_sel)
-      y += (CARD_H - PEEK);
-    lv_obj_align(s_cards[i], LV_ALIGN_TOP_MID, 0, y);
-
-    bool sel = (i == s_sel);
-    if (sel) {
-      lv_obj_set_style_border_width(s_cards[i], 3, 0);
-      lv_obj_set_style_border_color(s_cards[i], current_theme.border_accent, 0);
-      lv_obj_set_style_bg_opa(s_cards[i], LV_OPA_COVER, 0);
-      lv_obj_set_style_shadow_color(s_cards[i], current_theme.border_accent, 0);
-      lv_obj_set_style_shadow_width(s_cards[i], 14, 0);
-      lv_obj_set_style_shadow_opa(s_cards[i], LV_OPA_50, 0);
-      lv_obj_set_style_shadow_spread(s_cards[i], -3, 0);
-    } else {
-      lv_obj_set_style_border_width(s_cards[i], 1, 0);
-      lv_obj_set_style_border_color(s_cards[i], nfc_ui_card_color(nfc_sim_saved_get(i)), 0);
-      lv_obj_set_style_shadow_width(s_cards[i], 0, 0);
-      lv_obj_set_style_shadow_opa(s_cards[i], LV_OPA_TRANSP, 0);
-    }
-  }
-  int sy = s_sel * PEEK - 6;
-  if (sy < 0)
-    sy = 0;
-  lv_obj_scroll_to_y(s_cont, sy, LV_ANIM_OFF);
-  if (s_has_dots)
-    page_dots_set(&s_dots, s_sel);
+  for (int i = 0; i < s_count; i++)
+    ui_list_row_focus(s_cards[i], i == s_sel);
+  if (s_sel >= 0 && s_sel < s_count)
+    ui_scroll_reveal(s_cards[s_sel]);
 }
 
 static void overlay_close(void) {
@@ -377,7 +313,7 @@ void ui_nfc_saved_open(void) {
   s_ov = NULL;
   s_ov_footer = NULL;
   s_cr = (capture_result_t){0};
-  s_has_dots = false;
+
   s_detail = DT_NONE;
   s_sel_idx = -1;
 
@@ -400,24 +336,15 @@ void ui_nfc_saved_open(void) {
     build_empty();
     ui_chrome_footer(s_screen, "BACK  Back");
   } else {
-    s_cont = lv_obj_create(s_screen);
-    lv_obj_set_size(s_cont, lv_pct(100), ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
-    lv_obj_align(s_cont, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
-    lv_obj_set_style_bg_opa(s_cont, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(s_cont, 0, 0);
-    lv_obj_set_style_pad_all(s_cont, 0, 0);
-    lv_obj_set_scrollbar_mode(s_cont, LV_SCROLLBAR_MODE_OFF);
-
-    for (int i = 0; i < s_count; i++) {
-      s_cards[i] = nfc_ui_card_panel(s_cont, nfc_sim_saved_get(i));
-      lv_obj_set_style_bg_grad_dir(s_cards[i], LV_GRAD_DIR_NONE, 0);
+    s_cont = ui_list_create(s_screen);
+    if (s_cont != NULL) {
+      for (int i = 0; i < s_count; i++) {
+        const nfc_sim_card_t *card = nfc_sim_saved_get(i);
+        s_cards[i] = nfc_ui_file_row(s_cont, card, NULL).root;
+      }
+      lv_obj_update_layout(s_screen);
+      relayout();
     }
-    lv_obj_update_layout(s_screen);
-    relayout();
-
-    s_dots = page_dots_create(s_screen, s_count, LV_ALIGN_BOTTOM_MID, 0, -28);
-    s_has_dots = true;
-    page_dots_set(&s_dots, s_sel);
 
     ui_chrome_footer(s_screen, LV_SYMBOL_UP LV_SYMBOL_DOWN " Browse   OK Open   BACK Exit");
   }

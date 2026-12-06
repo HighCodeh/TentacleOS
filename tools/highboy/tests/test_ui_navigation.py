@@ -253,7 +253,7 @@ typedef int settings_view_t;
 typedef int lora_proto_t;
 typedef int lv_obj_t;
 typedef struct {void *slot; lv_obj_t *target;} lv_event_t;
-enum {SCREEN_MENU,SCREEN_SETTINGS,SCREEN_SETTINGS_DEV,SCREEN_C5_STATUS,
+enum {SCREEN_MENU,SCREEN_SETTINGS,SCREEN_SETTINGS_DEV,SCREEN_C5_STATUS,SCREEN_SYSTEM_UPDATE,
  SCREEN_HAPTIC,SCREEN_SPEAKER,SCREEN_MIC_REC,SCREEN_SPECTRUM,SCREEN_IMU_MONITOR,
  SCREEN_LORA_CHANNELS,SCREEN_LORA_POSITION,SCREEN_LORA_TELEMETRY,SCREEN_LORA_SECURE_DM,
  SCREEN_LORA_TRACEROUTE,SCREEN_LORA_MQTT,SCREEN_LORA_RNODE};
@@ -264,8 +264,8 @@ static struct {int target;} LAB_ITEMS[]={{SCREEN_HAPTIC},{SCREEN_SPEAKER},{SCREE
 #define LAB_COUNT 5
 #define ESP_LOGI(...) ((void)0)
 static lv_obj_t *s_screen;
-static int s_view, s_proto, s_home_sel, s_node, s_rnode_count, s_chat_seq, from, active;
-static bool s_nodes_list, s_linked;
+static int s_view, s_proto, s_home_sel, s_chat_seq, from, active;
+static bool s_linked;
 static void *s_connect_timer, *s_chat_poll;
 static screen_id_t ui_current_screen(void) {return from;}
 static void lv_obj_del(lv_obj_t *obj) {(void)obj;}
@@ -513,9 +513,7 @@ static void clear_current_screen(void) {}
 static void ui_chrome_set_breadcrumb_root(const char *s) {(void)s;}
 static bool ui_screen_shows_chrome(int s) {(void)s;return true;}
 static void ui_chrome_set_status_enabled(bool s) {(void)s;}
-static bool is_lora_screen(int s) {(void)s;return false;}
-static void sx1262_stop_rx(void) {}
-static int sx1262_receive_continuous(void) {return 0;}
+static void update_lora_navigation_radio(int from,int to) {(void)from;(void)to;}
 static void lv_obj_del_async(lv_obj_t *o) {assert(o==&old_root);async_deletes++;}
 static void screen_tips_hook(int s) {(void)s;}
 """

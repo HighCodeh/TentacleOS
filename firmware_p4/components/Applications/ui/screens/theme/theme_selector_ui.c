@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "theme_selector_ui.h"
+#include "ui_carousel.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -77,14 +78,6 @@ typedef struct {
   bool builtin;
   int flash_idx;
 } theme_entry_t;
-
-static const int32_t CAR_PX[] = {-94, -50, 0, 50, 94};
-static const int32_t CAR_PY[] = {-14, -6, 0, -6, -14};
-static const int32_t CAR_SC[] = {117, 161, 234, 161, 117};
-static const int32_t CAR_OP[] = {LV_OPA_50, LV_OPA_80, LV_OPA_COVER, LV_OPA_80, LV_OPA_50};
-static const int32_t CAR_Z[] = {0, 1, 2, 1, 0};
-#define CAR_SLOTS  5
-#define CAR_CENTER 2
 
 static lv_obj_t *s_screen = NULL;
 static lv_obj_t *s_cards[MAX_THEMES];
@@ -224,15 +217,6 @@ static int find_applied(void) {
   return 0;
 }
 
-static int32_t carousel_slot(int item_idx) {
-  int32_t n = s_count;
-  int32_t d = (item_idx - s_sel + n) % n;
-  if (d > n / 2)
-    d -= n;
-  int32_t slot = CAR_CENTER + d;
-  return (slot >= 0 && slot < CAR_SLOTS) ? slot : -1;
-}
-
 static lv_obj_t *make_card(lv_obj_t *parent, int i) {
   lv_obj_t *card = lv_image_create(parent);
   if (s_base_dsc)
@@ -249,7 +233,7 @@ static void place_card(int i, bool anim) {
   if (card == NULL)
     return;
   lv_anim_delete(card, NULL);
-  int32_t slot = carousel_slot(i);
+  int32_t slot = ui_carousel_slot(i, s_sel, s_count);
 
   if (slot < 0) {
     lv_obj_set_style_opa(card, LV_OPA_TRANSP, 0);
@@ -258,10 +242,10 @@ static void place_card(int i, bool anim) {
   }
   lv_obj_remove_flag(card, LV_OBJ_FLAG_HIDDEN);
 
-  int32_t tx = CAR_PX[slot];
-  int32_t ty = CAR_PY[slot] + CARD_Y_BIAS;
-  int32_t ts = CAR_SC[slot];
-  int32_t to = CAR_OP[slot];
+  int32_t tx = g_ui_carousel_compact[slot].x;
+  int32_t ty = g_ui_carousel_compact[slot].y + CARD_Y_BIAS;
+  int32_t ts = g_ui_carousel_compact[slot].scale;
+  int32_t to = g_ui_carousel_compact[slot].opacity;
 
   if (!anim) {
     lv_obj_align(card, LV_ALIGN_CENTER, tx, ty);
@@ -297,10 +281,10 @@ static void place_card(int i, bool anim) {
 }
 
 static void fix_z_order(void) {
-  for (int z = 0; z <= CAR_CENTER; z++) {
+  for (int z = 0; z <= UI_CAROUSEL_CENTER; z++) {
     for (int i = 0; i < s_count; i++) {
-      int32_t slot = carousel_slot(i);
-      if (slot >= 0 && CAR_Z[slot] == z)
+      int32_t slot = ui_carousel_slot(i, s_sel, s_count);
+      if (slot >= 0 && g_ui_carousel_compact[slot].depth == z)
         lv_obj_move_foreground(s_cards[i]);
     }
   }

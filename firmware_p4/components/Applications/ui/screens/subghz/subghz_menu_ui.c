@@ -28,17 +28,18 @@
 #include "menu_component_ui.h"
 #include "msgbox_ui.h"
 #include "notify_ui.h"
-#include "octobit_ui.h"
 #include "sigwave_ui.h"
 #include "subghz_receiver.h"
 #include "subghz_send_ui.h"
 #include "subghz_settings.h"
 #include "subghz_storage.h"
 #include "ui_chrome.h"
+#include "ui_list.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_scroll.h"
 
 static const char *TAG = "SUBGHZ_MENU_UI";
 
@@ -64,26 +65,6 @@ static const char *TAG = "SUBGHZ_MENU_UI";
 #define INFO_ACT_GAP      8
 
 #define HINT_ANALYZER "BACK exit"
-
-#define SGC_LEFT        6
-#define SGC_GUTTER      16
-#define SGC_TOP_Y       46
-#define SGC_LIST_PAD    2
-#define SGC_LIST_ROW    8
-#define SGC_CARD_H      86
-#define SGC_CARD_RADIUS 12
-#define SGC_CARD_PAD    10
-#define SGC_GLOW_W      14
-#define SGC_BARS        8
-#define SGC_BARS_H      16
-#define SGC_BAR_W       6
-#define SGC_BAR_MIN     3
-#define SGC_BAR_SPAN    12
-#define SGC_TRACK_X     (ui_screen_w() - 13)
-#define SGC_TRACK_Y     54
-#define SGC_TRACK_LEN   LV_MIN(232, ui_screen_h() - UI_CHROME_FOOTER_H - SGC_TRACK_Y)
-#define SGC_THUMB_H     45
-#define SGC_THUMB_ICON  "/assets/icons/drag_indicator.bin"
 
 #define COL_RAISE 0x170A28
 
@@ -172,9 +153,6 @@ static int s_info_sel = 0;
 
 static lv_obj_t *s_sig_cont = NULL;
 EXT_RAM_BSS_ATTR static lv_obj_t *s_sig_row[SAVED_MAX];
-EXT_RAM_BSS_ATTR static lv_obj_t *s_sig_name[SAVED_MAX];
-EXT_RAM_BSS_ATTR static lv_obj_t *s_sig_val[SAVED_MAX];
-static lv_obj_t *s_sig_thumb = NULL;
 
 static void subghz_menu_input(const input_event_t *ev, void *ctx);
 static void build_screen(void);
@@ -202,40 +180,13 @@ static void fade_in(lv_obj_t *obj, uint32_t duration_ms) {
 
 static void build_saved_empty(void) {
   ui_chrome_header(s_screen, "SAVED", "/assets/icons/folder.bin");
-  octobit_create(s_screen, "No saved signals yet");
+  ui_list_empty_create(
+      s_screen, "No saved signals yet", "Read and save a signal first", FILE_ICON_SUBGHZ);
   ui_chrome_footer(s_screen, "BACK exit");
 }
 
-static void move_sig_thumb(void) {
-  if (s_sig_thumb == NULL || s_saved_count <= 1)
-    return;
-  int thumb_h = lv_obj_get_height(s_sig_thumb);
-  if (thumb_h <= 0)
-    thumb_h = SGC_THUMB_H;
-  int travel = SGC_TRACK_LEN - thumb_h;
-  if (travel < 0)
-    travel = 0;
-  int pos = SGC_TRACK_Y + (s_saved_sel * travel) / (s_saved_count - 1);
-  lv_obj_set_y(s_sig_thumb, pos);
-}
-
-static void style_sig_row(int i, bool sel) {
-  lv_obj_t *card = s_sig_row[i];
-  if (sel) {
-    lv_obj_set_style_border_color(card, current_theme.border_accent, 0);
-    lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_shadow_color(card, current_theme.border_accent, 0);
-    lv_obj_set_style_shadow_width(card, SGC_GLOW_W, 0);
-    lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
-    lv_obj_set_style_shadow_spread(card, -2, 0);
-    lv_obj_set_style_text_color(s_sig_val[i], current_theme.border_accent, 0);
-  } else {
-    lv_obj_set_style_border_color(card, current_theme.border_inactive, 0);
-    lv_obj_set_style_border_opa(card, LV_OPA_60, 0);
-    lv_obj_set_style_shadow_width(card, 0, 0);
-    lv_obj_set_style_shadow_opa(card, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_text_color(s_sig_val[i], current_theme.text_secondary, 0);
-  }
+static void style_sig_row(int i, bool is_selected) {
+  ui_list_row_focus(s_sig_row[i], is_selected);
 }
 
 static void update_sig_selection(void) {
@@ -243,9 +194,8 @@ static void update_sig_selection(void) {
     style_sig_row(i, i == s_saved_sel);
   if (s_sig_cont != NULL && s_sig_row[s_saved_sel] != NULL) {
     lv_obj_update_layout(s_sig_cont);
-    lv_obj_scroll_to_view(s_sig_row[s_saved_sel], LV_ANIM_ON);
+    ui_scroll_reveal(s_sig_row[s_saved_sel]);
   }
-  move_sig_thumb();
 }
 
 static void build_saved_list(void) {
@@ -261,109 +211,17 @@ static void build_saved_list(void) {
   if (s_saved_sel >= s_saved_count)
     s_saved_sel = s_saved_count - 1;
 
-  lv_obj_t *cont = lv_obj_create(s_screen);
+  lv_obj_t *cont = ui_list_create(s_screen);
   s_sig_cont = cont;
-  lv_obj_set_size(cont,
-                  ui_screen_w() - SGC_LEFT - SGC_GUTTER,
-                  ui_screen_h() - SGC_TOP_Y - UI_CHROME_FOOTER_H - 4);
-  lv_obj_align(cont, LV_ALIGN_TOP_LEFT, SGC_LEFT, SGC_TOP_Y);
-  lv_obj_set_style_bg_opa(cont, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(cont, 0, 0);
-  lv_obj_set_style_pad_all(cont, SGC_LIST_PAD, 0);
-  lv_obj_set_style_pad_row(cont, SGC_LIST_ROW, 0);
-  lv_obj_set_flex_flow(cont, LV_FLEX_FLOW_COLUMN);
-  lv_obj_add_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scroll_dir(cont, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(cont, LV_SCROLLBAR_MODE_OFF);
-  lv_obj_clear_flag(cont, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_MOMENTUM);
-
-  for (int i = 0; i < s_saved_count; i++) {
-    lv_obj_t *card = lv_obj_create(cont);
-    s_sig_row[i] = card;
-    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(card, lv_pct(100), SGC_CARD_H);
-    lv_obj_set_style_radius(card, SGC_CARD_RADIUS, 0);
-    lv_obj_set_style_pad_all(card, SGC_CARD_PAD, 0);
-    lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-    lv_obj_set_style_bg_grad_color(card, current_theme.bg_primary, 0);
-    lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-
-    lv_obj_t *name = lv_label_create(card);
-    s_sig_name[i] = name;
-    lv_obj_set_width(name, lv_pct(68));
-    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-    lv_label_set_text(name, s_saved[i].name);
-    lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(name, current_theme.text_main, 0);
-    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 0, 0);
-
-    char fbuf[16];
-    fmt_mhz(s_saved[i].frequency, fbuf, sizeof(fbuf));
-    lv_obj_t *val = lv_label_create(card);
-    s_sig_val[i] = val;
-    lv_label_set_text(val, fbuf);
-    lv_obj_set_style_text_font(val, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(val, current_theme.border_accent, 0);
-    lv_obj_align(val, LV_ALIGN_TOP_RIGHT, 0, 2);
-
-    lv_obj_t *proto = lv_label_create(card);
-    lv_obj_set_width(proto, lv_pct(100));
-    lv_label_set_long_mode(proto, LV_LABEL_LONG_DOT);
-    lv_label_set_text(proto, s_saved[i].protocol);
-    lv_obj_set_style_text_font(proto, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(proto, current_theme.text_secondary, 0);
-    lv_obj_align(proto, LV_ALIGN_TOP_LEFT, 0, 20);
-
-    lv_obj_t *bars = lv_obj_create(card);
-    lv_obj_remove_flag(bars, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(bars, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(bars, lv_pct(100), SGC_BARS_H);
-    lv_obj_align(bars, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    lv_obj_set_style_bg_opa(bars, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(bars, 0, 0);
-    lv_obj_set_style_pad_all(bars, 0, 0);
-    lv_obj_set_flex_flow(bars, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(bars, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    for (int k = 0; k < SGC_BARS; k++) {
-      lv_obj_t *bar = lv_obj_create(bars);
-      lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
-      lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
-      int h = SGC_BAR_MIN + ((i * 7 + k * 13) % SGC_BAR_SPAN);
-      lv_obj_set_size(bar, SGC_BAR_W, h);
-      lv_obj_set_style_radius(bar, 1, 0);
-      lv_obj_set_style_border_width(bar, 0, 0);
-      lv_obj_set_style_bg_color(bar, current_theme.border_accent, 0);
-      lv_obj_set_style_bg_grad_color(bar, lv_color_hex(0xB89AFF), 0);
-      lv_obj_set_style_bg_grad_dir(bar, LV_GRAD_DIR_VER, 0);
-      lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-    }
+  for (int i = 0; i < s_saved_count; ++i) {
+    char frequency[16];
+    char detail[96];
+    fmt_mhz(s_saved[i].frequency, frequency, sizeof(frequency));
+    snprintf(detail, sizeof(detail), "%s / %s", s_saved[i].protocol, frequency);
+    ui_list_entry_t entry = {.title = s_saved[i].name, .detail = detail, .icon = FILE_ICON_SUBGHZ};
+    ui_list_row_t row = ui_list_row_create(cont, &entry);
+    s_sig_row[i] = row.root;
   }
-
-  static lv_point_precise_t sg_track_pts[2];
-  sg_track_pts[0].x = 0;
-  sg_track_pts[0].y = 0;
-  sg_track_pts[1].x = 0;
-  sg_track_pts[1].y = SGC_TRACK_LEN;
-  lv_obj_t *track = lv_line_create(s_screen);
-  lv_line_set_points(track, sg_track_pts, 2);
-  lv_obj_set_pos(track, SGC_TRACK_X, SGC_TRACK_Y);
-  lv_obj_set_style_line_color(track, current_theme.border_inactive, 0);
-  lv_obj_set_style_line_opa(track, LV_OPA_COVER, 0);
-  lv_obj_set_style_line_width(track, 3, 0);
-  lv_obj_set_style_line_dash_width(track, 4, 0);
-  lv_obj_set_style_line_dash_gap(track, 4, 0);
-
-  lv_image_dsc_t *thumb = assets_get(SGC_THUMB_ICON);
-  s_sig_thumb = lv_image_create(s_screen);
-  if (thumb != NULL)
-    lv_image_set_src(s_sig_thumb, thumb);
-  lv_obj_set_pos(s_sig_thumb, SGC_TRACK_X - 4, SGC_TRACK_Y);
-  lv_obj_move_foreground(s_sig_thumb);
-
-  lv_obj_update_layout(cont);
   update_sig_selection();
   fade_in(cont, FADE_MS);
 
@@ -568,7 +426,6 @@ static void build_screen(void) {
     s_screen = NULL;
   }
   s_sig_cont = NULL;
-  s_sig_thumb = NULL;
 
   s_screen = ui_chrome_screen_create();
   lv_obj_add_event_cb(s_screen, screen_deleted_cb, LV_EVENT_DELETE, NULL);

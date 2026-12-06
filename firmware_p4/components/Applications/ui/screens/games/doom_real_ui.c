@@ -15,25 +15,35 @@
 
 #include "doom_real_ui.h"
 
-#include "ui_manager.h"   // lvgl.h + ui_screen_load()
-#include "ui_liveness.h"  // ui_render_beat_kick()
-#include "doom_highboy.h" // highboy_doom_start() (doom component)
+#include "esp_log.h"
+
+#include "doom_highboy.h"
+#include "notify_ui.h"
+#include "ui_chrome.h"
+#include "ui_list.h"
+#include "ui_liveness.h"
+#include "ui_manager.h"
+
+static const char *TAG = "DOOM_UI";
 
 void ui_doom_real_open(void) {
-  lv_obj_t *scr = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
-  lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_t *screen = ui_chrome_screen_create();
+  if (screen == NULL)
+    goto cleanup;
+  if (ui_chrome_header(screen, "DOOM", NULL) == NULL ||
+      ui_list_empty_create(screen, "Loading DOOM", "/sdcard/doom/doom1.wad", FILE_ICON_FILE) ==
+          NULL)
+    goto cleanup;
 
-  lv_obj_t *lbl = lv_label_create(scr);
-  lv_label_set_text(lbl, "DOOM\nloading /sdcard/doom/doom1.wad ...");
-  lv_obj_set_style_text_color(lbl, lv_color_hex(0xC8C8C8), 0);
-  lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_center(lbl);
-
-  ui_screen_load(scr);
-
-  // The DOOM task waits ~150ms for this screen to settle, then enters direct
-  // draw mode and owns the panel. Quitting DOOM reboots, so no teardown here.
+  ui_screen_load(screen);
+  // The engine takes direct panel ownership after this loading screen settles.
   highboy_doom_start(ui_render_beat_kick);
+  return;
+
+cleanup:
+  if (screen != NULL)
+    lv_obj_delete(screen);
+  ESP_LOGE(TAG, "Cannot create loading screen");
+  notify(NOTIFY_WARNING, "DOOM screen unavailable");
+  ui_switch_screen(SCREEN_GAMES_MENU);
 }

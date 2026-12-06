@@ -33,6 +33,9 @@
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_scroll.h"
+#include "ui_semantic.h"
+#include "control_skin_ui.h"
 #include "waves_ui.h"
 #include "wifi_service.h"
 
@@ -44,27 +47,28 @@ static const char *TAG = "WIFI_CLI_UI";
 #define TASK_STACK_SIZE 8192
 #define TASK_PRIORITY   SYS_PRIO_SERVICE_LO
 
-#define COLOR_STRONG_HEX 0x00E676
-#define COLOR_WEAK_HEX   0xF5B13D
+#define COLOR_STRONG_HEX UI_COL_SUCCESS
+#define COLOR_WEAK_HEX   UI_COL_WARNING
 #define RSSI_STRONG_DBM  -60
 
 #define SCAN_WAVES_Y_OFS   -6
 #define SCAN_CAPTION_Y_OFS 78
 
-#define MAP_BODY_H      (ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H)
-#define MAP_PAD         10
-#define MAP_AP_X        8
-#define MAP_AP_W        96
-#define MAP_AP_H        44
-#define MAP_CLI_X       140
-#define MAP_CLI_W       92
-#define MAP_CLI_H       40
-#define MAP_LINK_START  (MAP_AP_X + MAP_AP_W)
-#define MAP_LINK_END    MAP_CLI_X
-#define MAP_CARD_RADIUS 8
-#define MAP_GLOW_W      12
-#define MAP_LINK_W_SEL  3
-#define MAP_LINK_W      1
+#define MAP_BODY_H     (ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H)
+#define MAP_PAD        10
+#define MAP_AP_X       8
+#define MAP_AP_W       96
+#define MAP_AP_H       44
+#define MAP_CLI_X      (ui_screen_w() - MAP_CLI_W - UI_SCROLL_GUTTER - MAP_PAD)
+#define MAP_CLI_W      92
+#define MAP_CLI_H      40
+#define MAP_LINK_START (MAP_AP_X + MAP_AP_W)
+#define MAP_LINK_END   MAP_CLI_X
+#define MAP_ROW_HEIGHT 54
+#define MAP_CANVAS_H \
+  LV_MAX(MAP_BODY_H, LV_MAX(s_ap_count, s_cli_count) * MAP_ROW_HEIGHT + 2 * MAP_PAD)
+#define MAP_LINK_W_SEL 3
+#define MAP_LINK_W     1
 
 typedef enum { SCAN_RUNNING, SCAN_DONE, SCAN_FAIL } scan_state_t;
 
@@ -119,29 +123,34 @@ static void derive_aps(void) {
 }
 
 static lv_obj_t *make_card(lv_obj_t *parent, int x, int y, int w, int h) {
-  lv_obj_t *card = lv_obj_create(parent);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(card, w, h);
+  lv_obj_t *card = control_skin_card_create(parent, w, h);
+  if (card == NULL)
+    return NULL;
   lv_obj_set_pos(card, x, y);
-  lv_obj_set_style_radius(card, MAP_CARD_RADIUS, 0);
-  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_border_color(card, current_theme.border_inactive, 0);
-  lv_obj_set_style_shadow_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_pad_all(card, 0, 0);
   return card;
 }
 
 static void
 add_card_text(lv_obj_t *card, const char *title, lv_color_t title_color, const char *sub) {
+  if (card == NULL)
+    return;
   lv_obj_t *t = lv_label_create(card);
+  if (t == NULL)
+    return;
+  lv_obj_set_size(t, LV_PCT(100), lv_font_get_line_height(&lv_font_montserrat_14));
+  lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
   lv_label_set_text(t, title);
   lv_obj_set_style_text_color(t, title_color, 0);
   lv_obj_set_style_text_font(t, &lv_font_montserrat_14, 0);
   lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 5);
 
   lv_obj_t *s = lv_label_create(card);
+  if (s == NULL)
+    return;
+  lv_obj_set_size(s, LV_PCT(100), lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(s, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(s, LV_TEXT_ALIGN_CENTER, 0);
   lv_label_set_text(s, sub);
   lv_obj_set_style_text_color(s, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(s, &lv_font_montserrat_12, 0);
@@ -149,43 +158,53 @@ add_card_text(lv_obj_t *card, const char *title, lv_color_t title_color, const c
 }
 
 static int ap_center_y(int idx) {
-  int usable = MAP_BODY_H - MAP_PAD * 2;
+  int usable = MAP_CANVAS_H - MAP_PAD * 2;
   return MAP_PAD + (idx * 2 + 1) * usable / (s_ap_count * 2);
 }
 
 static int cli_center_y(int idx) {
-  int usable = MAP_BODY_H - MAP_PAD * 2;
+  int usable = MAP_CANVAS_H - MAP_PAD * 2;
   return MAP_PAD + (idx * 2 + 1) * usable / (s_cli_count * 2);
 }
 
 static void apply_selection(void) {
+  if (s_sel < 0 || s_sel >= s_cli_count)
+    return;
   int sel_ap = s_cli_ap[s_sel];
   for (int a = 0; a < s_ap_count; a++) {
-    bool on = (a == sel_ap);
-    lv_obj_set_style_border_color(
-        s_ap_card[a], on ? current_theme.border_accent : current_theme.border_inactive, 0);
-    lv_obj_set_style_shadow_width(s_ap_card[a], on ? MAP_GLOW_W : 0, 0);
-    lv_obj_set_style_shadow_opa(s_ap_card[a], on ? LV_OPA_50 : LV_OPA_TRANSP, 0);
+    if (s_ap_card[a] != NULL)
+      control_skin_surface_state(s_ap_card[a],
+                                 a == sel_ap ? CONTROL_SKIN_FOCUS : CONTROL_SKIN_REST);
   }
   for (int i = 0; i < s_cli_count; i++) {
-    bool on = (i == s_sel);
-    lv_obj_set_style_border_color(
-        s_cli_card[i], on ? current_theme.border_accent : current_theme.border_inactive, 0);
-    lv_obj_set_style_shadow_width(s_cli_card[i], on ? MAP_GLOW_W : 0, 0);
-    lv_obj_set_style_shadow_opa(s_cli_card[i], on ? LV_OPA_50 : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_line_width(s_link[i], on ? MAP_LINK_W_SEL : MAP_LINK_W, 0);
-    lv_obj_set_style_line_color(
-        s_link[i], on ? current_theme.border_accent : lv_color_hex(link_color(s_cli_rssi[i])), 0);
+    bool on = i == s_sel;
+    if (s_cli_card[i] != NULL)
+      control_skin_surface_state(s_cli_card[i], on ? CONTROL_SKIN_FOCUS : CONTROL_SKIN_REST);
+    if (s_link[i] != NULL) {
+      lv_obj_set_style_line_width(s_link[i], on ? MAP_LINK_W_SEL : MAP_LINK_W, 0);
+      lv_obj_set_style_line_color(
+          s_link[i], on ? current_theme.border_accent : lv_color_hex(link_color(s_cli_rssi[i])), 0);
+    }
   }
+  if (s_cli_card[s_sel] != NULL)
+    ui_scroll_reveal(s_cli_card[s_sel]);
 }
 
 static void build_map(void) {
   ui_chrome_header(s_screen, "Clients", CLI_HEADER_ICON);
 
+  memset(s_cli_card, 0, sizeof(s_cli_card));
+  memset(s_ap_card, 0, sizeof(s_ap_card));
+  memset(s_link, 0, sizeof(s_link));
   lv_obj_t *body = lv_obj_create(s_screen);
+  if (body == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate client map");
+    ui_chrome_footer(s_screen, "Map unavailable / BACK exit");
+    return;
+  }
   lv_obj_set_size(body, ui_screen_w(), MAP_BODY_H);
   lv_obj_align(body, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
-  lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE);
+  ui_scroll_vertical(body);
   lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(body, 0, 0);
   lv_obj_set_style_pad_all(body, 0, 0);
@@ -198,6 +217,10 @@ static void build_map(void) {
     s_link_pts[i][1].x = MAP_LINK_END;
     s_link_pts[i][1].y = cy;
     lv_obj_t *line = lv_line_create(body);
+    if (line == NULL) {
+      ESP_LOGE(TAG, "Cannot allocate client link");
+      continue;
+    }
     lv_obj_align(line, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_obj_set_style_line_rounded(line, true, 0);
     lv_line_set_points(line, s_link_pts[i], 2);

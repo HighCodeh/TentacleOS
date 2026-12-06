@@ -40,9 +40,7 @@ typedef enum {
   CONNECTION_RADIO_NAME,
   CONNECTION_RADIO_LIMIT,
   CONNECTION_RADIO_OPTION,
-  CONNECTION_RADIO_APPLY,
   CONNECTION_RADIO_STATUS,
-  CONNECTION_RADIO_JOIN,
   CONNECTION_RADIO_COUNT
 } connection_radio_row_t;
 
@@ -55,6 +53,7 @@ static tos_config_ble_t s_ble;
 static connection_settings_kind_t s_kind;
 static bool s_is_open;
 static bool s_is_dirty;
+static bool s_exit_requested;
 static bool s_has_result;
 static uint32_t s_revision;
 static const char *s_result;
@@ -66,6 +65,7 @@ static void deleted(lv_event_t *event);
 static void edit_text(connection_radio_row_t row);
 static void submitted(const char *text, void *context);
 static void changed(void);
+static bool save_changes(void);
 
 void ui_connection_radio_wifi_open(void) {
   open(CONNECTION_SETTINGS_WIFI);
@@ -76,7 +76,14 @@ void ui_connection_radio_ble_open(void) {
 }
 
 void ui_connection_radio_close(void) {
+  if (s_is_open && s_is_dirty) {
+    connection_settings_status_t status;
+    connection_settings_get_status(&status);
+    if (!status.is_busy)
+      (void)save_changes();
+  }
   s_is_open = false;
+  s_exit_requested = false;
   if (s_timer != NULL) {
     lv_timer_delete(s_timer);
     s_timer = NULL;
@@ -92,6 +99,7 @@ static void open(connection_settings_kind_t kind) {
     lv_obj_delete(s_screen);
   s_kind = kind;
   s_is_dirty = false;
+  s_exit_requested = false;
   s_has_result = false;
   connection_settings_get_config(&s_wifi, &s_ble);
   connection_settings_status_t status;
@@ -111,28 +119,34 @@ static void open(connection_settings_kind_t kind) {
                             is_wifi ? "WI-FI SETTINGS" : "BLUETOOTH SETTINGS",
                             is_wifi ? "/assets/icons/wifi.bin" : "/assets/icons/bluetooth.bin");
   menu_component_add_selector(&s_menu, NULL, "Radio (C5)", "Checking...");
-  menu_component_add_selector(&s_menu, NULL, is_wifi ? "Network name" : "Device name", "");
+  menu_component_add_selector(&s_menu, NULL, is_wifi ? "Hotspot name" : "Device name", "");
   menu_component_add_selector(&s_menu, NULL, "Max clients", "");
   if (is_wifi)
     menu_component_add_selector(&s_menu, NULL, "Password", "");
   else
     menu_component_add_toggle(&s_menu, NULL, "Visible", s_ble.advertising);
-  menu_component_add_item(&s_menu, NULL, "Save & apply");
   lv_obj_t *status_row = menu_component_add_item(&s_menu, NULL, "Saved settings");
-  s_status_label = lv_obj_get_child(status_row, 0);
-  if (is_wifi)
-    menu_component_add_item(&s_menu, "/assets/icons/wifi.bin", "Connect to network");
+  s_status_label = status_row != NULL ? lv_obj_get_child(status_row, 0) : NULL;
+  if (s_menu.screen == NULL || s_menu.item_count != CONNECTION_RADIO_COUNT ||
+      s_status_label == NULL)
+    goto cleanup;
   lv_obj_add_event_cb(s_screen, deleted, LV_EVENT_DELETE, NULL);
   s_timer = lv_timer_create(refresh, SETTINGS_REFRESH_MS, NULL);
-  if (s_timer == NULL) {
-    ESP_LOGE(TAG, "Cannot allocate settings refresh timer");
-    led_signal_error();
-    s_has_result = true;
-    s_result = "Unavailable; BACK to retry";
-  }
+  if (s_timer == NULL)
+    goto cleanup;
   refresh(NULL);
   ui_input_set_screen_handler(input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
+  return;
+cleanup:
+  ui_connection_radio_close();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ESP_LOGE(TAG, "Cannot create radio settings controls");
+  notify(NOTIFY_WARNING, "Radio settings unavailable");
+  ui_switch_screen(SCREEN_CONNECTION_SETTINGS);
 }
 
 static void refresh(lv_timer_t *timer) {
@@ -147,11 +161,18 @@ static void refresh(lv_timer_t *timer) {
       s_has_result = true;
       s_result = status.error == ESP_OK ? "Applied and saved"
                  : status.is_applied    ? "Applied; save failed"
-                                        : "Failed; retry Apply";
+                                        : "Failed; BACK to retry";
       if (status.is_applied) {
         connection_settings_get_config(&s_wifi, &s_ble);
         s_is_dirty = status.error != ESP_OK;
       }
+      if (s_exit_requested && status.error == ESP_OK) {
+        s_exit_requested = false;
+        ui_switch_screen(SCREEN_CONNECTION_SETTINGS);
+        return;
+      }
+      if (status.error != ESP_OK)
+        s_exit_requested = false;
     }
   }
   bool is_wifi = s_kind == CONNECTION_SETTINGS_WIFI;
@@ -180,15 +201,30 @@ static void refresh(lv_timer_t *timer) {
     menu_component_set_toggle(&s_menu, CONNECTION_RADIO_OPTION, s_ble.advertising);
   bool radio_change = s_is_dirty && (!actual.is_known || desired != is_on);
   const char *text = status.is_busy ? "Applying..."
-                     : radio_change ? (desired ? "Set radio On: apply" : "Set radio Off: apply")
+                     : radio_change ? (desired ? "On after saving" : "Off after saving")
                      : s_has_result ? s_result
                      : s_is_dirty   ? "Unsaved changes"
                                     : "Saved settings";
-  lv_label_set_text(s_status_label, text);
+  if (s_status_label != NULL)
+    lv_label_set_text(s_status_label, text);
   menu_component_set_hint(&s_menu,
-                          status.is_busy ? "Applying...   BACK Exit"
-                          : s_is_dirty   ? "Save & apply   BACK Cancel"
+                          status.is_busy ? "Saving changes..."
+                          : s_is_dirty   ? "OK Edit   BACK Save & exit"
                                          : "OK Edit   L/R Change   BACK");
+}
+
+static bool save_changes(void) {
+  esp_err_t error = s_kind == CONNECTION_SETTINGS_WIFI ? connection_settings_request_wifi(&s_wifi)
+                                                       : connection_settings_request_ble(&s_ble);
+  if (error == ESP_OK) {
+    s_has_result = false;
+    return true;
+  }
+  s_has_result = true;
+  s_result = "Save failed; BACK to retry";
+  ESP_LOGE(TAG, "Settings request failed: %s", esp_err_to_name(error));
+  notify(NOTIFY_WARNING, "Could not save radio settings");
+  return false;
 }
 
 static void changed(void) {
@@ -224,7 +260,7 @@ static void edit_text(connection_radio_row_t row) {
   bool is_wifi = s_kind == CONNECTION_SETTINGS_WIFI;
   keyboard_config_t editor = {
       .title = is_password ? "Hotspot password (empty = open)"
-               : is_wifi   ? "Wi-Fi network name"
+               : is_wifi   ? "Hotspot name"
                            : "Bluetooth name",
       .initial = is_password ? s_wifi.ap.password
                  : is_wifi   ? s_wifi.ap.ssid
@@ -243,7 +279,14 @@ static void input(const input_event_t *event, void *context) {
   bool is_press = event->action == INPUT_ACTION_PRESS;
   bool is_navigation = is_press || event->action == INPUT_ACTION_REPEAT;
   if (event->button == INPUT_BTN_BACK && is_press) {
-    ui_switch_screen(SCREEN_CONNECTION_SETTINGS);
+    if (!s_is_open || !s_is_dirty) {
+      ui_switch_screen(SCREEN_CONNECTION_SETTINGS);
+    } else {
+      connection_settings_status_t status;
+      connection_settings_get_status(&status);
+      s_exit_requested = status.is_busy || save_changes();
+      refresh(NULL);
+    }
     return;
   }
   if (!s_is_open)
@@ -296,23 +339,6 @@ static void input(const input_event_t *event, void *context) {
                 (selected == CONNECTION_RADIO_OPTION && is_wifi)) &&
                is_ok) {
       edit_text((connection_radio_row_t)selected);
-    } else if (selected == CONNECTION_RADIO_APPLY && is_ok) {
-      esp_err_t error = is_wifi ? connection_settings_request_wifi(&s_wifi)
-                                : connection_settings_request_ble(&s_ble);
-      if (error == ESP_OK) {
-        s_has_result = false;
-      } else {
-        s_has_result = true;
-        s_result = "Failed; check values / retry";
-        ESP_LOGE(TAG, "Settings request failed: %s", esp_err_to_name(error));
-        led_signal_error();
-      }
-    } else if (selected == CONNECTION_RADIO_JOIN && is_wifi && is_ok) {
-      if (s_is_dirty)
-        notify(NOTIFY_WARNING, "Apply or discard edits before connecting");
-      else
-        ui_switch_screen(SCREEN_CONNECT_WIFI);
-      return;
     }
   }
   refresh(NULL);

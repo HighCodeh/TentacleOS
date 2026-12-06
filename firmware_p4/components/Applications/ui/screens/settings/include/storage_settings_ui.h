@@ -22,6 +22,7 @@ extern "C" {
 
 /** @brief Open the Storage settings screen (SD + internal usage, eject, format). */
 void ui_storage_settings_open(void);
+void ui_storage_settings_close(void);
 
 #ifdef __cplusplus
 }

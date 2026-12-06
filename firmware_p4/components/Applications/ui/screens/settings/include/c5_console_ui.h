@@ -22,6 +22,7 @@ extern "C" {
 
 /** @brief Open the live C5 console: the C5's relayed log stream (SPI_ID_SYSTEM_LOG). */
 void ui_c5_console_open(void);
+void ui_c5_console_close(void);
 
 #ifdef __cplusplus
 }

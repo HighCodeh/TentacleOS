@@ -21,11 +21,13 @@
 
 #include "lvgl.h"
 
+#include "control_skin_ui.h"
 #include "notify_ui.h"
 #include "sys_time.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
+#include "ui_metrics.h"
 #include "ui_theme.h"
 
 #define TIME_ICON "/assets/icons/timer.bin"
@@ -41,8 +43,9 @@
 #define FIELD_MIN   4
 #define FIELD_COUNT 5
 
-#define COL_DIM 0x6D7A75
-#define CARD_W  208
+#define CARD_MARGIN  16
+#define CARD_PADDING 12
+#define CARD_ROW_GAP 8
 
 static lv_obj_t *s_screen = NULL;
 static lv_obj_t *s_fields[FIELD_COUNT];
@@ -185,7 +188,7 @@ static void make_sep(lv_obj_t *parent, const char *txt, const lv_font_t *font) {
   lv_obj_t *l = lv_label_create(parent);
   lv_label_set_text(l, txt);
   lv_obj_set_style_text_font(l, font, 0);
-  lv_obj_set_style_text_color(l, lv_color_hex(COL_DIM), 0);
+  lv_obj_set_style_text_color(l, current_theme.text_secondary, 0);
 }
 
 static lv_obj_t *make_row(lv_obj_t *parent) {
@@ -272,19 +275,12 @@ void ui_time_open(void) {
                                 " edit   " LV_SYMBOL_LEFT LV_SYMBOL_RIGHT " field");
 
   lv_obj_t *card = lv_obj_create(s_screen);
-  lv_obj_set_size(card, CARD_W, LV_SIZE_CONTENT);
-  lv_obj_align(card, LV_ALIGN_CENTER, 0, (UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H) / 2);
   lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_radius(card, 16, 0);
-  lv_obj_set_style_pad_all(card, 16, 0);
-  lv_obj_set_style_pad_row(card, 10, 0);
-  lv_obj_set_style_shadow_width(card, 22, 0);
-  lv_obj_set_style_shadow_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_opa(card, LV_OPA_30, 0);
+  lv_obj_set_size(card, ui_screen_w() - 2 * CARD_MARGIN, LV_SIZE_CONTENT);
+  lv_obj_align(card, LV_ALIGN_CENTER, 0, (UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H) / 2);
+  control_skin_surface_init(card, ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
+  lv_obj_set_style_pad_all(card, CARD_PADDING, 0);
+  lv_obj_set_style_pad_row(card, CARD_ROW_GAP, 0);
   lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
@@ -297,7 +293,7 @@ void ui_time_open(void) {
 
   s_wkday = lv_label_create(card);
   lv_obj_set_style_text_font(s_wkday, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(s_wkday, lv_color_hex(COL_DIM), 0);
+  lv_obj_set_style_text_color(s_wkday, current_theme.text_secondary, 0);
   lv_obj_set_style_text_letter_space(s_wkday, 2, 0);
 
   lv_obj_t *trow = make_row(card);

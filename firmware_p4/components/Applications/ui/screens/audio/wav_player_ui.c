@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sys_prio.h"
@@ -34,7 +35,10 @@
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "button_ui.h"
 #include "wav_library_ui.h"
+
+static const char *TAG = "WAV_PLAYER_UI";
 
 #define REFRESH_TIMER_MS  60
 #define N_BARS            12
@@ -48,9 +52,9 @@
 #define PLAYER_TASK_STACK 8192
 #define PLAYER_TASK_PRIO  SYS_PRIO_SERVICE_HI
 #define DBLCLICK_MS       350
-#define G1                0x7A52D6
-#define G2                0xB89AFF
-#define OK_GREEN          0x00E676
+#define PLAYER_MARGIN     12
+#define TRANSPORT_MAIN    42
+#define TRANSPORT_SMALL   30
 
 typedef struct {
   uint16_t fmt;
@@ -475,29 +479,10 @@ static void wav_player_input(const input_event_t *ev, void *ctx) {
 }
 
 static lv_obj_t *transport_btn(lv_obj_t *parent, const char *sym, bool primary) {
-  lv_obj_t *b = lv_obj_create(parent);
-  int d = primary ? 42 : 30;
-  lv_obj_set_size(b, d, d);
-  lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
-  lv_obj_set_style_border_width(b, 0, 0);
-  lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_shadow_width(b, 0, 0);
-  lv_obj_set_style_pad_all(b, 0, 0);
-  if (primary) {
-    lv_obj_set_style_bg_color(b, lv_color_hex(G2), 0);
-    lv_obj_set_style_bg_grad_color(b, lv_color_hex(G1), 0);
-    lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-  } else {
-    lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
-  }
-  lv_obj_t *l = lv_label_create(b);
-  lv_label_set_text(l, sym);
-  lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(l, primary ? lv_color_hex(0x0A0220) : current_theme.text_main, 0);
-  lv_obj_center(l);
-  return l;
+  const int size = primary ? TRANSPORT_MAIN : TRANSPORT_SMALL;
+  button_ui_t button = button_ui_create(parent, size, size, sym, NULL, NULL);
+  button_ui_set_selected(&button, primary);
+  return button.label;
 }
 
 void ui_wav_player_set_return(int screen) {
@@ -519,6 +504,10 @@ void ui_wav_player_set_index(int index) {
 }
 
 void ui_wav_player_stop(void) {
+  if (s_refresh_timer != NULL) {
+    lv_timer_delete(s_refresh_timer);
+    s_refresh_timer = NULL;
+  }
   s_pending_play = false;
   if (s_task_run) {
     s_stop_req = true;
@@ -560,7 +549,9 @@ void ui_wav_player_open(void) {
 
   lv_obj_t *body = lv_obj_create(s_screen);
   lv_obj_remove_style_all(body);
-  lv_obj_set_size(body, 216, ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
+  lv_obj_set_size(body,
+                  ui_screen_w() - 2 * PLAYER_MARGIN,
+                  ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
   lv_obj_align(body, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
   lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
@@ -570,7 +561,7 @@ void ui_wav_player_open(void) {
 
   lv_obj_t *spec = lv_obj_create(body);
   lv_obj_remove_style_all(spec);
-  lv_obj_set_size(spec, 200, SPEC_H);
+  lv_obj_set_size(spec, LV_PCT(100), SPEC_H);
   lv_obj_remove_flag(spec, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_flex_flow(spec, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(spec, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
@@ -583,8 +574,8 @@ void ui_wav_player_open(void) {
     lv_obj_set_style_border_width(bar, 0, 0);
     lv_obj_set_style_shadow_width(bar, 0, 0);
     lv_obj_set_style_pad_all(bar, 0, 0);
-    lv_obj_set_style_bg_color(bar, lv_color_hex(G1), 0);
-    lv_obj_set_style_bg_grad_color(bar, lv_color_hex(G2), 0);
+    lv_obj_set_style_bg_color(bar, current_theme.bg_item_top, 0);
+    lv_obj_set_style_bg_grad_color(bar, current_theme.border_accent, 0);
     lv_obj_set_style_bg_grad_dir(bar, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     s_bars[i] = bar;
@@ -599,19 +590,24 @@ void ui_wav_player_open(void) {
   const char *slash = strrchr(s_path, '/');
   lv_label_set_text(s_fname, s_path[0] ? (slash ? slash + 1 : s_path) : "no file");
   lv_label_set_long_mode(s_fname, LV_LABEL_LONG_DOT);
-  lv_obj_set_width(s_fname, 200);
+  lv_obj_set_height(s_fname, lv_font_get_line_height(&lv_font_montserrat_14));
+  lv_obj_set_width(s_fname, LV_PCT(100));
   lv_obj_set_style_text_align(s_fname, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_style_text_font(s_fname, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(s_fname, current_theme.text_main, 0);
 
   s_fmt = lv_label_create(body);
   lv_label_set_text(s_fmt, "WAV - PCM");
+  lv_obj_set_width(s_fmt, LV_PCT(100));
+  lv_obj_set_height(s_fmt, lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(s_fmt, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(s_fmt, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_style_text_font(s_fmt, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(s_fmt, lv_color_hex(0x00E5D0), 0);
+  lv_obj_set_style_text_color(s_fmt, current_theme.text_secondary, 0);
 
   lv_obj_t *prog = lv_obj_create(body);
   lv_obj_remove_style_all(prog);
-  lv_obj_set_size(prog, 200, LV_SIZE_CONTENT);
+  lv_obj_set_size(prog, LV_PCT(100), LV_SIZE_CONTENT);
   lv_obj_remove_flag(prog, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_flex_flow(prog, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(prog, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -619,7 +615,7 @@ void ui_wav_player_open(void) {
 
   lv_obj_t *track = lv_obj_create(prog);
   lv_obj_remove_style_all(track);
-  lv_obj_set_size(track, 200, 5);
+  lv_obj_set_size(track, LV_PCT(100), 5);
   lv_obj_set_style_radius(track, 3, 0);
   lv_obj_set_style_bg_color(track, current_theme.border_inactive, 0);
   lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
@@ -630,14 +626,14 @@ void ui_wav_player_open(void) {
   lv_obj_set_width(s_pfill, lv_pct(0));
   lv_obj_align(s_pfill, LV_ALIGN_LEFT_MID, 0, 0);
   lv_obj_set_style_radius(s_pfill, 3, 0);
-  lv_obj_set_style_bg_color(s_pfill, lv_color_hex(G1), 0);
-  lv_obj_set_style_bg_grad_color(s_pfill, lv_color_hex(G2), 0);
+  lv_obj_set_style_bg_color(s_pfill, current_theme.bg_item_top, 0);
+  lv_obj_set_style_bg_grad_color(s_pfill, current_theme.border_accent, 0);
   lv_obj_set_style_bg_grad_dir(s_pfill, LV_GRAD_DIR_HOR, 0);
   lv_obj_set_style_bg_opa(s_pfill, LV_OPA_COVER, 0);
 
   lv_obj_t *trow = lv_obj_create(prog);
   lv_obj_remove_style_all(trow);
-  lv_obj_set_size(trow, 200, LV_SIZE_CONTENT);
+  lv_obj_set_size(trow, LV_PCT(100), LV_SIZE_CONTENT);
   lv_obj_remove_flag(trow, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_flex_flow(trow, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(
@@ -667,7 +663,7 @@ void ui_wav_player_open(void) {
 
   lv_obj_t *queue = lv_obj_create(body);
   lv_obj_remove_style_all(queue);
-  lv_obj_set_size(queue, 210, LV_SIZE_CONTENT);
+  lv_obj_set_size(queue, LV_PCT(100), LV_SIZE_CONTENT);
   lv_obj_remove_flag(queue, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_flex_flow(queue, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(
@@ -677,14 +673,18 @@ void ui_wav_player_open(void) {
   s_prev_lbl = lv_label_create(queue);
   lv_label_set_text(s_prev_lbl, "");
   lv_label_set_long_mode(s_prev_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
-  lv_obj_set_width(s_prev_lbl, 98);
+  lv_obj_set_width(s_prev_lbl, 0);
+  lv_obj_set_flex_grow(s_prev_lbl, 1);
+  lv_obj_set_height(s_prev_lbl, lv_font_get_line_height(&lv_font_montserrat_12));
   lv_obj_set_style_text_font(s_prev_lbl, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s_prev_lbl, current_theme.border_inactive, 0);
 
   s_next_lbl = lv_label_create(queue);
   lv_label_set_text(s_next_lbl, "");
   lv_label_set_long_mode(s_next_lbl, LV_LABEL_LONG_DOT);
-  lv_obj_set_width(s_next_lbl, 98);
+  lv_obj_set_width(s_next_lbl, 0);
+  lv_obj_set_flex_grow(s_next_lbl, 1);
+  lv_obj_set_height(s_next_lbl, lv_font_get_line_height(&lv_font_montserrat_12));
   lv_obj_set_style_text_align(s_next_lbl, LV_TEXT_ALIGN_RIGHT, 0);
   lv_obj_set_style_text_font(s_next_lbl, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s_next_lbl, current_theme.border_inactive, 0);
@@ -694,10 +694,14 @@ void ui_wav_player_open(void) {
   s_vol = g_config_system.volume;
   s_vol_dirty = false;
   audio_i2s_set_volume((uint8_t)s_vol);
-  start_playback();
-
   if (s_refresh_timer == NULL)
     s_refresh_timer = lv_timer_create(refresh_timer_cb, REFRESH_TIMER_MS, NULL);
+  if (s_refresh_timer != NULL)
+    start_playback();
+  else {
+    ESP_LOGE(TAG, "Cannot allocate player refresh timer");
+    lv_label_set_text(s_fmt, "Not enough memory. BACK to exit");
+  }
   ui_input_set_screen_handler(wav_player_input, NULL);
 
   ui_screen_load_owned(&s_screen, s_screen);

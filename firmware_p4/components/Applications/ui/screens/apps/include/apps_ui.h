@@ -23,6 +23,9 @@ extern "C" {
 /** @brief Open the Apps launcher screen (lists signed .hb apps on the SD card). */
 void ui_apps_open(void);
 
+/** Release list widgets before their registry-owned image data. */
+void ui_apps_close(void);
+
 #ifdef __cplusplus
 }
 #endif

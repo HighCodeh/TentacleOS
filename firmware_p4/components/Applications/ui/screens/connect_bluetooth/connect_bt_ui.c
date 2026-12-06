@@ -13,12 +13,11 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
-// Copyright (c) 2025 HIGH CODE LLC
-
 #include "connect_bt_ui.h"
 #include "esp_attr.h"
 
 #include <stdio.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
@@ -33,6 +32,7 @@
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
+#include "ui_chrome.h"
 
 static const char *TAG = "CONNECT_BT_UI";
 
@@ -41,6 +41,8 @@ static const char *TAG = "CONNECT_BT_UI";
 #define BT_SCAN_POLL_MS       150
 #define BT_CONNECT_TIMEOUT_MS 32000
 #define BT_TASK_STACK         6144
+#define BT_REFRESH_MS         100
+#define BT_CONNECT_POLL_MS    250
 
 typedef enum { BT_SCANNING, BT_READY, BT_SCAN_FAILED } bt_state_t;
 
@@ -53,45 +55,87 @@ typedef struct {
 
 static lv_obj_t *s_screen;
 EXT_RAM_BSS_ATTR static menu_component_t s_menu;
-static bt_device_t s_devices[BT_MAX_DEVICES];
-static volatile bt_state_t s_state;
-static volatile bool s_scanning;
-static volatile bool s_connecting;
+EXT_RAM_BSS_ATTR static bt_device_t s_devices[BT_MAX_DEVICES];
+static bt_state_t s_state;
 static int s_count;
-static int s_connect_index;
-static esp_err_t s_connect_result;
+static lv_timer_t *s_refresh_timer;
+// The worker publishes result storage before releasing busy; only the UI consumes it.
+static atomic_bool s_is_worker_busy;
+static atomic_uint s_generation;
+static bool s_is_result_pending;
+static bool s_is_connect_job;
+static uint32_t s_job_generation;
+static bt_device_t s_target;
+EXT_RAM_BSS_ATTR static bt_device_t s_result_devices[BT_MAX_DEVICES];
+static int s_result_count;
+static esp_err_t s_result;
 
 static void connect_bt_input(const input_event_t *ev, void *ctx);
-static void build_screen(void);
+static bool build_screen(void);
 
-static void scan_done_cb(void *arg) {
-  (void)arg;
-  if (ui_current_screen() == SCREEN_CONNECT_BLUETOOTH)
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_connect_bt_close();
+    s_screen = NULL;
+  }
+}
+
+void ui_connect_bt_close(void) {
+  atomic_fetch_add(&s_generation, 1);
+  if (s_refresh_timer != NULL) {
+    lv_timer_delete(s_refresh_timer);
+    s_refresh_timer = NULL;
+  }
+}
+
+static void result_tick(lv_timer_t *timer) {
+  (void)timer;
+  if (!s_is_result_pending || atomic_load(&s_is_worker_busy))
+    return;
+  s_is_result_pending = false;
+  if (s_job_generation != atomic_load(&s_generation)) {
+    s_state = BT_SCAN_FAILED;
     build_screen();
+    return;
+  }
+  if (s_is_connect_job) {
+    if (s_result == ESP_OK) {
+      ui_feedback(UI_FB_READ);
+      notify(NOTIFY_INFO, "BLE device connected");
+    } else {
+      notify(NOTIFY_WARNING,
+             s_result == ESP_ERR_TIMEOUT ? "BLE connection timed out" : "BLE connection failed");
+    }
+  } else {
+    s_count = s_result_count;
+    memcpy(s_devices, s_result_devices, sizeof(s_devices));
+    s_state = s_result == ESP_OK ? BT_READY : BT_SCAN_FAILED;
+    build_screen();
+  }
 }
 
 static void scan_task(void *arg) {
   (void)arg;
-  s_count = 0;
-  if (!ble_scanner_start()) {
-    s_state = BT_SCAN_FAILED;
-    s_scanning = false;
-    ui_async_call(scan_done_cb, NULL);
-    vTaskDelete(NULL);
-    return;
-  }
+  s_result_count = 0;
+  s_result = ESP_FAIL;
+  if (s_job_generation != atomic_load(&s_generation) || !ble_scanner_start())
+    goto cleanup;
 
   uint32_t waited = 0;
   while (ble_scanner_is_scanning() && waited < BT_SCAN_TIMEOUT_MS) {
     vTaskDelay(pdMS_TO_TICKS(BT_SCAN_POLL_MS));
     waited += BT_SCAN_POLL_MS;
   }
+  if (ble_scanner_is_scanning()) {
+    s_result = ESP_ERR_TIMEOUT;
+    goto cleanup;
+  }
 
-  uint16_t n = 0;
-  bluetooth_service_scan_result_t *results = ble_scanner_get_results(&n);
-  if (!ble_scanner_is_scanning()) {
-    for (uint16_t i = 0; i < n && s_count < BT_MAX_DEVICES; i++) {
-      bt_device_t *dst = &s_devices[s_count++];
+  uint16_t count = 0;
+  bluetooth_service_scan_result_t *results = ble_scanner_get_results(&count);
+  if (results != NULL || count == 0) {
+    for (uint16_t i = 0; i < count && s_result_count < BT_MAX_DEVICES; ++i) {
+      bt_device_t *dst = &s_result_devices[s_result_count++];
       snprintf(dst->name,
                sizeof(dst->name),
                "%.31s",
@@ -100,55 +144,48 @@ static void scan_task(void *arg) {
       dst->addr_type = results[i].addr_type;
       dst->rssi = (int8_t)results[i].rssi;
     }
-    s_state = BT_READY;
-  } else {
-    s_state = BT_SCAN_FAILED;
+    s_result = ESP_OK;
   }
   ble_scanner_free_results();
-  s_scanning = false;
-  ui_async_call(scan_done_cb, NULL);
+cleanup:
+  atomic_store(&s_is_worker_busy, false);
   vTaskDelete(NULL);
-}
-
-static void connect_done_cb(void *arg) {
-  (void)arg;
-  if (ui_current_screen() != SCREEN_CONNECT_BLUETOOTH)
-    return;
-  if (s_connect_result == ESP_OK) {
-    ui_feedback(UI_FB_READ);
-    notify(NOTIFY_INFO, "BLE device connected");
-  } else if (s_connect_result == ESP_ERR_TIMEOUT) {
-    notify(NOTIFY_WARNING, "BLE connection timed out");
-  } else {
-    notify(NOTIFY_WARNING, "BLE connection failed");
-  }
 }
 
 static void connect_task(void *arg) {
   (void)arg;
-  const bt_device_t target = s_devices[s_connect_index];
+  s_result = ESP_FAIL;
+  if (s_job_generation != atomic_load(&s_generation))
+    goto cleanup;
+  const bt_device_t target = s_target;
   int before = bluetooth_service_get_connected_count();
-  esp_err_t err = bluetooth_service_connect(target.addr, target.addr_type, NULL);
+  esp_err_t error = bluetooth_service_connect(target.addr, target.addr_type, NULL);
   uint32_t waited = 0;
-  while (err == ESP_OK && bluetooth_service_get_connected_count() <= before &&
-         waited < BT_CONNECT_TIMEOUT_MS) {
-    vTaskDelay(pdMS_TO_TICKS(250));
-    waited += 250;
+  while (error == ESP_OK && bluetooth_service_get_connected_count() <= before &&
+         waited < BT_CONNECT_TIMEOUT_MS && s_job_generation == atomic_load(&s_generation)) {
+    vTaskDelay(pdMS_TO_TICKS(BT_CONNECT_POLL_MS));
+    waited += BT_CONNECT_POLL_MS;
   }
-  if (err == ESP_OK && bluetooth_service_get_connected_count() <= before)
-    err = ESP_ERR_TIMEOUT;
-  s_connect_result = err;
-  s_connecting = false;
-  ui_async_call(connect_done_cb, NULL);
+  if (error == ESP_OK && bluetooth_service_get_connected_count() <= before)
+    error = ESP_ERR_TIMEOUT;
+  s_result = error;
+cleanup:
+  atomic_store(&s_is_worker_busy, false);
   vTaskDelete(NULL);
 }
 
 static void begin_scan(void) {
-  if (s_scanning || s_connecting)
+  if (atomic_load(&s_is_worker_busy) || s_is_result_pending || s_refresh_timer == NULL)
     return;
-  s_state = BT_SCANNING;
-  s_scanning = true;
-  build_screen();
+  if (s_state != BT_SCANNING) {
+    s_state = BT_SCANNING;
+    if (!build_screen())
+      return;
+  }
+  s_is_connect_job = false;
+  s_job_generation = atomic_load(&s_generation);
+  s_is_result_pending = true;
+  atomic_store(&s_is_worker_busy, true);
   if (xTaskCreatePinnedToCore(scan_task,
                               "bt_connect_scan",
                               BT_TASK_STACK,
@@ -156,43 +193,63 @@ static void begin_scan(void) {
                               SYS_PRIO_SERVICE_LO,
                               NULL,
                               SYS_CORE_RADIO) != pdPASS) {
-    s_scanning = false;
+    atomic_store(&s_is_worker_busy, false);
+    s_is_result_pending = false;
     s_state = BT_SCAN_FAILED;
+    ESP_LOGE(TAG, "Cannot allocate Bluetooth scan worker");
     build_screen();
   }
 }
 
-static void build_screen(void) {
-  if (s_screen != NULL) {
-    lv_obj_del(s_screen);
-    s_screen = NULL;
-  }
-  s_screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
+static bool build_screen(void) {
+  lv_obj_t *previous = s_screen;
+  s_screen = NULL;
+  if (previous != NULL)
+    lv_obj_delete(previous);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
 
   s_menu = menu_component_create(s_screen, "BLE DEVICES", "/assets/icons/bluetooth.bin");
+  if (s_menu.items_cont == NULL)
+    goto cleanup;
   if (s_state == BT_SCANNING) {
-    menu_component_add_item(&s_menu, "/assets/icons/bluetooth_searching.bin", "Scanning on C5...");
+    if (menu_component_add_item(
+            &s_menu, "/assets/icons/bluetooth_searching.bin", "Scanning on C5...") == NULL)
+      goto cleanup;
     menu_component_set_hint(&s_menu, "BACK Cancel");
   } else if (s_state == BT_SCAN_FAILED) {
-    menu_component_add_item(
-        &s_menu, "/assets/icons/bluetooth_searching.bin", "Scan failed / no response");
+    if (menu_component_add_item(
+            &s_menu, "/assets/icons/bluetooth_searching.bin", "Scan failed / no response") == NULL)
+      goto cleanup;
     menu_component_set_hint(&s_menu, "RIGHT Rescan  BACK");
   } else if (s_count == 0) {
-    menu_component_add_item(&s_menu, "/assets/icons/bluetooth_searching.bin", "No devices found");
+    if (menu_component_add_item(
+            &s_menu, "/assets/icons/bluetooth_searching.bin", "No devices found") == NULL)
+      goto cleanup;
     menu_component_set_hint(&s_menu, "RIGHT Rescan  BACK");
   } else {
     char label[48];
     for (int i = 0; i < s_count; i++) {
       snprintf(label, sizeof(label), "%.31s  %d dBm", s_devices[i].name, s_devices[i].rssi);
-      menu_component_add_item(&s_menu, "/assets/icons/bluetooth.bin", label);
+      if (menu_component_add_item(&s_menu, "/assets/icons/bluetooth.bin", label) == NULL)
+        goto cleanup;
     }
     menu_component_set_hint(&s_menu, "OK Connect  RIGHT Rescan  BACK");
   }
   ui_input_set_screen_handler(connect_bt_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
+  return true;
+cleanup:
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ESP_LOGE(TAG, "Cannot allocate Bluetooth connection screen");
+  ui_switch_screen(SCREEN_CONNECTION_SETTINGS);
+  notify(NOTIFY_WARNING, "Bluetooth screen unavailable");
+  return false;
 }
 
 static void connect_bt_input(const input_event_t *ev, void *ctx) {
@@ -203,6 +260,8 @@ static void connect_bt_input(const input_event_t *ev, void *ctx) {
     ui_switch_screen(SCREEN_CONNECTION_SETTINGS);
     return;
   }
+  if (atomic_load(&s_is_worker_busy) || s_is_result_pending || s_refresh_timer == NULL)
+    return;
   if (s_state != BT_READY || s_count == 0) {
     if (ev->button == INPUT_BTN_RIGHT && press)
       begin_scan();
@@ -214,11 +273,14 @@ static void connect_bt_input(const input_event_t *ev, void *ctx) {
     menu_component_prev(&s_menu);
   else if (ev->button == INPUT_BTN_RIGHT && press)
     begin_scan();
-  else if (ev->button == INPUT_BTN_OK && press && !s_connecting) {
+  else if (ev->button == INPUT_BTN_OK && press) {
     int sel = menu_component_get_selected(&s_menu);
     if (sel >= 0 && sel < s_count) {
-      s_connect_index = sel;
-      s_connecting = true;
+      s_target = s_devices[sel];
+      s_is_connect_job = true;
+      s_job_generation = atomic_load(&s_generation);
+      s_is_result_pending = true;
+      atomic_store(&s_is_worker_busy, true);
       notify(NOTIFY_INFO, "Connecting over BLE...");
       if (xTaskCreatePinnedToCore(connect_task,
                                   "bt_connect",
@@ -227,7 +289,8 @@ static void connect_bt_input(const input_event_t *ev, void *ctx) {
                                   SYS_PRIO_SERVICE_LO,
                                   NULL,
                                   SYS_CORE_RADIO) != pdPASS) {
-        s_connecting = false;
+        atomic_store(&s_is_worker_busy, false);
+        s_is_result_pending = false;
         notify(NOTIFY_WARNING, "No memory for BLE task");
       }
     }
@@ -235,15 +298,22 @@ static void connect_bt_input(const input_event_t *ev, void *ctx) {
 }
 
 void ui_connect_bt_open(void) {
-  if (s_scanning || s_connecting) {
-    build_screen();
+  ui_connect_bt_close();
+  s_state = BT_SCANNING;
+  s_count = 0;
+  if (!build_screen())
+    return;
+  s_refresh_timer = lv_timer_create(result_tick, BT_REFRESH_MS, NULL);
+  if (s_refresh_timer == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate Bluetooth screen timer");
+    menu_component_set_hint(&s_menu, "Unavailable  BACK exit");
+    notify(NOTIFY_WARNING, "Bluetooth screen unavailable");
     return;
   }
-  s_count = 0;
-  s_state = BT_SCANNING;
-  s_scanning = false;
-  s_connecting = false;
-  build_screen();
+  if (s_is_result_pending || atomic_load(&s_is_worker_busy)) {
+    menu_component_set_hint(&s_menu, "Previous operation finishing  BACK");
+    return;
+  }
   begin_scan();
   ESP_LOGI(TAG, "BLE connection screen opened (real C5 scan)");
 }

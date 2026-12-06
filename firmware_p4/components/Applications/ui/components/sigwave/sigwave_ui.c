@@ -15,7 +15,11 @@
 
 #include "sigwave_ui.h"
 
+#include "esp_log.h"
+
 #include "ui_theme.h"
+
+static const char *TAG = "SIGWAVE_UI";
 
 static const int SEG_W[] = {22, 11, 5, 6, 5, 6, 5, 14, 5, 6, 9, 6, 5, 6, 5, 6, 5};
 #define SEG_COUNT   ((int)(sizeof(SEG_W) / sizeof(SEG_W[0])))
@@ -40,6 +44,8 @@ static void sig_form_cb(void *var, int32_t v) {
 static lv_obj_t *
 build_sigwave(lv_obj_t *parent, lv_align_t align, int x_ofs, int y_ofs, bool animate) {
   lv_obj_t *cont = lv_obj_create(parent);
+  if (cont == NULL)
+    goto cleanup;
   lv_obj_remove_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(cont, SIG_W, SIG_H);
   lv_obj_align(cont, align, x_ofs, y_ofs);
@@ -48,6 +54,8 @@ build_sigwave(lv_obj_t *parent, lv_align_t align, int x_ofs, int y_ofs, bool ani
   lv_obj_set_style_pad_all(cont, 0, 0);
 
   lv_obj_t *base = lv_obj_create(cont);
+  if (base == NULL)
+    goto cleanup;
   lv_obj_remove_flag(base, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(base, SIG_W, SIG_BASE_H);
   lv_obj_set_pos(base, 0, SIG_H - SIG_BASE_H);
@@ -57,6 +65,8 @@ build_sigwave(lv_obj_t *parent, lv_align_t align, int x_ofs, int y_ofs, bool ani
   lv_obj_set_style_border_width(base, 0, 0);
 
   lv_obj_t *holder = lv_obj_create(cont);
+  if (holder == NULL)
+    goto cleanup;
   lv_obj_remove_flag(holder, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(holder, SIG_W, SIG_H);
   lv_obj_set_pos(holder, 0, 0);
@@ -72,6 +82,8 @@ build_sigwave(lv_obj_t *parent, lv_align_t align, int x_ofs, int y_ofs, bool ani
       w = SIG_W - x;
     if ((i % 2) == 0 && w > 0) {
       lv_obj_t *m = lv_obj_create(holder);
+      if (m == NULL)
+        goto cleanup;
       lv_obj_remove_flag(m, LV_OBJ_FLAG_SCROLLABLE);
       lv_obj_set_size(m, w, SIG_PULSE_H);
       lv_obj_set_pos(m, x, SIG_H - SIG_BASE_H - SIG_PULSE_H);
@@ -101,6 +113,12 @@ build_sigwave(lv_obj_t *parent, lv_align_t align, int x_ofs, int y_ofs, bool ani
   }
 
   return cont;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate signal wave");
+  if (cont != NULL)
+    lv_obj_delete(cont);
+  return NULL;
 }
 
 lv_obj_t *sigwave_create(lv_obj_t *parent, lv_align_t align, int x_ofs, int y_ofs) {

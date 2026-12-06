@@ -70,7 +70,7 @@ static void handle_input(const input_event_t *event, void *context) {
   if (event->action != INPUT_ACTION_PRESS)
     return;
   if (event->button == INPUT_BTN_BACK) {
-    ui_switch_screen(SCREEN_SETTINGS);
+    ui_switch_screen(SCREEN_POWER);
   } else if (event->button == INPUT_BTN_OK && s_timer && !power_sleep_get_status().is_pending) {
     power_sleep_request_deep(true);
     ESP_LOGI(TAG, "Manual deep sleep requested");
@@ -134,5 +134,5 @@ cleanup:
   }
   ESP_LOGE(TAG, "Cannot allocate deep sleep screen");
   led_signal_error();
-  ui_switch_screen(SCREEN_SETTINGS);
+  ui_switch_screen(SCREEN_POWER);
 }

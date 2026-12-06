@@ -31,14 +31,21 @@
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
+#include "ui_chrome.h"
+#include "ui_theme.h"
+#include "ui_semantic.h"
+#include "notify_ui.h"
+#include "misc/cache/instance/lv_image_cache.h"
 
 static const char *TAG = "IMG_VIEWER";
 
 #define VIEW_W               ui_screen_w()
 #define VIEW_H               ui_screen_h()
-#define HDR_H                26
-#define FTR_H                24
-#define IMG_AREA_H           (VIEW_H - HDR_H - FTR_H)
+#define NAME_H               22
+#define NAME_PAD             8
+#define IMG_AREA_TOP         (UI_CHROME_HEADER_H + NAME_H)
+#define IMG_AREA_H           (VIEW_H - IMG_AREA_TOP - UI_CHROME_FOOTER_H)
+#define DECODE_DELAY_MS      40
 #define MAX_IMAGES           256
 #define PATH_LEN             288
 #define FOOTER_TXT_LEN       48
@@ -83,6 +90,7 @@ static bool is_image(const char *name) {
 
 static void free_media(void) {
   if (s_blob != NULL) {
+    lv_image_cache_drop(&s_raw_dsc);
     free(s_blob);
     s_blob = NULL;
   }
@@ -213,8 +221,11 @@ static void decode_now(lv_timer_t *t) {
       iw = h.w;
       ih = h.h;
     }
-    w = lv_image_create(s_area);
-    lv_image_set_src(w, lp);
+    if (r == LV_RESULT_OK) {
+      w = lv_image_create(s_area);
+      if (w != NULL)
+        lv_image_set_src(w, lp);
+    }
   } else if (fmt == IMG_PNG) {
     s_blob = read_file(path, &len);
     ESP_LOGI(TAG, "PNG '%s': read=%u bytes", name, (unsigned)len);
@@ -238,8 +249,11 @@ static void decode_now(lv_timer_t *t) {
         iw = h.w;
         ih = h.h;
       }
-      w = lv_image_create(s_area);
-      lv_image_set_src(w, &s_raw_dsc);
+      if (r == LV_RESULT_OK) {
+        w = lv_image_create(s_area);
+        if (w != NULL)
+          lv_image_set_src(w, &s_raw_dsc);
+      }
     }
   } else if (fmt == IMG_GIF) {
 #if LV_USE_GIF
@@ -256,8 +270,14 @@ static void decode_now(lv_timer_t *t) {
       s_raw_dsc.data = s_blob;
       s_raw_dsc.data_size = (uint32_t)len;
       w = lv_gif_create(s_area);
-      lv_gif_set_color_format(w, LV_COLOR_FORMAT_RGB565);
-      lv_gif_set_src(w, &s_raw_dsc);
+      if (w != NULL) {
+        lv_gif_set_color_format(w, LV_COLOR_FORMAT_RGB565);
+        lv_gif_set_src(w, &s_raw_dsc);
+        if (!lv_gif_is_loaded(w)) {
+          lv_obj_delete(w);
+          w = NULL;
+        }
+      }
     }
 #endif
   }
@@ -268,9 +288,15 @@ static void decode_now(lv_timer_t *t) {
   }
 
   if (w == NULL) {
+    free_media();
+    ESP_LOGW(TAG, "Cannot display image: %s", name);
     lv_obj_t *ph = lv_label_create(s_area);
+    if (ph == NULL) {
+      notify(NOTIFY_WARNING, "Cannot display image");
+      return;
+    }
     lv_label_set_text(ph, LV_SYMBOL_WARNING "  cannot display");
-    lv_obj_set_style_text_color(ph, lv_color_hex(0xFF5252), 0);
+    lv_obj_set_style_text_color(ph, lv_color_hex(UI_COL_DANGER), 0);
     lv_obj_set_style_text_font(ph, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_align(ph, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(ph);
@@ -302,17 +328,27 @@ static void load_current(void) {
     lv_label_set_text(s_hdr, name);
   if (s_ftr != NULL) {
     char f[FOOTER_TXT_LEN];
-    snprintf(f, sizeof(f), "%d/%d   " LV_SYMBOL_LEFT " " LV_SYMBOL_RIGHT, s_idx + 1, s_count);
-    lv_label_set_text(s_ftr, f);
+    snprintf(f, sizeof(f), "%d/%d  LEFT/RIGHT  BACK exit", s_idx + 1, s_count);
+    ui_chrome_footer_set_text(s_ftr, f);
   }
 
   s_loading = lv_label_create(s_area);
+  if (s_loading == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate image loading label");
+    notify(NOTIFY_WARNING, "Image unavailable. BACK to exit");
+    return;
+  }
   lv_label_set_text(s_loading, LV_SYMBOL_REFRESH "  Loading...");
-  lv_obj_set_style_text_color(s_loading, lv_color_hex(0x8A8594), 0);
+  lv_obj_set_style_text_color(s_loading, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(s_loading, &lv_font_montserrat_14, 0);
   lv_obj_center(s_loading);
 
-  s_decode_timer = lv_timer_create(decode_now, 40, NULL);
+  s_decode_timer = lv_timer_create(decode_now, DECODE_DELAY_MS, NULL);
+  if (s_decode_timer == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate image decode timer");
+    lv_label_set_text(s_loading, "Image unavailable. BACK to exit");
+    return;
+  }
   lv_timer_set_repeat_count(s_decode_timer, 1);
 }
 
@@ -375,59 +411,67 @@ void ui_image_viewer_stop(void) {
   s_ftr = NULL;
 }
 
-static void on_screen_delete(lv_event_t *e) {
-  (void)e;
-  if (s_decode_timer != NULL) {
-    lv_timer_del(s_decode_timer);
-    s_decode_timer = NULL;
+static void on_screen_delete(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_image_viewer_stop();
+    s_screen = NULL;
   }
-  s_loading = NULL;
-  s_area = NULL;
-  s_hdr = NULL;
-  s_ftr = NULL;
-  free_media();
 }
 
 void ui_image_viewer_open(void) {
+  ui_image_viewer_stop();
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
   }
 
-  s_screen = lv_obj_create(NULL);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
   lv_obj_add_event_cb(s_screen, on_screen_delete, LV_EVENT_DELETE, NULL);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_bg_color(s_screen, lv_color_black(), 0);
-  lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
-  lv_obj_set_style_pad_all(s_screen, 0, 0);
-  lv_obj_set_style_border_width(s_screen, 0, 0);
+  if (ui_chrome_header(s_screen, "IMAGES", NULL) == NULL)
+    goto cleanup;
 
   s_hdr = lv_label_create(s_screen);
-  lv_obj_set_width(s_hdr, VIEW_W - 16);
+  if (s_hdr == NULL)
+    goto cleanup;
+  lv_obj_set_width(s_hdr, VIEW_W - NAME_PAD * 2);
+  lv_obj_set_height(s_hdr, lv_font_get_line_height(&lv_font_montserrat_14));
   lv_label_set_long_mode(s_hdr, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_align(s_hdr, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_style_text_font(s_hdr, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(s_hdr, lv_color_hex(0xFFFFFF), 0);
-  lv_obj_align(s_hdr, LV_ALIGN_TOP_MID, 0, 5);
+  lv_obj_set_style_text_color(s_hdr, current_theme.text_main, 0);
+  lv_obj_align(s_hdr, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
 
   s_area = lv_obj_create(s_screen);
+  if (s_area == NULL)
+    goto cleanup;
   lv_obj_remove_flag(s_area, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(s_area, VIEW_W, IMG_AREA_H);
-  lv_obj_align(s_area, LV_ALIGN_TOP_MID, 0, HDR_H);
-  lv_obj_set_style_bg_color(s_area, lv_color_black(), 0);
+  lv_obj_align(s_area, LV_ALIGN_TOP_MID, 0, IMG_AREA_TOP);
+  lv_obj_set_style_bg_color(s_area, current_theme.bg_primary, 0);
   lv_obj_set_style_bg_opa(s_area, LV_OPA_COVER, 0);
   lv_obj_set_style_pad_all(s_area, 0, 0);
   lv_obj_set_style_border_width(s_area, 0, 0);
   lv_obj_set_style_radius(s_area, 0, 0);
 
-  s_ftr = lv_label_create(s_screen);
-  lv_obj_set_style_text_font(s_ftr, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(s_ftr, lv_color_hex(0x9AA0A6), 0);
-  lv_obj_align(s_ftr, LV_ALIGN_BOTTOM_MID, 0, -5);
+  s_ftr = ui_chrome_footer(s_screen, "LEFT/RIGHT  BACK exit");
+  if (s_ftr == NULL)
+    goto cleanup;
 
   ui_input_set_screen_handler(image_viewer_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
 
   scan_folder();
   load_current();
+  return;
+cleanup:
+  ui_image_viewer_stop();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ESP_LOGE(TAG, "Cannot allocate image viewer");
+  ui_switch_screen(s_return);
+  notify(NOTIFY_WARNING, "Image viewer unavailable");
 }

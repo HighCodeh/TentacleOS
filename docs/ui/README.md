@@ -24,12 +24,12 @@ removed. NFC protocol/driver code, radio processing, audio and game engines keep
 their existing optimization settings. Muse/Grok layout retains its previous
 localized LTO policy. Physical UI timing still needs acceptance testing.
 
-Wi-Fi > **ESP SCAN** uses isolated black pages for starting, scanning and viewing
-one full-screen result at a time. The existing waves component animates the scan;
-results show a circular heuristic-percent indicator, SSID, MAC, OUI, manufacturer
-and RSSI with colored text. Other screens retain their existing styling.
-Its P4 proxy, session worker and screen
-use `-Oz` to fit the same app slots; P4 remains on IDF v5.5.3. No LVGL callback
+Wi-Fi > **ESP SCAN** uses the shared header, footer, button skin and selected
+theme for starting, scanning and viewing one result at a time. The existing
+waves component animates the scan; results show a circular heuristic-percent
+indicator, SSID, MAC, OUI, manufacturer and RSSI within the content bounds in
+portrait and landscape. Its P4 proxy, session worker and screen use `-Oz`;
+both processors use ESP-IDF v6.1. No LVGL callback
 performs SPI calls. It now reuses one existing AP scan and ranks BSSID/OUI/RSSI
 snapshots locally, with no monitor-mode session or duration selector. The screen
 close hook requests local cancellation and removes the refresh timer; the worker
@@ -114,12 +114,26 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
 This supersedes the old advice of calling `ble_init()` / `ble_deinit()` inside
 `ui_switch_screen`. A plain menu that owns no hardware needs no close hook.
 
+Settings groups connectivity, appearance, sound/haptics, power and system actions.
+Theme is available only inside Interface. System & Firmware contains P4 update,
+P4 restart, C5 update/status/boot/recovery and UART bridge controls.
+
+The Wi-Fi root offers Connect to network, Hotspot, Scan & Recon,
+Packet capture and Authorized tests. Recon groups surveys, channel/signal analysis,
+client/probe/target observation, deauth detection, port scanning and wardriving.
+Authorized tests contains Evil Twin and Deauth & frame tests.
+Handshake capture lives in Packet capture, alongside raw/beacon/EAPOL PCAP modes;
+separate section labels distinguish live monitoring from capture to SD.
+These are navigation changes only; radio operations retain their existing behavior.
+BACK from a tool restores its group and selection, then returns to the Wi-Fi root.
+
 Opening the Wi-Fi or Bluetooth menu does not enable its radio or save a
 preference. Wi-Fi stays off along the menu path to Ethernet sharing; BLE operations
 acquire the radio when started and release it through their close hooks.
 **Settings → Connections** contains Wi-Fi and Bluetooth submenus alongside
-USB Native. Each radio submenu holds drafts until Save & apply; name/password
-editing uses the contextual keyboard. Wi-Fi also links to Connect to network.
+USB Native. Each radio submenu saves edits automatically on BACK and waits for
+completion; a failure keeps the draft open for retry. Name/password editing uses
+the contextual keyboard. Connect to network is the first Wi-Fi menu action.
 That screen reuses saved Wi-Fi credentials and offers password editing after a
 failed join. Its synchronized completion timer is closed before navigation, so
 a late reply cannot open the keyboard on another screen. See
@@ -450,7 +464,102 @@ with and without auto-dim, plus brightness restoration and the wake-press guard.
 
 **Done: the new screen is integrated, safe and navigable.**
 
+Compact action/settings rows use `ui_list_value_row_create()` and
+`ui_list_value_row_focus()`: one symbol, a single-line flexible title, and an
+optional bounded value column. Power, C5 status, Bluetooth radio and Octobit
+status share this layout and selection behavior. Octobit releases its refresh
+timer before navigation, with an idempotent deletion fallback, and keeps navigation
+available if refresh allocation fails. Octobit uses native scrolling
+with the common scrollbar instead of translating a clipped list. The component
+fixture exercises long titles/values and selection at 160, 240 and 320 pixels.
+The date/time editor retains its field navigation but uses the shared card surface,
+live screen width and theme text colors. Its host fixture checks field changes,
+leap dates and content bounds in both orientations with the fallback font.
+
+GPIO uses the common list container, scrollbar and control surface while retaining
+its mode and level badges. Labels occupy one bounded line each. Closing the screen
+stops polling and restores changed pins before navigation; deletion is an idempotent
+fallback. Partial row/timer allocation failure releases the header session and
+returns to the menu. The host GPIO fixture mocks the header driver and verifies
+long labels, mode indicators, both orientations/themes and repeated release; it does
+not validate electrical behavior on hardware.
+
+Files uses the shared header/footer heights in both list and grid layouts. The
+path bar retains the current directory, list/grid mode and depth indicators; long
+paths and preview metadata stay within their lines. The host Files fixture covers
+96-entry pooled selection, empty lists, long names and both orientations/themes.
+Directory and preview storage is released on screen close, retaining the selected
+filename for return navigation; repeated close preserves that name. Allocation
+failure injection and repeated release are covered by the host Files fixture.
+Directory and preview storage explicitly uses PSRAM; the unused text-gutter buffer
+was removed. Allocation failure returns to the menu instead of scanning with null
+buffers. These layout tests do not exercise a physical SD card or external viewers.
+The text viewer uses the shared bounded vertical-scroll helper. Its host fixture
+checks long wrapped text, theme colors, chrome bounds and replacing content with
+empty text without retaining stale byte/line counts in both orientations.
+
+The Connections menu uses the shared screen/menu and checks required resources
+before enabling input. Its central close hook detaches widget polling. In UART
+mode with no pending switch, the poll timer stops; an in-flight mux request or
+active native USB keeps completion/power ownership until it can be released.
+The Connections lifecycle fixture mocks USB and verifies these transitions.
+
+## Shared control allocation
+
+`menu_component_create` returns an empty handle if its root, header container,
+list or footer cannot be created, deleting the partial menu. Callers must check
+required handles and row counts before starting work. Optional breadcrumb text
+can be absent when the global header policy hides it. Row/selector/toggle/intensity
+creation preserves existing rows and their indices on failure; retrying does not
+duplicate rotation callbacks. Toggle and intensity constructors clear their
+handles if any required child fails. `test_menu_allocation_ui.py` injects failures
+into these actual constructors and verifies cleanup, retained rows and retry.
+
+Action tabs, footer groups and parsed key hints unwind their complete object tree
+on allocation failure and return empty handles. `test_control_allocation_ui.py`
+injects failure at every direct LVGL object allocation in these constructors and
+checks that no child remains attached to the caller.
+
 ## Integrated background workers
+
+C5 maintenance keeps the requested operation immutable while its worker runs.
+BACK can leave the progress screen; completion updates bridge state but does not
+navigate back or open a dialog on another screen. New actions remain blocked until
+the pending operation completes, including after reopening the status screen.
+The reboot progress screen follows the theme and must be created before starting
+its worker. The host lifecycle fixture exercises navigation during completion,
+busy input, failed progress/task creation and ROM-mode bridge state with mocked
+maintenance calls; it does not perform a hardware reset.
+
+
+The WAV player uses shared buttons and theme-derived surfaces, with a responsive
+content width and bounded filename/queue labels. Its host layout fixture covers
+long filenames in both orientations and palettes. Its close hook removes the
+refresh timer before stopping playback. The microphone spectrum requests capture
+shutdown and removes its render timer before navigation; reopening waits for the
+previous task and refuses a second capture while it is still stopping. A missing
+render timer prevents capture startup. Recorder closes its status, overlay and
+hide timers together. Its overlay uses the shared themed card and progress bar;
+all overlay widgets and its refresh timer must exist before a worker starts.
+Failed creation deletes the partial overlay and leaves the menu available. A
+pending hide timer is cancelled before reuse. The status line reserves space
+below the list in both orientations, including menu rotation. An unfinished recording/save remains worker-owned and
+prevents reopening until it finishes. Speaker playback also releases its retained
+menu screen and timer on navigation. Its title, plot, progress and count use the
+chrome content bounds, verified by the host speaker fixture in both orientations.
+
+Packet Lab uses shared chrome and the selected theme for its live plot, labels
+and grid. Its six modes keep labels within the content bounds in portrait and
+landscape; the host `test_packet_view_ui.py` fixture checks this with long text.
+Capture starts only after view allocation succeeds. Navigation requests capture
+shutdown before destroying the view; the worker retains responsibility for closing
+the radio session and PCAP. These host checks do not validate RF capture on hardware.
+
+The Power screen and P4/C5 console refresh timers stop in `screen_close_fn()` before
+navigation, with guarded deletion callbacks as a fallback. Reopening the C5
+console does not clear an outstanding link-sync operation or start a duplicate
+worker; log history remains independent of the screen. SD Health also cancels
+a deferred benchmark on navigation before it starts writing to the card.
 
 Affected screen and boot worker creation sites use `SYS_PRIO_*` and
 `SYS_CORE_*` directly. Native RFID cancellation/results are synchronized and
@@ -495,18 +604,220 @@ the screen dims or sleeps and resume on wake. Both are stopped by the central
 close hook and an idempotent screen-deletion callback. No binary font is loaded just for the
 Home date. Home leaves the breadcrumb title empty; the redundant HIGH BOY caption is not shown below the status bar.
 
-The shared 22-pixel footer has a bounded, centered hint label. Long hints scroll
-inside its margins instead of extending off-screen; normal menu hints are kept
-short. Menu row labels are constrained to their remaining flex width. Toggles,
-selectors and intensity controls occupy layout space rather than floating over
-the name. Selected long names scroll within their row; unselected names use an
-ellipsis. Standard menu icons follow the theme accent, and the scroll indicator
-is hidden when the list fits (including an empty list). The marker is a themed
-10x18-pixel box over a two-pixel dotted track. Its position is mapped from the
-list's actual animated scroll destination, clamped to the track ends, rather
-than the selected item number. Custom content uses the same bounded pixel mapping. Apps descriptions are bounded above the footer in both orientations.
+The shared footer has a bounded hint label. Long hints scroll inside its margins;
+normal menu hints stay short. Menu row labels use their remaining flex width;
+toggles, selectors and intensity controls occupy layout space instead of covering
+the name. Selected long names scroll; unselected names use an ellipsis.
+
+The unused `hb_spectrum` channel-canvas and `error_ui` toast were removed after
+checking all source references. The stale spectrum include in Wi-Fi Scan and the
+error include directory in Applications CMake were removed with them. Active
+Wi-Fi visualizations retain their existing implementations, and user feedback
+continues through the shared notification/message-box components.
+
+`ui_scroll` owns scrollbar styling and bounded vertical movement. Its themed
+native LVGL indicator follows the actual content geometry and disappears when
+there is no overflow. There are no separate track/thumb objects, indicator timers
+or position animations to stop during sleep. `menu_component_attach_scroll()`
+and `menu_component_scroll_content()` delegate to this component for custom content.
+Manual directional scrolling in text, console, chat, signal detail and PC metrics
+uses the shared scroll component.
+
+Muse uses shared screen chrome, a themed reply card and the standard cancel-first
+confirmation dialog. Its upstream character renderer remains unchanged. Status,
+detail and replies stay above the shared footer in portrait and landscape. The
+render timer and display hold start only after all required widgets and the PSRAM
+avatar buffer exist; failure leaves BACK available without starting a service.
+Closing cancels any pending confirmation and removes the render timer/display hold.
+`test_muse_layout_ui.py` exercises the production screen with real LVGL and mocked
+service/renderer calls, checking geometry, themes, confirmation and allocation
+failure. It does not validate audio, networking or pairing on hardware.
+
+Muse replies use `ui_scroll_move()` with bounded offsets. Animated selection
+reveal uses `ui_scroll_reveal()`; intentional immediate positioning for incoming
+messages or scan rows remains immediate. Console/chat follow state stays owned by
+the screen. PC metrics and Muse replies also apply the common vertical style.
+
+IR remote keys and AC settings retain their device-specific arrangement, but
+share `control_skin` surfaces, selection and pressed feedback. If the brief
+feedback timer cannot be allocated, the normal selection is restored immediately.
+AC settings use the common value rows with a responsive width and a larger value
+column; selected long manufacturer names scroll within that column. Remote key
+labels stay on one line. The IR controls host fixture checks both layouts and
+palettes/orientations plus feedback timer failure without sending IR signals.
+Navigation cancels the visual and universal-code timers and frees the loaded
+IR file; deletion is an idempotent fallback. An AC transmission already in flight
+finishes independently, with generation checks suppressing obsolete UI feedback.
+IR Burst also uses the shared card surface and chrome bounds, with a bounded
+single-line filename. Its close hook cancels the sequence before navigation;
+allocation failure returns to the IR menu without starting transmission. The
+signal-wave component cleans up partial widget allocation. The burst host fixture
+checks empty/content states, long filenames, orientation/theme, repeated close
+and timer allocation failure with transmission mocked.
+IR Send uses three pooled file rows and the shared virtual scroll window for all
+entries returned by the storage catalog, replacing its former 20-row UI limit.
+The picker needs no polling timer. Its transmission card uses the same row, keeping
+filenames/protocols bounded in either orientation. Its close hook and deletion fallback cancel both
+feedback timers; the sending view and completion timer are created before
+transmission starts. IR Learn shows protocol and decoded values in the same shared row, then
+closes its capture session and polling timer
+on navigation, with deletion fallback and checked initial UI allocation.
+Its receive animation shrinks to the available body height in landscape, above
+the signal preview and footer. Shared `waves` rings follow their container size;
+partial allocation releases the entire indicator. The wave fixture exercises all
+animation phases in compact/full sizes and injected allocation failures. The IR
+send host fixture covers card bounds, long text, 64-entry pooled selection, empty
+lists and timer shutdown; actual IR
+transmission remains a hardware check.
+
+GATT navigation cancels its refresh timer immediately, clears queued jobs and
+notifies the worker to release its remote client. Screen/timer allocation happens
+before starting discovery. A deletion hook covers direct destruction; the host
+fixture checks repeated close and deletion with and without a worker, without
+claiming Bluetooth hardware validation.
+
+Bluetooth MouseAir uses the same `control_skin` surfaces and focus state for
+its pad and action keys, replacing a fixed purple focus color. Button labels are
+bounded to one line. Checked screen/control/timer allocation unwinds HID ownership
+and returns to the Bluetooth menu on failure. Its host fixture tests both themes
+and orientations, long labels and timer-failure cleanup with HID mocked.
+The pairing view uses the shared root and responsive wave indicator, with status
+below the animation and above the footer. Its timer is allocated before HID starts;
+failed initialization stops polling and retains a readable error/Back path. Host
+checks include pairing geometry, timer failure before HID and failed HID startup.
+LoRa Radio Lab, telemetry, traceroute, Secure DM and MQTT release their UI timers
+through explicit close hooks, with guarded deletion as a fallback. Radio Lab also
+stops its screen-owned receiver; leaving the other views keeps the existing mesh
+and MQTT services running. Radio Lab uses shared cards and a bounded scrolling
+body with UP/DOWN navigation, preserving LEFT/RIGHT frequency selection. Its
+refresh timer must exist before receiver startup. Host lifecycle fixtures exercise
+production close/delete callbacks; radio and mesh behavior require hardware.
+Traceroute uses shared list rows for node selection and numbered hops, with node
+IDs and roles as details. UP/DOWN scrolls the complete route; the former local
+card, index-badge and staggered-entry styles are removed. Real-LVGL fixtures
+check 64 picker entries and 32 hops in both orientations/themes.
+
+Secure DM contacts use the shared two-line list with fingerprints as details;
+message bubbles use theme backgrounds and text rather than fixed purple/white.
+Telemetry uses shared cards for its plots and shared value rows for neighbors,
+with semantic warning/error colors and themed unknown values. Both retain their
+specialized content and scrolling between the common header/footer. Telemetry
+checks control and timer creation and unwinds the screen on failure. Real-LVGL
+fixtures cover 32 secure contacts, telemetry neighbors, long names, orientation,
+theme and telemetry timer failure; service acquisition is mocked.
+
+The P4 update screen uses theme text/progress colors and chrome-relative bounds
+for version, status, progress and image path in either orientation. Its explicit
+close hook removes presentation polling without interrupting an OTA worker.
+Control allocation failure unwinds before starting a worker; timer failure leaves
+an error display with BACK available. Host tests mock OTA and check these UI
+contracts, including long version/path/status strings; they never flash a device.
+
+The shared list component also supplies `ui_list_empty_create`: a centered themed
+card with a file-type icon and bounded title/detail labels between the common
+chrome. NFC saved cards and emulation reuse it instead of separate empty-state
+cards. Partial allocation deletes the entire card; host tests cover long labels
+and child bounds in portrait/landscape and both theme palettes.
+
+SD Health reuses shared cards and focus styling for its summary, speed tiles and
+test action. Summary fields reserve separate widths for card name, filesystem,
+capacity and used/free values. Allocation failure unwinds before registering input;
+opening remains read-only. LoRa Companion uses the same card surface and fits its
+pairing PIN, waves and connection card in both orientations; it starts the app
+connection only after the display and polling timer exist. Their host fixtures
+mock storage/connection services and exercise both themes/orientations.
+
+The Wi-Fi client map retains its channel-group topology, using shared card
+surfaces and focus states. A fixed minimum vertical spacing prevents overlap with
+12 clients; common scrolling reveals the selected client. The right column tracks
+screen width. Signal colors use the semantic palette. Real-LVGL tests cover one
+and twelve channel groups in both orientations/themes; scan acquisition is mocked.
+
+BLE device search uses the shared card and semantic signal colors. Search waves,
+empty state and radar fit the chrome content in both orientations; the selected
+device reserves a separate RSSI column and truncates long names/vendor labels.
+Only an active search owns a status timer, released by the close hook and guarded
+delete fallback. The existing bounded scan worker may finish after navigation;
+its completion only rebuilds the current scan screen. The host BLE scan fixture
+checks actual builders with real LVGL, long labels, both orientations/themes and
+idempotent timer cleanup; it does not simulate radio acquisition.
+
+The BLE keyboard likewise fits its pairing indicator and captions inside the body.
+Its console uses the shared card and vertical scroll, with height derived from the
+chrome bounds; typed text follows the bottom. Screen deletion cancels its timers
+and releases HID. UI/timer allocation precedes HID startup, and failed console
+creation never enables key input. The keyboard host fixture checks both states,
+orientations/themes, long output, timer failure and repeated stop with HID mocked.
+
+`control_skin_card_create()` centralizes checked card allocation, non-scrolling
+surfaces and theme styling. Companion success, BLE scan cards and the HID keyboard
+console use it instead of separate `lit_panel` implementations. The allocation
+fixture includes card creation failure. Companion/PC Monitor QR tests use the
+actual 32-pixel footer; compact caption spacing preserves three pixels per QR
+module and the quiet zone in landscape.
+
+`button_ui` delegates surfaces and selected/disabled states to `control_skin`.
+Its label uses the remaining flex width with a bounded single-line height;
+long selected labels scroll without covering icons or status dots. The shared
+component fixture checks narrow buttons and state changes as well as file rows.
+
+`ui_list` owns file-row layout, themed surfaces, selection and icon placement.
+Rows have separate single-line filename and metadata labels; neither can grow
+vertically into the other or cover adjacent rows. `menu_component_add_file()`
+uses the same row in menu-backed pickers. The Files explorer retains its grid and
+preview modes, while its list uses shared rows and a viewport-sized reusable pool.
+`ui_list_window` supplies virtual leading/trailing space so native scrolling
+represents every entry, rather than only the instantiated rows. It owns no timer
+or data buffer; its two spacer objects are deleted with the content.
+File scanning, filtering, actions and storage ownership remain with each caller.
+IR library pages use LEFT/RIGHT, without adding Previous/Next pseudo-files to the
+list; source switching and per-directory selection restoration remain available.
+NFC Saved, Emulate and Write use `nfc_ui_file_row()` to format protocol and complete
+UID consistently; operation-specific card details and confirmation remain separate.
+The protocol archive also uses pooled shared file rows. It scans filenames for
+ordered neighbors and the full scrollbar count without allocating an object for
+every file; open/rename/copy/delete results retain their separate detail view.
+The Game Boy ROM library uses the same pooled rows and virtual scrollbar beside
+or below its cover preview, according to orientation. Its close hook releases the
+cover and polling timer before navigation; the controls overlay can be cancelled
+without launching the emulator. `test_gb_library_ui.py` verifies navigation,
+empty/repeated entry, emulator return and content/footer bounds in both
+orientations and themes using mocked storage/emulator boundaries.
+The Doom launcher uses the common themed chrome and message card with a wrapped
+WAD path. It starts the engine only after the required loading widgets exist;
+allocation failure returns to the games menu. The engine's direct-panel rendering
+and reboot-on-quit behavior remain unchanged.
+
+Snake and Breakout keep their full-screen playfields but use the shared themed
+card for pause/end messages. Their builders check required objects before starting
+the game timer, unwind partial screens, and stop timers on central close or guarded
+DELETE. The game layout fixture covers both orientations/themes, failed object
+creation and timer fallback; gameplay and stored scores are mocked.
+
+The excluded Flappy, Octopet and legacy Motion screens and their headers have
+been removed; the active IMU monitor is preserved.
+BLE grid/status cards use the common control skin and selection state. Their
+status group fits the shared content bounds in both orientations; radio behavior
+is unchanged.
+The legacy unreferenced footer, spinner, chart, decorative Sub-GHz scope and
+`hb_signal` helpers have been removed after checking all source consumers,
+along with unreachable RFID mock-emulation/clone views. The active hardware read
+and explicit unsupported-action feedback remain unchanged.
+
+`tools/highboy/tests/test_ui_components.py` exercises the production list,
+scrollbar, skin and file icons with real LVGL: long labels, all icon types, empty
+and overflowing lists, bounded movement, repeated deletion, two themes and both
+orientations. It replaces the old manual-thumb geometry fixture. This is host
+evidence, not hardware validation.
+
+Apps descriptions are bounded above the footer in both orientations.
 The Apps close hook detaches and releases cover/registry images before leaving;
 a delayed DELETE from an earlier screen cannot release a new screen's registry.
+The SD application list uses the shared themed screen root and menu, checks each
+row before enabling launch input, and also has an explicit close hook. Icon
+widgets are removed before dropping cached image descriptors and freeing registry
+data. `test_apps_lifecycle_ui.py` checks release order, repeated close and stale
+DELETE isolation with actual LVGL objects and a mocked registry.
 
 Snake and Breakout derive their playfield from the logical display size, including
 landscape. Their UI overlays use theme text/surface colors; gameplay objects keep
@@ -592,13 +903,25 @@ the worker is never killed and the card/context remain owned until cleanup.
 The overlay says "Cancelling..." until that finishes and reports cancellation
 separately from failure/success. An interrupted format may leave the SD unreadable.
 Other storage actions remain blocked while the worker owns it. Overlay deletion
-and screen recreation do not leave worker references to LVGL objects.
+and screen recreation do not leave worker references to LVGL objects. The close
+hook removes the UI polling timer and detaches the view without aborting a format.
+Reopening resumes progress polling or presents the completed result. Storage
+actions use the shared button surface and selection, with a warning marker on
+format actions. The host format fixture checks close/reopen while the worker is
+active, completed results and timer-allocation failure.
 
 The built-in games menu no longer includes the experimental 3D scene. Its
 renderer, embedded mesh/texture, host service and startup hooks are removed.
 Game Boy, Doom and external app discovery retain their existing behavior.
 
 ## Coverflow navigation timing
+
+Main menu, theme selection and IR remote selection use `ui_carousel_slot` and
+shared five-slot poses. Main menu/preview retain the larger profile, while theme
+and IR share the compact profile; IR glyph scaling remains specific to its art.
+The component owns circular selection, depth and pose data, without tasks,
+timers or allocations. `test_carousel_geometry_ui.py` verifies wraparound,
+unique visible slots, invalid/empty collections and extreme index bounds.
 
 The main carousel transitions in 160 ms; the theme carousel uses 180 ms. The
 main menu waits until its card animations finish before accepting another
@@ -676,24 +999,17 @@ same renderer without rebinding or animating the live header. Header replacement
 cancels the old animation; object deletion also releases it. The dropdown's
 continuous fill remains tied to the reported percentage.
 
-Battery settings show the estimate with "Estimated from voltage" and retain
-measured voltage, net current, USB supply and nominal capacity as separate values.
-The supply field shows USB voltage and the sampled input current limit on two lines;
-this limit is separate from net cell current. Automatic source policy is documented
-in [power management](../power_manager/README.md#usb-input-budget-on-v203).
-The footer names the actual Pause/Resume action; the card shows the actual charge
-state and blocked reason. LEFT/RIGHT selects and persists a charge-current ceiling of 300, 500, 600,
-700 or 900 mA. The default is 900 mA. The charger rounds downward in 64 mA
-steps (256, 448, 576, 640 or 896 mA); existing source/profile/fault guards may
-reduce it further. OK retains Pause/Resume. Selection does not change the battery profile. Use `battery profiles` and
-`battery profile <id>` in the P4 console to select and persist a catalog entry.
-The next refresh displays the selected profile. Block reasons come from the
-service; the screen does not impose its own 3200 mV rule. Selecting the confirmed
-604858 allows normal charging above 3000 mV; generic profiles retain 3200 mV.
-This does not recalibrate the
-voltage curve or gauge, or enable low-cell recovery. Power uses the same cached,
-filtered value and queues charge requests through the service. Entering Power
-does not initialize the charger or perform ADC conversions in LVGL.
+**Settings → Power** is the single Power & Battery dashboard. The themed hero
+shows the estimated percentage, voltage, source and charging state; the shared
+scrolling action list contains Charging, Charge limit, Net current, Battery saver,
+Deep sleep, Supply & charge info, I2C Scan, Registers and Power Off. The info dialog
+retains the service's blocked reason, USB input limit and estimate qualification.
+LEFT/RIGHT on Charge limit selects and persists 300, 500, 600, 700 or 900 mA;
+OK also advances the selection. Existing source/profile/fault guards and charger
+rounding remain unchanged. Failed saves preserve the previous limit. The former
+Battery route delegates to this same implementation for existing shortcuts.
+The screen consumes cached service snapshots; entering it does not initialize the
+charger or perform ADC conversions in LVGL. Deep sleep returns to Power.
 Its **Battery saver** row persists the power-saving preference (enabled by
 default). On P4 it allows guarded light sleep on a dark idle Home/main
 menu, and deep sleep after 10 eligible idle minutes (BACK wakes to a fresh boot).
@@ -759,7 +1075,7 @@ Card titles keep one line: inactive long names use an ellipsis and the selected
 name scrolls. Compact directional glyphs keep activity footer hints readable
 within the portrait width.
 IR controller keypads, Power actions, C5 actions and BLE Radio use the shared
-box thumb/dotted track; About and SD Health allow UP/DOWN content scrolling.
+native themed scrollbar; About and SD Health allow UP/DOWN content scrolling.
 Wi-Fi Hotspot uses the shared menu and explicit Start/Stop control. Opening it
 does not enable the AP. Status reports applying, online, offline or failure;
 its close hook requests stop on BACK and programmatic exits. A guarded DELETE
@@ -896,6 +1212,8 @@ plays the complete loaded waveform.
 Releasing OK stops TX for both short taps and long holds. BACK stops and leaves the detail
 screen (returns to the picker, or to Sub-GHz for direct entry). Native transmission
 pulses the status LED using its configured info color and brightness.
+The sender checks required list/detail objects before accepting input; a failed
+construction releases prepared replay data and returns to the Sub-GHz menu.
 `tools/highboy/tests/test_subghz_send_ui.py` exercises the complete screen with real
 LVGL in both orientations and light/dark themes, including long names, unsupported
 protocols and cleanup. `tools/subghz_api/test_subghz_api.py` checks tap/hold/release,
@@ -938,6 +1256,112 @@ with idempotent deletion callbacks as a fallback;
 Workers retain radio/buffer
 ownership until hardware teardown succeeds, even after the screen closes.
 
+The Bluetooth connection picker uses the shared chrome and menu rows for scan,
+empty, failure and device results. It builds its required rows before starting
+a scan worker; allocation failure returns to Connection Settings. Opening the
+picker builds the scanning view once instead of rebuilding it immediately.
+Its close hook removes UI polling and invalidates the operation generation.
+Bounded workers publish results before releasing their atomic busy flag; the UI
+consumes them on its refresh timer. Reentry waits for the prior worker and rejects
+its obsolete completion. It does not disconnect an existing BLE connection or
+free the shared scanner's buffer while scanning is still active. Device/result
+arrays live in PSRAM. `test_connect_bt_lifecycle_ui.py` runs the actual screen
+lifecycle with LVGL and mocked radio/menu services, including failed root/timer/task
+creation, repeated entry, deletion, stale results and scan timeout; it does not
+validate physical radio behavior.
+
+The MQTT settings screen checks all required selectors and the refresh timer
+before accepting edits/actions. Its status polling pauses while a modal keyboard
+is active and resumes on return; only the close hook or deletion releases the
+timer. Leaving the screen preserves the background MQTT service. The LoRa
+lifecycle host test covers the keyboard round trip as well as close/delete.
+
+The image viewer shares the themed screen root, header and key footer. Its
+single-line filename sits above an image area fitted between the shared chrome
+bounds in either orientation. Decode/loading errors remain visible, failed timer
+creation does not leave an endless loading state, and close/delete removes image
+widgets before dropping raw-descriptor cache entries and releasing PSRAM data.
+A stale screen deletion cannot clear a newly opened viewer.
+`test_image_viewer_ui.py` exercises actual builders/cleanup with LVGL, both themes
+and orientations, long names, image fitting, invalid input and timer failure;
+its file-read mock does not qualify real SD throughput or GIF playback.
+
+Shared chrome constructors check root/header/title/footer allocations. Footer
+updates construct the replacement before deleting the previous controls, preserving
+the usable hint if allocation fails. `test_chrome_allocation_ui.py` injects these
+failures with real LVGL objects and mocked status-header/hint builders.
+
+Wardrive uses shared chrome, card surfaces and scrolling for the detailed status
+panel. The landscape dashboard keeps all four AP rows, GPS/SD status and counters
+inside the content bounds. It still enters landscape on open and restores the
+previous orientation once on close, including allocation failure. The selected
+band is visible beside the session status; UP changes it from the dashboard,
+LEFT/RIGHT toggles details, and UP/DOWN scrolls the detailed diagnostics. Capture,
+pause and save/exit services retain their existing behavior. Required objects and
+the timer must exist before input can start capture. `test_wardrive_layout_ui.py`
+checks the production layout/input/close functions with real LVGL and mocked
+radio/GPS state, including orientation restoration, timer failure and long details.
+It does not validate GPS acquisition or SD writes on hardware.
+
+The BLE Flood operation view uses a centered flex column instead of fixed
+vertical offsets; its live rate label remains above the footer in landscape.
+`test_ble_operation_layout_ui.py` checks those bounds with long target text and
+both themes/orientations. Radio operations are mocked and unchanged.
+
+USB Storage uses the shared themed root, header/footer and responsive card.
+Status and safe-eject hints fit between the chrome in both orientations. Its
+refresh timer is stopped explicitly on screen close; the storage service retains
+USB/SD ownership until the existing eject/exit workflow completes. Required UI
+objects and the timer are checked before starting the USB entry worker. The
+`test_usb_storage_layout_ui.py` host fixture checks real LVGL layout, allocation
+failure and presentation cleanup, while `test_usb_storage_input.py` covers the
+existing confirmation/retry input flow with a mocked USB service.
+
+Bluetooth Radio, Sniffer and Flood cards use `control_skin_card_create` instead
+of local `lit_card` style implementations. Radio-specific behavior is unchanged.
+The Sniffer data panel uses the same shared surface and vertical scroll. UP/DOWN
+scrolls wrapped frame text, keeping all seven retained rows reachable in landscape.
+`test_ble_sniffer_layout_ui.py` checks those bounds and directional scrolling with
+real LVGL in both orientations/themes and mocked radio operations. Its refresh
+timer and required widgets are created before registering the observer or starting
+the radio; close/delete release the session once, including a failed start.
+
+Bluetooth tracker/skimmer result views reuse the shared list rows and card skin;
+their old duplicated `lit_card` implementations are removed. UP/DOWN scrolls the
+content between the header and footer, including in landscape. Existing detection
+logic and the three-result presentation limit are unchanged. The warning banners
+use centralized semantic colors. `test_ble_detector_layout_ui.py` exercises both
+production result builders and input handlers with real LVGL, long device names,
+three mocked records, both orientations and light/dark themes; it is not a radio
+or detector validation.
+
+The APDU workbench uses the shared themed card and chrome. Required widgets and
+the refresh timer must exist before starting its NFC session. Allocation failure
+keeps BACK usable without starting the radio; close and guarded DELETE stop the
+session and dismiss owned editors/dialogs. `test_nfc_apdu_layout_ui.py` checks
+production layout/build/close functions with real LVGL, both orientations/themes,
+and mocked session/timer failures. NFC command handling and RF behavior are not
+covered by that layout fixture.
+
+The NFC writer close hook requests cancellation without waiting on the radio
+worker inside LVGL. Source data remains unchanged until the worker releases its
+atomic busy state; reentry during shutdown shows a common waiting card and allows
+BACK. Source rows, progress controls and polling must be allocated before writing
+is enabled. The progress view follows theme colors and wraps its detailed status.
+`test_nfc_write_lifecycle_ui.py` checks the actual cancellation/worker completion
+paths with mocked NFC I/O and real LVGL timers, including stale deletion and
+retained source data; physical writes are not part of this host test.
+
+## Recovery presentation
+
+Safe Mode confirmation, progress and failure messages use the shared header/footer
+and responsive content bounds. Message creation is transactional: failure preserves
+the previous view, changes input to BACK-to-retry, and prevents the factory-reset
+worker from starting. The destructive actions and their confirmation policy remain
+unchanged. `test_safe_mode_layout_ui.py` checks the actual message builder with
+LVGL in both orientations/themes and injects screen creation failure; it mocks the
+reset worker and never erases data.
+
 ## Handshake capture feedback
 
 The storage card shows pending/peak queue depth, lost/failed frame counts, and
@@ -951,17 +1375,22 @@ then returns to the Wi-Fi menu; UI input/rendering remains asynchronous.
 The Wi-Fi handshake screen uses an accent-bordered live-status card, paired RX
 and saved-EAPOL counter cards, PAIR and PMKID badges, and a storage information
 card. Only the eight recent per-AP capture entries remain a plain-text list.
-Cards use content-driven heights and proportional widths. The panel reuses the
-menu component track/thumb through `menu_component_attach_scroll()` and its
+Cards share `control_skin_card_create()`, with content-driven heights and proportional
+widths. All required dashboard objects must exist before the capture worker starts;
+allocation failure releases the partial screen and returns to the Wi-Fi menu.
+The panel reuses the
+shared native scrollbar through `menu_component_attach_scroll()` and its
 bounded `menu_component_scroll_content()` API. UP/DOWN stops at the actual content
 limits; live updates clamp the offset after layout changes, and a panel with no
-overflow hides the track/thumb. BACK exits. No decorative animation implies packet reception.
+overflow hides the scrollbar. BACK exits. No decorative animation implies packet reception.
 C5 EAPOL-pair (M1+M2, M2+M3 or M3+M4) and PMKID observations are distinct from successful SD writes. Colors use
 the active theme, and the content stays inside header/footer bounds in portrait
 and landscape. The worker publishes snapshots without accessing LVGL directly;
 generation checks discard updates after navigation. See [Wi-Fi capture](../wifi/README.md#handshake-capture-and-lifecycle)
 for persistence and purple INFO LED semantics. Hardware visual/LED acceptance is
 still required; host tests cover persistence and worker cancellation.
+`test_wifi_capture_layout_ui.py` exercises the actual dashboard builders with
+LVGL, long storage text, scrolling, both orientations and light/dark themes.
 
 
 ### Classic read and reader-key extraction
@@ -1034,6 +1463,9 @@ PSRAM and freezes the path/offset passed to the audio worker. Shared flags are
 atomic. Failed audio writes stop playback instead of automatically cycling into
 repeated errors; the screen reports the failure. Missing/failed cover allocation
 uses the placeholder. Library rows show MP3/WAV, not invented durations.
+Audio, RFID, Sub-GHz and BadUSB library empty states use `ui_list_empty_create`,
+matching the NFC/file selectors without custom badge cards or absolute label positions.
+The shared empty-state caption supports two lines for paths and instructions.
 
 ## Capture workflows
 
@@ -1107,14 +1539,44 @@ of a successful truncated result. The Radio Config dial
 uses one full-height gradient in portrait and landscape. See the
 [Sub-GHz receiver flow](../SubGhz/README.md#receiver-subghz_receiver).
 
-Diagnostics uses two columns in landscape and a bounded body above the footer;
+All progress/meter bars are created by `control_skin_progress_create`: a checked,
+non-interactive bar with shared theme track/accent, opacity and rounded ends.
+Screens retain their domain ranges, dimensions and explicit signal/error colors;
+none keeps a separate bar constructor. The shared component fixture checks the
+selected-theme colors and value behavior.
+
+LoRa Chat and Secure DM share `control_skin_message_create`: a checked,
+non-scrolling message surface in a full-width row, aligned by message direction.
+Both use theme-derived fill, border, spacing and rounded corners. Each screen
+retains its sender, radio or secure-delivery metadata; wrapped text grows the
+row vertically. Partial message allocation removes the entire row.
+
+The P4/C5 console views share `terminal_ui_create`, including the standard scroll
+indicator, theme-derived text/surface and hidden non-interactive cursor. Required
+screen, terminal and refresh timer allocations are checked before loading the
+view. `test_console_layout_ui.py` exercises both production builders and close
+hooks with real LVGL, both orientations/themes, and terminal/timer failures;
+log producers and C5 transport are mocked.
+
+Developer Scripts uses shared chrome and a bounded status above the common
+scrollable output panel. UP/DOWN scrolls; OK stops execution and BACK returns to
+the file list. Output allocation happens before execution starts. Its close hook
+stops the UI refresh timer while preserving the existing script display handoff.
+`test_script_output_ui.py` checks the production output builder/input with real
+LVGL and a mocked engine in both orientations/themes, including failed UI startup.
+See [script lifecycle and permissions](../scripts/README.md).
+
+Diagnostics uses the shared card surface, theme-derived grid/secondary text,
+central warning color, two columns in landscape and a bounded body above the footer;
 its timer now has a central close hook and a guarded DELETE fallback. Chip labels
 the die temperature explicitly. Offline LoRa telemetry retains the scroll hint.
 
 Run test_keyboard_ui.py, then test_ux_flows.py with the same host build directory:
 the latter exercises naming callbacks, actual temporary-file
 renames/collisions, and the Diagnostics layout with the pinned LVGL library in both
-orientations. Diagnostics timer re-entry and stale-root deletion are covered.
+orientations. Diagnostics timer re-entry, stale-root deletion and injected widget,
+chart-series and timer allocation failures are covered. Partial construction
+returns to the developer menu without retaining the refresh timer.
 
 Build configuration: the physical editor uses buttonmatrix + textarea. The unused
 stock keyboard, calendar, window, dropdown, roller, spinbox and scale widgets are

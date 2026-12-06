@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "subghz_brute_ui.h"
+#include "control_skin_ui.h"
 
 #include <stdio.h>
 
@@ -244,14 +245,13 @@ static void build_readout(void) {
   lv_obj_set_style_shadow_spread(s_card, CARD_SHADOW_SPREAD, 0);
   lv_obj_set_style_pad_all(s_card, 0, 0);
 
-  s_bar = lv_bar_create(s_screen);
+  s_bar = control_skin_progress_create(s_screen);
   lv_obj_set_size(s_bar, BAR_W, BAR_H);
   lv_obj_align(s_bar, LV_ALIGN_TOP_MID, 0, BAR_Y);
   lv_obj_set_style_radius(s_bar, 4, 0);
   lv_obj_set_style_bg_color(s_bar, current_theme.border_inactive, 0);
   lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(s_bar, 4, LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(s_bar, current_theme.border_accent, LV_PART_INDICATOR);
   lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, LV_PART_INDICATOR);
   lv_bar_set_range(s_bar, 0, BRUTE_TOTAL);
   lv_bar_set_value(s_bar, 0, LV_ANIM_OFF);

@@ -130,11 +130,12 @@ for signature in ("static void apply_active_tint(", "static void header_set_cloc
 code += "static bool s_status_enabled=true;\nstatic void header_ui_create(lv_obj_t *root){header_ui_create_snapshot(root); }\n"
 code += "static void ui_chrome_compose_title(char *out,size_t n,const char *title){snprintf(out,n,\"%s\",title); }\n"
 chrome = (UI / "components/chrome/ui_chrome.c").read_text()
+code += '\n#include "esp_log.h"\n'
 for signature in ("lv_obj_t *ui_chrome_light_title(", "static lv_obj_t *make_header_container(", "lv_obj_t *ui_chrome_header("):
-    code += function(chrome, signature)
+    code += function(chrome, signature).replace("TAG", '"UI_CHROME"')
 code += '\n#include "esp_log.h"\n#include "src/misc/cache/instance/lv_image_cache.h"\n#define MALLOC_CAP_SPIRAM 1\n#define MALLOC_CAP_8BIT 2\n#define heap_caps_calloc(n, size, caps) calloc(n, size)\n'
 code += "#define GRADIENT_TILE_W" + (UI / "components/chrome/ui_chrome.c").read_text().split("#define GRADIENT_TILE_W", 1)[1]
-code += f'\n#include "{UI / "components/button/control_skin_ui.c"}"\n'
+code += f'\n#define TAG control_skin_tag\n#include "{UI / "components/button/control_skin_ui.c"}"\n#undef TAG\n'
 
 (WORK/'wifi_service.h').write_text(NOTICE+"""#pragma once
 #include <stdint.h>
@@ -144,10 +145,10 @@ WIFI_AUTH_WPA3_ENT_192,WIFI_AUTH_OWE} wifi_auth_mode_t;
 typedef struct {uint8_t ssid[33], bssid[6], primary; int8_t rssi; wifi_auth_mode_t authmode;} wifi_ap_record_t;
 """)
 (WORK/'spi_protocol.h').write_text(NOTICE+'#pragma once\n#define SPI_WIFI_BAND_DUAL 0\n#define SPI_WIFI_BAND_2G 1\n#define SPI_WIFI_BAND_5G 2\n')
-code += function(chrome, 'lv_obj_t *ui_chrome_screen_create(')
+code += function(chrome, 'lv_obj_t *ui_chrome_screen_create(').replace("TAG", '"UI_CHROME"')
 
 for signature in ("void ui_chrome_footer_set_text(", "lv_obj_t *ui_chrome_footer("):
-    code += function(chrome, signature)
+    code += function(chrome, signature).replace("TAG", '"UI_CHROME"')
 
 code += r'''
 enum { SCREEN_WIFI_MENU, SCREEN_WIFI_SIGNAL_LOCATOR };

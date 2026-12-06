@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "power_ui.h"
+#include "ui_scroll.h"
 
 #include <stdio.h>
 
@@ -23,6 +24,7 @@
 #include "bq25896.h"
 #include "battery_service.h"
 #include "msgbox_ui.h"
+#include "notify_ui.h"
 #include "power_policy.h"
 #include "tos_config.h"
 #include "led_control.h"
@@ -31,7 +33,9 @@
 #include "ui_manager.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
+#include "ui_list.h"
 #include "ui_metrics.h"
+#include "control_skin_ui.h"
 #include "menu_component_ui.h"
 #include "esp_attr.h"
 
@@ -58,27 +62,50 @@
 #define SRC_X   -12
 #define SRC_Y   13
 
-#define LIST_Y       128
-#define LIST_MARGIN  8
-#define LIST_GUTTER  24
-#define ROW_H        34
-#define ROW_GAP      5
-#define ROW_RADIUS   9
-#define ROW_BORDER_W 2
-#define ROW_PAD_H    10
-#define ICON_W       20
-#define NAME_PAD_L   9
-
-#define COL_RAISE 0x170A28
+#define LIST_Y      128
+#define LIST_MARGIN 8
+#define LIST_GUTTER 24
+#define ROW_H       34
+#define ROW_GAP     5
+#define ROW_PAD_H   10
+#define ICON_W      20
+#define NAME_PAD_L  9
 
 static const char *TAG = "POWER_UI";
 
-enum { ACT_CHARGE, ACT_SAVER, ACT_SCAN, ACT_REGS, ACT_OFF, ACT_COUNT };
+#define POWER_DETAILS_LENGTH 256
 
-static const char *const ACT_ICON[ACT_COUNT] = {
-    LV_SYMBOL_CHARGE, LV_SYMBOL_CHARGE, LV_SYMBOL_LIST, LV_SYMBOL_SETTINGS, LV_SYMBOL_POWER};
-static const char *const ACT_NAMES[ACT_COUNT] = {
-    "Charging", "Battery saver", "I2C Scan", "Registers", "Power Off"};
+enum {
+  ACT_CHARGE,
+  ACT_LIMIT,
+  ACT_CURRENT,
+  ACT_SAVER,
+  ACT_SLEEP,
+  ACT_DETAILS,
+  ACT_SCAN,
+  ACT_REGS,
+  ACT_OFF,
+  ACT_COUNT
+};
+
+static const char *const ACT_ICON[ACT_COUNT] = {LV_SYMBOL_CHARGE,
+                                                LV_SYMBOL_SETTINGS,
+                                                LV_SYMBOL_CHARGE,
+                                                LV_SYMBOL_CHARGE,
+                                                LV_SYMBOL_POWER,
+                                                LV_SYMBOL_LIST,
+                                                LV_SYMBOL_LIST,
+                                                LV_SYMBOL_SETTINGS,
+                                                LV_SYMBOL_POWER};
+static const char *const ACT_NAMES[ACT_COUNT] = {"Charging",
+                                                 "Charge limit",
+                                                 "Net current",
+                                                 "Battery saver",
+                                                 "Deep sleep",
+                                                 "Supply & charge info",
+                                                 "I2C Scan",
+                                                 "Registers",
+                                                 "Power Off"};
 
 static lv_obj_t *s_screen = NULL;
 EXT_RAM_BSS_ATTR static menu_component_t s_scroll;
@@ -87,7 +114,6 @@ static lv_obj_t *s_volt = NULL;
 static lv_obj_t *s_state = NULL;
 static lv_obj_t *s_src = NULL;
 static lv_obj_t *s_row[ACT_COUNT];
-static lv_obj_t *s_row_icon[ACT_COUNT];
 static lv_obj_t *s_row_val[ACT_COUNT];
 static lv_timer_t *s_timer = NULL;
 static int s_sel = 0;
@@ -123,6 +149,7 @@ static void style_state_chip(bool charging) {
 
 static void refresh_telem(void) {
   lv_label_set_text(s_row_val[ACT_SAVER], g_config_system.power_saving ? "ON" : "OFF");
+  lv_label_set_text_fmt(s_row_val[ACT_LIMIT], "%u mA", battery_service_charge_limit());
   battery_charge_snapshot_t charge;
   if (!battery_service_get_charge(&charge)) {
     lv_label_set_text(s_pct, "--%");
@@ -131,8 +158,13 @@ static void refresh_telem(void) {
     lv_label_set_text(s_state, "Unavailable");
     style_state_chip(false);
     lv_label_set_text(s_row_val[ACT_CHARGE], "--");
+    lv_label_set_text(s_row_val[ACT_CURRENT], "--");
     return;
   }
+  if (charge.current_valid)
+    lv_label_set_text_fmt(s_row_val[ACT_CURRENT], "%+d mA", charge.battery_current_ma);
+  else
+    lv_label_set_text(s_row_val[ACT_CURRENT], "--");
   const bq25896_telem_t *t = &charge.charger;
   if (charge.soc >= 0)
     lv_label_set_text_fmt(s_pct, "%s%d%%", charge.gauge_valid ? "" : "~", charge.soc);
@@ -161,24 +193,15 @@ static void refresh_telem(void) {
 }
 
 static void refresh_selection(void) {
-  const lv_color_t accent = current_theme.border_accent;
-  const lv_color_t dim = current_theme.text_secondary;
-  for (int i = 0; i < ACT_COUNT; i++) {
-    bool sel = (i == s_sel);
-    lv_obj_set_style_border_color(s_row[i], sel ? accent : current_theme.border_inactive, 0);
-    lv_obj_set_style_border_opa(s_row[i], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_color(
-        s_row[i], sel ? current_theme.bg_item_top : current_theme.bg_secondary, 0);
-    lv_obj_set_style_shadow_width(s_row[i], sel ? GLOW_W : 0, 0);
-    lv_obj_set_style_shadow_spread(s_row[i], sel ? GLOW_SPREAD : 0, 0);
-    lv_obj_set_style_text_color(s_row_icon[i], sel ? accent : dim, 0);
-    lv_obj_set_style_text_color(s_row_val[i], sel ? accent : dim, 0);
-  }
+  for (int i = 0; i < ACT_COUNT; i++)
+    ui_list_value_row_focus(s_row[i], i == s_sel);
   menu_component_scroll_to_item(&s_scroll, s_row[s_sel]);
 }
 
-static void build_hero(void) {
-  lv_obj_t *card = lv_obj_create(s_screen);
+static bool build_hero(void) {
+  lv_obj_t *card = control_skin_card_create(s_screen, lv_pct(HERO_W_PCT), HERO_H);
+  if (card == NULL)
+    return false;
   lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_width(card, lv_pct(HERO_W_PCT));
@@ -195,18 +218,24 @@ static void build_hero(void) {
   lv_obj_set_style_pad_all(card, 0, 0);
 
   s_pct = lv_label_create(card);
+  if (s_pct == NULL)
+    return false;
   lv_label_set_text(s_pct, "--");
   lv_obj_set_style_text_font(s_pct, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(s_pct, current_theme.border_accent, 0);
   lv_obj_align(s_pct, LV_ALIGN_LEFT_MID, PCT_X, PCT_Y);
 
   s_volt = lv_label_create(card);
+  if (s_volt == NULL)
+    return false;
   lv_label_set_text(s_volt, "-- V");
   lv_obj_set_style_text_font(s_volt, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s_volt, current_theme.text_main, 0);
   lv_obj_align(s_volt, LV_ALIGN_LEFT_MID, PCT_X, VOLT_Y);
 
   s_state = lv_label_create(card);
+  if (s_state == NULL)
+    return false;
   lv_label_set_text(s_state, "--");
   lv_obj_set_style_text_font(s_state, &lv_font_montserrat_12, 0);
   lv_obj_set_style_radius(s_state, LV_RADIUS_CIRCLE, 0);
@@ -216,55 +245,31 @@ static void build_hero(void) {
   style_state_chip(false);
 
   s_src = lv_label_create(card);
+  if (s_src == NULL)
+    return false;
   lv_label_set_text(s_src, "");
   lv_obj_set_style_text_font(s_src, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s_src, current_theme.text_secondary, 0);
   lv_obj_align(s_src, LV_ALIGN_RIGHT_MID, SRC_X, SRC_Y);
+  return true;
 }
 
 static lv_obj_t *make_row(lv_obj_t *parent, int i) {
-  lv_obj_t *row = lv_obj_create(parent);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(row, lv_pct(100), ROW_H);
-  lv_obj_set_style_radius(row, ROW_RADIUS, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(row, ROW_BORDER_W, 0);
-  lv_obj_set_style_pad_left(row, ROW_PAD_H, 0);
-  lv_obj_set_style_pad_right(row, ROW_PAD_H, 0);
-  lv_obj_set_style_pad_top(row, 0, 0);
-  lv_obj_set_style_pad_bottom(row, 0, 0);
-  lv_obj_set_style_shadow_color(row, current_theme.border_accent, 0);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  lv_obj_t *ic = lv_label_create(row);
-  lv_label_set_text(ic, ACT_ICON[i]);
-  lv_obj_set_style_text_font(ic, &lv_font_montserrat_14, 0);
-  lv_obj_set_width(ic, ICON_W);
-  lv_obj_set_style_text_align(ic, LV_TEXT_ALIGN_CENTER, 0);
-
-  lv_obj_t *name = lv_label_create(row);
-  lv_label_set_text(name, ACT_NAMES[i]);
-  lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(name, current_theme.text_main, 0);
-  lv_obj_set_style_pad_left(name, NAME_PAD_L, 0);
-  lv_obj_set_width(name, 0);
-  lv_obj_set_flex_grow(name, 1);
-  lv_label_set_long_mode(name, LV_LABEL_LONG_SCROLL_CIRCULAR);
-
-  lv_obj_t *val = lv_label_create(row);
-  lv_label_set_text(val, i == ACT_CHARGE ? "--" : LV_SYMBOL_RIGHT);
-  lv_obj_set_style_text_font(val, &lv_font_montserrat_14, 0);
-
-  s_row_icon[i] = ic;
-  s_row_val[i] = val;
-  return row;
+  ui_list_value_row_t row = ui_list_value_row_create(parent,
+                                                     lv_pct(100),
+                                                     ROW_H,
+                                                     ACT_ICON[i],
+                                                     ACT_NAMES[i],
+                                                     i == ACT_CHARGE ? "--" : LV_SYMBOL_RIGHT);
+  s_row_val[i] = row.value;
+  return row.root;
 }
 
-static void build_actions(void) {
+static bool build_actions(void) {
   lv_obj_t *list = lv_obj_create(s_screen);
-  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  if (list == NULL)
+    return false;
+  ui_scroll_vertical(list);
   lv_obj_remove_flag(list, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_set_size(
       list, ui_screen_w() - LIST_GUTTER, ui_screen_h() - LIST_Y - UI_CHROME_FOOTER_H - 4);
@@ -275,9 +280,13 @@ static void build_actions(void) {
   lv_obj_set_style_pad_row(list, ROW_GAP, 0);
   lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
 
-  for (int i = 0; i < ACT_COUNT; i++)
+  for (int i = 0; i < ACT_COUNT; i++) {
     s_row[i] = make_row(list, i);
+    if (s_row[i] == NULL)
+      return false;
+  }
   menu_component_attach_scroll(&s_scroll, s_screen, list);
+  return true;
 }
 
 static void i2c_scan_fill(void) {
@@ -292,6 +301,25 @@ static void i2c_scan_fill(void) {
     snprintf(s_scan_msg, sizeof(s_scan_msg), "No I2C devices found");
 }
 
+static void change_limit(bool forward) {
+  uint32_t index = 0;
+  uint16_t current = battery_service_charge_limit();
+  while (index + 1 < BATTERY_SERVICE_LIMIT_COUNT &&
+         battery_service_charge_limit_option(index) != current)
+    ++index;
+  index = (index + (forward ? 1 : BATTERY_SERVICE_LIMIT_COUNT - 1)) % BATTERY_SERVICE_LIMIT_COUNT;
+  uint16_t limit = battery_service_charge_limit_option(index);
+  esp_err_t error = battery_service_set_charge_limit(limit);
+  if (error == ESP_OK) {
+    ESP_LOGI(TAG, "Charge ceiling saved: %u mA", limit);
+    notify(NOTIFY_SAVED, "Charge limit saved");
+  } else {
+    ESP_LOGE(TAG, "Charge ceiling save failed: %s", esp_err_to_name(error));
+    notify(NOTIFY_WARNING, "Could not save charge limit");
+  }
+  refresh_telem();
+}
+
 static void do_action(int act) {
   if (act == ACT_CHARGE) {
     battery_charge_snapshot_t charge;
@@ -299,6 +327,10 @@ static void do_action(int act) {
         battery_service_request_charge(!charge.requested) != ESP_OK)
       msgbox_open(LV_SYMBOL_WARNING, "Charge request failed", NULL, NULL, NULL);
     refresh_telem();
+  } else if (act == ACT_LIMIT) {
+    change_limit(true);
+  } else if (act == ACT_SLEEP) {
+    ui_switch_screen(SCREEN_DEEP_SLEEP);
   } else if (act == ACT_SAVER) {
     esp_err_t result = tos_config_set_power_saving(!g_config_system.power_saving);
     if (result == ESP_OK) {
@@ -310,6 +342,21 @@ static void do_action(int act) {
       msgbox_open(LV_SYMBOL_WARNING, "Could not save battery saver", NULL, NULL, NULL);
     }
     refresh_telem();
+  } else if (act == ACT_DETAILS) {
+    battery_charge_snapshot_t charge;
+    if (battery_service_get_charge(&charge)) {
+      char details[POWER_DETAILS_LENGTH];
+      snprintf(details,
+               sizeof(details),
+               "%s\nUSB input limit: %u mA\n%s",
+               charge.status != NULL ? charge.status : "Status unavailable",
+               charge.charger.input_current_limit_ma,
+               charge.gauge_valid ? "Qualified state of charge"
+                                  : "Percentage estimated from voltage");
+      msgbox_open(LV_SYMBOL_LIST, details, NULL, NULL, NULL);
+    } else {
+      notify(NOTIFY_WARNING, "Battery data unavailable");
+    }
   } else if (act == ACT_SCAN) {
     i2c_scan_fill();
     msgbox_open(LV_SYMBOL_LIST, s_scan_msg, NULL, NULL, NULL);
@@ -345,8 +392,11 @@ static void power_input(const input_event_t *ev, void *ctx) {
   const bool nav = press || (ev->action == INPUT_ACTION_REPEAT);
 
   switch (ev->button) {
-    case INPUT_BTN_BACK:
     case INPUT_BTN_LEFT:
+      if (press && s_sel == ACT_LIMIT)
+        change_limit(false);
+      break;
+    case INPUT_BTN_BACK:
       if (press)
         ui_switch_screen(SCREEN_SETTINGS);
       break;
@@ -381,32 +431,58 @@ static void refresh_cb(lv_timer_t *t) {
   refresh_telem();
 }
 
+void ui_power_close(void) {
+  if (s_timer != NULL) {
+    lv_timer_delete(s_timer);
+    s_timer = NULL;
+  }
+}
+
+static void on_delete(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_power_close();
+    s_screen = NULL;
+  }
+}
+
 void ui_power_open(void) {
+  ui_power_close();
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
   }
   s_sel = 0;
 
-  s_screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
-
-  ui_chrome_header(s_screen, "Power", HEADER_ICON);
-
-  build_hero();
-  build_actions();
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  if (ui_chrome_header(s_screen, "POWER & BATTERY", HEADER_ICON) == NULL || !build_hero() ||
+      !build_actions())
+    goto cleanup;
 
   refresh_selection();
   refresh_telem();
 
-  ui_chrome_footer(s_screen, LV_SYMBOL_UP LV_SYMBOL_DOWN " Select  OK Run  BACK");
+  if (ui_chrome_footer(s_screen, "UP/DOWN Select  OK Change  BACK") == NULL)
+    goto cleanup;
 
   if (s_timer == NULL)
     s_timer = lv_timer_create(refresh_cb, REFRESH_MS, NULL);
+  if (s_timer == NULL)
+    goto cleanup;
 
+  lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
   ui_input_set_screen_handler(power_input, NULL);
 
   ui_screen_load_owned(&s_screen, s_screen);
+  return;
+cleanup:
+  ui_power_close();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ESP_LOGE(TAG, "Cannot allocate Power screen");
+  notify(NOTIFY_WARNING, "Power display unavailable");
+  ui_switch_screen(SCREEN_SETTINGS);
 }

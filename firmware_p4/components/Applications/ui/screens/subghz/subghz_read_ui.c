@@ -473,7 +473,7 @@ static void open_config(void) {
   lv_obj_align(s_config_menu.val_labels[0], LV_ALIGN_BOTTOM_MID, 0, 2);
   lv_obj_t *limit_row = s_config_menu.items[2];
   lv_obj_set_height(limit_row, 66);
-  s_config_level = lv_bar_create(limit_row);
+  s_config_level = control_skin_progress_create(limit_row);
   lv_obj_add_flag(s_config_level, LV_OBJ_FLAG_FLOATING);
   lv_obj_set_size(s_config_level, lv_pct(100), 6);
   lv_obj_align(s_config_level, LV_ALIGN_BOTTOM_MID, 0, 7);
@@ -482,7 +482,6 @@ static void open_config(void) {
   lv_obj_set_style_bg_opa(s_config_level, LV_OPA_COVER, LV_PART_MAIN);
   lv_obj_set_style_border_width(s_config_level, 1, LV_PART_MAIN);
   lv_obj_set_style_border_color(s_config_level, current_theme.border_accent, LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s_config_level, current_theme.border_accent, LV_PART_INDICATOR);
   lv_obj_set_style_bg_opa(s_config_level, LV_OPA_COVER, LV_PART_INDICATOR);
   s_config_help = make_label(s_config_panel, "", current_theme.text_secondary);
   lv_obj_set_width(s_config_help, ui_screen_w() - 2 * CONTENT_PAD);

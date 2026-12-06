@@ -22,6 +22,7 @@ extern "C" {
 
 /** @brief Open the speaker test menu (play tones/sounds on the MAX98357 amp). */
 void ui_speaker_open(void);
+void ui_speaker_close(void);
 
 #ifdef __cplusplus
 }

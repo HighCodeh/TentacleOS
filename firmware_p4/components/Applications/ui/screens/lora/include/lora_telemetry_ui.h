@@ -27,6 +27,7 @@ extern "C" {
  *        neighbour, OK opens the node, BACK returns to the mesh chat.
  */
 void ui_lora_telemetry_open(void);
+void ui_lora_telemetry_close(void);
 
 #ifdef __cplusplus
 }

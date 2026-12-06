@@ -17,6 +17,20 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # Wi-Fi service
 
+## Wi-Fi menu organization
+
+The root contains Connect to network, Hotspot, Scan & Recon,
+Packet capture and Authorized tests. Scan & Recon groups network surveys, ESP
+scan, channel analysis, signal location, client/target/probe observation, deauth
+monitoring, port scanning and GPS wardriving. Authorized tests contains Evil Twin and Deauth & frame tests. Packet capture
+contains Handshake capture and raw/beacon/EAPOL PCAP modes, with separate sections
+for live monitoring and capture to SD. BACK returns to the owning group, preserving its selection.
+SSID notebook stores editable names, not saved connection credentials. Previously
+called Known networks, it lives in Scan & Recon. Saved passwords remain managed
+by Connect to network. Radio initialization and operations are unchanged by these groups.
+Connection preferences remain under Settings → Connections; that editor saves
+on BACK and contains no external-network connection shortcut.
+
 ## TCP and UDP port scanning
 
 Wi-Fi → Port Scan configures the current gateway, one IPv4 address, the local

@@ -25,6 +25,7 @@ extern "C" {
  *  status (heap, PSRAM, C5 bridge, battery, radios, uptime); UP/DOWN scroll,
  *  BACK returns to SCREEN_DEV_MENU. */
 void ui_dev_console_open(void);
+void ui_dev_console_close(void);
 
 #ifdef __cplusplus
 }

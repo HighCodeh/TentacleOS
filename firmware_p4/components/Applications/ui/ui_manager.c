@@ -457,8 +457,60 @@ typedef void (*ui_close_fn_t)(void);
 
 static ui_close_fn_t screen_close_fn(screen_id_t s) {
   switch (s) {
+    case SCREEN_APPS:
+      return ui_apps_close;
+    case SCREEN_SYSTEM_UPDATE:
+      return ui_system_update_close;
+    case SCREEN_LORA_MQTT:
+      return ui_lora_mqtt_close;
+    case SCREEN_LORA_RNODE:
+      return ui_lora_rnode_close;
+    case SCREEN_LORA_TELEMETRY:
+      return ui_lora_telemetry_close;
+    case SCREEN_LORA_TRACEROUTE:
+      return ui_lora_traceroute_close;
+    case SCREEN_LORA_SECURE_DM:
+      return ui_lora_securedm_close;
+    case SCREEN_BLE_SCAN:
+      return ui_ble_scan_close;
+    case SCREEN_IR_RECEIVE:
+      return ui_ir_receive_close;
+    case SCREEN_IR_SEND:
+      return ui_ir_send_close;
+    case SCREEN_IR_BURST:
+      return ui_ir_burst_close;
+    case SCREEN_GATT_EXPLORER:
+      return ui_gatt_explorer_close;
+    case SCREEN_IR_CONTROLLER:
+      return ui_ir_controller_close;
+    case SCREEN_GPIO:
+      return ui_gpio_close;
+    case SCREEN_OCTOBIT_STATUS:
+      return ui_octobit_status_close;
+    case SCREEN_SPEAKER:
+      return ui_speaker_close;
+    case SCREEN_MIC_REC:
+      return ui_micrec_close;
+    case SCREEN_SPECTRUM:
+      return ui_spectrum_close;
+    case SCREEN_STORAGE:
+      return ui_storage_settings_close;
+    case SCREEN_POWER:
+      return ui_power_close;
+    case SCREEN_WIFI_PACKETS_MENU:
+      return ui_wifi_packets_close;
+    case SCREEN_SD_HEALTH:
+      return ui_sd_health_close;
+    case SCREEN_DEV_CONSOLE:
+      return ui_dev_console_close;
+    case SCREEN_C5_CONSOLE:
+      return ui_c5_console_close;
+    case SCREEN_CONNECTION_SETTINGS:
+      return ui_connection_settings_close;
     case SCREEN_CONNECT_WIFI:
       return ui_connect_wifi_close;
+    case SCREEN_CONNECT_BLUETOOTH:
+      return ui_connect_bt_close;
     case SCREEN_WIFI_PORT_SCAN:
       return ui_wifi_port_scan_close;
     case SCREEN_WIFI_SETTINGS:
@@ -482,6 +534,8 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
       return ui_menu_close;
     case SCREEN_GAMES_MENU:
       return ui_games_menu_close;
+    case SCREEN_GAME_GB:
+      return ui_gb_close;
     case SCREEN_GAME_SNAKE:
       return ui_snake_stop;
     case SCREEN_GAME_BREAKOUT:

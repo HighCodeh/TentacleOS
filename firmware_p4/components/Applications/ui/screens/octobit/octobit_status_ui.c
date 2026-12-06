@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_littlefs.h"
 #include "esp_timer.h"
 
@@ -36,7 +37,11 @@
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
+#include "ui_list.h"
+#include "ui_scroll.h"
 #include "ui_metrics.h"
+
+static const char *TAG = "OCTOBIT_STATUS_UI";
 
 #define MX        8
 #define CONTENT_W (ui_screen_w() - 2 * MX)
@@ -47,13 +52,8 @@
 #define SELWRAP_Y 134
 #define SELWRAP_H (ui_screen_h() - UI_CHROME_FOOTER_H - SELWRAP_Y - MX)
 #define ROW_H     34
-#define ROW_GAP   5
-#define ROW_STEP  (ROW_H + ROW_GAP)
-#define VIS       ((SELWRAP_H + ROW_GAP) / ROW_STEP)
 
 #define AVATAR_ASSET "/assets/img/octobit_portrait.bin"
-
-#define COL_RAISE 0x170A28
 
 #define REFRESH_MS 1000
 
@@ -89,7 +89,6 @@ static lv_obj_t *s_screen = NULL;
 static lv_obj_t *s_sellist = NULL;
 static lv_obj_t *s_counter = NULL;
 static lv_obj_t *s_row[ST_COUNT];
-static lv_obj_t *s_icon_lbl[ST_COUNT];
 static lv_obj_t *s_val_lbl[ST_COUNT];
 static lv_timer_t *s_timer = NULL;
 
@@ -184,66 +183,19 @@ static void refresh_values(void) {
 }
 
 static void refresh_selection(void) {
-  const lv_color_t accent = current_theme.border_accent;
-  const lv_color_t dim = current_theme.text_secondary;
-  for (int i = 0; i < ST_COUNT; i++) {
-    bool sel = (i == s_sel);
-    lv_obj_set_style_border_color(s_row[i], sel ? accent : current_theme.border_inactive, 0);
-    lv_obj_set_style_border_opa(s_row[i], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_color(
-        s_row[i], sel ? current_theme.bg_item_top : current_theme.bg_secondary, 0);
-    lv_obj_set_style_shadow_width(s_row[i], sel ? 14 : 0, 0);
-    lv_obj_set_style_shadow_color(s_row[i], accent, 0);
-    lv_obj_set_style_shadow_spread(s_row[i], sel ? -3 : 0, 0);
-    lv_obj_set_style_text_color(s_icon_lbl[i], sel ? accent : dim, 0);
-    lv_obj_set_style_text_color(s_val_lbl[i], sel ? accent : dim, 0);
-  }
-  int top = s_sel - 1;
-  if (top < 0)
-    top = 0;
-  if (top > ST_COUNT - VIS)
-    top = ST_COUNT - VIS;
-  lv_obj_set_style_translate_y(s_sellist, -top * ROW_STEP, 0);
+  for (int i = 0; i < ST_COUNT; i++)
+    ui_list_value_row_focus(s_row[i], i == s_sel);
+  ui_scroll_reveal(s_row[s_sel]);
 
   if (s_counter)
     lv_label_set_text_fmt(s_counter, "%d/%d", s_sel + 1, ST_COUNT);
 }
 
 static lv_obj_t *make_row(lv_obj_t *parent, int i) {
-  lv_obj_t *row = lv_obj_create(parent);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(row, lv_pct(100), ROW_H);
-  lv_obj_set_style_radius(row, 9, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(row, 2, 0);
-  lv_obj_set_style_pad_left(row, 10, 0);
-  lv_obj_set_style_pad_right(row, 10, 0);
-  lv_obj_set_style_pad_top(row, 0, 0);
-  lv_obj_set_style_pad_bottom(row, 0, 0);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  lv_obj_t *ic = lv_label_create(row);
-  lv_label_set_text(ic, STAT_DEFS[i].sym);
-  lv_obj_set_style_text_font(ic, &lv_font_montserrat_16, 0);
-  lv_obj_set_width(ic, 20);
-  lv_obj_set_style_text_align(ic, LV_TEXT_ALIGN_CENTER, 0);
-
-  lv_obj_t *name = lv_label_create(row);
-  lv_label_set_text(name, STAT_DEFS[i].name);
-  lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(name, current_theme.text_main, 0);
-  lv_obj_set_style_pad_left(name, 9, 0);
-  lv_obj_set_flex_grow(name, 1);
-
-  lv_obj_t *val = lv_label_create(row);
-  lv_label_set_text(val, "--");
-  lv_obj_set_style_text_font(val, &lv_font_montserrat_14, 0);
-
-  s_icon_lbl[i] = ic;
-  s_val_lbl[i] = val;
-  return row;
+  ui_list_value_row_t row = ui_list_value_row_create(
+      parent, lv_pct(100), ROW_H, STAT_DEFS[i].sym, STAT_DEFS[i].name, "--");
+  s_val_lbl[i] = row.value;
+  return row.root;
 }
 
 static void build_top_card(void) {
@@ -370,17 +322,8 @@ static void build_selector(void) {
   lv_obj_set_style_pad_all(wrap, 0, 0);
   lv_obj_set_style_clip_corner(wrap, true, 0);
 
-  s_sellist = lv_obj_create(wrap);
-  lv_obj_remove_flag(s_sellist, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(s_sellist, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_width(s_sellist, lv_pct(100));
-  lv_obj_set_height(s_sellist, LV_SIZE_CONTENT);
-  lv_obj_align(s_sellist, LV_ALIGN_TOP_MID, 0, 0);
-  lv_obj_set_style_bg_opa(s_sellist, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(s_sellist, 0, 0);
-  lv_obj_set_style_pad_all(s_sellist, 0, 0);
-  lv_obj_set_style_pad_row(s_sellist, ROW_GAP, 0);
-  lv_obj_set_flex_flow(s_sellist, LV_FLEX_FLOW_COLUMN);
+  s_sellist = wrap;
+  ui_list_style(s_sellist);
 
   for (int i = 0; i < ST_COUNT; i++)
     s_row[i] = make_row(s_sellist, i);
@@ -425,7 +368,26 @@ static void refresh_cb(lv_timer_t *t) {
   refresh_values();
 }
 
+void ui_octobit_status_close(void) {
+  if (s_timer != NULL) {
+    lv_timer_delete(s_timer);
+    s_timer = NULL;
+  }
+}
+
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_octobit_status_close();
+    s_screen = NULL;
+    s_sellist = NULL;
+    s_counter = NULL;
+    memset(s_row, 0, sizeof(s_row));
+    memset(s_val_lbl, 0, sizeof(s_val_lbl));
+  }
+}
+
 void ui_octobit_status_open(void) {
+  ui_octobit_status_close();
   bq25896_init();
 
   if (s_screen != NULL) {
@@ -438,6 +400,7 @@ void ui_octobit_status_open(void) {
   s_rf_saved = count_suffix(TOS_PATH_SUBGHZ, ".sub") + count_suffix(TOS_PATH_IR, ".ir");
 
   s_screen = lv_obj_create(NULL);
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
   lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
   lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
@@ -458,8 +421,11 @@ void ui_octobit_status_open(void) {
   refresh_values();
   refresh_selection();
 
-  if (s_timer == NULL)
-    s_timer = lv_timer_create(refresh_cb, REFRESH_MS, NULL);
+  s_timer = lv_timer_create(refresh_cb, REFRESH_MS, NULL);
+  if (s_timer == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate status refresh timer");
+    lv_label_set_text(s_counter, "Refresh unavailable");
+  }
 
   ui_input_set_screen_handler(octobit_status_input, NULL);
 

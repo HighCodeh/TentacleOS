@@ -39,6 +39,15 @@ typedef struct {
   bool primary;
 } control_skin_action_t;
 
+/** Checked message surface inside an aligned row; delete its parent to remove the message. */
+lv_obj_t *control_skin_message_create(lv_obj_t *parent, bool outgoing, int32_t width);
+
+/** Checked themed progress/meter bar; caller sets geometry, range and value. */
+lv_obj_t *control_skin_progress_create(lv_obj_t *parent);
+
+/** Checked, non-scrolling card using the shared themed surface; parent owns it. */
+lv_obj_t *control_skin_card_create(lv_obj_t *parent, int32_t width, int32_t height);
+
 /** The same theme-derived surface is shared by cards, keys and media controls. */
 void control_skin_surface_init(lv_obj_t *object, int height);
 void control_skin_surface_state(lv_obj_t *object, control_skin_state_t state);

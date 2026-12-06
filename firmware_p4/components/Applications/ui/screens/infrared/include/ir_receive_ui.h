@@ -24,6 +24,7 @@ extern "C" {
  * @brief Open the infrared receive screen.
  */
 void ui_ir_receive_open(void);
+void ui_ir_receive_close(void);
 
 #ifdef __cplusplus
 }

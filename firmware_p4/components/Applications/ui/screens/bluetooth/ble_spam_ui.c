@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ble_spam_ui.h"
+#include "ui_scroll.h"
 #include "bluetooth_service.h"
 
 #include <stdio.h>
@@ -33,11 +34,19 @@
 #include "ui_metrics.h"
 #include "menu_component_ui.h"
 #include "ui_theme.h"
+#include "control_skin_ui.h"
 
 static const char *TAG = "BLE_SPAM_UI";
 
-#define RUN_TICK_MS 250
-#define SPAM_ICON   "/assets/icons/broadcast_on_personal.bin"
+#define RUN_TICK_MS   250
+#define RUN_CONTENT_H 156
+#define RUN_STATUS_Y  0
+#define RUN_MODE_Y    24
+#define RUN_CARD_Y    48
+#define RUN_BAR_Y     110
+#define RUN_DETAIL_Y  136
+#define RUN_SIDE_PAD  12
+#define SPAM_ICON     "/assets/icons/broadcast_on_personal.bin"
 
 #define SPAM_GRID_PAD       8
 #define SPAM_GRID_GAP       6
@@ -47,11 +56,9 @@ static const char *TAG = "BLE_SPAM_UI";
 #define SPAM_CARD_W                                                                             \
   ((ui_screen_w() - SPAM_GRID_GUTTER - 2 * SPAM_GRID_PAD - (s_grid_cols - 1) * SPAM_GRID_GAP) / \
    s_grid_cols)
-#define SPAM_CARD_H        76
-#define SPAM_CARD_PAD      6
-#define SPAM_CARD_ROW_GAP  3
-#define SPAM_CARD_GLOW_ON  22
-#define SPAM_CARD_GLOW_OFF 16
+#define SPAM_CARD_H       76
+#define SPAM_CARD_PAD     6
+#define SPAM_CARD_ROW_GAP 3
 
 #define SPAM_MAX_ATTACKS 12
 #define SPAM_CARD_MAX    (SPAM_MAX_ATTACKS + 1)
@@ -59,24 +66,6 @@ static const char *TAG = "BLE_SPAM_UI";
 static int s_attack_count = 0;
 static int s_custom_idx = 0;
 static int s_spam_mode = 0;
-
-static lv_obj_t *lit_panel(lv_obj_t *parent, int w, int h) {
-  lv_obj_t *p = lv_obj_create(parent);
-  lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(p, w, h);
-  lv_obj_set_style_radius(p, 13, 0);
-  lv_obj_set_style_bg_color(p, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(p, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(p, 1, 0);
-  lv_obj_set_style_border_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(p, 18, 0);
-  lv_obj_set_style_shadow_opa(p, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(p, -4, 0);
-  lv_obj_set_style_pad_all(p, 0, 0);
-  return p;
-}
 
 static void fade_in(lv_obj_t *obj, uint32_t ms) {
   if (obj != NULL)
@@ -94,7 +83,7 @@ EXT_RAM_BSS_ATTR static menu_component_t s_grid_scroll;
 static void ble_spam_select_input(const input_event_t *ev, void *ctx);
 
 static lv_obj_t *build_spam_card(lv_obj_t *parent, const char *title, bool is_custom) {
-  lv_obj_t *c = lit_panel(parent, SPAM_CARD_W, SPAM_CARD_H);
+  lv_obj_t *c = control_skin_card_create(parent, SPAM_CARD_W, SPAM_CARD_H);
   lv_obj_set_style_pad_all(c, SPAM_CARD_PAD, 0);
   lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
@@ -129,9 +118,7 @@ static void select_card(int idx) {
     bool on = (i == idx);
     lv_label_set_long_mode(lv_obj_get_child(s_spam_cards[i], 1),
                            on ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
-    lv_obj_set_style_border_width(s_spam_cards[i], on ? 2 : 1, 0);
-    lv_obj_set_style_shadow_width(s_spam_cards[i], on ? SPAM_CARD_GLOW_ON : SPAM_CARD_GLOW_OFF, 0);
-    lv_obj_set_style_shadow_opa(s_spam_cards[i], on ? LV_OPA_70 : LV_OPA_30, 0);
+    control_skin_surface_state(s_spam_cards[i], on ? CONTROL_SKIN_FOCUS : CONTROL_SKIN_REST);
   }
   s_sel_idx = idx;
   menu_component_scroll_to_item(&s_grid_scroll, s_spam_cards[idx]);
@@ -169,7 +156,7 @@ void ui_ble_spam_select_open(void) {
   s_grid_cols = ui_screen_w() > ui_screen_h() ? SPAM_GRID_COLS_WIDE : SPAM_GRID_COLS_TALL;
 
   lv_obj_t *grid = lv_obj_create(s_select_screen);
-  lv_obj_set_scroll_dir(grid, LV_DIR_VER);
+  ui_scroll_vertical(grid);
   lv_obj_set_size(grid,
                   ui_screen_w() - SPAM_GRID_GUTTER,
                   ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
@@ -314,21 +301,26 @@ void ui_ble_spam_open(void) {
   lv_obj_set_style_border_width(body, 0, 0);
   lv_obj_set_style_pad_all(body, 0, 0);
 
+  const int top = (ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H - RUN_CONTENT_H) / 2;
   lv_obj_t *status = lv_label_create(body);
   lv_label_set_text(status, "Spamming...");
   lv_obj_set_style_text_color(status, current_theme.text_main, 0);
   lv_obj_set_style_text_font(status, &lv_font_montserrat_14, 0);
-  lv_obj_align(status, LV_ALIGN_TOP_MID, 0, 8);
+  lv_obj_align(status, LV_ALIGN_TOP_MID, 0, top + RUN_STATUS_Y);
 
   const canned_spam_type_t *mt = spam_get_attack_type(s_spam_mode);
   lv_obj_t *mode = lv_label_create(body);
   lv_label_set_text_fmt(mode, "Mode: %s", (mt != NULL && mt->name) ? mt->name : "?");
   lv_obj_set_style_text_color(mode, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(mode, &lv_font_montserrat_12, 0);
-  lv_obj_align(mode, LV_ALIGN_TOP_MID, 0, 34);
+  lv_obj_set_width(mode, ui_screen_w() - RUN_SIDE_PAD * 2);
+  lv_obj_set_height(mode, lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(mode, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(mode, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_align(mode, LV_ALIGN_TOP_MID, 0, top + RUN_MODE_Y);
 
-  lv_obj_t *card = lit_panel(body, 168, 50);
-  lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 64);
+  lv_obj_t *card = control_skin_card_create(body, 168, 50);
+  lv_obj_align(card, LV_ALIGN_TOP_MID, 0, top + RUN_CARD_Y);
   s_run_count_label = lv_label_create(card);
   lv_label_set_text(s_run_count_label, "00:00");
   lv_obj_set_style_text_color(s_run_count_label, current_theme.border_accent, 0);
@@ -336,14 +328,14 @@ void ui_ble_spam_open(void) {
   lv_obj_center(s_run_count_label);
 
   intensity_bar_create(&s_run_intensity, body);
-  lv_obj_align(s_run_intensity.obj, LV_ALIGN_TOP_MID, 0, 138);
+  lv_obj_align(s_run_intensity.obj, LV_ALIGN_TOP_MID, 0, top + RUN_BAR_Y);
   intensity_bar_set(&s_run_intensity, 5);
 
   s_run_rate_label = lv_label_create(body);
   lv_label_set_text(s_run_rate_label, "Broadcasting");
   lv_obj_set_style_text_color(s_run_rate_label, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(s_run_rate_label, &lv_font_montserrat_12, 0);
-  lv_obj_align(s_run_rate_label, LV_ALIGN_TOP_MID, 0, 180);
+  lv_obj_align(s_run_rate_label, LV_ALIGN_TOP_MID, 0, top + RUN_DETAIL_Y);
 
   esp_err_t err = spam_start(s_spam_mode);
   if (err == ESP_OK) {

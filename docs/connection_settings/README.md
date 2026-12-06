@@ -30,26 +30,25 @@ response, validates its size and flags, and expires observations after three
 seconds. Failed queries invalidate the observation immediately. UI getters never
 perform SPI calls. Bluetooth is considered on while its host/controller remains
 initialized, even when not ready for operations. Progress, apply failures and save failures appear as notifications.
-BACK can close the panel while the service finishes the request.
+BACK saves edits automatically and waits for completion; failures leave the draft open for retry. Programmatic navigation can detach the panel while a queued request finishes.
 
 ## Controls
 
 | Menu | Settings |
 | --- | --- |
-| Wi-Fi | Radio on/off; network name (1–32 bytes); hotspot password (empty for open, otherwise 8–63 bytes); maximum 1–8 clients; Connect to network |
+| Wi-Fi | Radio on/off; network name (1–32 bytes); hotspot password (empty for open, otherwise 8–63 bytes); maximum 1–8 clients |
 | Bluetooth | Radio on/off; device name (1–29 bytes); maximum 1–3 clients; Visible advertising on/off |
 
-Names and settings remain drafts until **Save & apply**. The Radio row shows
+Names and settings remain drafts until **BACK** saves and exits. The Radio row shows
 the confirmed C5 state; an unapplied change is explicitly shown in the status
-row as `Set radio Off: apply` or `Set radio On: apply`. With no edits, application-driven radio changes
+row as `Off after saving` or `On after saving`. With no edits, application-driven radio changes
 are reflected automatically. The quick switch toggles the confirmed runtime state
 and refuses to guess when it is unknown. Saved boot preferences remain separate;
 observing a runtime change does not overwrite configuration.
 
-Values are drafts until **Save & apply**. BACK discards unapplied edits. The
+BACK applies and persists edited values automatically. A failed save stays on the screen; BACK retries. The
 password editor masks its input; the list only shows a mask or Open network.
-Connect to network opens the existing AP discovery/connection screen after edits
-have been applied or discarded. The Wi-Fi name/password/client limit refer to
+**Wi-Fi → Connect to network** opens AP discovery from the Wi-Fi tools menu. The Wi-Fi name/password/client limit refer to
 the Highboy's own access point, not credentials for a selected external network.
 Selecting a known secured network reuses its saved password, including after a
 radio off/on cycle. New networks open the keyboard; failed connections offer
@@ -94,7 +93,7 @@ the boot preference. The existing status poller also refreshes header icons.
 
 P4 updates and saves the canonical config only after successful radio application.
 A failed P4 SD save leaves the applied in-memory values intact and reports
-**Applied; save failed**. Retry Save & apply to persist them. Radio/application
+**Applied; save failed**. Press BACK again to retry persistence. Radio/application
 failures report failure without saving a new boot preference. Success/error
 results pair an ESP log with the configured LED signal.
 

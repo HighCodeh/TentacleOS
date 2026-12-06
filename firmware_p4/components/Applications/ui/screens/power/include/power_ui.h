@@ -23,5 +23,6 @@
  * mode).
  */
 void ui_power_open(void);
+void ui_power_close(void);
 
 #endif // POWER_UI_H

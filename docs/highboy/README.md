@@ -697,8 +697,9 @@ Serial and physical boot acceptance must be recorded separately from host tests.
 Successful compilation, symbol preservation and host tests do not prove physical
 NFC/RF operation, electrical SPI reliability, SD/USB ownership, game frame rate or
 cloud conversation. Muse currently provides text replies to voice notes; spoken
-speaker replies are **not implemented**. USB voice remains disabled. Dormant
-Flappy/Octopet/Motion screens remain excluded, exactly as in the prior local build.
+speaker replies are **not implemented**. USB voice remains disabled. The unused
+Flappy/Octopet/legacy Motion screens have been removed; the active IMU monitor
+remains available through settings.
 
 Upstream HLE tools are retained, but the customized UI has not been certified by
 that simulator. GPL and third-party notices remain applicable; source preparation

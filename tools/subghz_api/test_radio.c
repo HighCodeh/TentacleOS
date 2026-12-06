@@ -52,6 +52,7 @@ esp_err_t gpio_config(const gpio_config_t *config) {
   assert(config->pin_bit_mask == ((1ULL << 17) | (1ULL << 18)));
   return s_is_gpio_config_failed ? ESP_FAIL : ESP_OK;
 }
+int gpio_get_level(int pin) { return pin == 17 ? s_v1 : s_v2; }
 esp_err_t gpio_set_level(int pin, uint32_t level) {
   assert(s_state == CC1101_MARCSTATE_IDLE);
   assert(level <= 1);

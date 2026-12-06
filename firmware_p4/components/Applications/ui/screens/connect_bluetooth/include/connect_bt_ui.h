@@ -23,6 +23,9 @@ extern "C" {
 /** @brief Open the Bluetooth connection screen. */
 void ui_connect_bt_open(void);
 
+/** Release screen polling; existing BLE connections remain owned by the service. */
+void ui_connect_bt_close(void);
+
 #ifdef __cplusplus
 }
 #endif

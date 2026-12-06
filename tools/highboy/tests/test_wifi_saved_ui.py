@@ -47,7 +47,7 @@ CODE=r'''
 #define UI_CHROME_HEADER_H 40
 #define UI_CHROME_FOOTER_H 24
 #define SCREEN_CONNECT_WIFI 1
-#define SCREEN_WIFI_SETTINGS 2
+#define SCREEN_WIFI_MENU 2
 #define KEYBOARD_PASSWORD 1
 #define SPI_WIFI_BAND_DUAL 0
 #define WIFI_AUTH_OPEN 0
@@ -121,6 +121,7 @@ static int wifi_live_scan_get_record(uint16_t index,wifi_ap_record_t *out) {
 }
 static lv_timer_t *create_timer(lv_timer_cb_t cb,uint32_t period,void *user) {return fail_timer ? NULL : lv_timer_create(cb,period,user);}
 #define lv_timer_create create_timer
+#include "SCROLL_SOURCE"
 #include "SCREEN_SOURCE"
 #undef lv_timer_create
 static void flush(lv_display_t *display,const lv_area_t *area,uint8_t *data) {(void)area;(void)data;lv_display_flush_ready(display);}
@@ -156,17 +157,17 @@ int main(void) {
   send(INPUT_BTN_OK);task_fn(NULL);connect_done_cb(NULL);assert(received_null && !keyboards);
   send(INPUT_BTN_OK);send(INPUT_BTN_BACK);task_fn(NULL);assert(s_connect_state==CONNECT_STATE_IDLE);close_screen(blank);
   current_screen=SCREEN_CONNECT_WIFI;fail_timer=true;ui_connect_wifi_open();scan_done();
-  assert(!s_connect_timer && s_scan_state==SCAN_FAIL);send(INPUT_BTN_BACK);assert(current_screen==SCREEN_WIFI_SETTINGS);
+  assert(!s_connect_timer && s_scan_state==SCAN_FAIL);send(INPUT_BTN_BACK);assert(current_screen==SCREEN_WIFI_MENU);
   close_screen(blank);fail_timer=false;
  }
  puts("PASS: real LVGL saved Wi-Fi flow, scanner replacement, timer reuse, Back/late results, timer failure, themes and both orientations");
 }
 '''
-source=CODE.replace('SCREEN_SOURCE',str(UI/'screens/connect_wifi/connect_wifi_ui.c'))
+source=CODE.replace('SCREEN_SOURCE',str(UI/'screens/connect_wifi/connect_wifi_ui.c')).replace('SCROLL_SOURCE',str(UI/'components/scroll/ui_scroll.c'))
 (WORK/'test.c').write_text(NOTICE+source)
 args=[os.environ.get('CC','cc'),'-std=gnu11','-g','-fsanitize=undefined,bounds','-fno-sanitize-recover=all',
       '-DLV_CONF_INCLUDE_SIMPLE','-DLV_KCONFIG_IGNORE','-I'+str(WORK),'-I'+str(BASE),
-      '-I'+str(UI/'screens/connect_wifi/include'),'-I'+str(ROOT/'firmware_p4/managed_components/lvgl__lvgl'),
+      '-I'+str(UI/'include'),'-I'+str(UI/'screens/connect_wifi/include'),'-I'+str(ROOT/'firmware_p4/managed_components/lvgl__lvgl'),
       str(WORK/'test.c'),str(BASE/'build/lvgl-build/lib/liblvgl.a'),'-lm','-o',str(WORK/'test')]
 subprocess.run(args,check=True,timeout=60)
 subprocess.run([str(WORK/'test')],check=True,timeout=30)

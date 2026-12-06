@@ -34,6 +34,7 @@
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_scroll.h"
 
 #define HDR_TITLE   "CHANNELS"
 #define HDR_ICON    NULL
@@ -384,7 +385,7 @@ static void lora_channels_input(const input_event_t *ev, void *ctx) {
         s_sel = (s_sel + 1) % TILE_CNT;
         refresh_selection();
         if (s_tiles[s_sel] != NULL)
-          lv_obj_scroll_to_view(s_tiles[s_sel], LV_ANIM_ON);
+          ui_scroll_reveal(s_tiles[s_sel]);
         ui_feedback(UI_FB_NAV);
       }
       break;
@@ -393,7 +394,7 @@ static void lora_channels_input(const input_event_t *ev, void *ctx) {
         s_sel = (s_sel - 1 + TILE_CNT) % TILE_CNT;
         refresh_selection();
         if (s_tiles[s_sel] != NULL)
-          lv_obj_scroll_to_view(s_tiles[s_sel], LV_ANIM_ON);
+          ui_scroll_reveal(s_tiles[s_sel]);
         ui_feedback(UI_FB_NAV);
       }
       break;
@@ -447,14 +448,10 @@ void ui_lora_channels_open(void) {
   lv_obj_set_style_pad_column(grid, GRID_GAP, 0);
   lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
   lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-  lv_obj_set_scroll_dir(grid, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(grid, LV_SCROLLBAR_MODE_AUTO);
+  ui_scroll_vertical(grid);
   lv_obj_remove_flag(grid, LV_OBJ_FLAG_SCROLL_ELASTIC);
   lv_obj_remove_flag(grid, LV_OBJ_FLAG_SCROLL_MOMENTUM);
-  lv_obj_set_style_bg_color(grid, current_theme.border_accent, LV_PART_SCROLLBAR);
-  lv_obj_set_style_bg_opa(grid, LV_OPA_COVER, LV_PART_SCROLLBAR);
-  lv_obj_set_style_width(grid, 4, LV_PART_SCROLLBAR);
-  lv_obj_set_style_radius(grid, 2, LV_PART_SCROLLBAR);
+
   s_grid = grid;
 
   load_slots();

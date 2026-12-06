@@ -16,10 +16,18 @@
 #ifndef NFC_WRITE_UI_H
 #define NFC_WRITE_UI_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Open the verified MIFARE Classic data writer. */
 void ui_nfc_write_open(void);
 
-/** @brief Cancel an active write and release RF resources. */
+/** @brief Request safe cancellation and release UI polling without waiting for RF. */
 void ui_nfc_write_stop(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // NFC_WRITE_UI_H

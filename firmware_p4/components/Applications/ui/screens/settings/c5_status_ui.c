@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "c5_status_ui.h"
+#include "ui_scroll.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -37,6 +38,7 @@
 #include "ui_metrics.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
+#include "ui_list.h"
 #include "esp_attr.h"
 #include "menu_component_ui.h"
 
@@ -58,10 +60,9 @@
 
 #define C5_OP_TASK_STACK 4096
 
-#define C5_REBOOT_LABEL      LV_SYMBOL_REFRESH "  Rebooting C5..."
-#define C5_REBOOT_TEXT_COLOR 0x8A8594
-#define C5_RELINK_ATTEMPTS   10
-#define C5_RELINK_DELAY_MS   500
+#define C5_REBOOT_LABEL    LV_SYMBOL_REFRESH "  Rebooting C5..."
+#define C5_RELINK_ATTEMPTS 10
+#define C5_RELINK_DELAY_MS 500
 
 enum {
   ACT_CONSOLE = 0,
@@ -86,8 +87,6 @@ static const action_def_t ACTIONS[ACT_COUNT] = {
 static lv_obj_t *s_screen = NULL;
 static EXT_RAM_BSS_ATTR menu_component_t s_actions;
 static lv_obj_t *s_act_row[ACT_COUNT];
-static lv_obj_t *s_act_icon[ACT_COUNT];
-static lv_obj_t *s_act_name[ACT_COUNT];
 
 static int s_sel = 0;
 static bool s_is_busy = false;
@@ -147,72 +146,35 @@ static void build_info_card(void) {
 }
 
 static lv_obj_t *make_action_row(lv_obj_t *parent, int i) {
-  lv_obj_t *row = lv_obj_create(parent);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(row, CONTENT_W - 14, ROW_H);
-  lv_obj_align(row, LV_ALIGN_TOP_LEFT, 0, i * ROW_STEP);
-  lv_obj_set_style_radius(row, 9, 0);
-  lv_obj_set_style_bg_color(row, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(row, 2, 0);
-  lv_obj_set_style_pad_left(row, 12, 0);
-  lv_obj_set_style_pad_right(row, 12, 0);
-  lv_obj_set_style_pad_top(row, 0, 0);
-  lv_obj_set_style_pad_bottom(row, 0, 0);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  lv_obj_t *ic = lv_label_create(row);
-  lv_label_set_text(ic, ACTIONS[i].sym);
-  lv_obj_set_style_text_font(ic, &lv_font_montserrat_16, 0);
-  lv_obj_set_width(ic, 22);
-  lv_obj_set_style_text_align(ic, LV_TEXT_ALIGN_CENTER, 0);
-
-  lv_obj_t *name = lv_label_create(row);
-  lv_label_set_text(name, ACTIONS[i].name);
-  lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_pad_left(name, 10, 0);
-  lv_obj_set_width(name, 0);
-  lv_label_set_long_mode(name, LV_LABEL_LONG_SCROLL_CIRCULAR);
-  lv_obj_set_flex_grow(name, 1);
-
-  s_act_icon[i] = ic;
-  s_act_name[i] = name;
-  return row;
+  ui_list_value_row_t row = ui_list_value_row_create(
+      parent, CONTENT_W - 14, ROW_H, ACTIONS[i].sym, ACTIONS[i].name, NULL);
+  if (row.root != NULL)
+    lv_obj_align(row.root, LV_ALIGN_TOP_LEFT, 0, i * ROW_STEP);
+  return row.root;
 }
 
 static void refresh_selection(void) {
-  const lv_color_t accent = current_theme.border_accent;
-  const lv_color_t dim = current_theme.text_secondary;
-  for (int i = 0; i < ACT_COUNT; i++) {
-    bool sel = (i == s_sel);
-    lv_obj_set_style_border_color(s_act_row[i], sel ? accent : current_theme.border_inactive, 0);
-    lv_obj_set_style_border_opa(s_act_row[i], sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_color(
-        s_act_row[i], sel ? current_theme.bg_primary : current_theme.bg_item_top, 0);
-    lv_obj_set_style_bg_grad_color(
-        s_act_row[i], sel ? current_theme.bg_secondary : current_theme.bg_item_bot, 0);
-    lv_obj_set_style_bg_grad_dir(s_act_row[i], LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_shadow_width(s_act_row[i], sel ? 14 : 0, 0);
-    lv_obj_set_style_shadow_color(s_act_row[i], accent, 0);
-    lv_obj_set_style_shadow_spread(s_act_row[i], sel ? -3 : 0, 0);
-    lv_obj_set_style_text_color(s_act_icon[i], sel ? accent : dim, 0);
-    lv_obj_set_style_text_color(s_act_name[i], sel ? current_theme.text_main : dim, 0);
-  }
+  for (int i = 0; i < ACT_COUNT; i++)
+    ui_list_value_row_focus(s_act_row[i], i == s_sel);
   menu_component_scroll_to_item(&s_actions, s_act_row[s_sel]);
 }
 
 static void c5_op_done(void *data) {
   esp_err_t r = (esp_err_t)(intptr_t)data;
+  int operation = s_pending;
+  s_pending = -1;
   s_is_busy = false;
-  if (s_pending == ACT_REBOOT) {
+  if (operation == ACT_DOWNLOAD && r == ESP_OK)
+    spi_bridge_set_alive(false);
+  if (ui_current_screen() != SCREEN_C5_STATUS)
+    return;
+  if (operation == ACT_REBOOT) {
     ui_switch_screen(SCREEN_C5_STATUS);
     notify(r == ESP_OK ? NOTIFY_SAVED : NOTIFY_WARNING,
            r == ESP_OK ? "C5 rebooted and linked" : "C5 reboot/link failed");
     return;
   }
-  if (s_pending == ACT_SYNC) {
+  if (operation == ACT_SYNC) {
     ui_switch_screen(SCREEN_C5_STATUS);
     notify(r == ESP_OK ? NOTIFY_SAVED : NOTIFY_WARNING,
            r == ESP_OK ? "C5 link is alive" : "C5 did not answer");
@@ -222,7 +184,6 @@ static void c5_op_done(void *data) {
     notify(NOTIFY_WARNING, "C5 ROM boot failed");
     return;
   }
-  spi_bridge_set_alive(false);
   msgbox_open_info(NULL,
                    "C5 ROM BOOT ACTIVE",
                    "Flash through the C5 USB serial port. After flashing, power-cycle the board "
@@ -231,11 +192,11 @@ static void c5_op_done(void *data) {
 }
 
 static void c5_op_task(void *arg) {
-  (void)arg;
+  const int operation = (int)(intptr_t)arg;
   esp_err_t r = ESP_FAIL;
-  if (s_pending == ACT_SYNC) {
+  if (operation == ACT_SYNC) {
     r = c5_flasher_sync();
-  } else if (s_pending == ACT_REBOOT) {
+  } else if (operation == ACT_REBOOT) {
     r = c5_flasher_reboot();
     if (r == ESP_OK) {
       spi_bridge_set_alive(false);
@@ -246,7 +207,7 @@ static void c5_op_task(void *arg) {
           break;
       }
     }
-  } else if (s_pending == ACT_DOWNLOAD) {
+  } else if (operation == ACT_DOWNLOAD) {
     r = c5_flasher_enter_download();
   }
   ui_async_call(c5_op_done, (void *)(intptr_t)r);
@@ -254,39 +215,54 @@ static void c5_op_task(void *arg) {
 }
 
 static void c5_reboot_input(const input_event_t *ev, void *ctx) {
-  (void)ev;
   (void)ctx;
+  if (ev->button == INPUT_BTN_BACK && ev->action == INPUT_ACTION_PRESS)
+    ui_switch_screen(SCREEN_SETTINGS);
 }
 
-static void c5_reboot_overlay_show(void) {
+static bool c5_reboot_overlay_show(void) {
   lv_obj_t *scr = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
+  if (scr == NULL)
+    return false;
+  lv_obj_set_style_bg_color(scr, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
   lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t *lbl = lv_label_create(scr);
+  if (lbl == NULL) {
+    lv_obj_delete(scr);
+    return false;
+  }
   lv_label_set_text(lbl, C5_REBOOT_LABEL);
   lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(lbl, lv_color_hex(C5_REBOOT_TEXT_COLOR), 0);
+  lv_obj_set_style_text_color(lbl, current_theme.text_main, 0);
   lv_obj_center(lbl);
+  ui_chrome_footer(scr, "BACK settings");
 
   ui_input_set_screen_handler(c5_reboot_input, NULL);
   ui_screen_load(scr);
+  return true;
 }
 
 static void on_op_confirm(bool confirm) {
-  if (!confirm || s_is_busy)
+  if (!confirm || s_is_busy || ui_current_screen() != SCREEN_C5_STATUS)
     return;
-  s_is_busy = true;
-  if (xTaskCreatePinnedToCore(
-          c5_op_task, "c5_op", C5_OP_TASK_STACK, NULL, SYS_PRIO_SERVICE_HI, NULL, SYS_CORE_RADIO) !=
-      pdPASS) {
-    s_is_busy = false;
-    notify(NOTIFY_WARNING, "C5 busy, try again");
+  if (s_pending == ACT_REBOOT && !c5_reboot_overlay_show()) {
+    notify(NOTIFY_WARNING, "Cannot open reboot screen");
     return;
   }
-  if (s_pending == ACT_REBOOT) {
-    c5_reboot_overlay_show();
+  s_is_busy = true;
+  if (xTaskCreatePinnedToCore(c5_op_task,
+                              "c5_op",
+                              C5_OP_TASK_STACK,
+                              (void *)(intptr_t)s_pending,
+                              SYS_PRIO_SERVICE_HI,
+                              NULL,
+                              SYS_CORE_RADIO) != pdPASS) {
+    s_is_busy = false;
+    ui_switch_screen(SCREEN_C5_STATUS);
+    notify(NOTIFY_WARNING, "C5 busy, try again");
+    return;
   }
 }
 
@@ -295,9 +271,13 @@ static void start_operation(int operation) {
     return;
   s_pending = operation;
   s_is_busy = true;
-  if (xTaskCreatePinnedToCore(
-          c5_op_task, "c5_op", C5_OP_TASK_STACK, NULL, SYS_PRIO_SERVICE_HI, NULL, SYS_CORE_RADIO) !=
-      pdPASS) {
+  if (xTaskCreatePinnedToCore(c5_op_task,
+                              "c5_op",
+                              C5_OP_TASK_STACK,
+                              (void *)(intptr_t)s_pending,
+                              SYS_PRIO_SERVICE_HI,
+                              NULL,
+                              SYS_CORE_RADIO) != pdPASS) {
     s_is_busy = false;
     notify(NOTIFY_WARNING, "C5 busy, try again");
   }
@@ -307,6 +287,8 @@ static void c5_status_input(const input_event_t *ev, void *ctx) {
   (void)ctx;
   const bool press = (ev->action == INPUT_ACTION_PRESS);
   const bool nav = press || (ev->action == INPUT_ACTION_REPEAT);
+  if (s_is_busy && ev->button != INPUT_BTN_BACK)
+    return;
 
   switch (ev->button) {
     case INPUT_BTN_BACK:
@@ -374,8 +356,7 @@ void ui_c5_status_open(void) {
   lv_obj_remove_style_all(list);
   lv_obj_set_size(list, CONTENT_W - 14, ui_screen_h() - ACT_Y - UI_CHROME_FOOTER_H - 4);
   lv_obj_align(list, LV_ALIGN_TOP_LEFT, MX, ACT_Y);
-  lv_obj_set_scroll_dir(list, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+  ui_scroll_vertical(list);
   menu_component_attach_scroll(&s_actions, s_screen, list);
   for (int i = 0; i < ACT_COUNT; i++)
     s_act_row[i] = make_action_row(list, i);

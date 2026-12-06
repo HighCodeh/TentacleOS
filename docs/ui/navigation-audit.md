@@ -18,8 +18,8 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 # Navigation audit
 
 Scope: static review of registered native routes, screen source files
-(including shared builders/wrappers), and BACK/ESC handlers. Pending SubGHz
-changes are excluded from this inventory.
+(including shared builders/wrappers), and BACK/ESC handlers. The registered route
+inventory includes the current Sub-GHz views and excludes removed routes.
 This is a code audit, not a claim that every route was exercised on hardware.
 The inventory below identifies the implementation and explicit close hook for
 all registered routes. Shared builders and custom ELF-app navigation need their
@@ -74,35 +74,35 @@ screen intact. Host regressions cover address reuse and ordinary delayed teardow
 - Home opens Menu with OK or DOWN. Feature exits keep their declared parents;
   screen changes do not capture previews or retain cross-application drafts.
 
-## Lifecycle findings still open
+## Lifecycle contract after UI consolidation
 
-These findings are separate from the corrected return destinations. They prevent
-claiming that every peripheral stops immediately on all exits:
+Migrated resource-owning views use the central close hooks listed below, with guarded
+DELETE fallbacks where widgets may be destroyed outside navigation. This includes
+IR Receive/Send/Burst/Controller, audio tools, games, file viewers, diagnostics,
+LoRa auxiliary screens and the Bluetooth views. A hook requests service shutdown;
+it does not imply a synchronous hardware join on the LVGL thread.
 
-1. **BLE Scan and Connect Bluetooth:** their workers can finish a timed scan after
-   navigation. Completion callbacks check the screen ID, but not an entry generation;
-   re-entering now resumes an in-flight scan rather than clearing its state or
-   spawning a duplicate worker. A late completion still belongs to that resumed
-   operation; immediate cancellation remains unavailable. Neither
-   route has a central close hook. The scanner API currently exposes no cancel call.
-2. **Programmatic exits/shutdown:** several Wi-Fi, IR, audio and game routes rely on
-   BACK handlers or a later timer's active-screen check instead of a registered stop
-   hook. The inventory marks these explicitly; absence of a hook alone is not proof
-   of a leak, but is not equivalent to synchronous ownership release either.
-Hotspot now has a central close hook and guarded DELETE fallback; opening its
-settings no longer starts an AP. Its worker reports failures and honors a stop
-requested while startup is in flight.
+BLE Scan still allows its bounded acquisition worker to finish after navigation;
+its UI timer is stopped by `ui_ble_scan_stop`. Re-entry retains the in-flight scan
+instead of starting a second worker. Connect Bluetooth now isolates worker results
+from widgets and rejects stale entry generations; its close hook stops UI polling.
+NFC Write and Recorder likewise keep buffers worker-owned until the outstanding
+operation ends and refuse a competing start. These constraints preserve ownership
+without blocking navigation on a long peripheral operation.
 
-The MP4 metadata viewer now has a central close hook: it detaches the cover
-widget, drops cached decoded images and releases JPEG/PNG buffers before leaving.
-The old no-op polling timer is removed. Its guarded DELETE fallback cannot
-release resources owned by a newer screen. BLE detection BACK handlers use the
-central stop hook once instead of repeating the C5 deinitialization command.
+The Connections menu detaches widget updates on close and releases idle UART
+polling immediately. A pending mux request or active native USB retains the
+completion timer until native USB is inactive and its no-sleep lease is released.
+This preserves an active USB session across navigation without leaving an idle
+menu timer running. Its host fixture checks pending completion off-screen, balanced
+leases, repeated entry/deletion and failed root/timer creation with the mux mocked.
 
-A follow-up lifecycle change must cancel/join operations without blocking the LVGL
-thread, reject stale completions on re-entry, and release buffers only after their
-widgets/peripherals stop using them. Replacing these with an arbitrary delay or
-unconditionally deinitializing a shared radio would introduce a different race.
+Programmatic navigation, failed startup and repeated entry are covered by the
+subsystem host fixtures called from `tools/highboy/test_ui.command`. The fixtures
+use real LVGL and mocked peripheral boundaries; they do not prove radio timing or
+hardware shutdown. The table records exact current hook registration. A route
+without a hook may be a static menu or a wrapper; check its implementation before
+inferring that it owns a background operation.
 
 ## Validation
 
@@ -145,89 +145,116 @@ On hardware, check each corrected path twice, including rapid re-entry and openi
 then cancelling shutdown. For Wi-Fi, stop a scan, inspect its retained results,
 then press BACK again. Do not equate these route checks with RF validation.
 
+## Settings and Wi-Fi grouping
+
+Settings exposes one Power entry; the old Battery route delegates to its same
+open/close implementation. Deep sleep returns to Power. Theme is nested under
+Interface, and P4 update/restart plus C5 maintenance share System & Firmware.
+The update screen returns to that maintenance group.
+
+Wi-Fi uses internal Scan & Recon and Authorized tests groups without starting
+radios on entry. Returning from a leaf restores its group and selection; a second
+BACK returns to Wi-Fi. The Connect screen returns to Wi-Fi, not radio preferences.
+Handshake capture is owned by Packet capture; its BACK/error paths return there
+with the Handshake row selected. EAPOL PCAP remains a separate filtered recorder.
+Radio preference BACK queues the service request and waits for successful save;
+failed apply/persistence retains the draft for retry. Explicit close detaches UI
+and may queue remaining edits on programmatic navigation without blocking LVGL.
+Host checks cover these menu transitions, automatic-save failure/retry, unified
+power controls and both layouts/themes. Radio and battery services are mocked.
+
 ## Registered route inventory
 
 “None” means no entry in `screen_close_fn`; inspect the linked source for fallback
-cleanup and finite operations. This table is evidence of coverage and outstanding
-lifecycle work, not a list of validated hardware behaviors.
+cleanup and finite operations. This table records the reviewed route coverage and ownership boundaries; it is
+not a list of validated hardware behaviors.
 
 | Route | Implementation | Explicit close hook |
 |---|---|---|
+| `SCREEN_WARDRIVE` | [wardrive_ui_open](../../firmware_p4/components/Applications/ui/screens/wifi/wardrive_ui.c) | `wardrive_ui_stop` |
 | `SCREEN_WIFI_ESP_SCAN` | [ui_wifi_esp_scan_open](../../firmware_p4/components/Applications/ui/screens/wifi/ui_wifi_esp_scan.c) | `ui_wifi_esp_scan_stop` |
 | `SCREEN_HOME` | [ui_home_open](../../firmware_p4/components/Applications/ui/screens/home/home_ui.c) | `ui_home_close` |
+| `SCREEN_WALLPAPER_SETTINGS` | [ui_wallpaper_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/wallpaper_settings_ui.c) | `ui_wallpaper_settings_close` |
+| `SCREEN_RF_AUDIO` | [ui_rf_audio_open](../../firmware_p4/components/Applications/ui/screens/subghz/rf_audio_ui.c) | `ui_rf_audio_close` |
 | `SCREEN_MENU` | [ui_menu_open](../../firmware_p4/components/Applications/ui/screens/menu/menu_ui.c) | `ui_menu_close` |
 | `SCREEN_WIFI_MENU` | [ui_wifi_menu_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_ui.c) | None |
 | `SCREEN_WIFI_CHANNELS` | [ui_wifi_channel_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_channel_ui.c) | None |
 | `SCREEN_WIFI_CLIENTS` | [ui_wifi_client_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_client_ui.c) | None |
 | `SCREEN_WIFI_SCAN_MENU` | [ui_wifi_scan_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_scan_ui.c) | None |
 | `SCREEN_WIFI_NAMES` | [ui_wifi_names_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_names_ui.c) | None |
-| `SCREEN_CONNECT_WIFI` | [ui_connect_wifi_open](../../firmware_p4/components/Applications/ui/screens/connect_wifi/connect_wifi_ui.c) | None |
+| `SCREEN_CONNECT_WIFI` | [ui_connect_wifi_open](../../firmware_p4/components/Applications/ui/screens/connect_wifi/connect_wifi_ui.c) | `ui_connect_wifi_close` |
 | `SCREEN_BLE_MENU` | [ui_ble_menu_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ui_ble_menu.c) | None |
-| `SCREEN_BLE_SCAN` | [ui_ble_scan_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_scan_ui.c) | None |
-| `SCREEN_GATT_EXPLORER` | [ui_gatt_explorer_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/gatt_explorer_ui.c) | None |
+| `SCREEN_BLE_SCAN` | [ui_ble_scan_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_scan_ui.c) | `ui_ble_scan_close` |
+| `SCREEN_GATT_EXPLORER` | [ui_gatt_explorer_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/gatt_explorer_ui.c) | `ui_gatt_explorer_close` |
 | `SCREEN_BLE_MOUSE_PAIRING` | [ui_ble_mouse_pairing_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_mouse_ui.c) | `ui_ble_mouse_stop` |
 | `SCREEN_BLE_MOUSE` | [ui_ble_mouse_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_mouse_ui.c) | `ui_ble_mouse_stop` |
-| `SCREEN_CONNECT_BLUETOOTH` | [ui_connect_bt_open](../../firmware_p4/components/Applications/ui/screens/connect_bluetooth/connect_bt_ui.c) | None |
+| `SCREEN_CONNECT_BLUETOOTH` | [ui_connect_bt_open](../../firmware_p4/components/Applications/ui/screens/connect_bluetooth/connect_bt_ui.c) | `ui_connect_bt_close` |
 | `SCREEN_NFC_MENU` | [ui_nfc_menu_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_menu_ui.c) | None |
 | `SCREEN_NFC_EMULATE` | [ui_nfc_emulate_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_emulate_ui.c) | `ui_nfc_emulate_stop` |
 | `SCREEN_NFC_READ` | [ui_nfc_read_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_read_ui.c) | `ui_nfc_read_stop` |
-| `SCREEN_NFC_SAVED` | [ui_nfc_saved_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_saved_ui.c) | None |
+| `SCREEN_NFC_SAVED` | [ui_nfc_saved_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_saved_ui.c) | `ui_nfc_saved_stop` |
 | `SCREEN_NFC_WRITE` | [ui_nfc_write_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_write_ui.c) | `ui_nfc_write_stop` |
 | `SCREEN_NFC_CONFIG` | [ui_nfc_config_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_config_ui.c) | None |
 | `SCREEN_CARD_EMU` | [ui_card_emu_open](../../firmware_p4/components/Applications/ui/screens/nfc/card_emu_ui.c) | `ui_nfc_emulate_stop` |
-| `SCREEN_POWER` | [ui_power_open](../../firmware_p4/components/Applications/ui/screens/power/power_ui.c) | None |
+| `SCREEN_POWER` | [ui_power_open](../../firmware_p4/components/Applications/ui/screens/power/power_ui.c) | `ui_power_close` |
 | `SCREEN_SETTINGS` | [ui_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/settings_ui.c) | None |
 | `SCREEN_SETTINGS_DEV` | [ui_settings_open_dev](../../firmware_p4/components/Applications/ui/screens/settings/settings_ui.c) | None |
-| `SCREEN_CONNECTION_SETTINGS` | [ui_connection_settings_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_settings_ui.c) | None |
+| `SCREEN_CONNECTION_SETTINGS` | [ui_connection_settings_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_settings_ui.c) | `ui_connection_settings_close` |
+| `SCREEN_WIFI_SETTINGS` | [ui_connection_radio_wifi_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_radio_ui.c) | `ui_connection_radio_close` |
+| `SCREEN_BLUETOOTH_SETTINGS` | [ui_connection_radio_ble_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_radio_ui.c) | `ui_connection_radio_close` |
 | `SCREEN_IR_MENU` | [ui_ir_menu_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_menu_ui.c) | None |
-| `SCREEN_IR_RECEIVE` | [ui_ir_receive_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_receive_ui.c) | None |
-| `SCREEN_IR_SEND` | [ui_ir_send_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_send_ui.c) | None |
+| `SCREEN_IR_RECEIVE` | [ui_ir_receive_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_receive_ui.c) | `ui_ir_receive_close` |
+| `SCREEN_IR_SEND` | [ui_ir_send_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_send_ui.c) | `ui_ir_send_close` |
 | `SCREEN_IR_REMOTE_TYPE` | [ui_ir_remote_type_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_remote_type_ui.c) | None |
-| `SCREEN_IR_CONTROLLER` | [ui_ir_controller_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_controller_ui.c) | None |
+| `SCREEN_IR_CONTROLLER` | [ui_ir_controller_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_controller_ui.c) | `ui_ir_controller_close` |
 | `SCREEN_IR_SAVED` | [ui_ir_saved_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_saved_ui.c) | None |
-| `SCREEN_IR_BURST` | [ui_ir_burst_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_burst_ui.c) | None |
+| `SCREEN_IR_BURST` | [ui_ir_burst_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_burst_ui.c) | `ui_ir_burst_close` |
 | `SCREEN_HAPTIC` | [ui_haptic_open](../../firmware_p4/components/Applications/ui/screens/haptic/haptic_ui.c) | None |
-| `SCREEN_SPEAKER` | [ui_speaker_open](../../firmware_p4/components/Applications/ui/screens/audio/speaker_ui.c) | None |
-| `SCREEN_MIC_REC` | [ui_micrec_open](../../firmware_p4/components/Applications/ui/screens/audio/micrec_ui.c) | None |
+| `SCREEN_SPEAKER` | [ui_speaker_open](../../firmware_p4/components/Applications/ui/screens/audio/speaker_ui.c) | `ui_speaker_close` |
+| `SCREEN_MIC_REC` | [ui_micrec_open](../../firmware_p4/components/Applications/ui/screens/audio/micrec_ui.c) | `ui_micrec_close` |
 | `SCREEN_WAV_PLAYER` | [ui_wav_player_open](../../firmware_p4/components/Applications/ui/screens/audio/wav_player_ui.c) | `ui_wav_player_stop` |
 | `SCREEN_MP4_PLAYER` | [ui_mp4_player_open](../../firmware_p4/components/Applications/ui/screens/video/mp4_player_ui.c) | `ui_mp4_player_stop` |
 | `SCREEN_MP3_PLAYER` | [ui_mp3_player_open](../../firmware_p4/components/Applications/ui/screens/audio/mp3_player_ui.c) | `ui_mp3_player_stop` |
 | `SCREEN_PLAYER` | [ui_wav_library_open](../../firmware_p4/components/Applications/ui/screens/audio/wav_library_ui.c) | None |
 | `SCREEN_IMAGE_VIEWER` | [ui_image_viewer_open](../../firmware_p4/components/Applications/ui/screens/images/image_viewer_ui.c) | `ui_image_viewer_stop` |
 | `SCREEN_USB_STORAGE` | [ui_usb_storage_open](../../firmware_p4/components/Applications/ui/screens/files/usb_storage_ui.c) | `ui_usb_storage_stop` |
-| `SCREEN_SPECTRUM` | [ui_spectrum_open](../../firmware_p4/components/Applications/ui/screens/audio/spectrum_ui.c) | None |
-| `SCREEN_LORA_CHAT` | [ui_lora_chat_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_chat_ui.c) | None |
+| `SCREEN_SPECTRUM` | [ui_spectrum_open](../../firmware_p4/components/Applications/ui/screens/audio/spectrum_ui.c) | `ui_spectrum_close` |
+| `SCREEN_LORA_CHAT` | [ui_lora_chat_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_chat_ui.c) | `ui_lora_chat_close` |
 | `SCREEN_GAMES_MENU` | [ui_games_menu_open](../../firmware_p4/components/Applications/ui/screens/games/games_menu_ui.c) | `ui_games_menu_close` |
-| `SCREEN_APPS` | [ui_apps_open](../../firmware_p4/components/Applications/ui/screens/apps/apps_ui.c) | None |
+| `SCREEN_APPS` | [ui_apps_open](../../firmware_p4/components/Applications/ui/screens/apps/apps_ui.c) | `ui_apps_close` |
 | `SCREEN_SCRIPTS` | [ui_scripts_open](../../firmware_p4/components/Applications/ui/screens/dev/scripts_ui.c) | `ui_scripts_stop` |
 | `SCREEN_GAME_SNAKE` | [ui_snake_open](../../firmware_p4/components/Applications/ui/screens/games/snake_ui.c) | `ui_snake_stop` |
 | `SCREEN_GAME_BREAKOUT` | [ui_breakout_open](../../firmware_p4/components/Applications/ui/screens/games/breakout_ui.c) | `ui_breakout_stop` |
-| `SCREEN_GAME_GB` | [ui_gb_open](../../firmware_p4/components/Applications/ui/screens/games/gb_ui.c) | None |
+| `SCREEN_GAME_GB` | [ui_gb_open](../../firmware_p4/components/Applications/ui/screens/games/gb_ui.c) | `ui_gb_close` |
 | `SCREEN_GAME_DOOM` | [ui_doom_real_open](../../firmware_p4/components/Applications/ui/screens/games/doom_real_ui.c) | None |
 | `SCREEN_MUSE` | [ui_muse_open](../../firmware_p4/components/Applications/ui/screens/apps/muse_ui.c) | `ui_muse_stop` |
 | `SCREEN_GROK_IDLE` | [ui_grok_idle_open](../../firmware_p4/components/Applications/ui/screens/apps/grok_idle_ui.c) | `ui_grok_idle_stop` |
-| `SCREEN_OCTOBIT_STATUS` | [ui_octobit_status_open](../../firmware_p4/components/Applications/ui/screens/octobit/octobit_status_ui.c) | None |
+| `SCREEN_OCTOBIT_STATUS` | [ui_octobit_status_open](../../firmware_p4/components/Applications/ui/screens/octobit/octobit_status_ui.c) | `ui_octobit_status_close` |
 | `SCREEN_DEV_MENU` | [ui_dev_menu_open](../../firmware_p4/components/Applications/ui/screens/dev/dev_menu_ui.c) | None |
-| `SCREEN_SUBGHZ_MENU` | [ui_subghz_menu_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_menu_ui.c) | None |
-| `SCREEN_SUBGHZ_READ` | [ui_subghz_read_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_read_ui.c) | `subghz_receiver_stop` |
-| `SCREEN_SUBGHZ_BRUTE` | [ui_subghz_brute_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_brute_ui.c) | None |
+| `SCREEN_SUBGHZ_MENU` | [ui_subghz_menu_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_menu_ui.c) | `ui_subghz_menu_stop` |
+| `SCREEN_SUBGHZ_WATERFALL` | [ui_subghz_waterfall_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_waterfall_ui.c) | `ui_subghz_waterfall_stop` |
+| `SCREEN_SUBGHZ_SPECTRUM` | [ui_subghz_frequency_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_frequency_ui.c) | `ui_subghz_frequency_stop` |
+| `SCREEN_SUBGHZ_READ_CONTINUOUS` | [ui_subghz_receive_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_receive_ui.c) | `ui_subghz_receive_stop` |
+| `SCREEN_SUBGHZ_READ` | [ui_subghz_read_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_read_ui.c) | `ui_subghz_read_stop` |
+| `SCREEN_SUBGHZ_BRUTE` | [ui_subghz_brute_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_brute_ui.c) | `ui_subghz_brute_stop` |
 | `SCREEN_BLE_BEACON_SPAM` | [ui_beacon_spam_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_beacon_ui.c) | `ui_beacon_spam_stop` |
 | `SCREEN_RFID_MENU` | [ui_rfid_menu_open](../../firmware_p4/components/Applications/ui/screens/rfid/rfid_menu_ui.c) | `ui_rfid_menu_stop` |
 | `SCREEN_BADUSB_MENU` | [ui_badusb_menu_open](../../firmware_p4/components/Applications/ui/screens/badusb/badusb_menu_ui.c) | None |
-| `SCREEN_GPIO` | [ui_gpio_open](../../firmware_p4/components/Applications/ui/screens/gpio/gpio_ui.c) | None |
+| `SCREEN_GPIO` | [ui_gpio_open](../../firmware_p4/components/Applications/ui/screens/gpio/gpio_ui.c) | `ui_gpio_close` |
 | `SCREEN_FILES` | [ui_files_open](../../firmware_p4/components/Applications/ui/screens/files/files_ui.c) | `ui_files_close` |
 | `SCREEN_WIFI_ATTACK_MENU` | [ui_wifi_attack_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_attack_ui.c) | None |
-| `SCREEN_WIFI_PACKETS_MENU` | [ui_wifi_packets_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_packets_ui.c) | None |
+| `SCREEN_WIFI_PACKETS_MENU` | [ui_wifi_packets_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_packets_ui.c) | `ui_wifi_packets_close` |
 | `SCREEN_WIFI_EVIL_TWIN` | [ui_wifi_evil_twin_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_evil_twin_ui.c) | None |
-| `SCREEN_COMPANION_PAIRING` | [ui_companion_pairing_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_companion_ui.c) | None |
+| `SCREEN_COMPANION_PAIRING` | [ui_companion_pairing_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_companion_ui.c) | `ui_companion_pairing_stop` |
 | `SCREEN_BLE_SPAM_SELECT` | [ui_ble_spam_select_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_spam_ui.c) | None |
 | `SCREEN_BLE_SPAM` | [ui_ble_spam_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_spam_ui.c) | `ui_ble_spam_stop` |
 | `SCREEN_DISPLAY_SETTINGS` | [ui_display_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/display_settings_ui.c) | None |
 | `SCREEN_INTERFACE_SETTINGS` | [ui_interface_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/interface_settings_ui.c) | None |
 | `SCREEN_SOUND_SETTINGS` | [ui_sound_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/sound_settings_ui.c) | None |
-| `SCREEN_BATTERY_SETTINGS` | [ui_battery_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/battery_settings_ui.c) | None |
+| `SCREEN_DEEP_SLEEP` | [ui_deep_sleep_open](../../firmware_p4/components/Applications/ui/screens/settings/deep_sleep_ui.c) | `ui_deep_sleep_close` |
+| `SCREEN_BATTERY_SETTINGS` | [ui_battery_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/battery_settings_ui.c) | `ui_battery_settings_close` |
 | `SCREEN_ABOUT_SETTINGS` | [ui_about_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/about_settings_ui.c) | None |
-| `SCREEN_STORAGE` | [ui_storage_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/storage_settings_ui.c) | None |
+| `SCREEN_STORAGE` | [ui_storage_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/storage_settings_ui.c) | `ui_storage_settings_close` |
 | `SCREEN_TIME` | [ui_time_open](../../firmware_p4/components/Applications/ui/screens/settings/time_settings_ui.c) | None |
 | `SCREEN_THEME_SELECTOR` | [ui_theme_selector_open](../../firmware_p4/components/Applications/ui/screens/theme/theme_selector_ui.c) | None |
 | `SCREEN_BLE_DETECT_MENU` | [ui_ble_detect_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_detect_ui.c) | None |
@@ -240,23 +267,23 @@ lifecycle work, not a list of validated hardware behaviors.
 | `SCREEN_BLE_RADIO` | [ui_ble_radio_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_radio_ui.c) | None |
 | `SCREEN_BLE_TRACK_DEVICE` | [ui_ble_track_device_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_track_device_ui.c) | `ui_ble_track_device_stop` |
 | `SCREEN_BLE_SPAM_NAMES` | [ui_ble_spam_names_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_spam_names_ui.c) | None |
-| `SCREEN_WIFI_PORT_SCAN` | [ui_wifi_port_scan_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_port_scan_ui.c) | None |
+| `SCREEN_WIFI_PORT_SCAN` | [ui_wifi_port_scan_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_port_scan_ui.c) | `ui_wifi_port_scan_close` |
 | `SCREEN_WIFI_PROBE_MON` | [ui_wifi_probe_mon_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_probe_mon_ui.c) | None |
 | `SCREEN_WIFI_TARGET_CLIENTS` | [ui_wifi_target_clients_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_target_clients_ui.c) | None |
 | `SCREEN_WIFI_DEAUTH_DETECTOR` | [ui_wifi_deauth_detector_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_deauth_detector_ui.c) | None |
-| `SCREEN_WIFI_SIGNAL_LOCATOR` | [ui_wifi_signal_locator_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_signal_locator_ui.c) | None |
+| `SCREEN_WIFI_SIGNAL_LOCATOR` | [ui_wifi_signal_locator_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_signal_locator_ui.c) | `ui_wifi_signal_locator_stop` |
 | `SCREEN_NFC_SCAN` | [ui_nfc_scan_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_scan_ui.c) | `ui_nfc_scan_stop` |
-| `SCREEN_SUBGHZ_SEND` | [ui_subghz_send_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_send_ui.c) | None |
-| `SCREEN_SYSTEM_UPDATE` | [ui_system_update_open](../../firmware_p4/components/Applications/ui/screens/settings/system_update_ui.c) | None |
+| `SCREEN_SUBGHZ_SEND` | [ui_subghz_send_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_send_ui.c) | `ui_subghz_send_stop` |
+| `SCREEN_SYSTEM_UPDATE` | [ui_system_update_open](../../firmware_p4/components/Applications/ui/screens/settings/system_update_ui.c) | `ui_system_update_close` |
 | `SCREEN_C5_STATUS` | [ui_c5_status_open](../../firmware_p4/components/Applications/ui/screens/settings/c5_status_ui.c) | None |
-| `SCREEN_C5_CONSOLE` | [ui_c5_console_open](../../firmware_p4/components/Applications/ui/screens/settings/c5_console_ui.c) | None |
+| `SCREEN_C5_CONSOLE` | [ui_c5_console_open](../../firmware_p4/components/Applications/ui/screens/settings/c5_console_ui.c) | `ui_c5_console_close` |
 | `SCREEN_LED_CTRL` | [ui_led_ctrl_open](../../firmware_p4/components/Applications/ui/screens/settings/led_ctrl_ui.c) | None |
-| `SCREEN_LORA_TRACEROUTE` | [ui_lora_traceroute_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_traceroute_ui.c) | None |
-| `SCREEN_LORA_RNODE` | [ui_lora_rnode_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_rnode_ui.c) | None |
-| `SCREEN_LORA_MQTT` | [ui_lora_mqtt_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_mqtt_ui.c) | None |
-| `SCREEN_DEV_CONSOLE` | [ui_dev_console_open](../../firmware_p4/components/Applications/ui/screens/dev/dev_console_ui.c) | None |
+| `SCREEN_LORA_TRACEROUTE` | [ui_lora_traceroute_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_traceroute_ui.c) | `ui_lora_traceroute_close` |
+| `SCREEN_LORA_RNODE` | [ui_lora_rnode_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_rnode_ui.c) | `ui_lora_rnode_close` |
+| `SCREEN_LORA_MQTT` | [ui_lora_mqtt_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_mqtt_ui.c) | `ui_lora_mqtt_close` |
+| `SCREEN_DEV_CONSOLE` | [ui_dev_console_open](../../firmware_p4/components/Applications/ui/screens/dev/dev_console_ui.c) | `ui_dev_console_close` |
 | `SCREEN_PC_MONITOR` | [pc_monitor_ui_open](../../firmware_p4/components/Applications/ui/screens/dev/pc_monitor_ui.c) | `pc_monitor_ui_stop` |
-| `SCREEN_DEV_DIAG` | [ui_dev_diag_open](../../firmware_p4/components/Applications/ui/screens/dev/dev_diag_ui.c) | None |
+| `SCREEN_DEV_DIAG` | [ui_dev_diag_open](../../firmware_p4/components/Applications/ui/screens/dev/dev_diag_ui.c) | `ui_dev_diag_close` |
 | `SCREEN_BOOT_MAP` | [ui_boot_map_open](../../firmware_p4/components/Applications/ui/screens/boot_report/boot_map_ui.c) | None |
 | `SCREEN_CRASH_REPORT` | [ui_crash_report_open](../../firmware_p4/components/Applications/ui/screens/boot_report/crash_report_ui.c) | None |
 | `SCREEN_NFC_BANKCARD` | [ui_nfc_bankcard_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_bankcard_ui.c) | `ui_nfc_bankcard_stop` |
@@ -280,12 +307,13 @@ lifecycle work, not a list of validated hardware behaviors.
 | `SCREEN_IR_RAW` | [ui_ir_raw_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_raw_ui.c) | None |
 | `SCREEN_LORA_CHANNELS` | [ui_lora_channels_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_channels_ui.c) | None |
 | `SCREEN_LORA_POSITION` | [ui_lora_position_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_position_ui.c) | None |
-| `SCREEN_LORA_TELEMETRY` | [ui_lora_telemetry_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_telemetry_ui.c) | None |
-| `SCREEN_LORA_SECURE_DM` | [ui_lora_securedm_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_securedm_ui.c) | None |
+| `SCREEN_LORA_TELEMETRY` | [ui_lora_telemetry_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_telemetry_ui.c) | `ui_lora_telemetry_close` |
+| `SCREEN_LORA_SECURE_DM` | [ui_lora_securedm_open](../../firmware_p4/components/Applications/ui/screens/lora/lora_securedm_ui.c) | `ui_lora_securedm_close` |
 | `SCREEN_WIFI_HANDSHAKE` | [ui_wifi_handshake_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_handshake_ui.c) | `ui_wifi_handshake_stop` |
+| `SCREEN_WIFI_ETHERNET` | [ui_wifi_ethernet_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_ethernet_ui.c) | `ui_wifi_ethernet_stop` |
 | `SCREEN_WIFI_HOTSPOT` | [ui_wifi_hotspot_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_hotspot_ui.c) | `ui_wifi_hotspot_stop` |
 | `SCREEN_IMU_MONITOR` | [ui_imu_monitor_open](../../firmware_p4/components/Applications/ui/screens/imu/imu_monitor_ui.c) | `ui_imu_monitor_stop` |
-| `SCREEN_SD_HEALTH` | [ui_sd_health_open](../../firmware_p4/components/Applications/ui/screens/settings/sd_health_ui.c) | None |
+| `SCREEN_SD_HEALTH` | [ui_sd_health_open](../../firmware_p4/components/Applications/ui/screens/settings/sd_health_ui.c) | `ui_sd_health_close` |
 | `SCREEN_USB_MOUSE` | [ui_usb_mouse_open](../../firmware_p4/components/Applications/ui/screens/badusb/usb_mouse_ui.c) | `ui_usb_mouse_stop` |
 
 ## Capture workflows

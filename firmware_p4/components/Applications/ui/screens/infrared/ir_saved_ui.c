@@ -32,10 +32,12 @@
 #include "msgbox_ui.h"
 #include "notify_ui.h"
 #include "ui_chrome.h"
+#include "ui_list.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_scroll.h"
 
 static const char *TAG = "IR_SAVED_UI";
 
@@ -44,21 +46,6 @@ static const char *TAG = "IR_SAVED_UI";
 
 #define IR_ICON        "/assets/icons/settings_input_antenna.bin"
 #define IR_SIGNAL_ICON "/assets/icons/settings_remote.bin"
-
-#define IRC_LEFT        6
-#define IRC_GUTTER      16
-#define IRC_TOP_Y       46
-#define IRC_LIST_PAD    2
-#define IRC_LIST_ROW    8
-#define IRC_CARD_H      86
-#define IRC_CARD_RADIUS 12
-#define IRC_CARD_PAD    10
-#define IRC_GLOW_W      14
-#define IRC_TRACK_X     (ui_screen_w() - 13)
-#define IRC_TRACK_Y     54
-#define IRC_TRACK_LEN   LV_MIN(232, ui_screen_h() - UI_CHROME_FOOTER_H - IRC_TRACK_Y)
-#define IRC_THUMB_H     45
-#define IRC_THUMB_ICON  "/assets/icons/drag_indicator.bin"
 
 typedef enum {
   LEVEL_FILES = 0,
@@ -77,8 +64,6 @@ static int s_file_count = 0;
 
 static lv_obj_t *s_file_list = NULL;
 static lv_obj_t *s_file_rows[MAX_FILES];
-static lv_obj_t *s_file_names[MAX_FILES];
-static lv_obj_t *s_file_thumb = NULL;
 
 static void build_screen(void);
 static void ir_saved_input(const input_event_t *ev, void *ctx);
@@ -175,36 +160,8 @@ static void on_delete_confirm(bool confirm) {
   ui_async_call(rebuild_async, NULL);
 }
 
-static void move_file_thumb(void) {
-  if (s_file_thumb == NULL || s_file_count <= 1)
-    return;
-  int thumb_h = lv_obj_get_height(s_file_thumb);
-  if (thumb_h <= 0)
-    thumb_h = IRC_THUMB_H;
-  int travel = IRC_TRACK_LEN - thumb_h;
-  if (travel < 0)
-    travel = 0;
-  int pos = IRC_TRACK_Y + (s_file * travel) / (s_file_count - 1);
-  lv_obj_set_y(s_file_thumb, pos);
-}
-
-static void style_file_row(int i, bool sel) {
-  lv_obj_t *card = s_file_rows[i];
-  if (card == NULL)
-    return;
-  if (sel) {
-    lv_obj_set_style_border_color(card, current_theme.border_accent, 0);
-    lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_shadow_color(card, current_theme.border_accent, 0);
-    lv_obj_set_style_shadow_width(card, IRC_GLOW_W, 0);
-    lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
-    lv_obj_set_style_shadow_spread(card, -2, 0);
-  } else {
-    lv_obj_set_style_border_color(card, current_theme.border_inactive, 0);
-    lv_obj_set_style_border_opa(card, LV_OPA_60, 0);
-    lv_obj_set_style_shadow_width(card, 0, 0);
-    lv_obj_set_style_shadow_opa(card, LV_OPA_TRANSP, 0);
-  }
+static void style_file_row(int i, bool is_selected) {
+  ui_list_row_focus(s_file_rows[i], is_selected);
 }
 
 static void update_file_selection(void) {
@@ -212,9 +169,8 @@ static void update_file_selection(void) {
     style_file_row(i, i == s_file);
   if (s_file_list != NULL && s_file >= 0 && s_file < s_file_count && s_file_rows[s_file] != NULL) {
     lv_obj_update_layout(s_file_list);
-    lv_obj_scroll_to_view(s_file_rows[s_file], LV_ANIM_ON);
+    ui_scroll_reveal(s_file_rows[s_file]);
   }
-  move_file_thumb();
 }
 
 static void build_files_list(void) {
@@ -225,88 +181,14 @@ static void build_files_list(void) {
 
   ui_chrome_header(s_screen, "SAVED SIGNALS", IR_ICON);
 
-  lv_obj_t *cont = lv_obj_create(s_screen);
+  lv_obj_t *cont = ui_list_create(s_screen);
   s_file_list = cont;
-  lv_obj_set_size(cont,
-                  ui_screen_w() - IRC_LEFT - IRC_GUTTER,
-                  ui_screen_h() - IRC_TOP_Y - UI_CHROME_FOOTER_H - 4);
-  lv_obj_align(cont, LV_ALIGN_TOP_LEFT, IRC_LEFT, IRC_TOP_Y);
-  lv_obj_set_style_bg_opa(cont, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(cont, 0, 0);
-  lv_obj_set_style_pad_all(cont, IRC_LIST_PAD, 0);
-  lv_obj_set_style_pad_row(cont, IRC_LIST_ROW, 0);
-  lv_obj_set_flex_flow(cont, LV_FLEX_FLOW_COLUMN);
-  lv_obj_add_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scroll_dir(cont, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(cont, LV_SCROLLBAR_MODE_OFF);
-  lv_obj_clear_flag(cont, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_MOMENTUM);
-
-  static const lv_point_precise_t ir_pulse_pts[] = {
-      {0, 20},  {0, 4},    {10, 4},   {10, 20}, {24, 20}, {24, 4},   {28, 4},  {28, 20},  {46, 20},
-      {46, 4},  {50, 4},   {50, 20},  {78, 20}, {78, 4},  {82, 4},   {82, 20}, {112, 20}, {112, 4},
-      {116, 4}, {116, 20}, {150, 20}, {150, 4}, {154, 4}, {154, 20}, {190, 20}};
-
-  for (int i = 0; i < s_file_count; i++) {
-    lv_obj_t *card = lv_obj_create(cont);
-    s_file_rows[i] = card;
-    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(card, lv_pct(100), IRC_CARD_H);
-    lv_obj_set_style_radius(card, IRC_CARD_RADIUS, 0);
-    lv_obj_set_style_pad_all(card, IRC_CARD_PAD, 0);
-    lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-    lv_obj_set_style_bg_grad_color(card, current_theme.bg_primary, 0);
-    lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-
-    lv_obj_t *name = lv_label_create(card);
-    s_file_names[i] = name;
-    lv_obj_set_width(name, lv_pct(100));
-    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-    lv_label_set_text(name, s_files[i].name);
-    lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(name, current_theme.text_main, 0);
-    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 0, 0);
-
-    lv_obj_t *proto = lv_label_create(card);
-    lv_obj_set_width(proto, lv_pct(100));
-    lv_label_set_long_mode(proto, LV_LABEL_LONG_DOT);
-    lv_label_set_text(proto, s_files[i].proto);
-    lv_obj_set_style_text_font(proto, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(proto, current_theme.text_secondary, 0);
-    lv_obj_align(proto, LV_ALIGN_TOP_LEFT, 0, 20);
-
-    lv_obj_t *pulse = lv_line_create(card);
-    lv_line_set_points(pulse, ir_pulse_pts, sizeof(ir_pulse_pts) / sizeof(ir_pulse_pts[0]));
-    lv_obj_align(pulse, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    lv_obj_set_style_line_color(pulse, current_theme.border_accent, 0);
-    lv_obj_set_style_line_opa(pulse, LV_OPA_COVER, 0);
-    lv_obj_set_style_line_width(pulse, 2, 0);
+  for (int i = 0; i < s_file_count; ++i) {
+    ui_list_entry_t entry = {
+        .title = s_files[i].name, .detail = s_files[i].proto, .icon = FILE_ICON_IR};
+    ui_list_row_t row = ui_list_row_create(cont, &entry);
+    s_file_rows[i] = row.root;
   }
-
-  static lv_point_precise_t ir_track_pts[2];
-  ir_track_pts[0].x = 0;
-  ir_track_pts[0].y = 0;
-  ir_track_pts[1].x = 0;
-  ir_track_pts[1].y = IRC_TRACK_LEN;
-  lv_obj_t *track = lv_line_create(s_screen);
-  lv_line_set_points(track, ir_track_pts, 2);
-  lv_obj_set_pos(track, IRC_TRACK_X, IRC_TRACK_Y);
-  lv_obj_set_style_line_color(track, current_theme.border_inactive, 0);
-  lv_obj_set_style_line_opa(track, LV_OPA_COVER, 0);
-  lv_obj_set_style_line_width(track, 3, 0);
-  lv_obj_set_style_line_dash_width(track, 4, 0);
-  lv_obj_set_style_line_dash_gap(track, 4, 0);
-
-  lv_image_dsc_t *thumb = assets_get(IRC_THUMB_ICON);
-  s_file_thumb = lv_image_create(s_screen);
-  if (thumb != NULL)
-    lv_image_set_src(s_file_thumb, thumb);
-  lv_obj_set_pos(s_file_thumb, IRC_TRACK_X - 4, IRC_TRACK_Y);
-  lv_obj_move_foreground(s_file_thumb);
-
-  lv_obj_update_layout(cont);
   update_file_selection();
 
   ui_chrome_footer(s_screen, "OK Open   BACK Back");
@@ -318,7 +200,6 @@ static void build_screen(void) {
     s_screen = NULL;
   }
   s_file_list = NULL;
-  s_file_thumb = NULL;
   s_cr = (capture_result_t){0};
 
   s_screen = ui_chrome_screen_create();

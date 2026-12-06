@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "subghz_frequency_ui.h"
+#include "control_skin_ui.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -441,13 +442,12 @@ void ui_subghz_frequency_open(void) {
                  width - 2 * HERO_PAD,
                  &lv_font_montserrat_12,
                  current_theme.text_secondary);
-  s_meter = lv_bar_create(hero);
+  s_meter = control_skin_progress_create(hero);
   lv_obj_set_pos(s_meter, HERO_PAD, hero_height - 8);
   lv_obj_set_size(s_meter, width - 2 * HERO_PAD, 3);
   lv_bar_set_range(s_meter, DBM_MIN, DBM_MAX);
   lv_bar_set_value(s_meter, DBM_MIN, LV_ANIM_OFF);
   lv_obj_set_style_bg_color(s_meter, current_theme.border_inactive, LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s_meter, current_theme.border_accent, LV_PART_INDICATOR);
   top += hero_height + GAP;
   s_scan =
       label(s_screen, MARGIN, top, width, &lv_font_montserrat_12, current_theme.text_secondary);

@@ -27,6 +27,7 @@ extern "C" {
  *        LEFT returns to the LoRa chat hub.
  */
 void ui_lora_traceroute_open(void);
+void ui_lora_traceroute_close(void);
 
 #ifdef __cplusplus
 }

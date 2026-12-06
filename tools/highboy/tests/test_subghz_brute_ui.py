@@ -24,10 +24,18 @@ UI = ROOT / "firmware_p4/components/Applications/ui"
 WORK = BASE / "subghz-brute"
 WORK.mkdir(parents=True, exist_ok=True)
 NOTICE = (UI / "screens/subghz/subghz_brute_ui.c").read_text().split("#include", 1)[0]
-for name in ("notify_ui.h", "ui_chrome.h", "ui_feedback.h", "ui_manager.h", "ui_metrics.h", "ui_semantic.h", "ui_theme.h"):
+for name in ("control_skin_ui.h", "notify_ui.h", "ui_chrome.h", "ui_feedback.h", "ui_manager.h", "ui_metrics.h", "ui_semantic.h", "ui_theme.h"):
     (WORK / name).write_text(NOTICE + "#pragma once\n")
-(WORK / "esp_log.h").write_text(NOTICE + "#define ESP_LOGI(tag,...) ((void)(tag))\n#define ESP_LOGW(tag,...) ((void)(tag))\n")
+(WORK / "esp_log.h").write_text(NOTICE + "#define ESP_LOGE(tag,...) ((void)(tag))\n#define ESP_LOGI(tag,...) ((void)(tag))\n#define ESP_LOGW(tag,...) ((void)(tag))\n")
 (WORK / "esp_err.h").write_text(NOTICE + "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_FAIL -1\n#define ESP_ERR_NO_MEM 0x101\nstatic const char *esp_err_to_name(int e) { return e ? \"ESP_FAIL\" : \"ESP_OK\"; }\n")
+skin = (UI / "components/button/control_skin_ui.c").read_text()
+start = skin.index("lv_obj_t *control_skin_progress_create(")
+opening = skin.index("{", start)
+end, depth = opening + 1, 1
+while depth:
+    depth += (skin[end] == "{") - (skin[end] == "}")
+    end += 1
+progress_constructor = skin[start:end]
 code = r'''
 #include <assert.h>
 #include <stdio.h>
@@ -64,7 +72,12 @@ esp_err_t subghz_brute_start(const char *protocol, uint8_t bits, uint32_t freq) 
 }
 void subghz_brute_stop(void) { ++stops; }
 bool subghz_brute_get_status(subghz_brute_status_t *out) { *out = result; return true; }
+#include "esp_log.h"
+static const char *TAG = "TEST";
+PROGRESS_CONSTRUCTOR
+#define TAG SCREEN_TAG
 #include "subghz_brute_ui.c"
+#undef TAG
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *buffer) { lv_display_flush_ready(display); }
 int main(void) {
   lv_init(); lv_display_t *display = lv_display_create(240, 320);
@@ -97,7 +110,7 @@ int main(void) {
   puts("PASS: sweep UI partial/error counts, close hooks, themes and non-overlapping portrait/landscape");
 }
 '''
-(WORK / "test.c").write_text(NOTICE + code)
+(WORK / "test.c").write_text(NOTICE + code.replace("PROGRESS_CONSTRUCTOR", progress_constructor))
 command = ["cc", "-std=gnu11", "-g", "-fsanitize=undefined,bounds", "-fno-sanitize-recover=all", "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE"]
 for folder in (WORK, BASE, UI / "screens/subghz", UI / "screens/subghz/include", ROOT / "firmware_p4/components/Applications/SubGhz/include", ROOT / "firmware_p4/managed_components/lvgl__lvgl"):
     command += ["-I" + str(folder)]

@@ -18,16 +18,23 @@
 #include <stdio.h>
 
 #include "esp_random.h"
+#include "esp_log.h"
 #include "lvgl.h"
 #include "nvs.h"
 
 #include "buttons_gpio.h"
 #include "game_fx.h"
+#include "control_skin_ui.h"
+#include "notify_ui.h"
 #include "ui_metrics.h"
 #include "st7789.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
 
+static const char *TAG = "SNAKE_UI";
+
+#define MESSAGE_MARGIN   60
+#define MESSAGE_PAD      14
 #define TICK_MS          33
 #define STEP_TICKS       4
 #define CELL             16
@@ -255,6 +262,13 @@ void ui_snake_stop(void) {
   }
 }
 
+static void on_delete(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_snake_stop();
+    s_screen = NULL;
+  }
+}
+
 void ui_snake_open(void) {
   ui_snake_stop();
   if (s_screen != NULL) {
@@ -265,6 +279,8 @@ void ui_snake_open(void) {
   s_best = load_best();
 
   s_screen = lv_obj_create(NULL);
+  if (s_screen == NULL)
+    goto cleanup;
   lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
   lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
@@ -278,6 +294,8 @@ void ui_snake_open(void) {
   s_origin_y = TOPBAR + (h - TOPBAR - s_rows * CELL) / 2;
 
   s_food_obj = lv_obj_create(s_screen);
+  if (s_food_obj == NULL)
+    goto cleanup;
   lv_obj_remove_flag(s_food_obj, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(s_food_obj, CELL - 2, CELL - 2);
   lv_obj_set_style_radius(s_food_obj, LV_RADIUS_CIRCLE, 0);
@@ -287,6 +305,8 @@ void ui_snake_open(void) {
 
   for (int i = 0; i < MAX_SEG; i++) {
     s_seg[i] = lv_obj_create(s_screen);
+    if (s_seg[i] == NULL)
+      goto cleanup;
     lv_obj_remove_flag(s_seg[i], LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(s_seg[i], CELL - 1, CELL - 1);
     lv_obj_set_style_radius(s_seg[i], 3, 0);
@@ -297,21 +317,20 @@ void ui_snake_open(void) {
   }
 
   s_score_lbl = lv_label_create(s_screen);
+  if (s_score_lbl == NULL)
+    goto cleanup;
   lv_obj_set_style_text_color(s_score_lbl, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_score_lbl, &lv_font_montserrat_14, 0);
   lv_obj_align(s_score_lbl, LV_ALIGN_TOP_MID, 0, 5);
 
-  s_msg_panel = lv_obj_create(s_screen);
-  lv_obj_remove_flag(s_msg_panel, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(s_msg_panel, w - 60, LV_SIZE_CONTENT);
-  lv_obj_align(s_msg_panel, LV_ALIGN_CENTER, 0, 0);
-  lv_obj_set_style_radius(s_msg_panel, 14, 0);
-  lv_obj_set_style_bg_color(s_msg_panel, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(s_msg_panel, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(s_msg_panel, 2, 0);
-  lv_obj_set_style_border_color(s_msg_panel, ui_theme_get_accent(), 0);
-  lv_obj_set_style_pad_all(s_msg_panel, 14, 0);
+  s_msg_panel = control_skin_card_create(s_screen, ui_screen_w() - MESSAGE_MARGIN, LV_SIZE_CONTENT);
+  if (s_msg_panel == NULL)
+    goto cleanup;
+  lv_obj_center(s_msg_panel);
+  lv_obj_set_style_pad_all(s_msg_panel, MESSAGE_PAD, 0);
   s_msg_lbl = lv_label_create(s_msg_panel);
+  if (s_msg_lbl == NULL)
+    goto cleanup;
   lv_obj_set_style_text_color(s_msg_lbl, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_msg_lbl, &lv_font_montserrat_14, 0);
   lv_obj_set_width(s_msg_lbl, lv_pct(100));
@@ -326,6 +345,17 @@ void ui_snake_open(void) {
     lv_obj_remove_flag(s_msg_panel, LV_OBJ_FLAG_HIDDEN);
   }
 
+  lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
   ui_input_set_screen_handler(handle_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
+  return;
+cleanup:
+  ui_snake_stop();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ESP_LOGE(TAG, "Cannot allocate game screen");
+  notify(NOTIFY_WARNING, "Game display unavailable");
+  ui_switch_screen(SCREEN_GAMES_MENU);
 }

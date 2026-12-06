@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "system_update_ui.h"
+#include "control_skin_ui.h"
 
 #include <stdio.h>
 
@@ -26,13 +27,16 @@
 #include "ui_chrome.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
+#include "ui_metrics.h"
+#include "notify_ui.h"
 
 #define UPDATE_TASK_STACK   6144
 #define UPDATE_REFRESH_MS   200
 #define UPDATE_MESSAGE_SIZE 80
-#define UPDATE_WIDTH        212
-#define UPDATE_STATUS_Y     100
-#define UPDATE_BAR_Y        160
+#define UPDATE_WIDTH        (ui_screen_w() - 24)
+#define UPDATE_BODY_HEIGHT  (ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H)
+#define UPDATE_STATUS_Y     (UI_CHROME_HEADER_H + UPDATE_BODY_HEIGHT / 4)
+#define UPDATE_BAR_Y        (UI_CHROME_HEADER_H + UPDATE_BODY_HEIGHT * 2 / 3)
 #define UPDATE_BAR_HEIGHT   14
 #define UPDATE_PROGRESS_MAX 100
 
@@ -134,12 +138,17 @@ static void refresh(lv_timer_t *timer) {
   lv_bar_set_value(s_bar, snapshot.percent, LV_ANIM_OFF);
 }
 
+void ui_system_update_close(void) {
+  if (s_timer != NULL) {
+    lv_timer_delete(s_timer);
+    s_timer = NULL;
+  }
+}
+
 static void screen_deleted(lv_event_t *event) {
   if (lv_event_get_target(event) != s_screen)
     return;
-  if (s_timer != NULL)
-    lv_timer_delete(s_timer);
-  s_timer = NULL;
+  ui_system_update_close();
   s_screen = s_status = s_bar = NULL;
 }
 
@@ -153,36 +162,52 @@ static void update_input(const input_event_t *event, void *context) {
   if (phase == SYSTEM_UPDATE_WRITING || phase == SYSTEM_UPDATE_REBOOTING)
     return;
   if (event->button == INPUT_BTN_BACK)
-    ui_switch_screen(SCREEN_DEV_MENU);
+    ui_switch_screen(SCREEN_SETTINGS_DEV);
   else if (event->button == INPUT_BTN_OK && s_timer != NULL)
     start_worker(phase == SYSTEM_UPDATE_READY);
 }
 
 void ui_system_update_open(void) {
-  if (s_timer != NULL)
-    lv_timer_delete(s_timer);
-  s_timer = NULL;
-  s_screen = lv_obj_create(NULL);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
+  ui_system_update_close();
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
   ui_chrome_header(s_screen, "P4 UPDATE", "/assets/icons/system_update.bin");
   ui_chrome_footer(s_screen, "OK Install / Recheck    BACK Exit");
   lv_obj_t *version = lv_label_create(s_screen);
+  if (version == NULL)
+    goto cleanup;
+  lv_obj_set_size(version, UPDATE_WIDTH, lv_font_get_line_height(&lv_font_montserrat_14));
+  lv_label_set_long_mode(version, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_font(version, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(version, current_theme.text_main, 0);
   lv_label_set_text_fmt(version, "Installed: %s", ota_get_current_version());
   lv_obj_align(version, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
   s_status = lv_label_create(s_screen);
-  lv_obj_set_width(s_status, UPDATE_WIDTH);
+  if (s_status == NULL)
+    goto cleanup;
+  lv_obj_set_size(s_status, UPDATE_WIDTH, UPDATE_BAR_Y - UPDATE_STATUS_Y - 8);
+  lv_label_set_long_mode(s_status, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_font(s_status, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(s_status, current_theme.text_main, 0);
   lv_obj_align(s_status, LV_ALIGN_TOP_MID, 0, UPDATE_STATUS_Y);
-  s_bar = lv_bar_create(s_screen);
+  s_bar = control_skin_progress_create(s_screen);
+  if (s_bar == NULL)
+    goto cleanup;
   lv_obj_set_size(s_bar, UPDATE_WIDTH, UPDATE_BAR_HEIGHT);
   lv_obj_align(s_bar, LV_ALIGN_TOP_MID, 0, UPDATE_BAR_Y);
   lv_bar_set_range(s_bar, 0, UPDATE_PROGRESS_MAX);
   lv_obj_t *path = lv_label_create(s_screen);
-  lv_obj_set_width(path, UPDATE_WIDTH);
+  if (path == NULL)
+    goto cleanup;
+  lv_obj_set_size(path, UPDATE_WIDTH, lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(path, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_font(path, &lv_font_montserrat_12, 0);
+  lv_obj_set_style_text_color(path, current_theme.text_secondary, 0);
   lv_label_set_text(path, OTA_UPDATE_PATH);
   lv_obj_align(path, LV_ALIGN_BOTTOM_MID, 0, -UI_CHROME_FOOTER_H);
-  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
+
   ui_input_set_screen_handler(update_input, NULL);
   // The delete handler owns this slot across deferred screen deletion.
   ui_screen_load(s_screen);
@@ -194,4 +219,12 @@ void ui_system_update_open(void) {
   }
   start_worker(false);
   refresh(s_timer);
+  return;
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate update display");
+  ui_system_update_close();
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  ui_switch_screen(SCREEN_SETTINGS_DEV);
+  notify(NOTIFY_WARNING, "Update display unavailable");
 }

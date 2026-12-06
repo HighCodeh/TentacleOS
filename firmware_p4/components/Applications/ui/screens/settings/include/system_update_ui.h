@@ -22,6 +22,7 @@ extern "C" {
 
 /** @brief Open the P4 SD-update screen with native OTA progress and error reporting. */
 void ui_system_update_open(void);
+void ui_system_update_close(void);
 
 #ifdef __cplusplus
 }

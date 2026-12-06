@@ -24,9 +24,11 @@ exec(fixture[:fixture.index('for path in (UI /')].replace('subghz-presets','lora
 code=code.replace('static void led_signal_error(void) { assert(false); }','static void led_signal_error(void) { ++notices; }')
 code=code.replace('(void)type; (void)message; assert(false);','(void)type; (void)message;')
 LORA=ROOT/'firmware_p4/components/Applications/LoRa'
-for path in (UI/'components/toggle/toggle_ui.c', UI/'components/intensity_bar/intensity_bar_ui.c',
+for path in (UI/'components/button/control_glyphs.c', UI/'components/button/control_skin_ui.c',
+             UI/'components/scroll/ui_scroll.c', UI/'components/file_icon/file_icon_ui.c',
+             UI/'components/list/ui_list.c', UI/'components/toggle/toggle_ui.c', UI/'components/intensity_bar/intensity_bar_ui.c',
              UI/'components/menu_component/menu_component_ui.c'):
-    code+='\n#include "'+str(path)+'"\n'
+    code += f'\n#define TAG fixture_{path.stem}_tag\n#include "{path}"\n#undef TAG\n'
 code+=r'''
 #include "esp_log.h"
 #include "meshcore.h"
@@ -175,11 +177,11 @@ int main(void) {
 test=WORK/'test.c';test.write_text(NOTICE+code)
 command=['cc','-std=gnu11','-g','-fsanitize=undefined,bounds','-fno-sanitize-recover=all',
  '-DLV_CONF_INCLUDE_SIMPLE','-DLV_KCONFIG_IGNORE','-I'+str(WORK),'-I'+str(BASE)]
-for folder in ('components/menu_component','components/toggle','components/intensity_bar'):
+for folder in ('components/menu_component','components/toggle','components/intensity_bar','components/button','components/file_icon'):
     command+=['-I'+str(UI/folder/'include')]
 for folder in ('meshcore','meshtastic'):
     command+=['-I'+str(LORA/folder/'include')]
-command+=['-I'+str(ROOT/'firmware_p4/components/Drivers/sx1262/include'),
+command+=['-I'+str(UI/'include'), '-I'+str(ROOT/'firmware_p4/components/Drivers/sx1262/include'),
  '-I'+str(ROOT/'firmware_p4/managed_components/lvgl__lvgl'),str(test),
  str(BASE/'build/lvgl-build/lib/liblvgl.a'),'-lm','-o',str(WORK/'test')]
 subprocess.run(command,check=True,timeout=60)

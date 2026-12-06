@@ -28,6 +28,7 @@
 #include "lvgl.h"
 
 #include "nfc_sim.h"
+#include "ui_list.h"
 
 /**
  * @brief Accent title + underline at the top of @p parent.
@@ -46,6 +47,9 @@ lv_obj_t *nfc_ui_header(lv_obj_t *parent, const char *title);
  * @return The created panel object.
  */
 lv_obj_t *nfc_ui_card_panel(lv_obj_t *parent, const nfc_sim_card_t *card);
+
+/** Shared file row with protocol and complete UID; filename may be NULL. */
+ui_list_row_t nfc_ui_file_row(lv_obj_t *parent, const nfc_sim_card_t *card, const char *filename);
 
 /**
  * @brief The accent colour of @p card's palette (for matching rings/glow to a card).

@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "about_settings_ui.h"
+#include "ui_scroll.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -104,7 +105,7 @@ void ui_about_settings_open(void) {
   lv_obj_set_size(col, CONTENT_WIDTH, ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
   lv_obj_align(col, LV_ALIGN_TOP_LEFT, CONTENT_MARGIN, UI_CHROME_HEADER_H);
   lv_obj_add_flag(col, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scroll_dir(col, LV_DIR_VER);
+  ui_scroll_vertical(col);
   lv_obj_set_style_pad_ver(col, 8, 0);
   lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);

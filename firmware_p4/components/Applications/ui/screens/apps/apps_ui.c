@@ -21,6 +21,7 @@
 #include "apps_ui.h"
 
 #include "esp_attr.h"
+#include "esp_log.h"
 #include "lvgl.h"
 #include "misc/cache/instance/lv_image_cache.h"
 
@@ -29,6 +30,10 @@
 #include "menu_component_ui.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
+#include "ui_chrome.h"
+#include "notify_ui.h"
+
+static const char *TAG = "APPS_UI";
 
 #define APP_ICON "/assets/icons/description.bin"
 
@@ -37,15 +42,22 @@ EXT_RAM_BSS_ATTR static menu_component_t s_menu;
 EXT_RAM_BSS_ATTR static app_reg_entry_t s_reg[APP_REG_MAX];
 static int s_count = 0;
 
-static void apps_deleted(lv_event_t *event) {
-  (void)event;
-  // Delete image widgets before dropping the registry-backed icon descriptors.
-  if (s_menu.items_cont != NULL)
+void ui_apps_close(void) {
+  if (s_menu.items_cont != NULL) {
     lv_obj_clean(s_menu.items_cont);
+    s_menu.items_cont = NULL;
+  }
   for (int i = 0; i < s_count; ++i)
     lv_image_cache_drop(&s_reg[i].icon);
   app_registry_free(s_reg, s_count);
   s_count = 0;
+}
+
+static void apps_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen) {
+    ui_apps_close();
+    s_screen = NULL;
+  }
 }
 
 static void launch_selected(void) {
@@ -82,19 +94,20 @@ static void apps_input(const input_event_t *ev, void *ctx) {
 }
 
 void ui_apps_open(void) {
+  ui_apps_close();
   if (s_screen != NULL) {
     lv_obj_del(s_screen); // deletes the icon widgets before we free their pixels
     s_screen = NULL;
   }
-  app_registry_free(s_reg, s_count);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, apps_deleted, LV_EVENT_DELETE, NULL);
   s_count = app_registry_scan(s_reg, APP_REG_MAX);
 
-  s_screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen, lv_color_black(), 0);
-  lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
-
   s_menu = menu_component_create(s_screen, "SD APPLICATIONS", NULL);
+  if (s_menu.items_cont == NULL)
+    goto cleanup;
   if (s_count == 0) {
     menu_component_add_section(&s_menu, "No SD applications installed");
     menu_component_add_section(&s_menu, "Copy signed .hb bundles to");
@@ -102,15 +115,25 @@ void ui_apps_open(void) {
   } else {
     for (int i = 0; i < s_count; i++) {
       const char *label = s_reg[i].title[0] ? s_reg[i].title : s_reg[i].file;
-      if (s_reg[i].has_icon)
-        menu_component_add_item_dsc(&s_menu, &s_reg[i].icon, label);
-      else
-        menu_component_add_item(&s_menu, APP_ICON, label);
+      lv_obj_t *row = s_reg[i].has_icon
+                          ? menu_component_add_item_dsc(&s_menu, &s_reg[i].icon, label)
+                          : menu_component_add_item(&s_menu, APP_ICON, label);
+      if (row == NULL)
+        goto cleanup;
     }
   }
   menu_component_set_hint(&s_menu, "OK verify + open   BACK exit");
-  lv_obj_add_event_cb(s_screen, apps_deleted, LV_EVENT_DELETE, NULL);
 
   ui_input_set_screen_handler(apps_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
+  return;
+cleanup:
+  ui_apps_close();
+  if (s_screen != NULL) {
+    lv_obj_delete(s_screen);
+    s_screen = NULL;
+  }
+  ESP_LOGE(TAG, "Cannot allocate application browser");
+  ui_switch_screen(SCREEN_DEV_MENU);
+  notify(NOTIFY_WARNING, "Application browser unavailable");
 }

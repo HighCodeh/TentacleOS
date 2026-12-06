@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "rfid_menu_ui.h"
+#include "control_skin_ui.h"
 #include "esp_attr.h"
 
 #include <stdio.h>
@@ -36,14 +37,14 @@
 #include "menu_component_ui.h"
 #include "msgbox_ui.h"
 #include "notify_ui.h"
-#include "page_dots_ui.h"
+#include "ui_list.h"
+#include "ui_scroll.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
 #include "ui_metrics.h"
-#include "waves_ui.h"
 
 static const char *TAG = "RFID_UI";
 
@@ -91,10 +92,8 @@ static const char *TAG = "RFID_UI";
 #define BEAM_MS     820
 #define BEAM_GLOW_W 10
 
-#define HEX_BYTES     6
-#define HEX_BUF_LEN   24
-#define HEX_Y_OFS     46
-#define HEX_UPDATE_MS 80
+#define HEX_BYTES 6
+#define HEX_Y_OFS 46
 
 #define PROG_W     154
 #define PROG_H     4
@@ -106,7 +105,6 @@ static const char *TAG = "RFID_UI";
 #define CARD_PAD      12
 #define CARD_BORDER   1
 #define CARD_SHADOW_W 12
-#define CARD_Y_OFS    18
 #define CARD_RISE_PX  26
 #define CARD_RISE_MS  300
 
@@ -129,21 +127,7 @@ static const char *TAG = "RFID_UI";
 
 #define HINT_SAVED "UP/DOWN choose   OK open   BACK exit"
 
-#define SAVED_CF_CARD_W     210
-#define SAVED_CF_CARD_H     122
-#define SAVED_CF_PEEK       60
-#define SAVED_CF_RADIUS     14
-#define SAVED_CF_SEL_BORDER 3
-#define SAVED_CF_GLOW_W     14
-#define SAVED_CF_SCROLL_OFS 6
-#define SAVED_CF_DOTS_Y     (-28)
-#define SAVED_CF_TOP        0x3A1170
-#define SAVED_CF_BOT        0x140230
-#define SAVED_CF_EDGE       0xB060FF
-#define SAVED_CF_CHIP_TOP   0xD9A521
-#define SAVED_CF_CHIP_BOT   0xF4D36B
-#define SAVED_CF_CHIP_LINE  0x7A5A10
-#define SAVED_DETAIL_BUF    48
+#define SAVED_DETAIL_BUF 48
 
 #define WIEGAND_FC_SHIFT 16
 #define WIEGAND_FC_MASK  0xFF
@@ -161,32 +145,14 @@ static const char *TAG = "RFID_UI";
 #define CARD_LINE_Y  66
 #define CARD_META_Y  83
 
-#define TX_DOT_SIZE     12
-#define TX_DOT_GAP      4
-#define TX_DOT_COUNT    3
-#define TX_DOT_BLINK_MS 400
-#define TX_DOT_Y_OFS    -30
-
-#define EMU_TX_LABEL_Y  -46
-#define EMU_TX_BLINK_MS 600
-#define STATUS_BLINK_LO LV_OPA_40
-
-#define CLONE_REVEAL_MS 1200
-#define CLONE_WRITE_MS  2200
-#define CLONE_BAR_Y_OFS 50
-
 #define READ_STATUS_BUSY "Reading"
-#define EMU_TX_BUSY      "Transmitting"
 
 #define HINT_SCAN "BACK  Cancel"
 #define HINT_SHOW "BACK  Exit"
 #define HINT_MENU "UP/DOWN choose   OK do   BACK exit"
 #define HINT_ADD  "OK edit   L/R change   BACK exit"
 
-#define CARD_TITLE    "EM4100"
 #define CARD_SUBTITLE "Low-Frequency 125 kHz"
-#define CARD_LINE     "UID  1A 2B 3C 4D 55"
-#define CARD_META     "64-bit  |  Read-only"
 
 static const char *const WIEGAND_LINES[] = {
     "Format:  HID 26-bit",
@@ -232,13 +198,9 @@ typedef enum {
   VIEW_OPTIONS,
   VIEW_SAVED,
   VIEW_SAVED_INFO,
-  VIEW_EMULATE,
-  VIEW_CLONE,
   VIEW_ADD,
   VIEW_COUNT
 } rfid_view_t;
-
-enum { CL_READ, CL_REVEAL, CL_WRITE, CL_DONE };
 
 static lv_obj_t *s_screen = NULL;
 EXT_RAM_BSS_ATTR static menu_component_t s_menu;
@@ -252,10 +214,8 @@ static lv_timer_t *s_scan_timer = NULL;
 static lv_obj_t *s_status_lbl = NULL;
 static lv_obj_t *s_scan_group = NULL;
 static lv_obj_t *s_hex_lbl = NULL;
-static lv_obj_t *s_waves = NULL;
 static lv_obj_t *s_hint = NULL;
 static uint32_t s_scan_start = 0;
-static uint32_t s_hex_stamp = 0;
 static bool s_card_revealed = false;
 static bool s_saved = false;
 static capture_result_t s_cr = {0};
@@ -276,23 +236,7 @@ static button_ui_t s_info_delete;
 static int s_info_sel = 0;
 
 static lv_obj_t *s_fob[RFID_MAX_CARDS];
-static lv_obj_t *s_fob_name[RFID_MAX_CARDS];
-static lv_obj_t *s_fob_id[RFID_MAX_CARDS];
 static lv_obj_t *s_saved_cont = NULL;
-static page_dots_t s_dots;
-static bool s_has_dots = false;
-
-static char s_emu_title[24];
-static char s_emu_sub[28];
-static char s_emu_line[40];
-static char s_emu_meta[28];
-static char s_emu_freq[40];
-
-static int s_clone_stage = CL_READ;
-static uint32_t s_clone_start = 0;
-static lv_obj_t *s_clone_card = NULL;
-static lv_obj_t *s_clone_freq = NULL;
-static lv_obj_t *s_clone_bar = NULL;
 
 static int s_add_proto = 0;
 static int s_add_bits = 1;
@@ -444,33 +388,6 @@ static void fade_in(lv_obj_t *obj, uint32_t duration_ms, uint32_t delay_ms) {
   lv_anim_set_delay(&a, delay_ms);
   lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
   lv_anim_start(&a);
-}
-
-static void blink_loop(lv_obj_t *obj, lv_opa_t low, uint32_t half_ms) {
-  lv_anim_t a;
-  lv_anim_init(&a);
-  lv_anim_set_var(&a, obj);
-  lv_anim_set_exec_cb(&a, opa_cb);
-  lv_anim_set_values(&a, low, LV_OPA_COVER);
-  lv_anim_set_duration(&a, half_ms);
-  lv_anim_set_playback_duration(&a, half_ms);
-  lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-  lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-  lv_anim_start(&a);
-}
-
-static void scramble_hex(char *out, size_t n, uint32_t seed) {
-  static const char H[] = "0123456789ABCDEF";
-  size_t p = 0;
-  for (int i = 0; i < HEX_BYTES && p + 3 < n; i++) {
-    seed = seed * 1103515245u + 12345u;
-    uint8_t b = (uint8_t)((seed >> 16) & 0xFF);
-    out[p++] = H[(b >> 4) & 0xF];
-    out[p++] = H[b & 0xF];
-    if (i < HEX_BYTES - 1)
-      out[p++] = ' ';
-  }
-  out[p] = '\0';
 }
 
 static lv_obj_t *build_data_card(lv_obj_t *parent,
@@ -653,15 +570,13 @@ static void build_scan_field(void) {
   lv_obj_set_style_text_font(s_hex_lbl, &lv_font_montserrat_14, 0);
   lv_obj_align(s_hex_lbl, LV_ALIGN_CENTER, 0, HEX_Y_OFS);
 
-  lv_obj_t *prog = lv_bar_create(s_scan_group);
+  lv_obj_t *prog = control_skin_progress_create(s_scan_group);
   lv_obj_set_size(prog, PROG_W, PROG_H);
   lv_obj_align(prog, LV_ALIGN_CENTER, 0, PROG_Y_OFS);
   lv_bar_set_range(prog, 0, 100);
   lv_bar_set_value(prog, 0, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(prog, current_theme.bg_secondary, LV_PART_MAIN);
   lv_obj_set_style_bg_opa(prog, LV_OPA_COVER, LV_PART_MAIN);
   lv_obj_set_style_radius(prog, PROG_H / 2, LV_PART_MAIN);
-  lv_obj_set_style_bg_color(prog, current_theme.border_accent, LV_PART_INDICATOR);
   lv_obj_set_style_bg_opa(prog, LV_OPA_COVER, LV_PART_INDICATOR);
   lv_obj_set_style_radius(prog, PROG_H / 2, LV_PART_INDICATOR);
 
@@ -714,7 +629,6 @@ static void build_read(void) {
   s_card_revealed = false;
   s_saved = false;
   s_scan_start = lv_tick_get();
-  s_hex_stamp = s_scan_start;
 
   s_status_lbl = lv_label_create(s_screen);
   lv_label_set_text(s_status_lbl, READ_STATUS_BUSY);
@@ -736,42 +650,7 @@ static void build_read(void) {
 
 static void build_saved_empty(void) {
   ui_chrome_header(s_screen, "SAVED CARDS", SAVED_ICON);
-
-  lv_obj_t *card = lv_obj_create(s_screen);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(card, 200, 104);
-  lv_obj_align(card, LV_ALIGN_CENTER, 0, 6);
-  lv_obj_set_style_radius(card, 13, 0);
-  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_border_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(card, 16, 0);
-  lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(card, -4, 0);
-  lv_obj_set_style_pad_all(card, 10, 0);
-  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(card, 6, 0);
-
-  lv_image_dsc_t *dsc = assets_get(SAVED_ICON);
-  if (dsc != NULL) {
-    lv_obj_t *img = lv_image_create(card);
-    lv_image_set_src(img, dsc);
-    lv_obj_set_style_image_recolor(img, current_theme.text_main, 0);
-    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
-  }
-  lv_obj_t *t = lv_label_create(card);
-  lv_label_set_text(t, "No saved cards");
-  lv_obj_set_style_text_font(t, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(t, current_theme.text_main, 0);
-  lv_obj_t *s = lv_label_create(card);
-  lv_label_set_text(s, "Read or add a tag first");
-  lv_obj_set_style_text_font(s, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(s, current_theme.text_secondary, 0);
-
+  ui_list_empty_create(s_screen, "No saved cards", "Read or add a tag first", FILE_ICON_RFID);
   s_hint = ui_chrome_footer(s_screen, HINT_SHOW);
 }
 
@@ -801,118 +680,17 @@ static void saved_row_detail(const rfid_card_t *c, char *out, size_t n) {
 }
 
 static void saved_apply_selection(void) {
-  lv_color_t accent = current_theme.border_accent;
-  lv_color_t edge = lv_color_hex(SAVED_CF_EDGE);
-  for (int i = 0; i < s_card_count; i++) {
-    lv_obj_t *f = s_fob[i];
-    int y = i * SAVED_CF_PEEK;
-    if (i > s_saved_sel)
-      y += (SAVED_CF_CARD_H - SAVED_CF_PEEK);
-    lv_obj_align(f, LV_ALIGN_TOP_MID, 0, y);
-
-    bool sel = (i == s_saved_sel);
-    if (sel) {
-      lv_obj_set_style_border_width(f, SAVED_CF_SEL_BORDER, 0);
-      lv_obj_set_style_border_color(f, accent, 0);
-      lv_obj_set_style_shadow_color(f, accent, 0);
-      lv_obj_set_style_shadow_width(f, SAVED_CF_GLOW_W, 0);
-      lv_obj_set_style_shadow_opa(f, LV_OPA_50, 0);
-      lv_obj_set_style_shadow_spread(f, -3, 0);
-    } else {
-      lv_obj_set_style_border_width(f, 1, 0);
-      lv_obj_set_style_border_color(f, edge, 0);
-      lv_obj_set_style_shadow_width(f, 0, 0);
-      lv_obj_set_style_shadow_opa(f, LV_OPA_TRANSP, 0);
-    }
-  }
-
-  int sy = s_saved_sel * SAVED_CF_PEEK - SAVED_CF_SCROLL_OFS;
-  if (sy < 0)
-    sy = 0;
-  if (s_saved_cont != NULL)
-    lv_obj_scroll_to_y(s_saved_cont, sy, LV_ANIM_OFF);
-  if (s_has_dots)
-    page_dots_set(&s_dots, s_saved_sel);
+  for (int i = 0; i < s_card_count; i++)
+    ui_list_row_focus(s_fob[i], i == s_saved_sel);
+  if (s_saved_sel >= 0 && s_saved_sel < s_card_count)
+    ui_scroll_reveal(s_fob[s_saved_sel]);
 }
 
 static void build_saved_card(int i) {
-  lv_color_t edge = lv_color_hex(SAVED_CF_EDGE);
-  lv_color_t text = lv_color_white();
-
-  lv_obj_t *card = lv_obj_create(s_saved_cont);
-  s_fob[i] = card;
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(card, SAVED_CF_CARD_W, SAVED_CF_CARD_H);
-  lv_obj_set_style_radius(card, SAVED_CF_RADIUS, 0);
-  lv_obj_set_style_pad_all(card, 12, 0);
-  lv_obj_set_style_bg_color(card, lv_color_hex(SAVED_CF_TOP), 0);
-  lv_obj_set_style_bg_grad_color(card, lv_color_hex(SAVED_CF_BOT), 0);
-  lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_VER, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_border_color(card, edge, 0);
-  lv_obj_set_style_shadow_color(card, edge, 0);
-  lv_obj_set_style_shadow_width(card, 10, 0);
-  lv_obj_set_style_shadow_opa(card, LV_OPA_30, 0);
-
-  lv_obj_t *chip = lv_obj_create(card);
-  lv_obj_remove_flag(chip, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(chip, 30, 22);
-  lv_obj_align(chip, LV_ALIGN_TOP_LEFT, 0, 0);
-  lv_obj_set_style_radius(chip, 5, 0);
-  lv_obj_set_style_border_width(chip, 0, 0);
-  lv_obj_set_style_bg_color(chip, lv_color_hex(SAVED_CF_CHIP_TOP), 0);
-  lv_obj_set_style_bg_grad_color(chip, lv_color_hex(SAVED_CF_CHIP_BOT), 0);
-  lv_obj_set_style_bg_grad_dir(chip, LV_GRAD_DIR_VER, 0);
-  for (int k = 0; k < 2; k++) {
-    lv_obj_t *ln = lv_obj_create(chip);
-    lv_obj_remove_flag(ln, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(ln, 26, 1);
-    lv_obj_align(ln, LV_ALIGN_CENTER, 0, k == 0 ? -5 : 5);
-    lv_obj_set_style_border_width(ln, 0, 0);
-    lv_obj_set_style_radius(ln, 0, 0);
-    lv_obj_set_style_bg_color(ln, lv_color_hex(SAVED_CF_CHIP_LINE), 0);
-    lv_obj_set_style_bg_opa(ln, LV_OPA_70, 0);
-  }
-
-  lv_obj_t *name = lv_label_create(card);
-  s_fob_name[i] = name;
-  lv_obj_set_width(name, lv_pct(100));
-  lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-  lv_label_set_text(name, s_cards[i].name);
-  lv_obj_set_style_text_color(name, text, 0);
-  lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
-  lv_obj_align(name, LV_ALIGN_TOP_LEFT, 0, 30);
-
-  lv_obj_t *sub = lv_label_create(card);
-  lv_obj_set_width(sub, lv_pct(100));
-  lv_label_set_long_mode(sub, LV_LABEL_LONG_DOT);
-  lv_label_set_text(sub, s_cards[i].proto);
-  lv_obj_set_style_text_color(sub, text, 0);
-  lv_obj_set_style_text_opa(sub, LV_OPA_60, 0);
-  lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
-  lv_obj_align(sub, LV_ALIGN_TOP_LEFT, 0, 49);
-
-  lv_obj_t *uidl = lv_label_create(card);
-  s_fob_id[i] = uidl;
-  lv_obj_set_width(uidl, lv_pct(100));
-  lv_label_set_long_mode(uidl, LV_LABEL_LONG_DOT);
-  lv_label_set_text_fmt(uidl, "UID  %s", s_cards[i].uid);
-  lv_obj_set_style_text_color(uidl, edge, 0);
-  lv_obj_set_style_text_font(uidl, &lv_font_montserrat_12, 0);
-  lv_obj_align(uidl, LV_ALIGN_TOP_LEFT, 0, 66);
-
   char detail[SAVED_DETAIL_BUF];
   saved_row_detail(&s_cards[i], detail, sizeof(detail));
-  lv_obj_t *meta = lv_label_create(card);
-  lv_obj_set_width(meta, lv_pct(100));
-  lv_label_set_long_mode(meta, LV_LABEL_LONG_DOT);
-  lv_label_set_text(meta, detail);
-  lv_obj_set_style_text_color(meta, text, 0);
-  lv_obj_set_style_text_opa(meta, LV_OPA_50, 0);
-  lv_obj_set_style_text_font(meta, &lv_font_montserrat_12, 0);
-  lv_obj_align(meta, LV_ALIGN_TOP_LEFT, 0, 83);
+  ui_list_entry_t entry = {.title = s_cards[i].name, .detail = detail, .icon = FILE_ICON_RFID};
+  s_fob[i] = ui_list_row_create(s_saved_cont, &entry).root;
 }
 
 static void build_saved_list(void) {
@@ -927,24 +705,13 @@ static void build_saved_list(void) {
   if (s_saved_sel >= s_card_count)
     s_saved_sel = s_card_count - 1;
 
-  s_saved_cont = lv_obj_create(s_screen);
-  lv_obj_set_size(
-      s_saved_cont, lv_pct(100), ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
-  lv_obj_align(s_saved_cont, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
-  lv_obj_set_style_bg_opa(s_saved_cont, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(s_saved_cont, 0, 0);
-  lv_obj_set_style_pad_all(s_saved_cont, 0, 0);
-  lv_obj_set_scrollbar_mode(s_saved_cont, LV_SCROLLBAR_MODE_OFF);
-
-  for (int i = 0; i < s_card_count; i++)
-    build_saved_card(i);
-
-  lv_obj_update_layout(s_screen);
-  saved_apply_selection();
-
-  s_dots = page_dots_create(s_screen, s_card_count, LV_ALIGN_BOTTOM_MID, 0, SAVED_CF_DOTS_Y);
-  s_has_dots = true;
-  page_dots_set(&s_dots, s_saved_sel);
+  s_saved_cont = ui_list_create(s_screen);
+  if (s_saved_cont != NULL) {
+    for (int i = 0; i < s_card_count; i++)
+      build_saved_card(i);
+    lv_obj_update_layout(s_screen);
+    saved_apply_selection();
+  }
 
   s_hint = ui_chrome_footer(s_screen, HINT_SAVED);
 }
@@ -988,215 +755,6 @@ static void build_saved_info(void) {
   info_update_selection();
 
   s_hint = ui_chrome_footer(s_screen, HINT_MENU);
-}
-
-static void seed_emulate_default(void) {
-  snprintf(s_emu_title, sizeof(s_emu_title), "%s", CARD_TITLE);
-  snprintf(s_emu_sub, sizeof(s_emu_sub), "%s", CARD_SUBTITLE);
-  snprintf(s_emu_line, sizeof(s_emu_line), "%s", CARD_LINE);
-  snprintf(s_emu_meta, sizeof(s_emu_meta), "%s", CARD_META);
-  snprintf(s_emu_freq, sizeof(s_emu_freq), "EM4100  |  125 kHz LF");
-}
-
-static void seed_emulate_from_card(const rfid_card_t *c) {
-  snprintf(s_emu_title, sizeof(s_emu_title), "%s", c->name);
-  snprintf(s_emu_sub, sizeof(s_emu_sub), "%s", c->proto);
-  snprintf(s_emu_line, sizeof(s_emu_line), "UID  %s", c->uid);
-  snprintf(s_emu_meta, sizeof(s_emu_meta), "%s", c->bits);
-  snprintf(s_emu_freq, sizeof(s_emu_freq), "%s  |  125 kHz LF", c->proto);
-}
-
-static void emu_tick(void) {
-  if (s_status_lbl == NULL)
-    return;
-  status_dots(s_status_lbl, "Emulating", lv_tick_get() - s_scan_start);
-}
-
-static void build_emulate(void) {
-  ui_chrome_header(s_screen, "EMULATE", EMULATE_ICON);
-
-  s_scan_start = lv_tick_get();
-
-  s_status_lbl = lv_label_create(s_screen);
-  lv_label_set_text(s_status_lbl, "Emulating");
-  lv_obj_set_style_text_color(s_status_lbl, lv_color_hex(UI_COL_SUCCESS), 0);
-  lv_obj_set_style_text_font(s_status_lbl, &lv_font_montserrat_14, 0);
-  lv_obj_align(s_status_lbl, LV_ALIGN_TOP_MID, 0, STATUS_Y);
-
-  lv_obj_t *freq = lv_label_create(s_screen);
-  lv_label_set_text(freq, s_emu_freq);
-  lv_obj_set_style_text_color(freq, current_theme.border_accent, 0);
-  lv_obj_set_style_text_font(freq, &lv_font_montserrat_12, 0);
-  lv_obj_align(freq, LV_ALIGN_TOP_MID, 0, FREQ_Y);
-
-  s_waves = waves_create(s_screen, LV_ALIGN_CENTER, 0, -6, NULL, NULL);
-
-  lv_obj_t *card =
-      build_data_card(s_screen, s_emu_title, s_emu_sub, s_emu_line, s_emu_meta, false, false);
-  lv_obj_align(card, LV_ALIGN_CENTER, 0, 2);
-
-  lv_obj_t *tx = lv_label_create(s_screen);
-  lv_label_set_text(tx, EMU_TX_BUSY);
-  lv_obj_set_style_text_color(tx, current_theme.border_accent, 0);
-  lv_obj_set_style_text_font(tx, &lv_font_montserrat_12, 0);
-  lv_obj_align(tx, LV_ALIGN_BOTTOM_MID, 0, EMU_TX_LABEL_Y);
-  blink_loop(tx, STATUS_BLINK_LO, EMU_TX_BLINK_MS);
-
-  int total_w = TX_DOT_COUNT * TX_DOT_SIZE + (TX_DOT_COUNT - 1) * TX_DOT_GAP;
-  int x0 = -(total_w / 2) + TX_DOT_SIZE / 2;
-  for (int i = 0; i < TX_DOT_COUNT; i++) {
-    lv_obj_t *dot = lv_obj_create(s_screen);
-    lv_obj_remove_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(dot, TX_DOT_SIZE, TX_DOT_SIZE);
-    lv_obj_align(dot, LV_ALIGN_BOTTOM_MID, x0 + i * (TX_DOT_SIZE + TX_DOT_GAP), TX_DOT_Y_OFS);
-    lv_obj_set_style_radius(dot, TX_DOT_SIZE / 2, 0);
-    lv_obj_set_style_border_width(dot, 0, 0);
-    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(dot, current_theme.border_accent, 0);
-
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, dot);
-    lv_anim_set_exec_cb(&a, opa_cb);
-    lv_anim_set_values(&a, STATUS_BLINK_LO, LV_OPA_COVER);
-    lv_anim_set_duration(&a, TX_DOT_BLINK_MS);
-    lv_anim_set_playback_duration(&a, TX_DOT_BLINK_MS);
-    lv_anim_set_delay(&a, i * TX_DOT_BLINK_MS / TX_DOT_COUNT);
-    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-    lv_anim_start(&a);
-  }
-
-  ui_chrome_footer(s_screen, "BACK  Stop");
-  ui_feedback(UI_FB_EMULATE);
-}
-
-static void build_clone(void) {
-  ui_chrome_header(s_screen, "CLONE", COPY_ICON);
-
-  s_clone_stage = CL_READ;
-  s_clone_card = NULL;
-  s_clone_bar = NULL;
-  s_scan_start = lv_tick_get();
-  s_hex_stamp = s_scan_start;
-  s_clone_start = s_scan_start;
-
-  s_status_lbl = lv_label_create(s_screen);
-  lv_label_set_text(s_status_lbl, "Reading source");
-  lv_obj_set_style_text_color(s_status_lbl, current_theme.text_main, 0);
-  lv_obj_set_style_text_font(s_status_lbl, &lv_font_montserrat_14, 0);
-  lv_obj_align(s_status_lbl, LV_ALIGN_TOP_MID, 0, STATUS_Y);
-
-  s_clone_freq = lv_label_create(s_screen);
-  lv_label_set_text(s_clone_freq, "Present source tag");
-  lv_obj_set_style_text_color(s_clone_freq, current_theme.border_accent, 0);
-  lv_obj_set_style_text_font(s_clone_freq, &lv_font_montserrat_12, 0);
-  lv_obj_align(s_clone_freq, LV_ALIGN_TOP_MID, 0, FREQ_Y);
-
-  build_scan_field();
-
-  s_hint = ui_chrome_footer(s_screen, HINT_SCAN);
-}
-
-static void clone_begin_write(void) {
-  if (s_clone_card != NULL) {
-    lv_obj_del(s_clone_card);
-    s_clone_card = NULL;
-  }
-  if (s_clone_freq != NULL) {
-    lv_obj_del(s_clone_freq);
-    s_clone_freq = NULL;
-  }
-  if (s_status_lbl != NULL) {
-    lv_label_set_text(s_status_lbl, "Writing copy");
-    lv_obj_set_style_text_color(s_status_lbl, current_theme.text_main, 0);
-  }
-
-  s_waves = waves_create(s_screen, LV_ALIGN_CENTER, 0, -6, NULL, WRITE_ICON);
-
-  s_clone_bar = lv_bar_create(s_screen);
-  lv_obj_set_size(s_clone_bar, PROG_W, PROG_H);
-  lv_obj_align(s_clone_bar, LV_ALIGN_CENTER, 0, CLONE_BAR_Y_OFS);
-  lv_bar_set_range(s_clone_bar, 0, 100);
-  lv_bar_set_value(s_clone_bar, 0, LV_ANIM_OFF);
-  lv_obj_set_style_bg_color(s_clone_bar, current_theme.bg_secondary, LV_PART_MAIN);
-  lv_obj_set_style_bg_opa(s_clone_bar, LV_OPA_COVER, LV_PART_MAIN);
-  lv_obj_set_style_radius(s_clone_bar, PROG_H / 2, LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s_clone_bar, current_theme.border_accent, LV_PART_INDICATOR);
-  lv_obj_set_style_bg_opa(s_clone_bar, LV_OPA_COVER, LV_PART_INDICATOR);
-  lv_obj_set_style_radius(s_clone_bar, PROG_H / 2, LV_PART_INDICATOR);
-
-  lv_anim_t pa;
-  lv_anim_init(&pa);
-  lv_anim_set_var(&pa, s_clone_bar);
-  lv_anim_set_exec_cb(&pa, bar_value_cb);
-  lv_anim_set_values(&pa, 0, 100);
-  lv_anim_set_duration(&pa, CLONE_WRITE_MS);
-  lv_anim_set_path_cb(&pa, lv_anim_path_linear);
-  lv_anim_start(&pa);
-}
-
-static void clone_tick(void) {
-  uint32_t now = lv_tick_get();
-  uint32_t el = now - s_clone_start;
-
-  if (s_clone_stage == CL_READ) {
-    if (s_status_lbl != NULL)
-      status_dots(s_status_lbl, "Reading source", now - s_scan_start);
-    if (s_hex_lbl != NULL && (now - s_hex_stamp) >= HEX_UPDATE_MS) {
-      s_hex_stamp = now;
-      char hex[HEX_BUF_LEN];
-      scramble_hex(hex, sizeof(hex), now);
-      lv_label_set_text(s_hex_lbl, hex);
-    }
-    if (el >= SCAN_MS) {
-      if (s_scan_group != NULL) {
-        lv_obj_del(s_scan_group);
-        s_scan_group = NULL;
-        s_hex_lbl = NULL;
-      }
-      if (s_clone_freq != NULL) {
-        lv_obj_del(s_clone_freq);
-        s_clone_freq = NULL;
-      }
-      if (s_status_lbl != NULL) {
-        lv_label_set_text(s_status_lbl, "Source captured!");
-        lv_obj_set_style_text_color(s_status_lbl, lv_color_hex(UI_COL_SUCCESS), 0);
-      }
-      s_clone_card =
-          build_data_card(s_screen, CARD_TITLE, CARD_SUBTITLE, CARD_LINE, CARD_META, true, false);
-      lv_obj_align(s_clone_card, LV_ALIGN_CENTER, 0, CARD_Y_OFS);
-      card_rise(s_clone_card);
-      ui_feedback(UI_FB_READ);
-      ESP_LOGI(TAG, "mock rfid clone source: %s %s", CARD_TITLE, CARD_LINE);
-      s_clone_stage = CL_REVEAL;
-      s_clone_start = now;
-    }
-  } else if (s_clone_stage == CL_REVEAL) {
-    if (el >= CLONE_REVEAL_MS) {
-      clone_begin_write();
-      s_clone_stage = CL_WRITE;
-      s_clone_start = now;
-    }
-  } else if (s_clone_stage == CL_WRITE) {
-    if (s_status_lbl != NULL)
-      status_dots(s_status_lbl, "Writing copy", el);
-    if (el >= CLONE_WRITE_MS) {
-      if (s_status_lbl != NULL) {
-        lv_label_set_text(s_status_lbl, "Cloned!");
-        lv_obj_set_style_text_color(s_status_lbl, lv_color_hex(UI_COL_SUCCESS), 0);
-      }
-      ui_feedback(UI_FB_WRITE);
-      ESP_LOGI(TAG, "mock rfid clone written: %s", CARD_TITLE);
-      notify(NOTIFY_SAVED, "Tag cloned");
-      msgbox_open_info(CARD_ICON,
-                       "Clone complete",
-                       "Source tag written to a blank card",
-                       current_theme.border_accent);
-      s_clone_stage = CL_DONE;
-      s_pending_view = VIEW_LIST;
-    }
-  }
 }
 
 static void format_uid(const char *text, char *out, size_t n) {
@@ -1317,13 +875,9 @@ static void build_screen(void) {
   s_status_lbl = NULL;
   s_scan_group = NULL;
   s_hex_lbl = NULL;
-  s_waves = NULL;
   s_hint = NULL;
-  s_clone_card = NULL;
-  s_clone_freq = NULL;
-  s_clone_bar = NULL;
   s_saved_cont = NULL;
-  s_has_dots = false;
+
   s_cr = (capture_result_t){0};
 
   s_screen = ui_chrome_screen_create();

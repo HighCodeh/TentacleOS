@@ -14,12 +14,14 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "sd_health_ui.h"
+#include "ui_scroll.h"
 
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "lvgl.h"
+#include "esp_log.h"
 
 #include "notify_ui.h"
 #include "msgbox_ui.h"
@@ -30,9 +32,12 @@
 #include "ui_semantic.h"
 #include "ui_theme.h"
 #include "menu_component_ui.h"
+#include "control_skin_ui.h"
 #include "esp_attr.h"
 #include "vfs_core.h"
 #include "vfs_sdcard.h"
+
+static const char *TAG = "SD_HEALTH_UI";
 
 #define RETEST_TICK_MS 90
 
@@ -44,8 +49,6 @@
 #define SCROLL_GUTTER 14
 #define SCROLL_STEP   60
 #define CONTENT_W     (ui_screen_w() - 2 * MX - SCROLL_GUTTER)
-
-#define COL_ACC2 0xB89AFF
 
 #define HERO_Y   6
 #define HERO_H   108
@@ -59,12 +62,14 @@
 #define HERO_PAD     10
 #define HERO_INNER_W (CONTENT_W - 2 * HERO_PAD - 2)
 
-#define GLYPH_W 34
-#define GLYPH_H 44
-#define INFO_X  (GLYPH_W + 10)
-#define BAR_Y   54
-#define BAR_H   10
-#define KV_Y    70
+#define GLYPH_W        34
+#define GLYPH_H        44
+#define INFO_X         (GLYPH_W + 10)
+#define CAPACITY_WIDTH 52
+#define INFO_WIDTH     (HERO_INNER_W - INFO_X - CAPACITY_WIDTH - 6)
+#define BAR_Y          54
+#define BAR_H          10
+#define KV_Y           70
 
 #define SD_PATH      "/sdcard"
 #define BYTES_PER_GB 1000000000ULL
@@ -86,22 +91,10 @@ static lv_obj_t *s_write_val = NULL;
 static lv_obj_t *s_read_sub = NULL;
 static lv_obj_t *s_write_sub = NULL;
 
-static lv_obj_t *make_card(lv_obj_t *parent, int w, int h) {
-  lv_obj_t *card = lv_obj_create(parent);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(card, w, h);
-  lv_obj_set_style_radius(card, 10, 0);
-  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_pad_all(card, 0, 0);
-  return card;
-}
-
-static void build_glyph(lv_obj_t *card) {
+static bool build_glyph(lv_obj_t *card) {
   lv_obj_t *body = lv_obj_create(card);
+  if (body == NULL)
+    return false;
   lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(body, GLYPH_W, GLYPH_H);
   lv_obj_align(body, LV_ALIGN_TOP_LEFT, 0, 0);
@@ -114,6 +107,8 @@ static void build_glyph(lv_obj_t *card) {
 
   for (int i = 0; i < 3; i++) {
     lv_obj_t *pin = lv_obj_create(body);
+    if (pin == NULL)
+      return false;
     lv_obj_remove_flag(pin, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(pin, 2, 6);
     lv_obj_align(pin, LV_ALIGN_TOP_LEFT, 8 + i * 6, 3);
@@ -122,9 +117,10 @@ static void build_glyph(lv_obj_t *card) {
     lv_obj_set_style_bg_color(pin, current_theme.border_accent, 0);
     lv_obj_set_style_bg_opa(pin, LV_OPA_COVER, 0);
   }
+  return true;
 }
 
-static void build_hero(void) {
+static bool build_hero(void) {
   bool mounted = vfs_sdcard_is_mounted();
   char namebuf[24] = "No SD card";
   char sizebuf[16] = "--";
@@ -146,27 +142,40 @@ static void build_hero(void) {
     }
   }
 
-  lv_obj_t *card = make_card(s_body, CONTENT_W, HERO_H);
+  lv_obj_t *card = control_skin_card_create(s_body, CONTENT_W, HERO_H);
+  if (card == NULL)
+    return false;
   lv_obj_align(card, LV_ALIGN_TOP_MID, 0, HERO_Y);
   lv_obj_set_style_pad_all(card, HERO_PAD, 0);
 
-  build_glyph(card);
+  if (!build_glyph(card))
+    return false;
 
   lv_obj_t *name = lv_label_create(card);
+  if (name == NULL)
+    return false;
+  lv_obj_set_size(name, INFO_WIDTH, lv_font_get_line_height(&lv_font_montserrat_14));
+  lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
   lv_label_set_text(name, namebuf);
   lv_obj_set_style_text_font(name, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(name, current_theme.text_main, 0);
   lv_obj_align(name, LV_ALIGN_TOP_LEFT, INFO_X, 4);
 
   lv_obj_t *spec = lv_label_create(card);
+  if (spec == NULL)
+    return false;
+  lv_obj_set_size(spec, INFO_WIDTH, lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(spec, LV_LABEL_LONG_DOT);
   lv_label_set_text(spec, mounted ? vfs_sdcard_fs_type() : "Not mounted");
   lv_obj_set_style_text_font(spec, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(spec, current_theme.text_secondary, 0);
   lv_obj_align(spec, LV_ALIGN_TOP_LEFT, INFO_X, 26);
 
   lv_obj_t *chip = lv_obj_create(card);
+  if (chip == NULL)
+    return false;
   lv_obj_remove_flag(chip, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(chip, 46, 22);
+  lv_obj_set_size(chip, CAPACITY_WIDTH, 22);
   lv_obj_align(chip, LV_ALIGN_TOP_RIGHT, 0, 10);
   lv_obj_set_style_radius(chip, 6, 0);
   lv_obj_set_style_pad_all(chip, 0, 0);
@@ -174,12 +183,18 @@ static void build_hero(void) {
   lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(chip, 0, 0);
   lv_obj_t *chip_lbl = lv_label_create(chip);
+  if (chip_lbl == NULL)
+    return false;
+  lv_obj_set_size(chip_lbl, CAPACITY_WIDTH - 4, lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(chip_lbl, LV_LABEL_LONG_DOT);
   lv_label_set_text(chip_lbl, sizebuf);
   lv_obj_set_style_text_font(chip_lbl, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(chip_lbl, current_theme.screen_base, 0);
   lv_obj_center(chip_lbl);
 
-  lv_obj_t *bar = lv_bar_create(card);
+  lv_obj_t *bar = control_skin_progress_create(card);
+  if (bar == NULL)
+    return false;
   lv_obj_set_size(bar, HERO_INNER_W, BAR_H);
   lv_obj_align(bar, LV_ALIGN_TOP_LEFT, 0, BAR_Y);
   lv_bar_set_range(bar, 0, 100);
@@ -191,27 +206,37 @@ static void build_hero(void) {
   lv_obj_set_style_border_opa(bar, LV_OPA_40, LV_PART_MAIN);
   lv_obj_set_style_border_width(bar, 1, LV_PART_MAIN);
   lv_obj_set_style_radius(bar, 5, LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(bar, current_theme.border_accent, LV_PART_INDICATOR);
-  lv_obj_set_style_bg_grad_color(bar, lv_color_hex(COL_ACC2), LV_PART_INDICATOR);
+  lv_obj_set_style_bg_grad_color(bar, current_theme.border_accent, LV_PART_INDICATOR);
   lv_obj_set_style_bg_grad_dir(bar, LV_GRAD_DIR_HOR, LV_PART_INDICATOR);
   lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_INDICATOR);
 
   lv_obj_t *used = lv_label_create(card);
+  if (used == NULL)
+    return false;
+  lv_obj_set_size(used, HERO_INNER_W / 2 - 3, lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(used, LV_LABEL_LONG_DOT);
   lv_label_set_text(used, usedbuf);
   lv_obj_set_style_text_font(used, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(used, current_theme.text_secondary, 0);
   lv_obj_align(used, LV_ALIGN_TOP_LEFT, 0, KV_Y);
 
   lv_obj_t *free_lbl = lv_label_create(card);
+  if (free_lbl == NULL)
+    return false;
+  lv_obj_set_size(free_lbl, HERO_INNER_W / 2 - 3, lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(free_lbl, LV_LABEL_LONG_DOT);
   lv_label_set_text(free_lbl, freebuf);
   lv_obj_set_style_text_font(free_lbl, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(free_lbl, current_theme.text_main, 0);
   lv_obj_align(free_lbl, LV_ALIGN_TOP_RIGHT, 0, KV_Y);
+  return true;
 }
 
-static void
+static bool
 build_tile(int x, const char *caption, const char *value, lv_obj_t **val_out, lv_obj_t **sub_out) {
-  lv_obj_t *card = make_card(s_body, TILE_W, TILE_H);
+  lv_obj_t *card = control_skin_card_create(s_body, TILE_W, TILE_H);
+  if (card == NULL)
+    return false;
   lv_obj_align(card, LV_ALIGN_TOP_LEFT, x, TILE_Y);
   lv_obj_set_style_pad_ver(card, 4, 0);
   lv_obj_set_style_pad_row(card, 0, 0);
@@ -219,40 +244,41 @@ build_tile(int x, const char *caption, const char *value, lv_obj_t **val_out, lv
   lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   lv_obj_t *cap = lv_label_create(card);
+  if (cap == NULL)
+    return false;
   lv_label_set_text(cap, caption);
   lv_obj_set_style_text_font(cap, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(cap, current_theme.text_secondary, 0);
 
   lv_obj_t *val = lv_label_create(card);
+  if (val == NULL)
+    return false;
   lv_label_set_text(val, value);
   lv_obj_set_style_text_font(val, &lv_font_montserrat_16, 0);
   lv_obj_set_style_text_color(val, lv_color_hex(UI_COL_SUCCESS), 0);
 
   lv_obj_t *sub = lv_label_create(card);
+  if (sub == NULL)
+    return false;
   lv_label_set_text(sub, UNIT_IDLE);
   lv_obj_set_style_text_font(sub, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(sub, current_theme.text_secondary, 0);
 
   *val_out = val;
   *sub_out = sub;
+  return true;
 }
 
-static void build_cta(void) {
-  lv_obj_t *row = lv_obj_create(s_body);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(row, CONTENT_W, CTA_H);
+static bool build_cta(void) {
+  lv_obj_t *row = control_skin_card_create(s_body, CONTENT_W, CTA_H);
+  if (row == NULL)
+    return false;
   lv_obj_align(row, LV_ALIGN_TOP_MID, 0, CTA_Y);
-  lv_obj_set_style_radius(row, 9, 0);
-  lv_obj_set_style_pad_all(row, 0, 0);
-  lv_obj_set_style_bg_color(row, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_color(row, current_theme.border_accent, 0);
-  lv_obj_set_style_border_width(row, 2, 0);
-  lv_obj_set_style_shadow_width(row, 14, 0);
-  lv_obj_set_style_shadow_color(row, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_spread(row, -3, 0);
+  control_skin_surface_state(row, CONTROL_SKIN_FOCUS);
 
   lv_obj_t *lbl = lv_label_create(row);
+  if (lbl == NULL)
+    return false;
   lv_label_set_text(lbl, CTA_TXT);
   lv_obj_set_width(lbl, CONTENT_W - 12);
   lv_label_set_long_mode(lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
@@ -260,6 +286,7 @@ static void build_cta(void) {
   lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(lbl, current_theme.border_accent, 0);
   lv_obj_center(lbl);
+  return true;
 }
 
 static void set_tiles_testing(bool testing) {
@@ -374,11 +401,20 @@ static void sd_health_input(const input_event_t *ev, void *ctx) {
   }
 }
 
-void ui_sd_health_open(void) {
+void ui_sd_health_close(void) {
   if (s_retest_timer != NULL) {
     lv_timer_delete(s_retest_timer);
     s_retest_timer = NULL;
   }
+}
+
+static void on_delete(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen)
+    ui_sd_health_close();
+}
+
+void ui_sd_health_open(void) {
+  ui_sd_health_close();
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
@@ -386,22 +422,27 @@ void ui_sd_health_open(void) {
   s_read_val = s_write_val = s_read_sub = s_write_sub = NULL;
 
   s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
+  lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
 
   ui_chrome_header(s_screen, HDR_TITLE, HDR_ICON);
 
   s_body = lv_obj_create(s_screen);
+  if (s_body == NULL)
+    goto cleanup;
   lv_obj_remove_style_all(s_body);
   lv_obj_set_size(s_body,
                   ui_screen_w() - SCROLL_GUTTER,
                   ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
   lv_obj_set_pos(s_body, 0, UI_CHROME_HEADER_H);
-  lv_obj_set_scroll_dir(s_body, LV_DIR_VER);
+  ui_scroll_vertical(s_body);
   lv_obj_set_style_pad_bottom(s_body, MX, 0);
 
-  build_hero();
-  build_tile(MX, "READ", READ_VAL, &s_read_val, &s_read_sub);
-  build_tile(MX + TILE_W + TILE_GAP, "WRITE", WRITE_VAL, &s_write_val, &s_write_sub);
-  build_cta();
+  if (!build_hero() || !build_tile(MX, "READ", READ_VAL, &s_read_val, &s_read_sub) ||
+      !build_tile(MX + TILE_W + TILE_GAP, "WRITE", WRITE_VAL, &s_write_val, &s_write_sub) ||
+      !build_cta())
+    goto cleanup;
   menu_component_attach_scroll(&s_scroll, s_screen, s_body);
 
   ui_chrome_footer(s_screen, FOOTER_TXT);
@@ -411,4 +452,14 @@ void ui_sd_health_open(void) {
   ui_screen_load_owned(&s_screen, s_screen);
 
   // Opening the information screen must not write to the user's card.
+  return;
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate SD health display");
+  ui_sd_health_close();
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  s_screen = s_body = NULL;
+  s_read_val = s_write_val = s_read_sub = s_write_sub = NULL;
+  ui_switch_screen(SCREEN_STORAGE);
+  notify(NOTIFY_WARNING, "SD health display unavailable");
 }

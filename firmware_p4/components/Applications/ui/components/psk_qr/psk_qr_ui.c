@@ -34,8 +34,8 @@
 #define QR_MIN_SCALE     3
 #define QR_BITS_PER_BYTE 8
 #define VIEW_PADDING     6
-#define LABEL_HEIGHT     16
-#define LABEL_GAP        2
+#define LABEL_HEIGHT     14
+#define LABEL_GAP        1
 #define KEY_ROW_LENGTH   16
 #define KEY_ROWS         ((HOST_LINK_PSK_HEX_SIZE - 1) / KEY_ROW_LENGTH)
 #define CAPTION_INDEX    0

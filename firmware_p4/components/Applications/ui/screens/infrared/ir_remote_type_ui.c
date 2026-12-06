@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ir_remote_type_ui.h"
+#include "ui_carousel.h"
 
 #include "assets_manager.h"
 #include "ir_controller_ui.h"
@@ -45,14 +46,7 @@ static const device_t DEVICES[] = {
 };
 #define DEVICE_COUNT ((int)(sizeof(DEVICES) / sizeof(DEVICES[0])))
 
-static const int32_t CAR_PX[] = {-94, -50, 0, 50, 94};
-static const int32_t CAR_PY[] = {-14, -6, 0, -6, -14};
-static const int32_t CAR_SC[] = {117, 161, 234, 161, 117};
 static const int32_t GLYPH_SC[] = {170, 235, 341, 235, 170};
-static const int32_t CAR_OP[] = {LV_OPA_50, LV_OPA_80, LV_OPA_COVER, LV_OPA_80, LV_OPA_50};
-static const int32_t CAR_Z[] = {0, 1, 2, 1, 0};
-#define CAR_SLOTS  5
-#define CAR_CENTER 2
 
 static lv_obj_t *s_screen = NULL;
 static lv_obj_t *s_base[DEVICE_COUNT];
@@ -61,15 +55,6 @@ static lv_obj_t *s_label = NULL;
 static page_dots_t s_dots;
 static lv_image_dsc_t *s_base_dsc = NULL;
 static int s_sel = 0;
-
-static int32_t carousel_slot(int item_idx) {
-  int32_t n = DEVICE_COUNT;
-  int32_t d = (item_idx - s_sel + n) % n;
-  if (d > n / 2)
-    d -= n;
-  int32_t slot = CAR_CENTER + d;
-  return (slot >= 0 && slot < CAR_SLOTS) ? slot : -1;
-}
 
 static void make_card(lv_obj_t *parent, int i) {
   const device_t *dev = &DEVICES[i];
@@ -98,7 +83,7 @@ static void make_card(lv_obj_t *parent, int i) {
 static void place_card(int i) {
   if (s_base[i] == NULL || s_glyph[i] == NULL)
     return;
-  int32_t slot = carousel_slot(i);
+  int32_t slot = ui_carousel_slot(i, s_sel, DEVICE_COUNT);
 
   if (slot < 0) {
     lv_obj_add_flag(s_base[i], LV_OBJ_FLAG_HIDDEN);
@@ -108,23 +93,23 @@ static void place_card(int i) {
   lv_obj_remove_flag(s_base[i], LV_OBJ_FLAG_HIDDEN);
   lv_obj_remove_flag(s_glyph[i], LV_OBJ_FLAG_HIDDEN);
 
-  int32_t x = CAR_PX[slot];
-  int32_t y = CAR_PY[slot] + CARD_Y_BIAS;
+  int32_t x = g_ui_carousel_compact[slot].x;
+  int32_t y = g_ui_carousel_compact[slot].y + CARD_Y_BIAS;
 
   lv_obj_align(s_base[i], LV_ALIGN_CENTER, x, y);
-  lv_image_set_scale(s_base[i], CAR_SC[slot]);
-  lv_obj_set_style_opa(s_base[i], CAR_OP[slot], 0);
+  lv_image_set_scale(s_base[i], g_ui_carousel_compact[slot].scale);
+  lv_obj_set_style_opa(s_base[i], g_ui_carousel_compact[slot].opacity, 0);
 
   lv_obj_align(s_glyph[i], LV_ALIGN_CENTER, x, y);
   lv_image_set_scale(s_glyph[i], GLYPH_SC[slot]);
-  lv_obj_set_style_opa(s_glyph[i], CAR_OP[slot], 0);
+  lv_obj_set_style_opa(s_glyph[i], g_ui_carousel_compact[slot].opacity, 0);
 }
 
 static void fix_z_order(void) {
-  for (int z = 0; z <= CAR_CENTER; z++) {
+  for (int z = 0; z <= UI_CAROUSEL_CENTER; z++) {
     for (int i = 0; i < DEVICE_COUNT; i++) {
-      int32_t slot = carousel_slot(i);
-      if (slot >= 0 && CAR_Z[slot] == z) {
+      int32_t slot = ui_carousel_slot(i, s_sel, DEVICE_COUNT);
+      if (slot >= 0 && g_ui_carousel_compact[slot].depth == z) {
         lv_obj_move_foreground(s_base[i]);
         lv_obj_move_foreground(s_glyph[i]);
       }

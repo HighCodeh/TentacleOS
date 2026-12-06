@@ -14,17 +14,21 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "storage_settings_ui.h"
+#include "control_skin_ui.h"
 
 #include <stdio.h>
 #include <stdint.h>
 #include <stdatomic.h>
 
 #include "esp_littlefs.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sys_prio.h"
 
 #include "assets_manager.h"
+#include "button_ui.h"
+#include "ui_semantic.h"
 #include "header_ui.h"
 #include "msgbox_ui.h"
 #include "notify_ui.h"
@@ -33,6 +37,7 @@
 #include "ui_manager.h"
 #include "ui_metrics.h"
 #include "ui_theme.h"
+#include "ui_scroll.h"
 #include "vfs_core.h"
 #include "vfs_sdcard.h"
 
@@ -43,10 +48,7 @@ static const char *TAG = "STORAGE_UI";
 #define DATA_LABEL     "storage"
 #define CONTENT_W      (LIST_W - 14)
 #define BAR_H          9
-#define G1             0x7A52D6
-#define G2             0xB89AFF
-#define CYAN           0x00E5D0
-#define DANGER_COLOR   0xFF5470
+#define ACTION_H       36
 #define ACT_EJECT      0
 #define ACT_FORMAT     1
 #define ACT_EXFAT      2
@@ -59,19 +61,13 @@ static const char *TAG = "STORAGE_UI";
 #define FMT_BAR_MAX    100
 
 #define LIST_LEFT      6
-#define LIST_TOP_Y     46
+#define LIST_TOP_Y     (UI_CHROME_HEADER_H + 4)
 #define LIST_W         (ui_screen_w() - LIST_LEFT - 16)
-#define STORAGE_LIST_H (ui_screen_h() - LIST_TOP_Y - 26)
-#define SB_TRACK_X     (ui_screen_w() - 13)
-#define SB_TRACK_Y     54
-#define SB_TRACK_LEN   (ui_screen_h() - SB_TRACK_Y - 34)
-#define SB_THUMB_H     45
-#define SB_THUMB_ICON  "/assets/icons/drag_indicator.bin"
+#define STORAGE_LIST_H (ui_screen_h() - LIST_TOP_Y - UI_CHROME_FOOTER_H)
 
 static lv_obj_t *s_screen = NULL;
-static lv_obj_t *s_act[ACT_COUNT];
+static button_ui_t s_act[ACT_COUNT];
 static lv_obj_t *s_col = NULL;
-static lv_obj_t *s_thumb = NULL;
 static lv_obj_t *s_fmt_overlay = NULL;
 static lv_obj_t *s_fmt_bar = NULL;
 static lv_obj_t *s_fmt_status;
@@ -170,7 +166,7 @@ static void add_volume(lv_obj_t *parent,
     lv_obj_t *tg = lv_label_create(hdr);
     lv_label_set_text(tg, tag);
     lv_obj_set_style_text_font(tg, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(tg, lv_color_hex(CYAN), 0);
+    lv_obj_set_style_text_color(tg, current_theme.border_accent, 0);
   }
 
   int pct = (total > 0) ? (int)((used * 100) / total) : 0;
@@ -189,8 +185,8 @@ static void add_volume(lv_obj_t *parent,
   lv_obj_set_size(fill, lv_pct(pct < 4 ? 4 : pct), lv_pct(100));
   lv_obj_align(fill, LV_ALIGN_LEFT_MID, 0, 0);
   lv_obj_set_style_radius(fill, 5, 0);
-  lv_obj_set_style_bg_color(fill, lv_color_hex(G1), 0);
-  lv_obj_set_style_bg_grad_color(fill, lv_color_hex(G2), 0);
+  lv_obj_set_style_bg_color(fill, current_theme.bg_item_top, 0);
+  lv_obj_set_style_bg_grad_color(fill, current_theme.border_accent, 0);
   lv_obj_set_style_bg_grad_dir(fill, LV_GRAD_DIR_HOR, 0);
   lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
 
@@ -200,75 +196,21 @@ static void add_volume(lv_obj_t *parent,
   char used_s[32], free_s[32];
   snprintf(used_s, sizeof(used_s), "%s used", lu);
   snprintf(free_s, sizeof(free_s), "%s free", lf);
-  add_meta_row(card, used_s, free_s, lv_color_hex(CYAN));
+  add_meta_row(card, used_s, free_s, current_theme.border_accent);
 }
 
-static lv_obj_t *make_action(lv_obj_t *parent, const char *icon, const char *label, bool danger) {
-  lv_obj_t *row = lv_obj_create(parent);
-  lv_obj_set_size(row, CONTENT_W, 30);
-  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_radius(row, 9, 0);
-  lv_obj_set_style_bg_color(row, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(row, LV_OPA_80, 0);
-  lv_obj_set_style_bg_grad_dir(row, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(row, 2, 0);
-  lv_obj_set_style_border_color(
-      row, danger ? lv_color_hex(DANGER_COLOR) : current_theme.border_inactive, 0);
-  lv_obj_set_style_pad_left(row, 10, 0);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_column(row, 8, 0);
-
-  lv_image_dsc_t *dsc = assets_get(icon);
-  if (dsc != NULL) {
-    lv_obj_t *img = lv_image_create(row);
-    lv_image_set_src(img, dsc);
-    lv_obj_set_size(img, 16, 16);
-    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
-  }
-  lv_obj_t *lbl = lv_label_create(row);
-  lv_label_set_text(lbl, label);
-  lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(
-      lbl, danger ? lv_color_hex(DANGER_COLOR) : current_theme.text_main, 0);
-  return row;
-}
-
-static void move_thumb(void) {
-  if (s_thumb == NULL || s_col == NULL)
-    return;
-  int sy = lv_obj_get_scroll_y(s_col);
-  int total = sy + lv_obj_get_scroll_bottom(s_col);
-  int thumb_h = lv_obj_get_height(s_thumb);
-  if (thumb_h <= 0)
-    thumb_h = SB_THUMB_H;
-  int travel = SB_TRACK_LEN - thumb_h;
-  if (travel < 0)
-    travel = 0;
-  int pos = SB_TRACK_Y;
-  if (total > 0)
-    pos = SB_TRACK_Y + (int)((long)sy * travel / total);
-  lv_obj_set_y(s_thumb, pos);
+static button_ui_t make_action(lv_obj_t *parent, const char *icon, const char *label, bool danger) {
+  const lv_color_t warning = lv_color_hex(UI_COL_WARNING);
+  return button_ui_create(parent, CONTENT_W, ACTION_H, label, icon, danger ? &warning : NULL);
 }
 
 static void update_selection(void) {
-  for (int i = 0; i < ACT_COUNT; i++) {
-    if (s_act[i] == NULL)
-      continue;
-    bool sel = (i == s_sel);
-    lv_obj_set_style_border_color(s_act[i],
-                                  sel ? current_theme.border_accent
-                                      : ((i == ACT_FORMAT || i == ACT_EXFAT)
-                                             ? lv_color_hex(DANGER_COLOR)
-                                             : current_theme.border_inactive),
-                                  0);
-    lv_obj_set_style_bg_opa(s_act[i], sel ? LV_OPA_COVER : LV_OPA_80, 0);
-  }
-  if (s_col != NULL && s_act[s_sel] != NULL) {
+  for (int i = 0; i < ACT_COUNT; i++)
+    button_ui_set_selected(&s_act[i], i == s_sel);
+  if (s_col != NULL && s_act[s_sel].obj != NULL) {
     lv_obj_update_layout(s_col);
-    lv_obj_scroll_to_view(s_act[s_sel], LV_ANIM_OFF);
+    ui_scroll_reveal(s_act[s_sel].obj);
   }
-  move_thumb();
 }
 
 static void overlay_deleted_cb(lv_event_t *event) {
@@ -283,10 +225,7 @@ static void overlay_deleted_cb(lv_event_t *event) {
 static void screen_deleted_cb(lv_event_t *event) {
   if (lv_event_get_target(event) != s_screen)
     return;
-  s_col = NULL;
-  s_thumb = NULL;
-  for (int i = 0; i < ACT_COUNT; ++i)
-    s_act[i] = NULL;
+  ui_storage_settings_close();
 }
 
 static void cancel_format(void) {
@@ -342,12 +281,11 @@ static void show_fmt_overlay(void) {
   lv_obj_set_style_text_font(t, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(t, current_theme.border_accent, 0);
 
-  s_fmt_bar = lv_bar_create(box);
+  s_fmt_bar = control_skin_progress_create(box);
   lv_obj_set_size(s_fmt_bar, lv_pct(100), BAR_H);
   lv_bar_set_range(s_fmt_bar, 0, FMT_BAR_MAX);
   lv_bar_set_mode(s_fmt_bar, LV_BAR_MODE_NORMAL);
   lv_obj_set_style_bg_color(s_fmt_bar, current_theme.screen_base, LV_PART_MAIN);
-  lv_obj_set_style_bg_color(s_fmt_bar, current_theme.border_accent, LV_PART_INDICATOR);
   lv_bar_set_value(s_fmt_bar, 0, LV_ANIM_OFF);
 
   s_fmt_status = lv_label_create(box);
@@ -528,9 +466,8 @@ static void build_screen(void) {
   if (s_formatting) {
     // The worker owns SD access until completion; rebuilding must not inspect it.
     s_col = NULL;
-    s_thumb = NULL;
     for (int i = 0; i < ACT_COUNT; ++i)
-      s_act[i] = NULL;
+      s_act[i] = (button_ui_t){0};
     s_format_view_generation = s_screen_generation;
     show_fmt_overlay();
     goto load_screen;
@@ -547,8 +484,7 @@ static void build_screen(void) {
   lv_obj_set_size(col, LIST_W, STORAGE_LIST_H);
   lv_obj_align(col, LV_ALIGN_TOP_LEFT, LIST_LEFT, LIST_TOP_Y);
   lv_obj_add_flag(col, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_scroll_dir(col, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(col, LV_SCROLLBAR_MODE_OFF);
+  ui_scroll_vertical(col);
   lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLL_ELASTIC | LV_OBJ_FLAG_SCROLL_MOMENTUM);
   lv_obj_set_style_pad_all(col, 2, 0);
   lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
@@ -599,27 +535,6 @@ static void build_screen(void) {
   s_act[ACT_EXFAT] = make_action(col, "/assets/icons/warning.bin", "Format SD: exFAT", true);
   s_act[ACT_HEALTH] = make_action(col, "/assets/icons/troubleshoot.bin", "SD Health", false);
 
-  static lv_point_precise_t sb_pts[2];
-  sb_pts[0].x = 0;
-  sb_pts[0].y = 0;
-  sb_pts[1].x = 0;
-  sb_pts[1].y = SB_TRACK_LEN;
-  lv_obj_t *track = lv_line_create(s_screen);
-  lv_line_set_points(track, sb_pts, 2);
-  lv_obj_set_pos(track, SB_TRACK_X, SB_TRACK_Y);
-  lv_obj_set_style_line_color(track, current_theme.border_inactive, 0);
-  lv_obj_set_style_line_opa(track, LV_OPA_COVER, 0);
-  lv_obj_set_style_line_width(track, 3, 0);
-  lv_obj_set_style_line_dash_width(track, 4, 0);
-  lv_obj_set_style_line_dash_gap(track, 4, 0);
-
-  lv_image_dsc_t *thumb_dsc = assets_get(SB_THUMB_ICON);
-  s_thumb = lv_image_create(s_screen);
-  if (thumb_dsc != NULL)
-    lv_image_set_src(s_thumb, thumb_dsc);
-  lv_obj_set_pos(s_thumb, SB_TRACK_X - 4, SB_TRACK_Y);
-  lv_obj_move_foreground(s_thumb);
-
   lv_obj_update_layout(col);
   update_selection();
 
@@ -635,9 +550,37 @@ load_screen:
   ui_screen_load_owned(&s_screen, current);
 }
 
+void ui_storage_settings_close(void) {
+  if (s_format_poll_timer != NULL) {
+    lv_timer_delete(s_format_poll_timer);
+    s_format_poll_timer = NULL;
+  }
+  s_col = NULL;
+  s_fmt_overlay = NULL;
+  s_fmt_bar = NULL;
+  s_fmt_status = NULL;
+  s_fmt_cancel_label = NULL;
+  for (int i = 0; i < ACT_COUNT; ++i)
+    s_act[i] = (button_ui_t){0};
+}
+
 void ui_storage_settings_open(void) {
+  ui_storage_settings_close();
+  if (s_formatting && atomic_load_explicit(&s_format_done, memory_order_acquire)) {
+    s_formatting = false;
+    notify(s_format_result == ESP_OK ? NOTIFY_SAVED : NOTIFY_WARNING,
+           s_format_result == ESP_OK ? "SD formatted" : "SD format did not complete");
+  }
+  if (s_formatting) {
+    s_format_poll_timer = lv_timer_create(format_done_poll, FMT_POLL_MS, NULL);
+    if (s_format_poll_timer == NULL) {
+      ESP_LOGE(TAG, "Cannot resume SD format progress");
+      notify(NOTIFY_WARNING, "Not enough memory for format progress");
+      ui_switch_screen(SCREEN_SETTINGS);
+      return;
+    }
+  }
   s_sel = 0;
   s_col = NULL;
-  s_thumb = NULL;
   build_screen();
 }

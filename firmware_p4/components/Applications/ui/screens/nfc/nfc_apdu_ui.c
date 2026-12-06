@@ -19,6 +19,9 @@
 #include <string.h>
 
 #include "esp_err.h"
+#include "esp_log.h"
+#include "control_skin_ui.h"
+#include "notify_ui.h"
 #include "keyboard_ui.h"
 #include "lvgl.h"
 #include "msgbox_ui.h"
@@ -47,6 +50,8 @@ typedef enum {
   APDU_ACTION_RECONNECT,
   APDU_ACTION_COUNT,
 } apdu_action_t;
+
+static const char *TAG = "NFC_APDU_UI";
 
 static screen_id_t s_return = SCREEN_NFC_MENU;
 
@@ -370,6 +375,11 @@ static void input_cb(const input_event_t *event, void *ctx) {
   (void)ctx;
   if (event->action != INPUT_ACTION_PRESS)
     return;
+  if (s_timer == NULL) {
+    if (event->button == INPUT_BTN_BACK || event->button == INPUT_BTN_LEFT)
+      ui_switch_screen(s_return);
+    return;
+  }
   nfc_apdu_lab_status_t status;
   nfc_apdu_lab_get_status(&status);
   switch (event->button) {
@@ -417,12 +427,22 @@ void ui_nfc_apdu_stop(void) {
   nfc_apdu_lab_stop();
 }
 
+static void screen_deleted(lv_event_t *event) {
+  if (lv_event_get_target(event) != s_screen)
+    return;
+  ui_nfc_apdu_stop();
+  s_screen = NULL;
+  s_status_label = s_link_label = s_action_label = s_heading_label = NULL;
+  s_tx_label = s_rx_label = s_sw_label = s_meta_label = s_footer = NULL;
+}
+
 void ui_nfc_apdu_open(void) {
   const screen_id_t from = ui_current_screen();
   if (from == SCREEN_NFC_READ || from == SCREEN_NFC_SAVED)
     s_return = from;
   else if (from == SCREEN_NFC_MENU || from == SCREEN_HOME || from == SCREEN_MENU)
     s_return = SCREEN_NFC_MENU;
+  ui_nfc_apdu_stop();
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
@@ -434,9 +454,15 @@ void ui_nfc_apdu_open(void) {
   s_pending_len = 0;
 
   s_screen = ui_chrome_screen_create();
-  ui_chrome_header(s_screen, "APDU WORKBENCH", "/assets/icons/developer_board.bin");
+  if (s_screen == NULL)
+    goto unavailable;
+  lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
+  if (ui_chrome_header(s_screen, "APDU WORKBENCH", "/assets/icons/developer_board.bin") == NULL)
+    goto unavailable;
 
   lv_obj_t *body = lv_obj_create(s_screen);
+  if (body == NULL)
+    goto unavailable;
   lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(
       body, ui_screen_w() - 12, ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
@@ -448,12 +474,18 @@ void ui_nfc_apdu_open(void) {
   lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
 
   s_status_label = lv_label_create(body);
+  if (s_status_label == NULL)
+    goto unavailable;
   lv_obj_set_width(s_status_label, lv_pct(100));
   lv_obj_set_style_text_align(s_status_label, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_style_text_font(s_status_label, &lv_font_montserrat_12, 0);
+  lv_label_set_long_mode(s_status_label, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_color(s_status_label, current_theme.text_main, 0);
   lv_label_set_text(s_status_label, "Starting APDU session...");
 
   s_link_label = lv_label_create(body);
+  if (s_link_label == NULL)
+    goto unavailable;
   lv_label_set_text(s_link_label, "Place an ISO-DEP card on NFC antenna");
   lv_obj_set_width(s_link_label, lv_pct(100));
   lv_label_set_long_mode(s_link_label, LV_LABEL_LONG_DOT);
@@ -461,21 +493,17 @@ void ui_nfc_apdu_open(void) {
   lv_obj_set_style_text_font(s_link_label, &lv_font_montserrat_12, 0);
 
   s_action_label = lv_label_create(body);
+  if (s_action_label == NULL)
+    goto unavailable;
   lv_obj_set_width(s_action_label, lv_pct(100));
   lv_label_set_long_mode(s_action_label, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_color(s_action_label, current_theme.border_accent, 0);
   lv_obj_set_style_text_font(s_action_label, &lv_font_montserrat_12, 0);
   show_action();
 
-  lv_obj_t *box = lv_obj_create(body);
-  lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_width(box, lv_pct(100));
-  lv_obj_set_height(box, LV_SIZE_CONTENT);
-  lv_obj_set_style_radius(box, 8, 0);
-  lv_obj_set_style_bg_color(box, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(box, 1, 0);
-  lv_obj_set_style_border_color(box, current_theme.border_accent, 0);
+  lv_obj_t *box = control_skin_card_create(body, lv_pct(100), LV_SIZE_CONTENT);
+  if (box == NULL)
+    goto unavailable;
   lv_obj_set_style_pad_all(box, 5, 0);
   lv_obj_set_style_pad_row(box, 1, 0);
   lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
@@ -487,6 +515,8 @@ void ui_nfc_apdu_open(void) {
   s_meta_label = lv_label_create(box);
   lv_obj_t *labels[] = {s_heading_label, s_tx_label, s_rx_label, s_sw_label, s_meta_label};
   for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+    if (labels[i] == NULL)
+      goto unavailable;
     lv_obj_set_width(labels[i], lv_pct(100));
     lv_label_set_long_mode(labels[i], LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(labels[i], &lv_font_montserrat_12, 0);
@@ -500,8 +530,32 @@ void ui_nfc_apdu_open(void) {
   lv_label_set_text(s_meta_label, "Payment-state commands blocked");
 
   s_footer = ui_chrome_footer(s_screen, "UP/DOWN action  OK run  RIGHT history  BACK");
+  if (s_footer == NULL)
+    goto unavailable;
+  s_timer = lv_timer_create(timer_cb, APDU_UI_REFRESH_MS, NULL);
+  if (s_timer == NULL)
+    goto unavailable;
   ui_input_set_screen_handler(input_cb, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
-  s_timer = lv_timer_create(timer_cb, APDU_UI_REFRESH_MS, NULL);
-  (void)nfc_apdu_lab_start();
+  hb_nfc_err_t error = nfc_apdu_lab_start();
+  if (error != HB_NFC_OK) {
+    ESP_LOGW(TAG, "APDU start failed: 0x%X", (unsigned)error);
+    lv_label_set_text(s_status_label, "Session unavailable");
+    notify(NOTIFY_WARNING, "NFC session unavailable");
+  }
+  return;
+
+unavailable:
+  ESP_LOGE(TAG, "Cannot allocate APDU screen");
+  notify(NOTIFY_WARNING, "NFC screen unavailable");
+  ui_nfc_apdu_stop();
+  if (s_screen == NULL) {
+    ui_switch_screen(s_return);
+    return;
+  }
+  if (s_status_label != NULL)
+    lv_label_set_text(s_status_label, "Screen unavailable");
+  ui_chrome_footer_set_text(s_footer, "BACK to exit");
+  ui_input_set_screen_handler(input_cb, NULL);
+  ui_screen_load_owned(&s_screen, s_screen);
 }

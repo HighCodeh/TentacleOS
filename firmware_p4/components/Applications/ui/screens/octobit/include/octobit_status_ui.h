@@ -29,6 +29,7 @@ extern "C" {
  * BACK or RIGHT returns to home.
  */
 void ui_octobit_status_open(void);
+void ui_octobit_status_close(void);
 
 #ifdef __cplusplus
 }

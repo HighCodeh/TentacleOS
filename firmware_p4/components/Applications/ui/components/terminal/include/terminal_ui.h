@@ -22,7 +22,7 @@ extern "C" {
 
 #include "lvgl.h"
 
-/** @brief Create a styled terminal text area. */
+/** @brief Create a checked, read-only log view with shared scrolling and hidden cursor. */
 lv_obj_t *terminal_ui_create(lv_obj_t *parent,
                              lv_coord_t width,
                              lv_coord_t height,

@@ -29,6 +29,7 @@
 #include "ble_scanner.h"
 #include "notify_ui.h"
 #include "ui_chrome.h"
+#include "control_skin_ui.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
@@ -44,8 +45,10 @@ static const char *TAG = "BLE_FLOOD_UI";
 
 #define BLE_ADDR_LEN 6
 
-#define CARD_W 172
-#define CARD_H 54
+#define CARD_W          172
+#define CARD_H          54
+#define CONTENT_GAP     6
+#define CONTENT_PADDING 8
 
 #define MODE_CONNECT 0
 #define MODE_L2CAP   1
@@ -109,24 +112,6 @@ void ui_ble_flood_stop(void) {
   }
 }
 
-static lv_obj_t *lit_card(lv_obj_t *parent, int w, int h) {
-  lv_obj_t *card = lv_obj_create(parent);
-  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(card, w, h);
-  lv_obj_set_style_radius(card, 13, 0);
-  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_border_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_color(card, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(card, 20, 0);
-  lv_obj_set_style_shadow_opa(card, LV_OPA_50, 0);
-  lv_obj_set_style_shadow_spread(card, -4, 0);
-  lv_obj_set_style_pad_all(card, 0, 0);
-  return card;
-}
-
 static void set_mode_text(void) {
   if (s_mode_label != NULL)
     lv_label_set_text_fmt(
@@ -156,28 +141,42 @@ void ui_ble_flood_open(void) {
   lv_obj_align(body, LV_ALIGN_TOP_LEFT, 0, UI_CHROME_HEADER_H);
   lv_obj_set_style_bg_opa(body, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(body, 0, 0);
-  lv_obj_set_style_pad_all(body, 0, 0);
+  lv_obj_set_style_pad_all(body, CONTENT_PADDING, 0);
+  lv_obj_set_style_pad_row(body, CONTENT_GAP, 0);
+  lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(body, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   s_status_label = lv_label_create(body);
   lv_label_set_text(s_status_label, "Scanning for target...");
   lv_obj_set_style_text_color(s_status_label, current_theme.text_main, 0);
   lv_obj_set_style_text_font(s_status_label, &lv_font_montserrat_14, 0);
-  lv_obj_align(s_status_label, LV_ALIGN_TOP_MID, 0, 12);
+  lv_obj_set_width(s_status_label, lv_pct(100));
+  lv_label_set_long_mode(s_status_label, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(s_status_label, LV_TEXT_ALIGN_CENTER, 0);
 
   s_target_label = lv_label_create(body);
   lv_label_set_text(s_target_label, "");
   lv_obj_set_style_text_color(s_target_label, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(s_target_label, &lv_font_montserrat_12, 0);
-  lv_obj_align(s_target_label, LV_ALIGN_TOP_MID, 0, 38);
+  lv_obj_set_width(s_target_label, lv_pct(100));
+  lv_label_set_long_mode(s_target_label, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(s_target_label, LV_TEXT_ALIGN_CENTER, 0);
 
   s_mode_label = lv_label_create(body);
   lv_obj_set_style_text_color(s_mode_label, current_theme.border_accent, 0);
   lv_obj_set_style_text_font(s_mode_label, &lv_font_montserrat_14, 0);
-  lv_obj_align(s_mode_label, LV_ALIGN_TOP_MID, 0, 72);
+  lv_obj_set_width(s_mode_label, lv_pct(100));
+  lv_label_set_long_mode(s_mode_label, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(s_mode_label, LV_TEXT_ALIGN_CENTER, 0);
   set_mode_text();
 
-  lv_obj_t *card = lit_card(body, CARD_W, CARD_H);
-  lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 108);
+  lv_obj_t *card = control_skin_card_create(body, CARD_W, CARD_H);
+  if (card == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate Bluetooth card");
+    notify(NOTIFY_WARNING, "Bluetooth screen unavailable");
+    ui_switch_screen(SCREEN_BLE_MENU);
+    return;
+  }
 
   s_count_label = lv_label_create(card);
   lv_label_set_text(s_count_label, "--:--");
@@ -189,7 +188,9 @@ void ui_ble_flood_open(void) {
   lv_label_set_text(s_rate_label, "");
   lv_obj_set_style_text_color(s_rate_label, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(s_rate_label, &lv_font_montserrat_12, 0);
-  lv_obj_align(s_rate_label, LV_ALIGN_TOP_MID, 0, 178);
+  lv_obj_set_width(s_rate_label, lv_pct(100));
+  lv_label_set_long_mode(s_rate_label, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_align(s_rate_label, LV_TEXT_ALIGN_CENTER, 0);
 
   fade_in(s_status_label, UI_CONTENT_FADE_MS);
   fade_in(s_mode_label, UI_CONTENT_FADE_MS);

@@ -45,7 +45,7 @@ static void build_screen(void) {
   lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
   lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
 
-  s_menu = menu_component_create(s_screen, "Networks", "/assets/icons/edit_note.bin");
+  s_menu = menu_component_create(s_screen, "SSID NOTEBOOK", "/assets/icons/edit_note.bin");
 
   int count = wifi_names_count();
   for (int i = 0; i < count; i++) {

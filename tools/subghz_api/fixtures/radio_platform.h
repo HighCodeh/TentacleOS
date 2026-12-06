@@ -26,6 +26,7 @@
 #define GPIO_RF_SW_V2_PIN 18
 #define GPIO_CC1101_CS_PIN 7
 #define GPIO_MODE_OUTPUT 1
+#define GPIO_MODE_INPUT_OUTPUT 3
 #define GPIO_PULLUP_DISABLE 0
 #define GPIO_PULLDOWN_ENABLE 1
 #define GPIO_INTR_DISABLE 0
@@ -49,6 +50,7 @@ typedef struct {
 
 esp_err_t gpio_config(const gpio_config_t *config);
 esp_err_t gpio_set_level(int pin, uint32_t level);
+int gpio_get_level(int pin);
 esp_err_t spi_add_device(int host, int id, const spi_device_config_t *config);
 spi_device_handle_t spi_get_handle(int id);
 bool spi_bus_lock_take(uint32_t timeout);

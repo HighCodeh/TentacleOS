@@ -22,6 +22,7 @@ extern "C" {
 
 /** @brief Open the BLE device scan screen (real scan via the C5 bridge). */
 void ui_ble_scan_open(void);
+void ui_ble_scan_close(void);
 
 #ifdef __cplusplus
 }

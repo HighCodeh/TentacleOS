@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-/** @brief Open the C5 co-processor status screen (mock link + action rows). */
+/** @brief Open the C5 co-processor status screen with link information and maintenance actions. */
 void ui_c5_status_open(void);
 
 #ifdef __cplusplus

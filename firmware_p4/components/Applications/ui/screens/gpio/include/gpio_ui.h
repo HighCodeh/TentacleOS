@@ -20,13 +20,10 @@
 extern "C" {
 #endif
 
-/**
- * @brief Open the GPIO control screen (MOCK).
- *
- * Shows a list of pins with ON/OFF toggles. OK flips the focused pin's toggle.
- * No real GPIO is driven.
- */
+/** Open the external header controls for input, output, PWM and high impedance. */
 void ui_gpio_open(void);
+/** Stop polling and restore changed pins before navigation. Safe to call repeatedly. */
+void ui_gpio_close(void);
 
 #ifdef __cplusplus
 }

@@ -14,6 +14,8 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "settings_ui.h"
+#include "control_skin_ui.h"
+#include "ui_scroll.h"
 #include "esp_attr.h"
 
 #include <stdio.h>
@@ -87,18 +89,13 @@ static const settings_item_t MAIN_ITEMS[] = {
     {"CONNECTIONS", "/assets/icons/wifi.bin", SCREEN_CONNECTION_SETTINGS},
     {"DISPLAY", "/assets/icons/display_settings.bin", SCREEN_DISPLAY_SETTINGS},
     {"INTERFACE", "/assets/icons/tune.bin", SCREEN_INTERFACE_SETTINGS},
-    {"THEME", "/assets/icons/palette.bin", SCREEN_THEME_SELECTOR},
     {"SOUND", "/assets/icons/volume_up.bin", SCREEN_SOUND_SETTINGS},
     {"AUDIO & HAPTICS", "/assets/icons/graphic_eq.bin", GOTO_LAB},
-    {"BATTERY", "/assets/icons/battery_full.bin", SCREEN_BATTERY_SETTINGS},
-    {"DEEP SLEEP", "/assets/icons/power_settings_new.bin", SCREEN_DEEP_SLEEP},
     {"POWER", "/assets/icons/power_settings_new.bin", SCREEN_POWER},
     {"STORAGE", "/assets/icons/storage.bin", SCREEN_STORAGE},
-    {"FIRMWARE", "/assets/icons/developer_board.bin", GOTO_DEV},
-    {"C5 CONTROL", "/assets/icons/troubleshoot.bin", SCREEN_C5_STATUS},
+    {"SYSTEM & FIRMWARE", "/assets/icons/developer_board.bin", GOTO_DEV},
     {"ABOUT", "/assets/icons/info.bin", SCREEN_ABOUT_SETTINGS},
     {"TIME", "/assets/icons/timer.bin", SCREEN_TIME},
-    {"RESTART P4", "/assets/icons/restart_alt.bin", ACTION_REBOOT_P4},
 };
 #define MAIN_COUNT ((int)(sizeof(MAIN_ITEMS) / sizeof(MAIN_ITEMS[0])))
 
@@ -109,9 +106,9 @@ typedef struct {
 static const settings_section_t MAIN_SECTIONS[] = {
     {0, "Connectivity"},
     {1, "Interface"},
-    {5, "Sound & Haptics"},
-    {7, "Power"},
-    {9, "System"},
+    {3, "Sound & Haptics"},
+    {5, "Power"},
+    {6, "System"},
 };
 #define MAIN_SECTION_COUNT ((int)(sizeof(MAIN_SECTIONS) / sizeof(MAIN_SECTIONS[0])))
 
@@ -125,6 +122,8 @@ static const settings_item_t LAB_ITEMS[] = {
 #define LAB_COUNT ((int)(sizeof(LAB_ITEMS) / sizeof(LAB_ITEMS[0])))
 
 static const settings_item_t DEV_ITEMS[] = {
+    {"UPDATE P4", "/assets/icons/system_update.bin", SCREEN_SYSTEM_UPDATE},
+    {"RESTART P4", "/assets/icons/restart_alt.bin", ACTION_REBOOT_P4},
     {"UPDATE C5", "/assets/icons/system_update.bin", ACTION_FLASH_C5},
     {"C5 BOOT MODE", "/assets/icons/download.bin", ACTION_C5_BOOT_MODE},
     {"FLASH C5 (ROM)", "/assets/icons/usb.bin", ACTION_FLASH_C5_ROM},
@@ -166,7 +165,7 @@ view_table(settings_view_t view, int *count, const char **title, const char **ic
       if (count)
         *count = DEV_COUNT;
       if (title)
-        *title = "FIRMWARE";
+        *title = "SYSTEM & FIRMWARE";
       if (icon)
         *icon = "/assets/icons/developer_board.bin";
       return DEV_ITEMS;
@@ -220,7 +219,7 @@ static void show_c5_progress(const char *title_text, const char *msg) {
     lv_label_set_long_mode(s_c5_status_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(s_c5_status_label, 180);
 
-    s_c5_bar = lv_bar_create(box);
+    s_c5_bar = control_skin_progress_create(box);
     lv_obj_set_size(s_c5_bar, 170, 12);
     lv_obj_align(s_c5_bar, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_bar_set_range(s_c5_bar, 0, 100);
@@ -585,14 +584,14 @@ static lv_obj_t *make_dev_tile(lv_obj_t *parent, int idx) {
 }
 
 static void build_dev_grid(void) {
-  ui_chrome_header(s_screen, "FIRMWARE", "/assets/icons/developer_board.bin");
+  ui_chrome_header(s_screen, "SYSTEM & FIRMWARE", "/assets/icons/developer_board.bin");
   ui_chrome_footer(s_screen, "OK: RUN    BACK: EXIT");
 
   lv_obj_t *grid = lv_obj_create(s_screen);
   lv_obj_remove_style_all(grid);
   lv_obj_set_size(grid, DEV_GRID_WIDTH, ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
   lv_obj_align(grid, LV_ALIGN_TOP_LEFT, 0, UI_CHROME_HEADER_H);
-  lv_obj_set_scroll_dir(grid, LV_DIR_VER);
+  ui_scroll_vertical(grid);
   lv_obj_set_style_pad_all(grid, DEV_GRID_PAD, 0);
   lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
   lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -765,6 +764,8 @@ void ui_settings_open(void) {
     if (LAB_ITEMS[i].target == (int)from)
       view = VIEW_LAB;
   }
+  if (from == SCREEN_SYSTEM_UPDATE)
+    view = VIEW_DEV;
   if (from == SCREEN_C5_STATUS || from == SCREEN_SETTINGS || from == SCREEN_SETTINGS_DEV)
     view = s_view;
   build_settings_view(view);

@@ -18,16 +18,21 @@
 #include <stdio.h>
 
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "lvgl.h"
 
 #include "battery_service.h"
 #include "spi_bridge.h"
 #include "sys_metrics.h"
 #include "ui_chrome.h"
+#include "control_skin_ui.h"
 #include "ui_manager.h"
+#include "notify_ui.h"
 #include "ui_metrics.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
+
+static const char *TAG = "DEV_DIAG_UI";
 
 #define TICK_MS 260
 
@@ -35,12 +40,11 @@
 #define ICON        "/assets/icons/troubleshoot.bin"
 #define FOOTER_HINT LV_SYMBOL_LEFT "  BACK exit"
 
-#define WARN_COLOR 0xFFC23D
+#define WARN_COLOR UI_COL_WARNING
 #define CYAN_COLOR 0x37E0A8
-#define GRID_COLOR 0x241F31
+#define HEAP_COLOR 0xB89AFF
 
 #define PANEL_PAD    8
-#define PANEL_RAD    11
 #define CHART_POINTS 30
 #define CHART_H      44
 #define STATS_H      44
@@ -67,13 +71,11 @@ static lv_obj_t *s_c5_val = NULL;
 
 static lv_obj_t *make_panel(lv_obj_t *parent, int h) {
   lv_obj_t *p = lv_obj_create(parent);
+  if (p == NULL)
+    return NULL;
   lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(p, ui_screen_w() > ui_screen_h() ? (ui_screen_w() - 28) / 2 : lv_pct(100), h);
-  lv_obj_set_style_radius(p, PANEL_RAD, 0);
-  lv_obj_set_style_bg_color(p, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(p, 1, 0);
-  lv_obj_set_style_border_color(p, current_theme.border_inactive, 0);
+  control_skin_surface_init(p, h);
   lv_obj_set_style_pad_all(p, PANEL_PAD, 0);
   lv_obj_set_style_pad_row(p, 4, 0);
   lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
@@ -82,8 +84,10 @@ static lv_obj_t *make_panel(lv_obj_t *parent, int h) {
 }
 
 static lv_obj_t *
-make_value_label(lv_obj_t *panel, const char *title, uint32_t color, const char *initial) {
+make_value_label(lv_obj_t *panel, const char *title, lv_color_t color, const char *initial) {
   lv_obj_t *head = lv_obj_create(panel);
+  if (head == NULL)
+    return NULL;
   lv_obj_remove_flag(head, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(head, lv_pct(100), LV_SIZE_CONTENT);
   lv_obj_set_style_bg_opa(head, LV_OPA_TRANSP, 0);
@@ -95,13 +99,17 @@ make_value_label(lv_obj_t *panel, const char *title, uint32_t color, const char 
       head, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   lv_obj_t *t = lv_label_create(head);
+  if (t == NULL)
+    return NULL;
   lv_label_set_text(t, title);
   lv_obj_set_style_text_color(t, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(t, &lv_font_montserrat_12, 0);
 
   lv_obj_t *v = lv_label_create(head);
+  if (v == NULL)
+    return NULL;
   lv_label_set_text(v, initial);
-  lv_obj_set_style_text_color(v, lv_color_hex(color), 0);
+  lv_obj_set_style_text_color(v, color, 0);
   lv_obj_set_style_text_font(v, &lv_font_montserrat_14, 0);
   return v;
 }
@@ -111,7 +119,7 @@ static void style_chart(lv_obj_t *chart, uint32_t line_color, bool fill) {
   lv_obj_set_style_bg_opa(chart, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(chart, 0, 0);
   lv_obj_set_style_pad_all(chart, 0, 0);
-  lv_obj_set_style_line_color(chart, lv_color_hex(GRID_COLOR), LV_PART_MAIN);
+  lv_obj_set_style_line_color(chart, current_theme.border_inactive, LV_PART_MAIN);
   lv_obj_set_style_line_opa(chart, LV_OPA_50, LV_PART_MAIN);
   lv_obj_set_style_width(chart, 0, LV_PART_INDICATOR);
   lv_obj_set_style_height(chart, 0, LV_PART_INDICATOR);
@@ -129,29 +137,31 @@ static void style_chart(lv_obj_t *chart, uint32_t line_color, bool fill) {
   }
 }
 
-static lv_obj_t *make_stat(lv_obj_t *row, const char *key, const char *val, uint32_t color) {
+static lv_obj_t *make_stat(lv_obj_t *row, const char *key, const char *val, lv_color_t color) {
   lv_obj_t *c = lv_obj_create(row);
+  if (c == NULL)
+    return NULL;
   lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_flex_grow(c, 1);
   lv_obj_set_height(c, lv_pct(100));
-  lv_obj_set_style_radius(c, 8, 0);
-  lv_obj_set_style_bg_color(c, current_theme.bg_primary, 0);
-  lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(c, 1, 0);
-  lv_obj_set_style_border_color(c, current_theme.border_inactive, 0);
+  control_skin_surface_init(c, STATS_H);
   lv_obj_set_style_pad_all(c, 5, 0);
   lv_obj_set_style_pad_row(c, 1, 0);
   lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 
   lv_obj_t *k = lv_label_create(c);
+  if (k == NULL)
+    return NULL;
   lv_label_set_text(k, key);
   lv_obj_set_style_text_color(k, current_theme.text_secondary, 0);
   lv_obj_set_style_text_font(k, &lv_font_montserrat_12, 0);
 
   lv_obj_t *v = lv_label_create(c);
+  if (v == NULL)
+    return NULL;
   lv_label_set_text(v, val);
-  lv_obj_set_style_text_color(v, lv_color_hex(color), 0);
+  lv_obj_set_style_text_color(v, color, 0);
   lv_obj_set_style_text_font(v, &lv_font_montserrat_14, 0);
   return v;
 }
@@ -248,18 +258,25 @@ void ui_dev_diag_close(void) {
 }
 
 static void dev_diag_deleted(lv_event_t *e) {
-  if (lv_event_get_target(e) == s_screen)
+  if (lv_event_get_target(e) == s_screen) {
     ui_dev_diag_close();
+    s_screen = NULL;
+  }
 }
 
-static void build_screen(void) {
+static bool build_screen(void) {
   s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
   lv_obj_add_event_cb(s_screen, dev_diag_deleted, LV_EVENT_DELETE, NULL);
 
-  ui_chrome_header(s_screen, TITLE, ICON);
-  ui_chrome_footer(s_screen, FOOTER_HINT);
+  if (ui_chrome_header(s_screen, TITLE, ICON) == NULL ||
+      ui_chrome_footer(s_screen, FOOTER_HINT) == NULL)
+    goto cleanup;
 
   lv_obj_t *col = lv_obj_create(s_screen);
+  if (col == NULL)
+    goto cleanup;
   lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(col, lv_pct(100), ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H - 6);
   lv_obj_align(col, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H + 6);
@@ -277,18 +294,29 @@ static void build_screen(void) {
   int dma_kb = (int)(heap_caps_get_free_size(MALLOC_CAP_DMA) / 1024);
 
   lv_obj_t *heap_panel = make_panel(col, CHART_H + 40);
-  s_heap_val = make_value_label(heap_panel, "Internal free", 0xB89AFF, "-- KB");
+  if (heap_panel == NULL)
+    goto cleanup;
+  s_heap_val = make_value_label(heap_panel, "Internal free", lv_color_hex(HEAP_COLOR), "-- KB");
   s_heap_chart = lv_chart_create(heap_panel);
-  style_chart(s_heap_chart, 0xB89AFF, true);
+  if (s_heap_chart == NULL || s_heap_val == NULL)
+    goto cleanup;
+  style_chart(s_heap_chart, HEAP_COLOR, true);
   lv_chart_set_range(s_heap_chart, LV_CHART_AXIS_PRIMARY_Y, 0, INT_MAX_KB);
-  s_heap_ser = lv_chart_add_series(s_heap_chart, lv_color_hex(0xB89AFF), LV_CHART_AXIS_PRIMARY_Y);
+  s_heap_ser = lv_chart_add_series(s_heap_chart, lv_color_hex(HEAP_COLOR), LV_CHART_AXIS_PRIMARY_Y);
 
   lv_obj_t *dma_panel = make_panel(col, CHART_H + 40);
-  s_dma_val = make_value_label(dma_panel, "DMA free", CYAN_COLOR, "-- KB");
+  if (dma_panel == NULL)
+    goto cleanup;
+  s_dma_val = make_value_label(dma_panel, "DMA free", lv_color_hex(CYAN_COLOR), "-- KB");
   s_dma_chart = lv_chart_create(dma_panel);
+  if (s_dma_chart == NULL || s_dma_val == NULL)
+    goto cleanup;
   style_chart(s_dma_chart, CYAN_COLOR, false);
   lv_chart_set_range(s_dma_chart, LV_CHART_AXIS_PRIMARY_Y, 0, DMA_MAX_KB);
   s_dma_ser = lv_chart_add_series(s_dma_chart, lv_color_hex(CYAN_COLOR), LV_CHART_AXIS_PRIMARY_Y);
+
+  if (s_heap_ser == NULL || s_dma_ser == NULL)
+    goto cleanup;
 
   for (int i = 0; i < CHART_POINTS; i++) {
     lv_chart_set_next_value(s_heap_chart, s_heap_ser, int_kb);
@@ -296,6 +324,8 @@ static void build_screen(void) {
   }
 
   lv_obj_t *stats = lv_obj_create(col);
+  if (stats == NULL)
+    goto cleanup;
   lv_obj_remove_flag(stats, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_size(stats, lv_pct(100), STATS_H);
   lv_obj_set_style_bg_opa(stats, LV_OPA_TRANSP, 0);
@@ -305,17 +335,37 @@ static void build_screen(void) {
   lv_obj_set_flex_flow(stats, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(
       stats, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  s_batt_val = make_stat(stats, "Batt", "--", UI_COL_SUCCESS);
-  s_temp_val = make_stat(stats, "Chip", "--", CYAN_COLOR);
-  s_c5_val = make_stat(stats, "C5", "--", 0x8A8594); // TODO: not themed (raw hex arg)
+  s_batt_val = make_stat(stats, "Batt", "--", lv_color_hex(UI_COL_SUCCESS));
+  s_temp_val = make_stat(stats, "Chip", "--", lv_color_hex(CYAN_COLOR));
+  s_c5_val = make_stat(stats, "C5", "--", current_theme.text_secondary);
+
+  if (s_batt_val == NULL || s_temp_val == NULL || s_c5_val == NULL)
+    goto cleanup;
+  s_tick = lv_timer_create(tick_cb, TICK_MS, NULL);
+  if (s_tick == NULL)
+    goto cleanup;
 
   ui_input_set_screen_handler(dev_diag_input, NULL);
 
   ui_screen_load_owned(&s_screen, s_screen);
+  return true;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate diagnostics screen");
+  ui_dev_diag_close();
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  s_screen = NULL;
+  s_heap_chart = s_dma_chart = NULL;
+  s_heap_ser = s_dma_ser = NULL;
+  s_heap_val = s_dma_val = s_batt_val = s_temp_val = s_c5_val = NULL;
+  return false;
 }
 
 void ui_dev_diag_open(void) {
   ui_dev_diag_close();
-  build_screen();
-  s_tick = lv_timer_create(tick_cb, TICK_MS, NULL);
+  if (!build_screen()) {
+    notify(NOTIFY_WARNING, "Diagnostics unavailable");
+    ui_switch_screen(SCREEN_DEV_MENU);
+  }
 }

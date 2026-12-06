@@ -45,7 +45,8 @@
 #include "nfc_sim.h"
 #include "nfc_ui_common.h"
 #include "notify_ui.h"
-#include "page_dots_ui.h"
+#include "ui_list.h"
+#include "ui_scroll.h"
 #include "ui_chrome.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
@@ -63,17 +64,10 @@
 #define FIELD_BOX_W 210
 #define FIELD_BOX_H 122
 
-#define MAX_CARDS          10
-#define WALLET_FRONT_Y     (-24)
-#define WALLET_STEP        22
-#define WALLET_TAP_Y       96
-#define WALLET_FILE_BOTTOM 22
-#define BACK1_W            196
-#define BACK2_W            182
-#define BACK_H             118
-#define MFC1K_BLOCKS       64
-#define MFC_BLOCK_SIZE     16
-#define MFC_DUMP_DIR       "/sdcard/nfc/dumps"
+#define MAX_CARDS      10
+#define MFC1K_BLOCKS   64
+#define MFC_BLOCK_SIZE 16
+#define MFC_DUMP_DIR   "/sdcard/nfc/dumps"
 
 enum { EM_NONE, EM_RUN };
 
@@ -86,7 +80,7 @@ static const char *TAG = "NFC_EMULATE_UI";
 
 static lv_obj_t *s_screen = NULL;
 static lv_obj_t *s_body = NULL;
-static page_dots_t s_dots;
+static lv_obj_t *s_picker_rows[MAX_CARDS];
 static int s_sel = 0;
 static int s_count = 0;
 static lv_timer_t *s_tick_timer = NULL;
@@ -415,127 +409,29 @@ static void card_rise(lv_obj_t *o) {
   lv_anim_start(&a);
 }
 
-static lv_obj_t *lit_panel(lv_obj_t *parent, int w, int h) {
-  lv_obj_t *p = lv_obj_create(parent);
-  lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(p, w, h);
-  lv_obj_set_style_radius(p, 13, 0);
-  lv_obj_set_style_bg_color(p, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_grad_dir(p, LV_GRAD_DIR_NONE, 0);
-  lv_obj_set_style_border_width(p, 1, 0);
-  lv_obj_set_style_border_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_color(p, current_theme.border_accent, 0);
-  lv_obj_set_style_shadow_width(p, 16, 0);
-  lv_obj_set_style_shadow_opa(p, LV_OPA_40, 0);
-  lv_obj_set_style_shadow_spread(p, -4, 0);
-  return p;
-}
-
 static void build_empty(const char *icon, const char *title, const char *sub) {
-  lv_obj_t *card = lit_panel(s_screen, 200, 104);
-  lv_obj_align(card, LV_ALIGN_CENTER, 0, 6);
-  lv_obj_set_style_pad_all(card, 10, 0);
-  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(card, 6, 0);
-
-  lv_image_dsc_t *dsc = assets_get(icon);
-  if (dsc != NULL) {
-    lv_obj_t *img = lv_image_create(card);
-    lv_image_set_src(img, dsc);
-    lv_obj_set_style_image_recolor(img, current_theme.text_main, 0);
-    lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
-  }
-
-  lv_obj_t *t = lv_label_create(card);
-  lv_label_set_text(t, title);
-  lv_obj_set_style_text_font(t, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(t, current_theme.text_main, 0);
-
-  lv_obj_t *s = lv_label_create(card);
-  lv_label_set_text(s, sub);
-  lv_obj_set_style_text_font(s, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(s, current_theme.text_secondary, 0);
-}
-
-static lv_obj_t *
-wallet_back(lv_obj_t *parent, const nfc_sim_card_t *c, int w, int y_ofs, lv_opa_t opa) {
-  lv_color_t edge = nfc_ui_card_color(c);
-  lv_obj_t *b = lv_obj_create(parent);
-  lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(b, w, BACK_H);
-  lv_obj_set_style_radius(b, 14, 0);
-  lv_obj_set_style_bg_color(b, current_theme.bg_secondary, 0);
-  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(b, 1, 0);
-  lv_obj_set_style_border_color(b, edge, 0);
-  lv_obj_set_style_shadow_color(b, edge, 0);
-  lv_obj_set_style_shadow_width(b, 12, 0);
-  lv_obj_set_style_shadow_opa(b, LV_OPA_30, 0);
-  lv_obj_set_style_shadow_spread(b, -4, 0);
-  lv_obj_set_style_opa(b, opa, 0);
-  lv_obj_align(b, LV_ALIGN_CENTER, 0, y_ofs);
-  return b;
+  (void)icon;
+  if (ui_list_empty_create(s_screen, title, sub, FILE_ICON_NFC) == NULL)
+    notify(NOTIFY_WARNING, "Empty state unavailable");
 }
 
 static void wallet_build(void) {
-  if (s_body != NULL) {
-    lv_obj_del(s_body);
-    s_body = NULL;
+  if (s_body == NULL) {
+    s_body = ui_list_create(s_screen);
+    if (s_body == NULL)
+      return;
+    for (int i = 0; i < s_count; ++i) {
+      const char *filename = strrchr(s_dumps[i].path, '/');
+      s_picker_rows[i] = nfc_ui_file_row(s_body,
+                                         &s_dumps[i].card,
+                                         filename != NULL ? filename + 1 : s_dumps[i].path)
+                             .root;
+    }
   }
-
-  s_body = lv_obj_create(s_screen);
-  lv_obj_remove_flag(s_body, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(s_body, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(s_body, lv_pct(100), ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
-  lv_obj_align(s_body, LV_ALIGN_TOP_MID, 0, UI_CHROME_HEADER_H);
-  lv_obj_set_style_bg_opa(s_body, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(s_body, 0, 0);
-  lv_obj_set_style_pad_all(s_body, 0, 0);
-
-  if (s_count >= 3)
-    wallet_back(s_body,
-                &s_dumps[(s_sel + 2) % s_count].card,
-                BACK2_W,
-                WALLET_FRONT_Y + 2 * WALLET_STEP,
-                LV_OPA_40);
-  if (s_count >= 2)
-    wallet_back(s_body,
-                &s_dumps[(s_sel + 1) % s_count].card,
-                BACK1_W,
-                WALLET_FRONT_Y + WALLET_STEP,
-                LV_OPA_70);
-
-  lv_obj_t *front = nfc_ui_card_panel(s_body, &s_dumps[s_sel].card);
-  lv_obj_align(front, LV_ALIGN_CENTER, 0, WALLET_FRONT_Y);
-  card_rise(front);
-
-  lv_obj_t *tap = lv_obj_create(s_body);
-  lv_obj_remove_flag(tap, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_remove_flag(tap, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(tap, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-  lv_obj_set_style_bg_opa(tap, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(tap, 0, 0);
-  lv_obj_set_style_pad_all(tap, 0, 0);
-  lv_obj_set_style_pad_column(tap, 7, 0);
-  lv_obj_set_flex_flow(tap, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(tap, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  const int emu_body_h = ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H;
-  lv_obj_align(tap, LV_ALIGN_CENTER, 0, LV_MIN(WALLET_TAP_Y, emu_body_h / 2 - WALLET_FILE_BOTTOM));
-
-  const char *filename = strrchr(s_dumps[s_sel].path, '/');
-  lv_obj_t *txt = lv_label_create(tap);
-  lv_obj_set_width(txt, FIELD_BOX_W);
-  lv_label_set_long_mode(txt, LV_LABEL_LONG_SCROLL_CIRCULAR);
-  lv_label_set_text(txt, filename ? filename + 1 : s_dumps[s_sel].path);
-  lv_obj_set_style_text_align(txt, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_style_text_font(txt, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(txt, current_theme.text_secondary, 0);
-
-  s_dots = page_dots_create(s_body, s_count, LV_ALIGN_BOTTOM_MID, 0, -4);
-  page_dots_set(&s_dots, s_sel);
+  for (int i = 0; i < s_count; ++i)
+    ui_list_row_focus(s_picker_rows[i], i == s_sel);
+  if (s_sel >= 0 && s_sel < s_count)
+    ui_scroll_reveal(s_picker_rows[s_sel]);
 }
 
 static void overlay_close(void) {

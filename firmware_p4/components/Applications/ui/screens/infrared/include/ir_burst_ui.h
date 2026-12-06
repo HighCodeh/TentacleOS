@@ -24,6 +24,7 @@ extern "C" {
  * @brief Open the infrared burst attack screen.
  */
 void ui_ir_burst_open(void);
+void ui_ir_burst_close(void);
 
 #ifdef __cplusplus
 }

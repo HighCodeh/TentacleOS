@@ -26,8 +26,11 @@
 #include "sys_prio.h"
 
 #include "menu_component_ui.h"
+#include "notify_ui.h"
 #include "ui_manager.h"
 #include "ui_metrics.h"
+#include "ui_chrome.h"
+#include "ui_theme.h"
 #include "wifi_service.h"
 #include "wifi_sniffer.h"
 
@@ -41,21 +44,10 @@ static const char *TAG = "WIFI_PACKETS_UI";
 #define SPECTRUM_SEGMENTS  16U
 #define SPECTRUM_HOLD_MS   120U
 
-#define COLOR_BLACK       0x000000
-#define COLOR_PANEL       0x000000
-#define COLOR_FRAME       0x521477
-#define COLOR_GRID        0x210B31
-#define COLOR_GRID_BRIGHT 0x481063
-#define COLOR_TEXT        0xF1E7FF
-#define COLOR_TEXT_MUTED  0x9B7CB5
-#define COLOR_PURPLE_LOW  0x532090
-#define COLOR_PURPLE_MID  0x8B2FCE
-#define COLOR_PURPLE_HIGH 0xD946EF
-#define COLOR_PEAK        0xE9D5FF
-#define COLOR_HOLD        0xFF62D4
-#define COLOR_ACTIVE      0xC084FC
-#define COLOR_ERROR       0xFF4778
-#define COLOR_WARNING     0xFFB84D
+#define STATUS_TOP    (UI_CHROME_HEADER_H + 4)
+#define PLOT_TOP      (UI_CHROME_HEADER_H + 22)
+#define DETAIL_AREA_H 74
+#define PLOT_BOTTOM   (ui_screen_h() - UI_CHROME_FOOTER_H - DETAIL_AREA_H)
 
 typedef struct {
   const char *name;
@@ -70,9 +62,10 @@ static const capture_def_t MODES[] = {
     {"LIVE SPECTRUM  5G", WIFI_SNIFFER_TYPE_RAW, WIFI_ANALYSIS_BAND_5G, true},
     {"RAW PCAP + SPECTRUM", WIFI_SNIFFER_TYPE_RAW, WIFI_ANALYSIS_BAND_DUAL, false},
     {"BEACON PCAP + SCOPE", WIFI_SNIFFER_TYPE_BEACON, WIFI_ANALYSIS_BAND_DUAL, false},
-    {"EAPOL WATCH + SCOPE", WIFI_SNIFFER_TYPE_EAPOL, WIFI_ANALYSIS_BAND_DUAL, false},
+    {"EAPOL PCAP + SCOPE", WIFI_SNIFFER_TYPE_EAPOL, WIFI_ANALYSIS_BAND_DUAL, false},
 };
-#define MODES_COUNT (sizeof(MODES) / sizeof(MODES[0]))
+#define MODES_COUNT   (sizeof(MODES) / sizeof(MODES[0]))
+#define HANDSHAKE_ROW ((int)MODES_COUNT)
 
 static const char *const MODE_ICONS[] = {
     "/assets/icons/graphic_eq.bin",
@@ -151,23 +144,16 @@ static int bin_for_channel(uint8_t channel) {
 static lv_obj_t *make_label(
     lv_obj_t *parent, int y, const lv_font_t *font, lv_color_t color, lv_text_align_t align) {
   lv_obj_t *label = lv_label_create(parent);
+  if (label == NULL)
+    return NULL;
   lv_obj_set_width(label, ui_screen_w() - 16);
+  lv_obj_set_height(label, lv_font_get_line_height(font));
   lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_align(label, align, 0);
   lv_obj_set_style_text_font(label, font, 0);
   lv_obj_set_style_text_color(label, color, 0);
   lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
   return label;
-}
-
-static lv_obj_t *make_rule(lv_obj_t *parent, int y, lv_color_t color) {
-  lv_obj_t *rule = lv_obj_create(parent);
-  lv_obj_remove_style_all(rule);
-  lv_obj_set_pos(rule, 0, y);
-  lv_obj_set_size(rule, ui_screen_w(), 1);
-  lv_obj_set_style_bg_color(rule, color, 0);
-  lv_obj_set_style_bg_opa(rule, LV_OPA_COVER, 0);
-  return rule;
 }
 
 static void draw_rect(lv_layer_t *layer, int x, int y, int width, int height, lv_color_t color) {
@@ -231,10 +217,10 @@ static uint8_t spectrum_display_level(uint8_t magnitude) {
 
 static lv_color_t spectrum_segment_color(unsigned segment) {
   if (segment < 6U)
-    return lv_color_hex(COLOR_PURPLE_LOW);
+    return lv_color_mix(current_theme.border_accent, current_theme.bg_secondary, LV_OPA_40);
   if (segment < 11U)
-    return lv_color_hex(COLOR_PURPLE_MID);
-  return lv_color_hex(COLOR_PURPLE_HIGH);
+    return lv_color_mix(current_theme.border_accent, current_theme.bg_secondary, LV_OPA_70);
+  return current_theme.border_accent;
 }
 
 static void spectrum_draw_event(lv_event_t *event) {
@@ -259,22 +245,22 @@ static void spectrum_draw_event(lv_event_t *event) {
   const int base_y = coords.y2 - 6;
   const int segment_pitch = (height - 14) / SPECTRUM_SEGMENTS;
 
-  draw_rect(layer, coords.x1, coords.y1, width, height, lv_color_hex(COLOR_PANEL));
-  draw_rect(layer, coords.x1, coords.y1, width, 1, lv_color_hex(COLOR_FRAME));
-  draw_rect(layer, coords.x1, coords.y2, width, 1, lv_color_hex(COLOR_FRAME));
+  draw_rect(layer, coords.x1, coords.y1, width, height, current_theme.bg_secondary);
+  draw_rect(layer, coords.x1, coords.y1, width, 1, current_theme.border_interface);
+  draw_rect(layer, coords.x1, coords.y2, width, 1, current_theme.border_interface);
 
   for (int marker = 0; marker <= s_visible_count; marker += 4) {
     int x = left + marker * pitch - 1;
     if (x > coords.x1 && x < coords.x2)
-      draw_rect(layer, x, coords.y1 + 2, 1, height - 4, lv_color_hex(COLOR_GRID));
+      draw_rect(layer, x, coords.y1 + 2, 1, height - 4, current_theme.border_inactive);
   }
   for (int row = 4; row <= 16; row += 4) {
     int y = base_y + 1 - row * segment_pitch;
-    draw_rect(layer, coords.x1 + 2, y, width - 4, 1, lv_color_hex(COLOR_GRID));
+    draw_rect(layer, coords.x1 + 2, y, width - 4, 1, current_theme.border_inactive);
   }
   if (MODES[s_mode_idx].band == WIFI_ANALYSIS_BAND_DUAL) {
     int divider_x = left + 14 * pitch - 1;
-    draw_rect(layer, divider_x, coords.y1 + 2, 1, height - 4, lv_color_hex(COLOR_GRID_BRIGHT));
+    draw_rect(layer, divider_x, coords.y1 + 2, 1, height - 4, current_theme.border_interface);
   }
 
   for (int visible = 0; visible < s_visible_count; ++visible) {
@@ -291,14 +277,14 @@ static void spectrum_draw_event(lv_event_t *event) {
     }
     if (peak != 0U) {
       const int y = base_y + 1 - (int)peak * segment_pitch;
-      draw_rect(layer, x, y, bar_width, 1, lv_color_hex(COLOR_PEAK));
+      draw_rect(layer, x, y, bar_width, 1, current_theme.text_main);
     }
     if (hold != 0U) {
       const int y = base_y + 1 - (int)hold * segment_pitch;
-      draw_rect(layer, x, y, bar_width, 1, lv_color_hex(COLOR_HOLD));
+      draw_rect(layer, x, y, bar_width, 1, current_theme.text_secondary);
     }
     if (bin == s_active_bin)
-      draw_rect(layer, x, coords.y2 - 3, bar_width, 2, lv_color_hex(COLOR_ACTIVE));
+      draw_rect(layer, x, coords.y2 - 3, bar_width, 2, current_theme.border_accent);
   }
 }
 
@@ -328,10 +314,17 @@ static void reset_spectrum_state(void) {
 static void build_list_view(void) {
   lv_obj_clean(s_screen);
   clear_live_refs();
-  s_menu = menu_component_create(s_screen, "PACKET LAB", "/assets/icons/graphic_eq.bin");
-  for (size_t i = 0; i < MODES_COUNT; ++i)
+  s_menu = menu_component_create(s_screen, "PACKET CAPTURE", "/assets/icons/graphic_eq.bin");
+  for (size_t i = 0; i < MODES_COUNT; ++i) {
+    if (i == 0 || MODES[i].monitor_only != MODES[i - 1].monitor_only)
+      menu_component_add_section(&s_menu,
+                                 MODES[i].monitor_only ? "Live monitoring" : "Capture to SD");
     menu_component_add_item(&s_menu, MODE_ICONS[i], MODES[i].name);
-  menu_component_set_hint(&s_menu, "Live RF spectrum • passive • PCAP to SD");
+  }
+  menu_component_add_item(&s_menu, "/assets/icons/key.bin", "HANDSHAKE CAPTURE");
+  if (ui_current_screen() == SCREEN_WIFI_HANDSHAKE)
+    menu_component_select(&s_menu, HANDSHAKE_ROW);
+  menu_component_set_hint(&s_menu, "UP/DOWN Select  OK Open  BACK");
   s_view = VIEW_LIST;
 }
 
@@ -351,42 +344,51 @@ static void configure_visible_bins(wifi_analysis_band_t band) {
 static void build_spectrum_plot(wifi_analysis_band_t band) {
   configure_visible_bins(band);
   s_plot = lv_obj_create(s_screen);
+  if (s_plot == NULL)
+    return;
   lv_obj_remove_style_all(s_plot);
-  lv_obj_set_size(s_plot, ui_screen_w() - 8, ui_screen_h() - 135);
-  lv_obj_align(s_plot, LV_ALIGN_TOP_MID, 0, 43);
+  lv_obj_set_size(s_plot, ui_screen_w() - 8, PLOT_BOTTOM - PLOT_TOP);
+  lv_obj_align(s_plot, LV_ALIGN_TOP_MID, 0, PLOT_TOP);
   lv_obj_remove_flag(s_plot, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_remove_flag(s_plot, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(s_plot, spectrum_draw_event, LV_EVENT_DRAW_MAIN, NULL);
 }
 
-static void build_live_view(int idx) {
+static bool build_live_view(int idx) {
+  s_view = VIEW_LIVE;
   lv_obj_clean(s_screen);
   clear_live_refs();
   reset_spectrum_state();
   s_mode_idx = idx;
   const capture_def_t *mode = &MODES[idx];
-  const int plot_bottom = ui_screen_h() - 92;
+  const int plot_bottom = PLOT_BOTTOM;
 
-  lv_obj_set_style_bg_color(s_screen, lv_color_hex(COLOR_BLACK), 0);
+  lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
-  lv_obj_t *header_left =
-      make_label(s_screen, 5, &lv_font_montserrat_12, lv_color_hex(COLOR_TEXT), LV_TEXT_ALIGN_LEFT);
-  lv_label_set_text(header_left, "HIGHBOY");
-  lv_obj_t *header_right = make_label(
-      s_screen, 5, &lv_font_montserrat_12, lv_color_hex(COLOR_HOLD), LV_TEXT_ALIGN_RIGHT);
-  lv_label_set_text(header_right, "RF LIVE");
-  make_rule(s_screen, 21, lv_color_hex(COLOR_FRAME));
+  ui_chrome_header(s_screen, "PACKET CAPTURE", "/assets/icons/graphic_eq.bin");
+  ui_chrome_footer(s_screen, mode->monitor_only ? "BACK stop" : "BACK stop + save");
 
-  s_status_label = make_label(
-      s_screen, 25, &lv_font_montserrat_12, lv_color_hex(COLOR_TEXT_MUTED), LV_TEXT_ALIGN_CENTER);
+  s_status_label = make_label(s_screen,
+                              STATUS_TOP,
+                              &lv_font_montserrat_12,
+                              current_theme.text_secondary,
+                              LV_TEXT_ALIGN_CENTER);
+  if (s_status_label == NULL)
+    goto cleanup;
+  lv_obj_set_width(s_status_label, ui_screen_w() * 2 / 3 - 8);
+  lv_obj_align(s_status_label, LV_ALIGN_TOP_LEFT, 8, STATUS_TOP);
   lv_label_set_text_fmt(s_status_label, "%s  •  HOPPING", band_name(mode->band));
   build_spectrum_plot(mode->band);
+  if (s_plot == NULL)
+    goto cleanup;
 
   s_axis_label = make_label(s_screen,
                             plot_bottom + 2,
                             &lv_font_montserrat_12,
-                            lv_color_hex(COLOR_TEXT_MUTED),
+                            current_theme.text_secondary,
                             LV_TEXT_ALIGN_CENTER);
+  if (s_axis_label == NULL)
+    goto cleanup;
   if (mode->band == WIFI_ANALYSIS_BAND_2G)
     lv_label_set_text(s_axis_label, "CH  1     3     6     9     11    14");
   else if (mode->band == WIFI_ANALYSIS_BAND_5G)
@@ -397,37 +399,41 @@ static void build_live_view(int idx) {
   s_total_label = make_label(s_screen,
                              plot_bottom + 19,
                              &lv_font_montserrat_16,
-                             lv_color_hex(COLOR_TEXT),
+                             current_theme.text_main,
                              LV_TEXT_ALIGN_CENTER);
   s_types_label = make_label(s_screen,
                              plot_bottom + 39,
                              &lv_font_montserrat_12,
-                             lv_color_hex(COLOR_ACTIVE),
+                             current_theme.border_accent,
                              LV_TEXT_ALIGN_CENTER);
   s_detail_label = make_label(s_screen,
                               plot_bottom + 56,
                               &lv_font_montserrat_12,
-                              lv_color_hex(COLOR_TEXT_MUTED),
+                              current_theme.text_secondary,
                               LV_TEXT_ALIGN_CENTER);
+  if (s_total_label == NULL || s_types_label == NULL || s_detail_label == NULL)
+    goto cleanup;
   lv_label_set_text(s_total_label, "STARTING C5 RADIO...");
   lv_label_set_text(s_types_label, "M 0   D 0   C 0   AP 0");
   lv_label_set_text(s_detail_label,
                     mode->monitor_only ? "PASSIVE • PACKET ACTIVITY" : "OPENING SD PCAP...");
 
-  make_rule(s_screen, ui_screen_h() - 18, lv_color_hex(COLOR_GRID_BRIGHT));
   s_scale_label = make_label(s_screen,
-                             ui_screen_h() - 15,
+                             STATUS_TOP,
                              &lv_font_montserrat_12,
-                             lv_color_hex(COLOR_TEXT_MUTED),
-                             LV_TEXT_ALIGN_LEFT);
+                             current_theme.text_secondary,
+                             LV_TEXT_ALIGN_RIGHT);
+  if (s_scale_label == NULL)
+    goto cleanup;
+  lv_obj_set_width(s_scale_label, ui_screen_w() / 3 - 8);
+  lv_obj_align(s_scale_label, LV_ALIGN_TOP_RIGHT, -8, STATUS_TOP);
   lv_label_set_text_fmt(s_scale_label, "MAX %u/s", (unsigned)s_spectrum_scale);
-  lv_obj_t *footer = make_label(s_screen,
-                                ui_screen_h() - 15,
-                                &lv_font_montserrat_12,
-                                lv_color_hex(COLOR_TEXT_MUTED),
-                                LV_TEXT_ALIGN_RIGHT);
-  lv_label_set_text(footer, mode->monitor_only ? "BACK  STOP" : "BACK  STOP + SAVE");
-  s_view = VIEW_LIVE;
+  return true;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate packet view");
+  notify(NOTIFY_WARNING, "Not enough memory. BACK to return");
+  return false;
 }
 
 static void update_rate_targets(const wifi_sniffer_stats_t *st, uint32_t dt_ms, uint32_t now_ms) {
@@ -491,7 +497,7 @@ static void live_update_cb(void *unused) {
   portEXIT_CRITICAL(&s_stats_mux);
   if (!started) {
     lv_label_set_text(s_total_label, "C5 START FAILED");
-    lv_obj_set_style_text_color(s_total_label, lv_color_hex(COLOR_ERROR), 0);
+    lv_obj_set_style_text_color(s_total_label, current_theme.text_main, 0);
     return;
   }
 
@@ -536,20 +542,20 @@ static void live_update_cb(void *unused) {
                           (unsigned long)st.deauths,
                           (unsigned long)st.pkts_2ghz,
                           (unsigned long)st.pkts_5ghz);
-    lv_obj_set_style_text_color(s_detail_label, lv_color_hex(COLOR_WARNING), 0);
+    lv_obj_set_style_text_color(s_detail_label, current_theme.text_main, 0);
   } else if (!MODES[s_mode_idx].monitor_only) {
     lv_label_set_text_fmt(s_detail_label,
                           "PCAP %lu KB  •  %s",
                           (unsigned long)(wifi_sniffer_get_capture_size() / 1024),
                           path_basename(wifi_sniffer_get_capture_path()));
-    lv_obj_set_style_text_color(s_detail_label, lv_color_hex(COLOR_HOLD), 0);
+    lv_obj_set_style_text_color(s_detail_label, current_theme.text_secondary, 0);
   } else {
     lv_label_set_text_fmt(s_detail_label,
                           "2G %lu  •  5G %lu  •  PROBE %lu",
                           (unsigned long)st.pkts_2ghz,
                           (unsigned long)st.pkts_5ghz,
                           (unsigned long)st.probe_reqs);
-    lv_obj_set_style_text_color(s_detail_label, lv_color_hex(COLOR_TEXT_MUTED), 0);
+    lv_obj_set_style_text_color(s_detail_label, current_theme.text_secondary, 0);
   }
 }
 
@@ -603,7 +609,7 @@ static void start_capture(void) {
     s_poll_run = false;
     ESP_LOGE(TAG, "Failed to create packet monitor task");
     lv_label_set_text(s_total_label, "MONITOR TASK FAILED");
-    lv_obj_set_style_text_color(s_total_label, lv_color_hex(COLOR_ERROR), 0);
+    lv_obj_set_style_text_color(s_total_label, current_theme.text_main, 0);
   }
 }
 
@@ -621,9 +627,11 @@ static void wifi_packets_input(const input_event_t *ev, void *ctx) {
     else if ((ev->button == INPUT_BTN_OK || ev->button == INPUT_BTN_RIGHT) && press &&
              !s_worker_busy) {
       const int selected = menu_component_get_selected(&s_menu);
-      if (selected >= 0 && selected < (int)MODES_COUNT) {
-        build_live_view(selected);
-        start_capture();
+      if (selected == HANDSHAKE_ROW) {
+        ui_switch_screen(SCREEN_WIFI_HANDSHAKE);
+      } else if (selected >= 0 && selected < (int)MODES_COUNT) {
+        if (build_live_view(selected))
+          start_capture();
       }
     }
   } else if (ev->button == INPUT_BTN_BACK && press) {
@@ -632,14 +640,30 @@ static void wifi_packets_input(const input_event_t *ev, void *ctx) {
   }
 }
 
-void ui_wifi_packets_open(void) {
+void ui_wifi_packets_close(void) {
   s_poll_run = false;
+  s_view = VIEW_LIST;
+}
+
+static void on_delete(lv_event_t *event) {
+  if (lv_event_get_target(event) == s_screen)
+    ui_wifi_packets_close();
+}
+
+void ui_wifi_packets_open(void) {
+  ui_wifi_packets_close();
   if (s_screen != NULL)
     lv_obj_del(s_screen);
-  s_screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen, lv_color_hex(COLOR_BLACK), 0);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate packet screen");
+    notify(NOTIFY_WARNING, "Not enough memory for Packet Capture");
+    return;
+  }
+  lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
   lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
   build_list_view();
   ui_input_set_screen_handler(wifi_packets_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);

@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 # Screen input migration guide
 
 How a screen wires up input: the central event-driven model, and how it was
@@ -7,9 +24,8 @@ converted from the old per-screen polling `lv_timer`. Background:
 
 **Status: migration complete (historical reference).** Every screen now
 registers an input handler with `ui_input_set_screen_handler` (~110 screen
-files). The single remaining `nav_timer_cb` is in `games/octopet_ui.c`, a
-deliberate continuous-held-state case (see the games gotcha below), not a
-pending TODO. Confirm with:
+files at the time of migration). The excluded Octopet polling screen has since
+been removed with the unused games. Confirm current handlers with:
 
 ```sh
 grep -rln "ui_input_set_screen_handler" firmware_p4/components/Applications/ui/screens --include='*.c' | wc -l
@@ -116,13 +132,6 @@ Copy the closest match:
 | `dev/dev_menu_ui.c` | Forward decl **and** an edge-state reset removed from `open` |
 | `bluetooth/ui_ble_menu.c` | Forward decl + `MENU_ITEMS` target dispatch |
 | `games/games_menu_ui.c` | Carousel: LEFT/UP and RIGHT/DOWN cycle an index with REPEAT |
-
-## The one intentional exception
-
-`games/octopet_ui.c` keeps a `nav_timer_cb` on purpose: the pet moves while a
-direction is held, which is a continuous-held-state case (see the games gotcha
-above), not something a pure press/edge handler models well. It reads button
-levels from its own tick timer. This is by design; do not "migrate" it.
 
 ## Verify
 

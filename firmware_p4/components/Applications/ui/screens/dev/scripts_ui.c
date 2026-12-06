@@ -32,12 +32,16 @@
 #include "tos_app_ctx.h"
 #include "script_runner.h"
 #include "ui_manager.h"
+#include "ui_chrome.h"
+#include "ui_list.h"
+#include "ui_scroll.h"
 #include "ui_theme.h"
 
-#define SCRIPT_LIST_MAX   16
-#define SCRIPT_REFRESH_MS 100
-#define SCRIPT_ICON       "/assets/icons/developer_board.bin"
-#define SCRIPT_PATH_MAX   (sizeof(SCRIPT_RUNNER_DIRECTORY) + SCRIPT_RUNNER_NAME_MAX)
+#define SCRIPT_LIST_MAX     16
+#define SCRIPT_REFRESH_MS   100
+#define SCRIPT_STATUS_LINES 2
+#define SCRIPT_ICON         "/assets/icons/developer_board.bin"
+#define SCRIPT_PATH_MAX     (sizeof(SCRIPT_RUNNER_DIRECTORY) + SCRIPT_RUNNER_NAME_MAX)
 
 _Static_assert(SCRIPT_LIST_MAX <= MENU_COMP_MAX_ITEMS, "Script list exceeds menu capacity");
 
@@ -46,6 +50,7 @@ static const char *TAG = "SCRIPTS_UI";
 static lv_obj_t *s_screen;
 static lv_obj_t *s_output;
 static lv_obj_t *s_status;
+static lv_obj_t *s_output_panel;
 static lv_timer_t *s_timer;
 EXT_RAM_BSS_ATTR static menu_component_t s_menu;
 static char s_files[SCRIPT_LIST_MAX][SCRIPT_RUNNER_NAME_MAX];
@@ -62,6 +67,7 @@ static void build_list(void) {
   s_is_output_view = false;
   s_output = NULL;
   s_status = NULL;
+  s_output_panel = NULL;
   lv_obj_clean(s_screen);
   s_menu = menu_component_create(s_screen, "SCRIPTS / JS + LUA", SCRIPT_ICON);
   s_count = 0;
@@ -83,7 +89,7 @@ static void build_list(void) {
   }
   qsort(s_files, s_count, sizeof(s_files[0]), compare_names);
   for (size_t i = 0; i < s_count; ++i)
-    menu_component_add_item(&s_menu, SCRIPT_ICON, s_files[i]);
+    menu_component_add_file(&s_menu, FILE_ICON_SCRIPT, s_files[i], "JS / Lua");
   if (s_count == 0)
     menu_component_add_item(&s_menu, SCRIPT_ICON, "No .js / .lua in /sdcard/scripts");
   menu_component_set_hint(&s_menu, "OK run/refresh   BACK developer");
@@ -130,21 +136,52 @@ static void refresh_output(lv_timer_t *timer) {
                                                       : s_snapshot.error);
 }
 
-static void show_output(void) {
-  s_is_output_view = true;
+static bool show_output(void) {
+  s_is_output_view = false;
+  s_output = s_status = s_output_panel = NULL;
   lv_obj_clean(s_screen);
-  lv_obj_t *panel = lv_obj_create(s_screen);
-  lv_obj_set_size(panel, lv_pct(100), lv_pct(100));
-  lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_style_bg_color(panel, current_theme.screen_base, 0);
-  s_status = lv_label_create(panel);
-  lv_obj_set_width(s_status, lv_pct(100));
-  lv_label_set_long_mode(s_status, LV_LABEL_LONG_WRAP);
-  s_output = lv_label_create(panel);
-  lv_obj_set_width(s_output, lv_pct(100));
+  s_menu = (menu_component_t){0};
+  if (ui_chrome_header(s_screen, "SCRIPT OUTPUT", SCRIPT_ICON) == NULL ||
+      ui_chrome_footer(s_screen, "UP/DOWN scroll  OK stop  BACK list") == NULL)
+    goto cleanup;
+  lv_obj_t *body = ui_list_create(s_screen);
+  if (body == NULL)
+    goto cleanup;
+  lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE);
+  s_status = lv_label_create(body);
+  if (s_status == NULL)
+    goto cleanup;
+  lv_obj_set_size(
+      s_status, LV_PCT(100), SCRIPT_STATUS_LINES * lv_font_get_line_height(&lv_font_montserrat_12));
+  lv_label_set_long_mode(s_status, LV_LABEL_LONG_DOT);
+  lv_obj_set_style_text_font(s_status, &lv_font_montserrat_12, 0);
+  lv_obj_set_style_text_color(s_status, current_theme.text_secondary, 0);
+  lv_label_set_text(s_status, "Starting...");
+  s_output_panel = lv_obj_create(body);
+  if (s_output_panel == NULL)
+    goto cleanup;
+  ui_list_style(s_output_panel);
+  lv_obj_set_width(s_output_panel, LV_PCT(100));
+  lv_obj_set_height(s_output_panel, 0);
+  lv_obj_set_flex_grow(s_output_panel, 1);
+  s_output = lv_label_create(s_output_panel);
+  if (s_output == NULL)
+    goto cleanup;
+  lv_obj_set_width(s_output, LV_PCT(100));
+  lv_obj_set_height(s_output, LV_SIZE_CONTENT);
   lv_label_set_long_mode(s_output, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_font(s_output, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(s_output, current_theme.text_main, 0);
-  refresh_output(NULL);
+  lv_label_set_text(s_output, "");
+  s_is_output_view = true;
+  return true;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate script output view");
+  lv_obj_clean(s_screen);
+  s_output = s_status = s_output_panel = NULL;
+  notify(NOTIFY_WARNING, "Script output unavailable");
+  return false;
 }
 
 static void scripts_input(const input_event_t *event, void *ctx) {
@@ -152,7 +189,10 @@ static void scripts_input(const input_event_t *event, void *ctx) {
   bool is_press = event->action == INPUT_ACTION_PRESS;
   bool is_navigation = is_press || event->action == INPUT_ACTION_REPEAT;
   if (s_is_output_view) {
-    if (is_press && event->button == INPUT_BTN_BACK) {
+    if (is_navigation && (event->button == INPUT_BTN_UP || event->button == INPUT_BTN_DOWN)) {
+      ui_scroll_move(s_output_panel,
+                     event->button == INPUT_BTN_UP ? -UI_SCROLL_STEP : UI_SCROLL_STEP);
+    } else if (is_press && event->button == INPUT_BTN_BACK) {
       script_runner_stop();
       build_list();
     } else if (is_press && event->button == INPUT_BTN_OK) {
@@ -178,13 +218,18 @@ static void scripts_input(const input_event_t *event, void *ctx) {
     }
     if (selected < 0 || (size_t)selected >= s_count)
       return;
+    if (!show_output()) {
+      build_list();
+      return;
+    }
     esp_err_t error = script_runner_start(s_files[selected]);
     if (error != ESP_OK) {
       ESP_LOGW(TAG, "Script start failed: %s", esp_err_to_name(error));
       notify(NOTIFY_WARNING, "Script busy or unable to start");
+      build_list();
       return;
     }
-    show_output();
+    refresh_output(NULL);
   }
 }
 
@@ -199,23 +244,38 @@ static void screen_deleted(lv_event_t *event) {
   }
   s_output = NULL;
   s_status = NULL;
+  s_output_panel = NULL;
   s_screen = NULL;
 }
 
 void ui_scripts_open(void) {
   if (s_screen != NULL)
     lv_obj_del(s_screen);
-  s_screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
+  s_screen = ui_chrome_screen_create();
+  if (s_screen == NULL)
+    goto cleanup;
   lv_obj_add_event_cb(s_screen, screen_deleted, LV_EVENT_DELETE, NULL);
   build_list();
   s_timer = lv_timer_create(refresh_output, SCRIPT_REFRESH_MS, NULL);
+  if (s_timer == NULL)
+    goto cleanup;
   ui_input_set_screen_handler(scripts_input, NULL);
   ui_screen_load_owned(&s_screen, s_screen);
+  return;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate scripts screen");
+  if (s_screen != NULL)
+    lv_obj_delete(s_screen);
+  notify(NOTIFY_WARNING, "Scripts unavailable");
+  ui_switch_screen(SCREEN_DEV_MENU);
 }
 
 void ui_scripts_stop(void) {
+  if (s_timer != NULL) {
+    lv_timer_delete(s_timer);
+    s_timer = NULL;
+  }
   if (s_consent_generation != 0 && msgbox_is_open()) {
     msgbox_close();
     s_consent_generation = 0;

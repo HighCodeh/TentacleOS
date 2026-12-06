@@ -54,6 +54,10 @@ def run(name, code, includes=(), sources=(), lvgl=False):
     command = ["cc", "-std=gnu11", "-g", "-fsanitize=undefined,bounds",
                "-fno-sanitize-recover=all", "-I" + str(WORK)]
     command += ["-I" + str(p) for p in includes]
+    if lvgl:
+        command += ["-I" + str(UI / "include"),
+                    "-I" + str(UI / "components/button/include"),
+                    "-I" + str(UI / "components/file_icon/include")]
     command += [str(path)] + [str(p) for p in sources]
     if lvgl:
         command += ["-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(BASE),
@@ -330,7 +334,7 @@ typedef struct {char name[32],path[96],proto[16];} ir_store_entry_t;
 typedef struct {bool is_raw;struct{int protocol;uint32_t address,command;}data;} ir_signal_t;
 typedef struct {int count;ir_signal_t *signals;} ir_file_t;
 typedef struct {lv_obj_t *root;} menu_component_t;
-static struct {lv_color_t screen_base,bg_primary,bg_secondary,border_accent,border_inactive,text_main,text_secondary;} current_theme;
+static struct {lv_color_t screen_base,bg_primary,bg_secondary,border_accent,border_inactive,text_main,text_secondary,bg_item_top,bg_item_bot;} current_theme;
 static int last_notification,backs;
 static bool io_failure;
 static ir_store_entry_t entries[2]={
@@ -373,6 +377,15 @@ static menu_component_t menu_component_create(lv_obj_t *root,const char *title,c
 static void menu_component_add_item(menu_component_t *m,const char *icon,const char *text){(void)m;}
 static void menu_component_set_hint(menu_component_t *m,const char *hint){(void)m;}
 """
+ui_stubs += r"""
+static void ui_chrome_gradient(lv_obj_t *obj,lv_color_t top,lv_color_t bottom,int height) {
+ (void)bottom;(void)height;lv_obj_set_style_bg_color(obj,top,0);
+}
+"""
+for component in ("button/control_glyphs.c", "button/control_skin_ui.c", "scroll/ui_scroll.c",
+                  "file_icon/file_icon_ui.c", "list/ui_list.c"):
+    ui_stubs += f'\n#define TAG fixture_{Path(component).stem}_tag\n#include "{UI}/components/{component}"\n#undef TAG\n'
+
 run("saved_ui_layout", common + ui_stubs + f'''
 #define TAG capture_tag
 #include "{UI}/components/capture_result/capture_result_ui.c"
@@ -403,7 +416,7 @@ int main(void){
   current_theme.text_secondary=lv_color_hex(light?0x404040:0xcccccc);
   ui_ir_saved_open();settle(s_screen);
   assert(s_level==LEVEL_FILES && s_file_count==2);
-  assert(!strcmp(lv_label_get_text(s_file_names[0]),entries[0].name));in_body(s_file_rows[0]);
+  assert(!strcmp(lv_label_get_text(lv_obj_get_child(lv_obj_get_child(s_file_rows[0],1),0)),entries[0].name));in_body(s_file_rows[0]);
   input_event_t event={INPUT_ACTION_PRESS,INPUT_BTN_OK};ir_saved_input(&event,NULL);settle(s_screen);
   assert(s_cr.count==3 && !strcmp(lv_label_get_text(s_cr.title),entries[0].name));in_body(s_cr.root);
   assert(lv_color_eq(lv_obj_get_style_text_color(s_cr.title,0),current_theme.text_main));
@@ -434,7 +447,8 @@ service_header = (ROOT / "firmware_p4/components/Applications/nfc/include/nfc_pr
 service_types = service_header[service_header.index("typedef enum {"):service_header.index("/* DESFire:")]
 lab_globals = lab[lab.index("static screen_id_t s_return"):lab.index("static void clear_result(")]
 lab_functions = "\n".join(function(lab, signature) for signature in (
-    "static void clear_result(", "static void select_archive(bool is_previous) {",
+    "static void clear_result(", "static bool archive_filename_valid(",
+    "static void archive_list_refresh(void) {", "static void select_archive(bool is_previous) {",
     "static void archive_render(", "static void archive_actions_close(",
     "static void archive_start(nfc_protocol_op_t operation) {", "static void archive_rename_submit(",
     "static void archive_delete_confirm(", "static void archive_actions_open(",
@@ -459,6 +473,7 @@ run("nfc_file_actions", common + r'''
 #define NFC_PROTOCOL_RESULT_LINES 7
 #define NFC_PROTOCOL_RESULT_LINE_LEN 64
 #define REFRESH_MS 100
+#define ARCHIVE_VISIBLE_ROWS 3
 #define HB_NFC_OK 0
 typedef int screen_id_t;
 typedef int hb_nfc_err_t;
@@ -499,6 +514,10 @@ static void finish(bool success){worker.running=false;worker.state=success?NFC_P
 int main(void){
  assert(mkdir(NFC_ARCHIVE_DIRECTORY,0700)==0);
  FILE *file=fopen(NFC_ARCHIVE_DIRECTORY "/Office access.nfc","wb");assert(file && fclose(file)==0);
+ for(int i=0;i<20;++i) {
+  char path[256];snprintf(path,sizeof(path),NFC_ARCHIVE_DIRECTORY "/Z%02d.nfc",i);
+  file=fopen(path,"wb");assert(file && fclose(file)==0);
+ }
  lv_init();lv_display_t *display=lv_display_create(240,320);
  _Alignas(LV_DRAW_BUF_ALIGN) static uint8_t buffer[320*20*2];
  lv_display_set_buffers(display,buffer,NULL,sizeof(buffer),LV_DISPLAY_RENDER_MODE_PARTIAL);
@@ -513,6 +532,18 @@ int main(void){
   current_theme.text_secondary=lv_color_hex(light?0x404040:0xcccccc);
   ui_nfc_archive_open();settle();
   assert(!s_archive_is_working && !strcmp(s_archive_selected,"Office access.nfc"));
+  assert(s_archive_list && lv_obj_has_flag(s_body,LV_OBJ_FLAG_HIDDEN));
+  visible(s_archive_rows[0].root);
+  assert(!strcmp(lv_label_get_text(s_archive_rows[0].title),"Office access.nfc"));
+  press(INPUT_BTN_UP);assert(!strcmp(s_archive_selected,"Z19.nfc"));
+  assert(lv_obj_get_scroll_top(s_archive_list)>0);
+  press(INPUT_BTN_DOWN);assert(!strcmp(s_archive_selected,"Office access.nfc"));
+  for(int i=0;i<20;++i) {
+   press(INPUT_BTN_DOWN);char expected[16];snprintf(expected,sizeof(expected),"Z%02d.nfc",i);
+   assert(!strcmp(s_archive_selected,expected));
+  }
+  press(INPUT_BTN_DOWN);assert(!strcmp(s_archive_selected,"Office access.nfc"));
+  assert(lv_obj_get_scroll_top(s_archive_list)==0);
   press(INPUT_BTN_OK);assert(s_archive_has_actions && s_archive_actions.count==4);
   assert(!strcmp(lv_label_get_text(s_archive_actions.title),"Office access.nfc"));
   assert(lv_color_eq(lv_obj_get_style_text_color(s_archive_actions.title,0),current_theme.text_main));
@@ -533,6 +564,9 @@ int main(void){
   lv_obj_del(s_screen);s_screen=NULL;
  }
  assert(info_signals==8 && warning_signals==8);
+ for(int i=0;i<20;++i) {
+  char path[256];snprintf(path,sizeof(path),NFC_ARCHIVE_DIRECTORY "/Z%02d.nfc",i);assert(unlink(path)==0);
+ }
  assert(unlink(NFC_ARCHIVE_DIRECTORY "/Office access.nfc")==0 && rmdir(NFC_ARCHIVE_DIRECTORY)==0);
  puts("PASS: native NFC file actions, loss/error feedback, rename selection, copy, confirmed delete, busy BACK and both orientations/themes");
 }

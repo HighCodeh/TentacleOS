@@ -23,6 +23,9 @@ extern "C" {
 /** @brief Open the connection settings screen. */
 void ui_connection_settings_open(void);
 
+/** Detach screen updates; pending USB completion and native power ownership continue. */
+void ui_connection_settings_close(void);
+
 #ifdef __cplusplus
 }
 #endif

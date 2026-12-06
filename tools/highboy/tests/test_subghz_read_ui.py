@@ -153,12 +153,13 @@ def function(source, signature):
         end += 1
     return source[start:end] + "\n"
 chrome = (UI / "components/chrome/ui_chrome.c").read_text()
+code += '\n#include "esp_log.h"\n'
 code += "void ui_chrome_footer_set_text(lv_obj_t *, const char *);\n"
 for signature in ("lv_obj_t *ui_chrome_footer(", "void ui_chrome_footer_set_text("):
-    code += function(chrome, signature)
+    code += function(chrome, signature).replace("TAG", '"UI_CHROME"')
 code += "static void ui_chrome_set_breadcrumb_root(const char *root) {(void)root;}\n"
-for source in ("toggle/toggle_ui.c", "intensity_bar/intensity_bar_ui.c", "menu_component/menu_component_ui.c"):
-    code += f'\n#include "{UI / "components" / source}"\n'
+for source in ("file_icon/file_icon_ui.c", "list/ui_list.c", "toggle/toggle_ui.c", "intensity_bar/intensity_bar_ui.c", "menu_component/menu_component_ui.c"):
+    code += f'\n#define TAG fixture_{Path(source).stem}_tag\n#include "{UI / "components" / source}"\n#undef TAG\n'
 code += f'\n#undef ICON_CELL\n#define TAG CAPTURE_TAG\n#include "{UI / "components/capture_result/capture_result_ui.c"}"\n#undef TAG\n'
 code += f'\n#include "{UI / "screens/subghz/subghz_read_ui.c"}"\n'
 code += r"""
@@ -340,7 +341,7 @@ test = WORK / "test.c"
 test.write_text(NOTICE + code)
 command = ["cc", "-std=gnu11", "-g", "-fsanitize=undefined,bounds", "-fno-sanitize-recover=all",
            "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(WORK), "-I" + str(BASE)]
-for folder in (UI / "components/button/include", UI / "components/menu_component/include", UI / "components/toggle/include", UI / "components/intensity_bar/include", UI / "screens/subghz/include", UI / "components/capture_result/include", APPS / "include", APPS / "protocols/include",
+for folder in (UI / "include", UI / "components/file_icon/include", UI / "components/button/include", UI / "components/menu_component/include", UI / "components/toggle/include", UI / "components/intensity_bar/include", UI / "screens/subghz/include", UI / "components/capture_result/include", APPS / "include", APPS / "protocols/include",
                ROOT / "firmware_p4/components/Drivers/cc1101/include",
                ROOT / "firmware_p4/managed_components/lvgl__lvgl"):
     command += ["-I" + str(folder)]

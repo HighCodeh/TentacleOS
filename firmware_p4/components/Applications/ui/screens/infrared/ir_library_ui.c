@@ -40,7 +40,7 @@
 #define FOLDER_ICON      "/assets/icons/folder_open.bin"
 #define REMOTE_ICON      "/assets/icons/settings_remote.bin"
 
-_Static_assert(LIB_PAGE_SIZE + 3 <= MENU_COMP_MAX_ITEMS, "IR page exceeds menu capacity");
+_Static_assert(LIB_PAGE_SIZE + 1 <= MENU_COMP_MAX_ITEMS, "IR page exceeds menu capacity");
 
 typedef struct {
   char name[LIB_NAME_MAX];
@@ -61,8 +61,6 @@ static int s_depth;
 static int s_dir_pages[LIB_DEPTH_MAX];
 static int s_dir_selections[LIB_DEPTH_MAX];
 static int s_visible;
-static int s_previous_row;
-static int s_next_row;
 static int s_source_row;
 static bool s_is_builtin;
 static bool s_buttons;
@@ -166,7 +164,13 @@ static void build_page(int selected) {
       else
         label[strlen(label) - 3] = '\0';
     }
-    menu_component_add_item(&s_menu, icon, label);
+    if (s_buttons)
+      menu_component_add_item(&s_menu, icon, label);
+    else
+      menu_component_add_file(&s_menu,
+                              s_entries[index].directory ? FILE_ICON_FOLDER : FILE_ICON_IR,
+                              label,
+                              s_entries[index].directory ? "Folder" : "IR remote");
   }
   if (s_visible == 0)
     menu_component_add_item(
@@ -176,16 +180,6 @@ static void build_page(int selected) {
     s_source_row = s_menu.item_count;
     menu_component_add_item(
         &s_menu, FOLDER_ICON, s_is_builtin ? "Browse SD library" : "Browse built-in remotes");
-  }
-  s_previous_row = -1;
-  s_next_row = -1;
-  if (s_page > 0) {
-    s_previous_row = s_menu.item_count;
-    menu_component_add_item(&s_menu, NULL, "Previous page");
-  }
-  if (s_page + 1 < pages) {
-    s_next_row = s_menu.item_count;
-    menu_component_add_item(&s_menu, NULL, "Next page");
   }
   menu_component_set_hint(&s_menu,
                           s_buttons ? "OK send  L/R page  BACK up" : "OK open  L/R page  BACK up");
@@ -291,12 +285,6 @@ static void library_input(const input_event_t *ev, void *ctx) {
     int selected = menu_component_get_selected(&s_menu);
     if (selected == s_source_row) {
       select_source(!s_is_builtin);
-      build_page(0);
-    } else if (selected == s_previous_row) {
-      s_page--;
-      build_page(0);
-    } else if (selected == s_next_row) {
-      s_page++;
       build_page(0);
     } else if (s_visible == 0) {
       scan_directory();
