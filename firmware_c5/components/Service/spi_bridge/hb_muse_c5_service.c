@@ -466,7 +466,9 @@ bool hb_muse_c5_service_allows(uint16_t cmd) {
   if (category == SPI_CAT_WIFI || category == SPI_CAT_BT || category == SPI_CAT_MESH ||
       category == SPI_CAT_MCORE || category == SPI_CAT_HOST || category == SPI_CAT_GROK)
     return false;
-  return cmd != SPI_ID_SYSTEM_OTA_BEGIN && cmd != SPI_ID_SYSTEM_OTA_DATA;
+  return cmd != SPI_ID_SYSTEM_OTA_BEGIN && cmd != SPI_ID_SYSTEM_OTA_DATA &&
+         cmd != SPI_ID_SYSTEM_MIGRATION_BEGIN && cmd != SPI_ID_SYSTEM_MIGRATION_DATA &&
+         cmd != SPI_ID_SYSTEM_MIGRATION_COMMIT;
 }
 void hb_muse_c5_service_register(void) {
   if (s_registered)

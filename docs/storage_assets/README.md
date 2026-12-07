@@ -83,6 +83,16 @@ Never use the P4 assets image or port for this operation.
 
 This component provides read-only access to a dedicated LittleFS partition for storing static application assets like images, fonts, configuration files, and other resources that are flashed with the firmware.
 
+## Preservation during OTA data migration
+
+[Migration revision 2](../ota_migration/README.md) copies existing LittleFS sectors
+before normal mounting, preserving runtime configuration and files. During the
+candidate trial, `storage_assets_init()` disables `format_if_mount_failed` on
+both chips. A failed mount restarts into rollback rather than creating an empty
+filesystem and accepting data loss. Outside migration trials the existing mount
+policy is unchanged. A grown partition retains the existing filesystem image;
+extra erased capacity is not a promise of automatic filesystem expansion.
+
 ## Checked C5 configuration writes
 
 `storage_assets_write_file()` on C5 writes a sibling `.tmp`, checks complete

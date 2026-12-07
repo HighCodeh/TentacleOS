@@ -26,6 +26,8 @@
 #include "grok_wifi.h"
 #include "service_esp_now.h"
 #include "ota_service.h"
+#include "ota_http.h"
+#include "ota_migration_rpc.h"
 #include "session_manager.h"
 #include "spi_bridge.h"
 #include "wifi_service.h"
@@ -39,10 +41,11 @@ void power_manager_set_ready(void) {
 }
 
 bool power_manager_can_sleep(void) {
-  if (ethernet_router_is_active() || !atomic_load(&s_is_ready) || wifi_service_is_active() ||
-      wifi_service_is_busy() || bluetooth_service_is_initialized() || session_manager_is_active() ||
-      grok_wifi_is_active() || service_esp_now_is_active() || spi_bridge_async_scan_busy() ||
-      !ir_remote_can_sleep() || !board_service_can_sleep())
+  if ((ota_http_is_active() || ota_migration_rpc_is_active()) || ethernet_router_is_active() ||
+      !atomic_load(&s_is_ready) || wifi_service_is_active() || wifi_service_is_busy() ||
+      bluetooth_service_is_initialized() || session_manager_is_active() || grok_wifi_is_active() ||
+      service_esp_now_is_active() || spi_bridge_async_scan_busy() || !ir_remote_can_sleep() ||
+      !board_service_can_sleep())
     return false;
   spi_ota_status_t status;
   ota_service_get_status(&status);

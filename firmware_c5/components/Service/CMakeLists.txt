@@ -61,6 +61,8 @@ idf_component_register(SRCS
 
   "esp_now/service_esp_now.c"
   "ota/ota_service.c"
+  "ota/ota_http.c"
+  "ota/ota_migration_rpc.c"
   ${SPI_BRIDGE_SRCS}
   ${SD_CARD_SRCS}
   ${MESHTASTIC_SRCS}
@@ -92,7 +94,7 @@ idf_component_register(SRCS
 
 
 
-  REQUIRES 
+  REQUIRES ota_migration spi_flash bootloader_support esp_http_client
     mqtt
     sdmmc
     driver

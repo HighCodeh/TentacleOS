@@ -13,6 +13,7 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
+#include "ota_migration.h"
 #include "kernel.h"
 #include "board_pins.h"
 
@@ -163,6 +164,12 @@ esp_err_t kernel_init(void) {
   // 1. NVS
   esp_err_t ret = nvs_flash_init();
   boot_report_record("nvs", true, ret);
+  if (ret != ESP_OK) {
+    ota_recovery_state_t recovery_state;
+    if (ota_migration_recovery_state(&recovery_state) == ESP_OK &&
+        recovery_state == OTA_RECOVERY_TESTING)
+      esp_restart();
+  }
 
   sys_time_init();
 

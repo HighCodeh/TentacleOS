@@ -127,6 +127,15 @@ separate section labels distinguish live monitoring from capture to SD.
 These are navigation changes only; radio operations retain their existing behavior.
 BACK from a tool restores its group and selection, then returns to the Wi-Fi root.
 
+Connect to network keeps one live AP browser: OK opens the selected AP, then
+**Connect** stops discovery before using saved credentials or opening the password
+keyboard. BACK from details returns to that same list; BACK from the list exits.
+Wi-Fi Survey opens continuous dual-band discovery immediately, without snapshot
+or duration setup. Its AP dashboard includes authentication/WPS and a Network
+details action with scrollable Security, Radio and Access point cards. Both
+orientations use the selected theme and the shared control footer.
+
+
 Opening the Wi-Fi or Bluetooth menu does not enable its radio or save a
 preference. Wi-Fi stays off along the menu path to Ethernet sharing; BLE operations
 acquire the radio when started and release it through their close hooks.
@@ -385,8 +394,9 @@ Home opens the selected shortcut with OK and the main menu with DOWN. Features
 return through their declared
 parents. Screen changes do not retain a cross-application history, previews or
 keyboard drafts. Settings remembers the selected row separately for its main
-and Audio & Haptics lists; its firmware grid, Infrared and Interface menus
-also retain selection when returning from a child.
+Audio & Haptics and System & Firmware lists; Infrared and Interface menus
+also retain selection when returning from a child. System & Firmware uses the
+shared settings list, with UPDATE OTA as its first entry.
 
 The UI dispatches a short physical BACK as one `PRESS` **on release**, preserving
 existing screen handlers and their parent destinations. BACK repeats and the
@@ -1649,3 +1659,17 @@ The service performs SD/C5 preparation outside LVGL. BACK and the registered
 screen-close hook cancel pending entry and delete the refresh timer; OK retries.
 The screen uses chrome content bounds, wrapping flex labels and theme colors in
 both orientations. See [power policy](../power_manager/README.md#manual-deep-sleep-test).
+
+## Firmware update
+
+Settings → System → Firmware update uses the shared themed card, progress bar,
+chrome and scrollbar. LEFT selects Wi-Fi/Ethernet/local SD; RIGHT edits the server;
+OK advances through check, download and explicit installation confirmation.
+UP/DOWN scroll long content. The screen owns only its timer and cancellation
+request, while the OTA service owns network/file/flash resources. See the
+[OTA lifecycle and validation contract](../ota/README.md#update-screen-and-network-download).
+
+Firmware update also distinguishes explicit application/data-layout migrations in its
+confirmation screen, shows full-backup and verification progress, and reports
+restoration after an interrupted attempt. The power and recovery contract is
+documented in [OTA migration](../ota_migration/README.md).

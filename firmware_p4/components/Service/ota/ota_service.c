@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ota_service.h"
+#include "ota_migration.h"
 #include "spi_bridge.h"
 
 #include <stdatomic.h>
@@ -32,7 +33,7 @@
 #include "cJSON.h"
 #include "ota_version.h"
 #include "power_manager.h"
-#include "sd_card_init.h"
+#include "vfs_sdcard.h"
 #include "storage_assets.h"
 #include "ui_liveness.h"
 
@@ -100,7 +101,7 @@ void ota_sync_version_to_assets(void) {
 }
 
 bool ota_update_available(void) {
-  if (!sd_is_mounted()) {
+  if (!vfs_sdcard_is_mounted()) {
     return false;
   }
 
@@ -383,6 +384,9 @@ esp_err_t ota_post_boot_check(void) {
     ESP_LOGE(TAG, "OTA confirmation failed: %s", esp_err_to_name(ret));
     return ret;
   }
+  ret = ota_migration_confirm();
+  if (ret != ESP_OK)
+    return ret;
   ESP_LOGI(TAG, "Firmware update confirmed: v%s", FIRMWARE_VERSION);
   ota_sync_version_to_assets();
   return ESP_OK;

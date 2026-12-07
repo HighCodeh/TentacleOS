@@ -72,6 +72,11 @@ def prepare(build, target, flash_size, expected_table, app, gen, validate_image)
             require(len(data) == limit and data != b'\xff' * limit and data != b'\x00' * limit,
                     'Assets image must fill its partition and contain a filesystem.')
         images.append((label, offset, data))
+    recovery = partitions.get('ota_recovery')
+    if recovery is not None:
+        require(recovery.offset == 0x12000 and recovery.size == 0xe000,
+                'Recovery journal must retain its fixed bootloader address.')
+        images.append(('ota_recovery', recovery.offset, b'\xff' * recovery.size))
     dump = partitions['coredump']
     images.append(('coredump', dump.offset, b'\xff' * dump.size))
     previous_end = 0

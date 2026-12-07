@@ -50,6 +50,9 @@ class ContractTests(unittest.TestCase):
             check_contracts.main()
 
     def write_config(self, chip, values):
+        values = {"CONFIG_PARTITION_TABLE_CUSTOM_FILENAME": '"partitions.csv"',
+                  f"CONFIG_ESPTOOLPY_FLASHSIZE_{'16MB' if chip == 'p4' else '8MB'}": "y",
+                  **values}
         config = self.root / f"firmware_{chip}/build/sdkconfig"
         config.parent.mkdir(exist_ok=True)
         config.write_text("\n".join(f"{key}={value}" for key, value in values.items()) + "\n")

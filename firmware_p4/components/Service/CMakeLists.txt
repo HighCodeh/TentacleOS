@@ -138,6 +138,7 @@ idf_component_register(SRCS
   ${APP_RUNTIME_SRCS}
 
   "ota/ota_service.c"
+  "ota/ota_online.c"
 
   INCLUDE_DIRS
   "subghz_capture/include"
@@ -182,7 +183,7 @@ idf_component_register(SRCS
 
 
 
-  REQUIRES esp_rtl_sdr firmware_crypto
+  REQUIRES ota_migration spi_flash bootloader_support esp_rtl_sdr firmware_crypto
     sdmmc
     esp_driver_rmt
     esp_driver_sdmmc

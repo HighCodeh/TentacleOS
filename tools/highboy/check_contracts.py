@@ -64,17 +64,28 @@ def main():
     require(headers[0] == headers[1], "P4/C5 SPI contract mismatch")
     require(re.search(rb"#define\s+SPI_PROTOCOL_VERSION\s+2\b", headers[0]), "Unexpected SPI version")
     require(re.search(rb"#define\s+SPI_TRANSPORT_REVISION\s+1\b", headers[0]), "Unexpected SPI transport revision")
-    for chip, slot in (("p4", 0x600000), ("c5", 0x300000)):
+    for chip in ("p4", "c5"):
         project = ROOT / f"firmware_{chip}"
         roots = {p.name for p in (project / "components").iterdir() if p.is_dir()}
         require(roots <= {"Applications", "Core", "Drivers", "Service"}, "Component outside architecture roots")
         rows = [line.split(",") for line in (project / "partitions.csv").read_text().splitlines()
                 if line.strip() and not line.lstrip().startswith("#")]
-        ota = [row for row in rows if row[0].strip() == "ota_0"]
-        require(len(ota) == 1, "Missing OTA partition")
-        value = ota[0][4].strip()
-        size = int(value[:-1]) * 1024**2 if value.endswith("M") else int(value, 0)
-        require(size == slot, "Unexpected partition migration")
+        def size_value(text):
+            text = text.strip()
+            if text.upper().endswith("M"):
+                return int(text[:-1], 0) * 1024**2
+            if text.upper().endswith("K"):
+                return int(text[:-1], 0) * 1024
+            return int(text, 0)
+        ota = {row[0].strip(): row for row in rows if row[1].strip() == "app"}
+        require(set(ota) == {"ota_0", "ota_1"}, "Exactly two OTA application slots are required")
+        for name, row in ota.items():
+            require(row[2].strip() == name and size_value(row[3]) % 0x10000 == 0 and
+                    size_value(row[4]) >= 0x10000 and size_value(row[4]) % 0x1000 == 0,
+                    "Invalid canonical OTA application geometry")
+        recovery = [row for row in rows if row[0].strip() == "ota_recovery"]
+        require(len(recovery) == 1 and size_value(recovery[0][3]) == 0x12000 and
+                size_value(recovery[0][4]) == 0xe000, "Recovery journal must retain its fixed address")
         default_paths = [project / "sdkconfig.defaults"]
         defaults = config_values(default_paths)
         require(defaults.get("CONFIG_PARTITION_TABLE_OFFSET") == "0x8000", "Unexpected partition offset")

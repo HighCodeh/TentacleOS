@@ -134,3 +134,6 @@ CONFIG_LWIP_IPV4_NAPT=y
 # WPA3 Personal, including H2E-only access points.
 CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=y
 CONFIG_ESP_WIFI_ENABLE_SAE_H2E=y
+
+# Preserve the fixed bootloader slot with recovery hooks enabled.
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y

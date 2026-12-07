@@ -113,16 +113,15 @@ confirmation depends only on **local** health (see below) and never on the C5.
 
 ### Partition Table
 
-See [boot_report](../boot_report/README.md) for the integrated current layout.
-P4 app slots stay at `0x2D0000`; C5 app slots stay at `0x200000`. No map migration
-or generic full-flash procedure is part of an app update.
-
-| Name | Type | Size |
-|---|---|---|
-| P4 ota_0 | app | 0x2D0000 |
-| P4 ota_1 | app | 0x2D0000 |
-| coredump | data | 64K |
-| otadata | data | 8K |
+The canonical `firmware_p4/partitions.csv` uses 6 MiB slots on 16 MiB flash;
+`firmware_c5/partitions.csv` uses 3 MiB slots on 8 MiB flash. Network manifests
+bind both complete partition-table binaries by SHA-256. A different map is
+rejected by ordinary app-only updates. Explicit [migration revision 2](../ota_migration/README.md)
+can change application-slot boundaries and relocate NVS/assets and other data
+using verified offline snapshots after the initial recovery bootstrap.
+An installed rollback-enabled bootloader is a prerequisite. Migration additionally
+requires the matching recovery hook on both chips, external input power, battery
+voltage >= 3.70 V and a verified full-flash backup on microSD.
 
 ### Versioning
 
@@ -191,38 +190,149 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 - `cJSON` (JSON parsing)
 
 
-## Native P4 update screen and failure handling
+## Update screen and network download
 
-The developer P4 Update screen checks the actual SD file on a worker pinned to
-the radio core and displays the installed runtime version. It no longer invents
-a new version, advances progress on a timer or reboots without an update. OK on
-an available image invokes `ota_start_update`; progress/errors are copied into
-a bounded snapshot and rendered by the UI timer. Probe/write workers never touch
-LVGL. While writing/rebooting, input cannot launch another update. Deleting a
-screen removes its timer; an in-flight native operation owns no screen pointers.
-Task/timer failures show an error and do not report a successful update.
+**Settings → System & Firmware → Update OTA** uses the selected theme and shared card,
+progress and scrolling components. LEFT selects Wi-Fi, USB Ethernet or the
+existing microSD/P4-only update. RIGHT edits the server host or IPv4 address, with an optional port,
+for example `10.110.232.192:8080` or `ota.highboy.com.br` (no path).
+Private/loopback/link-local IPv4 addresses, single-label hosts and `.local` names
+use HTTP automatically; public addresses and domains use HTTPS. An explicit
+`http://` or `https://` origin remains accepted when an override is needed.
+There is no automatic HTTPS-to-HTTP downgrade after a connection failure. The address is saved
+to NVS after starting a check. UP/DOWN scroll longer content in landscape.
 
-The P4 service serializes update calls and holds wake power during preflight and
-writes. It checks seek/size/partition conditions, refuses the running partition,
-allocates the chunk before beginning flash operations, and rejects short/error
-reads. SDK finalization must succeed before selecting the new boot partition.
-On error the file/buffer are closed/freed. Failed abort retains the handle and
-wake hold; a later call retries cleanup before new work. A failed power release
-also retains its hold. The successful reboot path retains wake power until reset.
+The screen separates the stage heading, installed/server versions, connection details
+and progress. A fixed highlighted action remains visible in portrait and landscape;
+the body scrolls independently. Idle/result screens hide the progress bar.
+Release versions use numeric `major.minor.patch` ordering (so 1.10.0 is newer than
+1.9.0). Equal releases show “You're up to date”; an older server release shows
+“You're ahead”. Neither state permits downloading or downgrading; the action checks
+again. Invalid/unsupported version strings fail validation instead of guessing an
+order. This is a release-version comparison, not a comparison of development builds
+sharing the same version number.
 
-Both targets propagate OTA-state read errors, treating only `ESP_ERR_NOT_FOUND`
-as absent OTA metadata. SDK confirmation errors are returned and logged instead
-of announcing acceptance. P4 version metadata is synced only after successful
-confirmation (or an ordinary boot); metadata write failure is logged and does
-not undo a valid image. C5 confirmation still needs P4 bridge activity; timeout
-requests rollback and reports a failed rollback API call. Physical rollback and
-SD/flash behavior remain to be validated on an installed device.
+OK checks `latest.json`, OK on a newer compatible release downloads both images, then
+OK opens the installation confirmation. A second OK installs C5 followed by P4.
+Before installation, both staged images are verified again. Their promotion to
+the installer paths is reported as a separate step. Existing installer `.bin`
+files are replaced explicitly on FatFS (which rejects rename-over-existing).
+A staging failure aborts before either flash write and requires a fresh download;
+an already promoted file is never treated as a complete ready pair. Read/size,
+crypto, digest mismatch and staging failures have distinct diagnostics.
 
-`python3 tools/ota/test_ota.py` runs the actual P4 service, actual UI and extracted
-C5 confirmation function with ASan/UBSan and explicit file/flash/OS/LVGL fixtures.
-It tests SD/partition/allocation/read/write/finalization failures, exclusivity,
-retained cleanup and retry, health/confirmation/rollback errors, task/timer
-failures and deletion-safe UI callbacks. These fixtures never flash a device.
+BACK cancels a check/download and remains on the screen until cleanup finishes;
+BACK again exits. Flashing cannot be cancelled. The local microSD choice retains
+P4-only installation from `/sdcard/update/tentacleos.bin` with confirmation.
+Progress is actual downloaded/verified/written bytes; unknown-length operations
+(connection, erase, boot validation) show Working instead of invented progress.
+
+The `ota_online` service owns the worker, a wake lease and copied state. UI timers
+only read synchronized snapshots. Workers never retain LVGL pointers. Screen
+close requests cancellation; deletion is an idempotent fallback. The worker
+uses internal stack because the existing OTA writers disable caches. Bulk file,
+manifest and verification buffers explicitly require PSRAM without internal fallback.
+
+For Wi-Fi, connect to a network before opening the updater. For Ethernet, turn
+Wi-Fi off and select USB Ethernet: the service temporarily owns the existing
+Ethernet sharing pipeline, including USB power checks and C5 DHCP. It displays
+when to unplug the computer and connect the adapter. It closes its owned
+Ethernet session after each network step; downloading and installing do not
+require a background Ethernet screen to remain open. Disconnect/network/power
+errors fail the step without selecting a partially downloaded image.
+
+C5 `ota_http` opens one bounded HTTP(S) stream using the default netif (STA or
+Ethernet). It has a 4 KiB PSRAM window, a checked internal worker stack, five-second
+HTTP I/O timeout and 30-second consumer inactivity expiry. Additive SPI system
+operations 0x12–0x15 carry a random transfer token, byte offsets, total length,
+errors and 224-byte chunks. Re-reading the same offset does not consume data;
+advancing acknowledges the prior bytes. The bridge task never blocks on HTTP.
+Downloads prevent C5 sleep and allocate no full firmware-sized buffer. Redirects,
+missing/oversized Content-Length, HTTP errors and truncated streams are rejected.
+HTTPS uses the IDF certificate bundle; the device clock must be correct for TLS.
+
+The release check does not require microSD. Download/install require the card
+mounted by the active `storage_vfs` backend (`vfs_sdcard_is_mounted`); migration
+backup capacity comes from `vfs_get_free_space("/sdcard", ...)`. OTA never consults
+the independent legacy `sd_card` mount flag. An unavailable card produces an
+explicit insert-card/exit-USB-Storage message before any download or flash write.
+The local installer uses the same active mount check.
+
+The P4 stages files at `/sdcard/update/online-p4.part` and `online-c5.part`, checks
+write/flush/fsync/close, then re-reads them for SHA-256 and chip/ELF identity. Both
+must pass before installation is offered. A maximum 8 KiB JSON manifest, depth
+limit, unique keys, same-origin paths, image/slot bounds, protocol/transport and
+installed partition-table hashes are checked. Both files are checked again
+before publishing the existing installer paths. Cancellation or hash failure
+cannot make a partial file installable. Interrupted downloads restart from zero;
+this initial implementation does not resume a transfer after a device reboot.
+
+After C5 update, the P4 waits for its bridge, expected ELF identity and VALID OTA
+state before starting P4 OTA. The old P4 remains selected if C5 verification fails.
+The pair is **not an atomic transaction**: power loss between chips can leave a
+mixed pair. Releases must preserve protocol v2/transport 1 compatibility with
+the running partner; breaking paired protocol upgrades need a separate migration.
+P4 confirmation retains local assets/render health; C5 confirmation requires
+bridge health. Ordinary app-only updates do not repair bootloaders, assets or blank devices.
+Explicit network application/data migration uses the separate
+[recovery bootstrap and power/backup gates](../ota_migration/README.md); data
+shrinking and recovery-anchor moves remain unsupported.
+
+The existing local writer serializes updates and holds wake power during
+preflight/write/finalization. Failed abort retains its handle and wake lease for
+retry; confirmation errors never report success. The network flow uses these
+writers, rather than implementing a second flash mechanism.
+
+### Local development server
+
+Build both chips first, then run:
+
+```sh
+/usr/bin/python3 tools/ota/serve.py --port 8080
+```
+
+On systems without `/usr/bin/python3`, use the installed `python3`. The exporter
+checks image chip IDs, ELF hashes and both slot sizes. It creates an isolated
+temporary directory and serves only copied images/metadata, never the checkout.
+Use `--root PATH --prepare-only` to export without serving. Existing version
+directories are not overwritten. The directory layout is:
+
+```text
+latest.json
+1.5.0/manifest.json
+1.5.0/p4/firmware.bin
+1.5.0/c5/firmware.bin
+```
+
+The version comes from the existing metadata; this tool does not change it or
+claim a production release. `latest.json` supplies `version` and `manifest_url`.
+The versioned manifest has `schema_version: 1`, `app_only: true`,
+`development_only: true`, `protocol_version: 2`, `spi_transport_revision: 1`, and
+`targets.p4`/`targets.c5`. Each target supplies `url`, `size`, lowercase hex
+`sha256`, `elf_sha256` and `partition_table_sha256`.
+
+Plain HTTP is an explicitly labeled local development mode and requires the
+manifest's development flag. SHA-256 detects corruption against the fetched
+manifest, **not authenticity if an attacker replaces both**. HTTPS authenticates
+the configured server using its certificate; signed release manifests/key rotation
+are not implemented here. Do not treat the development exporter as a signed
+production publishing pipeline.
+
+The first installation of this feature requires updating **both P4 and C5** with
+the existing PC/SD tools; older C5 firmware lacks the HTTP bridge operations.
+Subsequent compatible application releases can use the network updater.
+
+### Validation
+
+`python3 tools/ota/test_ota.py` checks the production local P4 writer and C5 boot
+confirmation with flash/OS fixtures. `test_online.py` exercises production JSON,
+URL, download and file-verification functions with ASan/UBSan, including response
+loss, cancellation, malformed responses, corruption and allocation failure.
+`test_http.py` runs the C5 worker/dispatcher with mocked HTTP/tasks, covering offset
+replay, redirects, failures, inactivity and cleanup. `test_update_ui.py <native-LVGL-build>`
+checks the actual screen in both orientations/themes, progress, confirmation and
+teardown. Host tests do not establish physical WPA3 interoperability, Ethernet
+power stability, network throughput or successful on-device paired rollback.
 
 ## V2.03 C5 recovery exclusion
 
@@ -231,3 +341,13 @@ and retains it through successful restart. Failed updates release it after clean
 uncertain cleanup also latches automatic C5 reset off until P4 restarts. An active
 physical recovery rejects OTA startup before flash writes. See the
 [supervisor contract](../bridge_manager/README.md).
+
+
+### Simulated release for local testing
+
+Run `python3 -u tools/ota/serve.py --port 8080 --test-version 1.6.0`
+to advertise a development-only 1.6.0 release using the current canonical build
+artifacts. This changes the feed version and URL directory only; it does not edit
+project metadata, binaries or their hashes. After installing, the firmware still
+reports its compiled version, so the simulated release can be offered again.
+Omit the flag for the real project release version.

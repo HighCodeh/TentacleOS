@@ -85,6 +85,7 @@ below; in-tree READMEs point to it.
 | `muse` | [README.md](muse/README.md) - P4 PTT and C5 pairing/runtime integration |
 | `nfc` | [README.md](nfc/README.md) - NFC read/write application |
 | `ota` | [README.md](ota/README.md)  |
+| `ota_migration` / `ota_recovery_boot` | [README.md](ota_migration/README.md) — fixed-journal layout migration |
 | `pc_monitor` | [README.md](pc_monitor/README.md) - computer telemetry |
 | `pins` | [README.md](pins/README.md) - board pin assignment definitions |
 | `port_scanner` | [README.md](port_scanner/README.md) - configurable IPv4/TCP scanning |

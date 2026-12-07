@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ota_service.h"
+#include "ota_migration.h"
 
 #include "driver/uart.h"
 #include "esp_log.h"
@@ -32,7 +33,7 @@ static const char *TAG = "OTA_SVC";
 
 // Plausible C5 app image size bounds - guards against acting on a bogus size.
 #define OTA_MIN_SIZE 0x10000
-#define OTA_MAX_SIZE 0x200000
+#define OTA_MAX_SIZE 0x600000
 
 #define OTA_VALIDATE_TIMEOUT_MS 15000
 #define OTA_VALIDATE_POLL_MS    100
@@ -192,7 +193,8 @@ esp_err_t ota_service_begin(uint32_t size, uint8_t transport) {
       s_state == SPI_OTA_STATE_RECEIVING) {
     return ESP_ERR_INVALID_STATE; // one already running
   }
-  if (size < OTA_MIN_SIZE || size > OTA_MAX_SIZE) {
+  const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+  if (target == NULL || size < OTA_MIN_SIZE || size > OTA_MAX_SIZE || size > target->size) {
     ESP_LOGE(TAG, "implausible OTA size %lu", (unsigned long)size);
     s_state = SPI_OTA_STATE_ERROR;
     return ESP_ERR_INVALID_SIZE;
@@ -282,6 +284,9 @@ esp_err_t ota_post_boot_check(void) {
         ESP_LOGE(TAG, "OTA confirmation failed: %s", esp_err_to_name(error));
         return error;
       }
+      error = ota_migration_confirm();
+      if (error != ESP_OK)
+        return error;
       ESP_LOGI(TAG, "Bridge confirmed by P4; firmware update accepted");
       return ESP_OK;
     }

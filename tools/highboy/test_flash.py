@@ -565,7 +565,11 @@ class FullFlashTests(LayoutFixture, unittest.TestCase):
             validate = lambda *_: image
             def plan():
                 return prepare(build, 'p4', self.flash_size, self.table, b'app', self.gen, validate)
-            self.assertEqual(len(plan()), 6)
+            bundle = plan()
+            self.assertEqual(len(bundle), 7)
+            recovery = next(item for item in bundle if item[0] == 'ota_recovery')
+            self.assertEqual(recovery[1], 0x12000)
+            self.assertEqual(recovery[2], b'\xff' * 0xe000)
             image.flash_size_freq = 0x30
             with self.assertRaisesRegex(ValueError, 'Bootloader flash size'):
                 plan()

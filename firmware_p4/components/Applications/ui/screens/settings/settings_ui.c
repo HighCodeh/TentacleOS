@@ -22,11 +22,8 @@
 
 #include "esp_log.h"
 
-#include "assets_manager.h"
 #include "msgbox_ui.h"
 #include "notify_ui.h"
-#include "ui_chrome.h"
-#include "ui_feedback.h"
 #include "ui_theme.h"
 #include "ui_metrics.h"
 #include "menu_component_ui.h"
@@ -62,16 +59,6 @@ static const char *TAG = "SETTINGS_UI";
 
 #define GOTO_LAB (-20)
 #define GOTO_DEV (-21)
-
-#define DEV_GRID_GUTTER 18
-#define DEV_GRID_PAD    6
-#define DEV_GRID_WIDTH  (ui_screen_w() - DEV_GRID_GUTTER)
-#define DEV_GRID_COLS   2
-#define DEV_TILE_W      100
-#define DEV_TILE_H      66
-#define DEV_TILE_GAP    8
-#define DEV_TILE_RAD    12
-#define DEV_DANGER_COL  0xFF5470
 
 typedef enum {
   VIEW_MAIN = 0,
@@ -122,7 +109,7 @@ static const settings_item_t LAB_ITEMS[] = {
 #define LAB_COUNT ((int)(sizeof(LAB_ITEMS) / sizeof(LAB_ITEMS[0])))
 
 static const settings_item_t DEV_ITEMS[] = {
-    {"UPDATE P4", "/assets/icons/system_update.bin", SCREEN_SYSTEM_UPDATE},
+    {"UPDATE OTA", "/assets/icons/system_update.bin", SCREEN_SYSTEM_UPDATE},
     {"RESTART P4", "/assets/icons/restart_alt.bin", ACTION_REBOOT_P4},
     {"UPDATE C5", "/assets/icons/system_update.bin", ACTION_FLASH_C5},
     {"C5 BOOT MODE", "/assets/icons/download.bin", ACTION_C5_BOOT_MODE},
@@ -137,9 +124,6 @@ static lv_obj_t *s_screen = NULL;
 EXT_RAM_BSS_ATTR static menu_component_t s_menu;
 static settings_view_t s_view = VIEW_MAIN;
 static int s_selection[3];
-
-static lv_obj_t *s_dev_tiles[DEV_COUNT];
-static int s_dev_sel = 0;
 
 static lv_obj_t *s_c5_overlay = NULL;
 static lv_obj_t *s_c5_title_label = NULL;
@@ -516,155 +500,14 @@ static bool run_action(int target) {
   }
 }
 
-static bool dev_is_danger(int idx) {
-  return DEV_ITEMS[idx].target == ACTION_REBOOT_P4;
-}
-
-static lv_color_t dev_tile_border(int idx, bool selected) {
-  if (selected)
-    return current_theme.border_accent;
-  if (dev_is_danger(idx))
-    return lv_color_hex(DEV_DANGER_COL);
-  return current_theme.border_inactive;
-}
-
-static void update_dev_selection(void) {
-  for (int i = 0; i < DEV_COUNT; i++) {
-    if (s_dev_tiles[i] == NULL)
-      continue;
-    bool sel = (i == s_dev_sel);
-    lv_obj_set_style_border_color(s_dev_tiles[i], dev_tile_border(i, sel), 0);
-    lv_obj_set_style_bg_opa(s_dev_tiles[i], sel ? LV_OPA_COVER : LV_OPA_80, 0);
-    if (sel) {
-      lv_color_t glow =
-          dev_is_danger(i) ? lv_color_hex(DEV_DANGER_COL) : current_theme.border_accent;
-      lv_obj_set_style_shadow_width(s_dev_tiles[i], 14, 0);
-      lv_obj_set_style_shadow_color(s_dev_tiles[i], glow, 0);
-      lv_obj_set_style_shadow_opa(s_dev_tiles[i], LV_OPA_50, 0);
-    } else {
-      lv_obj_set_style_shadow_width(s_dev_tiles[i], 0, 0);
-    }
-  }
-  menu_component_scroll_to_item(&s_menu, s_dev_tiles[s_dev_sel]);
-}
-
-static lv_obj_t *make_dev_tile(lv_obj_t *parent, int idx) {
-  lv_obj_t *tile = lv_obj_create(parent);
-  lv_obj_set_size(tile, DEV_TILE_W, DEV_TILE_H);
-  lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_radius(tile, DEV_TILE_RAD, 0);
-  lv_obj_set_style_bg_color(tile, current_theme.bg_item_top, 0);
-  lv_obj_set_style_bg_grad_color(tile, current_theme.bg_item_bot, 0);
-  lv_obj_set_style_bg_grad_dir(tile, LV_GRAD_DIR_VER, 0);
-  lv_obj_set_style_bg_opa(tile, LV_OPA_80, 0);
-  lv_obj_set_style_border_width(tile, 2, 0);
-  lv_obj_set_style_pad_all(tile, 4, 0);
-  lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(tile, 3, 0);
-
-  lv_image_dsc_t *dsc = assets_get(DEV_ITEMS[idx].icon);
-  if (dsc != NULL) {
-    lv_obj_t *img = lv_image_create(tile);
-    lv_image_set_src(img, dsc);
-    lv_obj_set_size(img, 22, 22);
-    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
-  }
-
-  lv_obj_t *lbl = lv_label_create(tile);
-  lv_label_set_text(lbl, DEV_ITEMS[idx].name);
-  lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
-  lv_obj_set_width(lbl, DEV_TILE_W - 12);
-  lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
-  lv_obj_set_style_text_color(
-      lbl, dev_is_danger(idx) ? lv_color_hex(DEV_DANGER_COL) : current_theme.text_main, 0);
-
-  return tile;
-}
-
-static void build_dev_grid(void) {
-  ui_chrome_header(s_screen, "SYSTEM & FIRMWARE", "/assets/icons/developer_board.bin");
-  ui_chrome_footer(s_screen, "OK: RUN    BACK: EXIT");
-
-  lv_obj_t *grid = lv_obj_create(s_screen);
-  lv_obj_remove_style_all(grid);
-  lv_obj_set_size(grid, DEV_GRID_WIDTH, ui_screen_h() - UI_CHROME_HEADER_H - UI_CHROME_FOOTER_H);
-  lv_obj_align(grid, LV_ALIGN_TOP_LEFT, 0, UI_CHROME_HEADER_H);
-  ui_scroll_vertical(grid);
-  lv_obj_set_style_pad_all(grid, DEV_GRID_PAD, 0);
-  lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
-  lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(grid, DEV_TILE_GAP, 0);
-  lv_obj_set_style_pad_column(grid, DEV_TILE_GAP, 0);
-
-  for (int i = 0; i < DEV_COUNT; i++)
-    s_dev_tiles[i] = make_dev_tile(grid, i);
-
-  menu_component_attach_scroll(&s_menu, s_screen, grid);
-  update_dev_selection();
-  lv_obj_fade_in(grid, ENTRY_FADE_MS, 0);
-}
-
-static void dev_grid_input(const input_event_t *ev) {
+static void settings_input(const input_event_t *ev, void *ctx) {
+  (void)ctx;
   const bool press = (ev->action == INPUT_ACTION_PRESS);
   const bool nav = press || (ev->action == INPUT_ACTION_REPEAT);
 
   if (s_c5_overlay != NULL) {
     if (press && ev->button == INPUT_BTN_BACK)
       hide_c5_progress();
-    return;
-  }
-
-  switch (ev->button) {
-    case INPUT_BTN_BACK:
-      if (press)
-        build_settings_view(VIEW_MAIN);
-      break;
-    case INPUT_BTN_RIGHT:
-      if (nav) {
-        s_dev_sel = (s_dev_sel + 1) % DEV_COUNT;
-        update_dev_selection();
-        ui_feedback(UI_FB_NAV);
-      }
-      break;
-    case INPUT_BTN_LEFT:
-      if (nav) {
-        s_dev_sel = (s_dev_sel == 0) ? DEV_COUNT - 1 : s_dev_sel - 1;
-        update_dev_selection();
-        ui_feedback(UI_FB_NAV);
-      }
-      break;
-    case INPUT_BTN_DOWN:
-      if (nav && s_dev_sel + DEV_GRID_COLS < DEV_COUNT) {
-        s_dev_sel += DEV_GRID_COLS;
-        update_dev_selection();
-        ui_feedback(UI_FB_NAV);
-      }
-      break;
-    case INPUT_BTN_UP:
-      if (nav && s_dev_sel - DEV_GRID_COLS >= 0) {
-        s_dev_sel -= DEV_GRID_COLS;
-        update_dev_selection();
-        ui_feedback(UI_FB_NAV);
-      }
-      break;
-    case INPUT_BTN_OK:
-      if (press)
-        run_action(DEV_ITEMS[s_dev_sel].target);
-      break;
-    default:
-      break;
-  }
-}
-
-static void settings_input(const input_event_t *ev, void *ctx) {
-  (void)ctx;
-  const bool press = (ev->action == INPUT_ACTION_PRESS);
-  const bool nav = press || (ev->action == INPUT_ACTION_REPEAT);
-
-  if (s_view == VIEW_DEV) {
-    dev_grid_input(ev);
     return;
   }
 
@@ -710,8 +553,7 @@ static void settings_input(const input_event_t *ev, void *ctx) {
 
 static void build_settings_view(settings_view_t view) {
   lv_obj_t *prev = s_screen;
-  if (s_view != VIEW_DEV)
-    s_selection[s_view] = menu_component_get_selected(&s_menu);
+  s_selection[s_view] = menu_component_get_selected(&s_menu);
   s_view = view;
 
   s_screen = lv_obj_create(NULL);
@@ -721,30 +563,24 @@ static void build_settings_view(settings_view_t view) {
   lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
   lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
 
-  if (view == VIEW_DEV) {
-    if (s_dev_sel < 0 || s_dev_sel >= DEV_COUNT)
-      s_dev_sel = 0;
-    build_dev_grid();
-  } else {
-    int count = 0;
-    const char *title = NULL;
-    const char *icon = NULL;
-    const settings_item_t *items = view_table(view, &count, &title, &icon);
+  int count = 0;
+  const char *title = NULL;
+  const char *icon = NULL;
+  const settings_item_t *items = view_table(view, &count, &title, &icon);
 
-    s_menu = menu_component_create(s_screen, title, icon);
-    for (int i = 0; i < count; i++) {
-      if (view == VIEW_MAIN) {
-        for (int s = 0; s < MAIN_SECTION_COUNT; s++)
-          if (MAIN_SECTIONS[s].before == i)
-            menu_component_add_section(&s_menu, MAIN_SECTIONS[s].title);
-      }
-      menu_component_add_item(&s_menu, items[i].icon, items[i].name);
+  s_menu = menu_component_create(s_screen, title, icon);
+  for (int i = 0; i < count; i++) {
+    if (view == VIEW_MAIN) {
+      for (int s = 0; s < MAIN_SECTION_COUNT; s++)
+        if (MAIN_SECTIONS[s].before == i)
+          menu_component_add_section(&s_menu, MAIN_SECTIONS[s].title);
     }
-
-    menu_component_select(&s_menu, s_selection[view]);
-    if (s_menu.items_cont != NULL)
-      lv_obj_fade_in(s_menu.items_cont, ENTRY_FADE_MS, 0);
+    menu_component_add_item(&s_menu, items[i].icon, items[i].name);
   }
+
+  menu_component_select(&s_menu, s_selection[view]);
+  if (s_menu.items_cont != NULL)
+    lv_obj_fade_in(s_menu.items_cont, ENTRY_FADE_MS, 0);
 
   ui_input_set_screen_handler(settings_input, NULL);
 

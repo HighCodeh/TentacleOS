@@ -24,6 +24,8 @@
 #include "esp_littlefs.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
+#include "ota_migration.h"
 
 #define ASSETS_WRITE_PATH_SIZE 160
 
@@ -102,10 +104,15 @@ esp_err_t storage_assets_init(void) {
 
   ESP_LOGI(TAG, "Initializing LittleFS for assets partition");
 
+  ota_recovery_state_t recovery_state;
+  esp_err_t recovery_error = ota_migration_recovery_state(&recovery_state);
+  if (recovery_error != ESP_OK)
+    return recovery_error;
+  bool is_trial = recovery_state == OTA_RECOVERY_TESTING;
   esp_vfs_littlefs_conf_t conf = {
       .base_path = ASSETS_MOUNT_POINT,
       .partition_label = ASSETS_PARTITION_LABEL,
-      .format_if_mount_failed = true,
+      .format_if_mount_failed = !is_trial,
       .dont_mount = false,
   };
 
@@ -119,6 +126,10 @@ esp_err_t storage_assets_init(void) {
     } else {
       ESP_LOGE(TAG, "Failed to initialize LittleFS: %s", esp_err_to_name(ret));
     }
+    if (is_trial) {
+      ESP_LOGE(TAG, "Preserved assets failed to mount; rolling back migration without formatting");
+      esp_restart();
+    }
     return ret;
   }
 
@@ -127,6 +138,8 @@ esp_err_t storage_assets_init(void) {
   if (ret != ESP_OK) {
     ESP_LOGE(TAG, "Failed to get partition info: %s", esp_err_to_name(ret));
     esp_vfs_littlefs_unregister(ASSETS_PARTITION_LABEL);
+    if (is_trial)
+      esp_restart();
     return ret;
   }
 

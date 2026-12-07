@@ -24,12 +24,16 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(IDF_TARGET "esp32c5")
 
 set(EXTRA_COMPONENT_DIRS
+    "${CMAKE_CURRENT_LIST_DIR}/components/Service/ota_migration"
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/firmware_crypto"
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/muse_port"
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/noise_core"
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/minimp3"
 )
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
+idf_build_set_property(BOOTLOADER_EXTRA_COMPONENT_DIRS
+    "${CMAKE_CURRENT_LIST_DIR}/components/Core/ota_recovery_boot" APPEND)
 
 project(TentacleOS_C5)
 

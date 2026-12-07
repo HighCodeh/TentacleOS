@@ -71,7 +71,7 @@ static bool s_reenter;
 static const esp_partition_t RUNNING={.address=0x20000,.size=0x300000,.label="ota_0"};
 static const esp_partition_t NEXT={.address=0x320000,.size=0x300000,.label="ota_1"};
 const char *esp_err_to_name(esp_err_t error) {(void)error;return "fixture error";}
-bool sd_is_mounted(void) {return s_fault!=NO_SD;}
+bool vfs_sdcard_is_mounted(void) {return s_fault!=NO_SD;}
 static int test_stat(const char *path,struct stat *out) {
   assert(strcmp(path,OTA_UPDATE_PATH)==0);if(s_fault==NO_FILE || !s_is_available)return -1;
   memset(out,0,sizeof(*out));out->st_mode=s_fault==DIRECTORY?S_IFDIR:S_IFREG;out->st_size=8205;return 0;

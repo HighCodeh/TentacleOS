@@ -54,7 +54,7 @@ esp_err_t esp_ota_mark_app_valid_cancel_rollback(void);
 esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot(void);
 void esp_restart(void);
 void vTaskDelay(uint32_t);
-bool sd_is_mounted(void);
+bool vfs_sdcard_is_mounted(void);
 bool storage_assets_is_mounted(void);
 uint8_t *storage_assets_load_file(const char *,size_t *);
 esp_err_t storage_assets_write_file(const char *,const char *);
@@ -64,4 +64,5 @@ esp_err_t power_manager_no_sleep_release(void);
 esp_err_t spi_bridge_maintenance_begin(void);
 void spi_bridge_maintenance_end(void);
 void spi_bridge_recovery_disable(void);
+static inline esp_err_t ota_migration_confirm(void) { return ESP_OK; }
 #endif

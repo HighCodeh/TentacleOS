@@ -22,9 +22,15 @@
 #include "kernel.h"
 #include "console_service.h"
 #include "ota_service.h"
+#include "ota_migration.h"
+#include "esp_system.h"
 #include "ui_manager.h"
 
 void app_main(void) {
+  if (ota_migration_startup() != ESP_OK) {
+    esp_restart();
+    return;
+  }
   // First: update the consecutive-abnormal-boot counter from the reset reason.
   // kernel_init drops into safe mode when this reports a boot loop.
   boot_report_track_bootloop();

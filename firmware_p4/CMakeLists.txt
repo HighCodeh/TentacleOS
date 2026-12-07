@@ -24,6 +24,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(IDF_TARGET "esp32p4")
 
 set(EXTRA_COMPONENT_DIRS
+    "${CMAKE_CURRENT_LIST_DIR}/components/Service/ota_migration"
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/flipper_subghz"
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/firmware_crypto"
     "${CMAKE_CURRENT_LIST_DIR}/components/Applications/gameboy"
@@ -32,6 +33,9 @@ set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/muse_port")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
+idf_build_set_property(BOOTLOADER_EXTRA_COMPONENT_DIRS
+    "${CMAKE_CURRENT_LIST_DIR}/components/Core/ota_recovery_boot" APPEND)
 include("${CMAKE_CURRENT_LIST_DIR}/../tools/cmake/highboy_fatfs.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/../tools/cmake/highboy_sdmmc.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/../tools/cmake/highboy_spi.cmake")

@@ -692,6 +692,16 @@ python3 tools/highboy/test_flash.py "$IDF_PATH"
 
 Serial and physical boot acceptance must be recorded separately from host tests.
 
+## Recovery bootstrap for network layout migration
+
+The canonical P4/C5 tables now reserve the previously unused `0x12000`–`0x1FFFF`
+region for the fixed recovery journal. A first **full** PC update of both chips
+installs the bootloader hooks, table reservation and applications together and
+clears that journal. Future revision-2 app and data relocations can use network OTA;
+ordinary app-only updates retain their existing contract. See the complete
+[migration contract and limits](../ota_migration/README.md). No eFuse change is
+part of this bootstrap. Physical migration acceptance remains pending.
+
 ## Validation limits
 
 Successful compilation, symbol preservation and host tests do not prove physical
