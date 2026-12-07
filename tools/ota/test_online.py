@@ -15,6 +15,7 @@
 
 """Exercise production OTA parsing, transport retries and on-disk integrity with native fixtures."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,10 @@ SOURCE = ROOT / "firmware_p4/components/Service/ota/ota_online.c"
 
 
 def extract(text, signature):
-    start = text.index(signature)
+    pattern = r"\s+".join(re.escape(part) for part in signature.split())
+    match = re.search(pattern, text)
+    assert match is not None, signature
+    start = match.start()
     cursor = text.index("{", start) + 1
     depth = 1
     # Function boundaries in these sources are at column zero.
