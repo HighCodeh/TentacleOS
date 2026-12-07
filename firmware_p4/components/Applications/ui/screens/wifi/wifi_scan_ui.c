@@ -29,6 +29,8 @@
 
 #include "menu_component_ui.h"
 #include "msgbox_ui.h"
+#include "notify_ui.h"
+#include "led_control.h"
 #include "vfs_sdcard.h"
 #include "storage_mkdir.h"
 #include "storage_stream.h"
@@ -51,10 +53,6 @@ static const char *TAG = "WIFI_SURVEY_UI";
 #define SURVEY_DWELL_MAX     90
 #define SURVEY_FIELD_UNKNOWN UINT8_MAX
 
-typedef enum { SURVEY_CONFIG, SURVEY_RUNNING } survey_view_t;
-typedef enum { MODE_SNAPSHOT, MODE_CONTINUOUS, MODE_30_SEC, MODE_2_MIN } survey_mode_t;
-typedef enum { FILTER_ALL, FILTER_OPEN, FILTER_SECURE } survey_filter_t;
-
 typedef struct {
   char ssid[33];
   uint8_t bssid[6];
@@ -73,17 +71,6 @@ typedef struct {
   uint8_t country[3];
 } survey_ap_t;
 
-static const char *const MODE_NAMES[] = {"Snapshot", "Continuous", "30 seconds", "2 minutes"};
-static const char *const BAND_NAMES[] = {"Dual", "2.4 GHz", "5 GHz"};
-static const char *const FILTER_NAMES[] = {"All", "Open", "Protected"};
-
-static lv_obj_t *s_screen;
-EXT_RAM_BSS_ATTR static menu_component_t s_menu;
-static survey_view_t s_view;
-static survey_mode_t s_mode = MODE_CONTINUOUS;
-static uint8_t s_band;
-static survey_filter_t s_filter;
-
 EXT_RAM_BSS_ATTR static survey_ap_t s_aps[SURVEY_MAX_APS];
 static int s_ap_count;
 static uint32_t s_cycles;
@@ -96,8 +83,6 @@ static char s_csv_path[256];
 
 static atomic_bool s_worker_busy;
 static uint32_t s_generation;
-
-static void wifi_scan_input(const input_event_t *ev, void *ctx);
 
 static const char *auth_name(uint8_t mode) {
   switch (mode) {
@@ -222,22 +207,13 @@ static void merge_record(const wifi_ap_record_t *rec) {
   if (ap->samples < UINT16_MAX)
     ap->samples++;
   ap->authmode = (uint8_t)rec->authmode;
-  // The compact scan RPC carries auth mode, but no cipher, PHY or bandwidth.
-  ap->pairwise_cipher = SURVEY_FIELD_UNKNOWN;
-  ap->group_cipher = SURVEY_FIELD_UNKNOWN;
+  ap->pairwise_cipher = (uint8_t)rec->pairwise_cipher;
+  ap->group_cipher = (uint8_t)rec->group_cipher;
   ap->bandwidth = SURVEY_FIELD_UNKNOWN;
   ap->phy = (uint8_t)((rec->phy_11a ? 0x01 : 0) | (rec->phy_11b ? 0x02 : 0) |
                       (rec->phy_11g ? 0x04 : 0) | (rec->phy_11n ? 0x08 : 0) |
                       (rec->phy_11ac ? 0x10 : 0) | (rec->phy_11ax ? 0x20 : 0));
   memcpy(ap->country, rec->country.cc, sizeof(ap->country));
-}
-
-static uint32_t mode_duration_ms(void) {
-  if (s_mode == MODE_30_SEC)
-    return 30000;
-  if (s_mode == MODE_2_MIN)
-    return 120000;
-  return 0;
 }
 
 static bool write_text(storage_stream_t stream, const char *text) {
@@ -289,8 +265,8 @@ static bool save_survey(void) {
            sizeof(line),
            "{\"mode\":\"%s\",\"band\":\"%s\",\"cycles\":%lu,\"elapsed_ms\":%lu,"
            "\"access_points\":[\n",
-           MODE_NAMES[s_mode],
-           BAND_NAMES[s_band],
+           "Continuous",
+           "Dual",
            (unsigned long)s_cycles,
            (unsigned long)s_elapsed_ms);
   ok &= write_text(json, line);
@@ -377,45 +353,22 @@ static bool save_survey(void) {
   return ok;
 }
 
-static void reset_screen(void) {
-  if (s_screen != NULL)
-    lv_obj_del(s_screen);
-  s_screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(s_screen, current_theme.screen_base, 0);
-  lv_obj_set_style_bg_opa(s_screen, LV_OPA_COVER, 0);
-  lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE);
-  s_menu = (menu_component_t){0};
-}
-
-static void build_config(void) {
-  reset_screen();
-  s_menu = menu_component_create(s_screen, "WIFI SURVEY", "/assets/icons/wifi_find.bin");
-  menu_component_add_selector(&s_menu, "/assets/icons/monitoring.bin", "Mode", MODE_NAMES[s_mode]);
-  menu_component_add_selector(&s_menu, "/assets/icons/cell_tower.bin", "Band", BAND_NAMES[s_band]);
-  menu_component_add_selector(&s_menu, "/assets/icons/tune.bin", "Filter", FILTER_NAMES[s_filter]);
-  menu_component_add_item(&s_menu, "/assets/icons/wifi_find.bin", "START SURVEY");
-  menu_component_set_hint(&s_menu, "LEFT/RIGHT change • OK start");
-  s_view = SURVEY_CONFIG;
-  ui_screen_load_owned(&s_screen, s_screen);
-}
-
 static void finish_survey_cb(void *unused) {
   uint32_t generation = (uint32_t)(uintptr_t)unused;
   if (generation != s_generation)
     return;
-  if (ui_current_screen() != SCREEN_WIFI_SCAN_MENU)
-    return;
-  if (s_view != SURVEY_CONFIG)
-    return;
-  // A late SD completion updates only the status; it must never replace the live browser.
-  menu_component_set_hint(&s_menu,
-                          s_saved ? "Saved JSON + CSV on microSD" : "SD export unavailable");
-  if (s_ap_count > 0)
-    ui_feedback(UI_FB_READ);
+  notify(s_saved ? NOTIFY_SAVED : NOTIFY_WARNING,
+         s_saved ? "Survey saved to microSD" : "Survey export unavailable");
 }
 
 static void survey_save_worker(void *arg) {
-  save_survey();
+  if (save_survey()) {
+    ESP_LOGI(TAG, "Survey saved to microSD");
+    led_signal_info();
+  } else {
+    ESP_LOGW(TAG, "Survey export unavailable");
+    led_signal_warning();
+  }
   s_worker_busy = false;
   ui_async_call(finish_survey_cb, arg);
   vTaskDelete(NULL);
@@ -445,9 +398,8 @@ static void survey_collected(void *arg) {
   s_elapsed_ms = lv_tick_elaps(s_elapsed_ms);
   s_cycles = status.sweeps;
   qsort(s_aps, s_ap_count, sizeof(s_aps[0]), compare_rssi_desc);
-  build_config();
-  ui_input_set_screen_handler(wifi_scan_input, NULL);
-  menu_component_set_hint(&s_menu, "Saving scan to microSD...");
+  ui_switch_screen(SCREEN_WIFI_MENU);
+  notify(NOTIFY_INFO, "Saving survey to microSD...");
   s_worker_busy = true;
   if (xTaskCreatePinnedToCore(survey_save_worker,
                               "survey_save",
@@ -457,8 +409,15 @@ static void survey_collected(void *arg) {
                               NULL,
                               SYS_CORE_RADIO) != pdPASS) {
     s_worker_busy = false;
+    ESP_LOGE(TAG, "Could not create survey export worker");
+    led_signal_error();
     finish_survey_cb(arg);
   }
+}
+
+static void open_failed(void *message) {
+  ui_switch_screen(SCREEN_WIFI_MENU);
+  msgbox_open(LV_SYMBOL_WIFI, (const char *)message, "OK", NULL, NULL);
 }
 
 static void start_survey(void) {
@@ -472,61 +431,22 @@ static void start_survey(void) {
   s_visible_5g = 0;
   s_saved = false;
   s_generation++;
-  s_view = SURVEY_RUNNING;
   s_elapsed_ms = lv_tick_get();
-  if (wifi_live_scan_ui_open(s_band, survey_collected, (void *)(uintptr_t)s_generation) != ESP_OK) {
+  if (wifi_live_scan_ui_open(
+          SPI_WIFI_BAND_DUAL, survey_collected, (void *)(uintptr_t)s_generation) != ESP_OK) {
     ESP_LOGE(TAG, "Could not start live survey");
     s_worker_busy = false;
-    build_config();
-    msgbox_open(LV_SYMBOL_WIFI, "Could not start live scan", "OK", NULL, NULL);
+    led_signal_error();
+    ui_async_call(open_failed, "Could not start live scan. Try again.");
   } else {
     wifi_live_scan_ui_keep_results(true);
-    wifi_live_scan_ui_set_filter(s_filter);
-    wifi_live_scan_ui_set_limit(mode_duration_ms(), s_mode == MODE_SNAPSHOT);
-  }
-}
-
-static void cycle_config(int direction) {
-  int sel = menu_component_get_selected(&s_menu);
-  if (sel == 0) {
-    s_mode = (survey_mode_t)((s_mode + 4 + direction) % 4);
-    menu_component_set_selector_value(&s_menu, 0, MODE_NAMES[s_mode]);
-  } else if (sel == 1) {
-    s_band = (uint8_t)((s_band + 3 + direction) % 3);
-    menu_component_set_selector_value(&s_menu, 1, BAND_NAMES[s_band]);
-  } else if (sel == 2) {
-    s_filter = (survey_filter_t)((s_filter + 3 + direction) % 3);
-    menu_component_set_selector_value(&s_menu, 2, FILTER_NAMES[s_filter]);
-  }
-}
-
-static void wifi_scan_input(const input_event_t *ev, void *ctx) {
-  (void)ctx;
-  const bool press = ev->action == INPUT_ACTION_PRESS;
-  const bool nav = press || ev->action == INPUT_ACTION_REPEAT;
-
-  if (s_view == SURVEY_CONFIG) {
-    if (ev->button == INPUT_BTN_DOWN && nav)
-      menu_component_next(&s_menu);
-    else if (ev->button == INPUT_BTN_UP && nav)
-      menu_component_prev(&s_menu);
-    else if (ev->button == INPUT_BTN_LEFT && press)
-      cycle_config(-1);
-    else if (ev->button == INPUT_BTN_RIGHT && press)
-      cycle_config(1);
-    else if (ev->button == INPUT_BTN_BACK && press)
-      ui_switch_screen(SCREEN_WIFI_MENU);
-    else if (ev->button == INPUT_BTN_OK && press) {
-      if (menu_component_get_selected(&s_menu) == 3)
-        start_survey();
-      else
-        cycle_config(1);
-    }
   }
 }
 
 void ui_wifi_scan_open(void) {
-  s_generation++;
-  build_config();
-  ui_input_set_screen_handler(wifi_scan_input, NULL);
+  if (s_worker_busy) {
+    ui_async_call(open_failed, "Finishing survey export. Try again.");
+    return;
+  }
+  start_survey();
 }

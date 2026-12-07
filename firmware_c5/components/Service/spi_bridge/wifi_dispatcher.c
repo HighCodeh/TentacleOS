@@ -58,7 +58,7 @@ static const char *TAG = "WIFI_DISPATCHER";
 typedef struct {
   spi_wifi_scan_record_t records[WIFI_SCAN_LIST_SIZE];
   spi_wifi_scan_record_ex_t details[WIFI_SCAN_LIST_SIZE];
-  spi_wifi_scan_record_t steps[WIFI_SCAN_LIST_SIZE];
+  spi_wifi_scan_record_ex_t steps[WIFI_SCAN_LIST_SIZE];
 } wifi_dispatcher_scan_storage_t;
 
 static wifi_dispatcher_scan_storage_t *s_scan_storage;
@@ -92,13 +92,22 @@ static void scan_step_worker(void) {
     count = WIFI_SCAN_LIST_SIZE;
   for (uint16_t i = 0; i < count; i++) {
     const wifi_ap_record_t *ap = wifi_service_get_ap_record(i);
-    spi_wifi_scan_record_t *record = &s_scan_storage->steps[i];
+    spi_wifi_scan_record_ex_t *record = &s_scan_storage->steps[i];
     memset(record, 0, sizeof(*record));
     memcpy(record->ssid, ap->ssid, sizeof(record->ssid) - 1);
     memcpy(record->bssid, ap->bssid, sizeof(record->bssid));
     record->rssi = ap->rssi;
     record->channel = ap->primary;
     record->authmode = (uint8_t)ap->authmode;
+    record->second = ap->second;
+    record->pairwise_cipher = ap->pairwise_cipher;
+    record->group_cipher = ap->group_cipher;
+    record->phy =
+        (ap->phy_11b ? SPI_WIFI_SCAN_PHY_B : 0) | (ap->phy_11g ? SPI_WIFI_SCAN_PHY_G : 0) |
+        (ap->phy_11n ? SPI_WIFI_SCAN_PHY_N : 0) | (ap->phy_11ax ? SPI_WIFI_SCAN_PHY_AX : 0) |
+        (ap->phy_lr ? SPI_WIFI_SCAN_PHY_LR : 0) | (ap->wps ? SPI_WIFI_SCAN_PHY_WPS : 0) |
+        (ap->phy_11a ? SPI_WIFI_SCAN_PHY_A : 0) | (ap->phy_11ac ? SPI_WIFI_SCAN_PHY_AC : 0);
+    memcpy(record->country, ap->country.cc, sizeof(record->country));
   }
   s_step_status = (spi_wifi_scan_step_status_t){.error = (uint32_t)err, .count = count};
   atomic_store(&s_step_busy, false);
@@ -519,15 +528,28 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
     }
     case SPI_ID_WIFI_SCAN_STEP_RECORD: {
       uint16_t index;
-      if (len != sizeof(index))
+      bool extended = len == sizeof(spi_wifi_scan_detail_request_t);
+      if (len != sizeof(index) && !extended)
+        return SPI_STATUS_INVALID_ARG;
+      if (extended && payload[sizeof(index)] != SPI_WIFI_SCAN_DETAIL_VERSION)
         return SPI_STATUS_INVALID_ARG;
       memcpy(&index, payload, sizeof(index));
       if (atomic_load(&s_step_busy))
         return SPI_STATUS_BUSY;
       if (index >= s_step_status.count)
         return SPI_STATUS_INVALID_ARG;
-      memcpy(out_resp_payload, &s_scan_storage->steps[index], sizeof(s_scan_storage->steps[index]));
-      *out_resp_len = sizeof(s_scan_storage->steps[index]);
+      const spi_wifi_scan_record_ex_t *record = &s_scan_storage->steps[index];
+      if (extended) {
+        memcpy(out_resp_payload, record, sizeof(*record));
+        *out_resp_len = sizeof(*record);
+      } else {
+        spi_wifi_scan_record_t compact = {
+            .rssi = record->rssi, .channel = record->channel, .authmode = record->authmode};
+        memcpy(compact.bssid, record->bssid, sizeof(compact.bssid));
+        memcpy(compact.ssid, record->ssid, sizeof(compact.ssid));
+        memcpy(out_resp_payload, &compact, sizeof(compact));
+        *out_resp_len = sizeof(compact);
+      }
       return SPI_STATUS_OK;
     }
     case SPI_ID_WIFI_QUICK_START: {

@@ -96,6 +96,7 @@ bool hb_muse_wifi_provision_guarded(const char *ssid,const char *password,
     if(!check || check_n!=strlen(encoded) || memcmp(check,encoded,check_n)!=0 || !guard(user)) goto done;
     memcpy(cfg.sta.ssid,ssid,strlen(ssid)); memcpy(cfg.sta.password,password,strlen(password));
     cfg.sta.threshold.authmode=password[0]?WIFI_AUTH_WPA2_PSK:WIFI_AUTH_OPEN;
+    cfg.sta.sae_pwe_h2e=WPA3_SAE_PWE_BOTH;
     cfg.sta.pmf_cfg.capable=true;
     if(!guard(user)) goto done;
     s_is_connected=false; /* old GOT_IP cannot satisfy the new setup request */

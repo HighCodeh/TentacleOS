@@ -157,7 +157,7 @@ connection settings, Survey, ESP Scan, channel analysis and AP selection for
 signal locator, target clients, attack selection and Evil Twin. Discovery runs
 continuously by default. APs appear after each channel completes, with a 200 ms
 UI refresh; this is channel-by-channel publication, not a callback per beacon.
-The live browser uses the shared header/footer and black/purple theme. Two-line
+The live browser uses the shared header/footer and selected theme. Two-line
 rows show SSID, channel, band, authentication and RSSI with signal bars. Signal
 values and bars use semantic colors: green ≥ -55 dBm, cyan ≥ -67 dBm, amber
 ≥ -75 dBm, red below -75 dBm. These are descriptive RSSI bands, not measured
@@ -175,10 +175,22 @@ duplicate SSIDs remain separate APs. Hidden networks have an explicit label.
 - UP/DOWN selects a network; OK opens its live details without stopping discovery.
 - Survey follows **networks → AP dashboard → selected function**.
   OK enters each level. BACK/LEFT returns one level, keeping the BSSID selection
-  and discovery cache. The AP dashboard combines RSSI/channel/security cards with the three actions
+  and discovery cache. The AP dashboard combines RSSI/channel/security cards with the four actions
   and stays pinned when signal sorting changes.
   Other AP pickers retain LEFT/RIGHT browsing and OK/BACK to return to their list.
-- Survey dashboard actions are Signal monitor, Observed clients and Save network.
+- Connect to network uses this same live browser throughout: OK opens details;
+  OK on **Connect** snapshots that BSSID, drains the scan, then joins using saved
+  credentials or opens the password keyboard when no saved password exists.
+  Open networks connect without a password. The browser and selection remain
+  visible, paused, during and after connection. BACK from details returns to the
+  same list; BACK from the list exits. There is no second results list. A running
+  connection blocks scan resume/selection; BACK cancels its UI result. Rapid
+  reentry waits for the previous connection worker to finish.
+- Survey dashboard actions are Signal monitor, Observed clients, Save network
+  and Network details. The dashboard shows authentication and advertised WPS;
+  Network details groups security/ciphers, channel/frequency/band/PHY/country,
+  SSID and BSSID into scrollable theme-aware cards. WPS means advertised support,
+  not an active pairing window or proof that PIN enrollment is enabled.
   Signal/client views first stop and drain discovery, then passively observe the
   selected AP's fixed channel using the session-controlled RAW frame stream.
   No PCAP is written for these views and no microSD is required to observe.
@@ -202,10 +214,11 @@ duplicate SSIDs remain separate APs. Hidden networks have an explicit label.
   sorting. Filtering never changes which channels the radio scans.
 - RIGHT pauses after the current channel drains; RIGHT resumes the retained
   session at the interrupted channel, preserving observations and completed sweeps.
-- Wi-Fi Survey retains completed snapshots/timed scans in this same browser,
-  marked Complete. RIGHT resumes without clearing results; BACK explicitly exits
-  to Survey configuration and exports JSON/CSV. The former second results list
-  has been removed. A late SD save callback updates a hint only, never navigation.
+- Wi-Fi Survey starts continuous dual-band discovery immediately. There is no
+  mode/snapshot/timer configuration screen. Filters and sorting remain available
+  in the browser. RIGHT pauses/resumes; BACK exits to Wi-Fi and exports JSON/CSV
+  asynchronously, with a completion/failure toast. A new survey waits for the
+  previous export before reusing its buffers.
 - Other AP pickers still use BACK to finish and retain the discovered APs in
   their original selection screen. BACK there follows that screen's
 normal navigation. The attack target picker recreates its owned results screen
@@ -215,8 +228,7 @@ the invalid-screen access on BACK without changing radio transmission behavior.
 `python3 tools/highboy/test_wifi_scan_return.py` exercises the production return
 callback with host screen fakes: 100 reentries, empty/populated results, paging,
 allocation failure/retry and stale completion. Hardware confirmation remains required.
-LEFT/RIGHT pages through AP selection lists. Survey retains
-its explicitly selected single-sweep and timed modes.
+LEFT/RIGHT pages through the remaining legacy AP selection lists.
 
 The radio worker runs on core 0; all LVGL updates run on the UI thread. Results
 are deduplicated by BSSID, with up to 128 records and RSSI observations in PSRAM.
@@ -268,7 +280,7 @@ P4 worker and C5 channel function with host mocks and sanitizers, including all
 42 slot/channel mappings, stop, reentry, malformed replies, capacity,
 deduplication, statistics, startup failure and band restore.
 On hardware, check each screen in both orientations: APs arrive while scanning,
-BACK retains selectable results, another BACK exits, and repeated entry/exit
+connection details return to the same list, Survey starts immediately, and repeated entry/exit
 leaves no scanner running. Verify both bands and connection after stopping.
 
 
@@ -279,11 +291,14 @@ The list → selected AP dashboard → function flow was reviewed against the of
 High Boy uses its own LVGL components, assets and layout for portrait/landscape;
 no Hak5 code or artwork is included. Discovery supplies AP records; the separate
 fixed-channel observer supplies only clients actually seen in received traffic.
-Neither view claims a complete client inventory. The compact discovery RPC does
-not report cipher suites, channel width, PHY flags or country; Survey exports
-mark unknown cipher suites explicitly and the UI displays only observed fields.
-No 6 GHz support is claimed. The selected-AP flow reuses the installed C5 RAW
-stream; it does not change C5 or the SPI wire contract.
+Neither view claims a complete client inventory. Discovery now requests the
+versioned extended STEP_RECORD response: authentication, secondary channel,
+pairwise/group ciphers, PHY flags (including WPS) and country. The legacy
+uint16-index request still returns its original compact record for older clients.
+A new P4 falls back to compact records when an older C5 rejects the extended
+request, and marks absent security metadata unknown rather than claiming WPS
+is disabled. Update both chips to obtain full metadata. Channel width remains
+unknown; no 6 GHz support is claimed. Passive AP functions reuse the C5 RAW stream.
 
 `python3 tools/highboy/tests/test_wifi_live_scan_ui.py <host-lvgl-dir>` renders the
 production browser using the LVGL host build from `test_keyboard_ui.py`. It checks
@@ -1107,3 +1122,16 @@ when the radio stops. Flash-writing stacks must not move to PSRAM.
 The Wi-Fi driver/netifs still remain initialized while the radio is stopped.
 Existing scan, configuration rollback and Ethernet workflows depend on this
 contract; this change does not substitute driver destruction for radio stop.
+
+## WPA3 Personal station connections
+
+Normal and provisioned STA connections explicitly select `WPA3_SAE_PWE_BOTH`,
+allowing hunting-and-pecking and H2E access points. The C5 defaults pin WPA3 SAE
+and H2E support on. PMF remains capable, not universally required, so WPA2-only
+networks keep working; the WPA2 minimum auth threshold is not an exact-mode
+restriction and permits WPA3. Saved credentials use the same STA configuration.
+Disconnect logs include the SDK reason code without logging passwords.
+
+`python3 tools/highboy/tests/test_wifi_wpa3.py` executes the connection function
+with driver fixtures for fresh/saved credentials, PMF/SAE and open networks.
+The Samsung S25 hotspot handshake still needs physical confirmation.

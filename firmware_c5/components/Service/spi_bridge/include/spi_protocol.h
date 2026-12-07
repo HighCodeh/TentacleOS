@@ -73,6 +73,71 @@ extern "C" {
 #define SPI_MQTT_FIELD_SUBSCRIBE 4
 #define SPI_MQTT_FIELD_PUBLISH   5
 
+#define SPI_HTTP_URL_SIZE  224
+#define SPI_HTTP_DATA_SIZE 224
+#define SPI_HTTP_REVISION  1
+#define SPI_HTTP_FLAG_DONE 1
+
+typedef struct __attribute__((packed)) {
+  uint32_t token;
+  uint32_t limit;
+  char url[SPI_HTTP_URL_SIZE];
+} spi_http_begin_t;
+typedef struct __attribute__((packed)) {
+  uint32_t token;
+  uint32_t offset;
+} spi_http_read_t;
+typedef struct __attribute__((packed)) {
+  uint32_t token;
+  uint32_t offset;
+  uint32_t total;
+  int32_t error;
+  uint16_t length;
+  uint8_t flags;
+  uint8_t data[SPI_HTTP_DATA_SIZE];
+} spi_http_reply_t;
+typedef struct __attribute__((packed)) {
+  uint32_t revision;
+  uint32_t slot_size;
+  uint8_t partition_sha256[32];
+  uint8_t elf_sha256[32];
+  uint32_t boot_state;
+  char version[32];
+} spi_update_info_t;
+
+#define SPI_MIGRATION_TABLE       1U
+#define SPI_MIGRATION_IMAGE       2U
+#define SPI_MIGRATION_STATE_TABLE 1U
+#define SPI_MIGRATION_STATE_BUSY  2U
+#define SPI_MIGRATION_STATE_IMAGE 3U
+#define SPI_MIGRATION_STATE_DONE  4U
+#define SPI_MIGRATION_STATE_ERROR 5U
+
+typedef struct __attribute__((packed)) {
+  uint32_t revision;
+  uint32_t flash_size;
+  uint32_t recovery_state;
+} spi_migration_info_t;
+typedef struct __attribute__((packed)) {
+  uint32_t token;
+  uint32_t size;
+  uint8_t sha256[32];
+} spi_migration_begin_t;
+typedef struct __attribute__((packed)) {
+  uint32_t token;
+  uint32_t offset;
+  uint16_t length;
+  uint8_t phase;
+  uint8_t data[SPI_HTTP_DATA_SIZE];
+} spi_migration_data_t;
+typedef struct __attribute__((packed)) {
+  uint32_t token;
+  uint32_t received;
+  uint32_t written;
+  int32_t error;
+  uint8_t state;
+} spi_migration_status_t;
+
 /**
  * @brief SPI message types.
  */
@@ -213,6 +278,17 @@ typedef enum {
   SPI_ID_BOARD_STATE = SPI_CMD(SPI_CAT_SYSTEM, 0x0F),
   SPI_ID_BOARD_SET = SPI_CMD(SPI_CAT_SYSTEM, 0x10),
   SPI_ID_IR_REMOTE = SPI_CMD(SPI_CAT_SYSTEM, 0x11),
+
+  SPI_ID_SYSTEM_HTTP_BEGIN = SPI_CMD(SPI_CAT_SYSTEM, 0x12),
+  SPI_ID_SYSTEM_HTTP_READ = SPI_CMD(SPI_CAT_SYSTEM, 0x13),
+  SPI_ID_SYSTEM_HTTP_CLOSE = SPI_CMD(SPI_CAT_SYSTEM, 0x14),
+  SPI_ID_SYSTEM_UPDATE_INFO = SPI_CMD(SPI_CAT_SYSTEM, 0x15),
+  SPI_ID_SYSTEM_MIGRATION_INFO = SPI_CMD(SPI_CAT_SYSTEM, 0x16),
+  SPI_ID_SYSTEM_FLASH_READ = SPI_CMD(SPI_CAT_SYSTEM, 0x17),
+  SPI_ID_SYSTEM_MIGRATION_BEGIN = SPI_CMD(SPI_CAT_SYSTEM, 0x18),
+  SPI_ID_SYSTEM_MIGRATION_DATA = SPI_CMD(SPI_CAT_SYSTEM, 0x19),
+  SPI_ID_SYSTEM_MIGRATION_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x1a),
+  SPI_ID_SYSTEM_MIGRATION_COMMIT = SPI_CMD(SPI_CAT_SYSTEM, 0x1b),
 
   // Companion file ops. P4-local host-link commands (the P4 owns flash + SD);
   // listed here only so the app and P4 share one id space. Never relayed to C5.
@@ -1196,7 +1272,7 @@ typedef struct {
  * @brief Compact WiFi scan result, served by SPI_ID_WIFI_APP_SCAN_AP through the
  * generic data pipe. Fixed-size and explicit (unlike the raw wifi_ap_record_t)
  * so the companion app parses it without depending on the IDF struct layout.
- * STEP_RECORD uses this layout with raw, null-terminated SSID bytes.
+ * STEP_RECORD uses this layout for a legacy uint16 index request (raw SSID).
  * APP_SCAN_AP sanitizes SSID to printable ASCII; empty means hidden.
  */
 typedef struct {
@@ -1221,10 +1297,27 @@ typedef struct {
   uint8_t authmode;        // wifi_auth_mode_t value
   uint8_t pairwise_cipher; // wifi_cipher_type_t
   uint8_t group_cipher;    // wifi_cipher_type_t
-  uint8_t phy;             // bit0 11b, 1 11g, 2 11n, 3 11ax, 4 LR, 5 WPS
+  uint8_t phy;             // bit0 b, 1 g, 2 n, 3 ax, 4 LR, 5 WPS; STEP also 6 a, 7 ac
   uint8_t country[3];      // country code (cc), null-padded
   uint8_t ssid[33];        // null-terminated, sanitized ASCII ('' = hidden)
 } __attribute__((packed)) spi_wifi_scan_record_ex_t;
+
+#define SPI_WIFI_SCAN_DETAIL_VERSION 1
+#define SPI_WIFI_SCAN_PHY_B          0x01u
+#define SPI_WIFI_SCAN_PHY_G          0x02u
+#define SPI_WIFI_SCAN_PHY_N          0x04u
+#define SPI_WIFI_SCAN_PHY_AX         0x08u
+#define SPI_WIFI_SCAN_PHY_LR         0x10u
+#define SPI_WIFI_SCAN_PHY_WPS        0x20u
+#define SPI_WIFI_SCAN_PHY_A          0x40u
+#define SPI_WIFI_SCAN_PHY_AC         0x80u
+#define SPI_WIFI_SCAN_FIELD_UNKNOWN  UINT8_MAX
+
+/** STEP_RECORD: uint16 index retains compact response; this request returns ex. */
+typedef struct {
+  uint16_t index;
+  uint8_t version;
+} __attribute__((packed)) spi_wifi_scan_detail_request_t;
 
 /**
  * @brief WiFi sniffer stream fragment.

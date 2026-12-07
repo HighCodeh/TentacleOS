@@ -432,6 +432,7 @@ esp_err_t wifi_service_connect_to_ap(const char *ssid, const char *password) {
     wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
   }
 
+  wifi_config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
   wifi_config.sta.pmf_cfg.capable = true;
   wifi_config.sta.pmf_cfg.required = false;
 
@@ -1345,7 +1346,8 @@ event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *ev
   } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STADISCONNECTED) {
     ESP_LOGI(TAG, "Station disconnected from AP");
   } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-    ESP_LOGI(TAG, "Disconnected from AP");
+    const wifi_event_sta_disconnected_t *event = event_data;
+    ESP_LOGI(TAG, "Disconnected from AP (reason=%u)", event != NULL ? (unsigned)event->reason : 0U);
     s_is_connected = false;
   } else if (event_base == IP_EVENT && event_id == IP_EVENT_AP_STAIPASSIGNED) {
     ESP_LOGI(TAG, "IP assigned to station connected to AP");

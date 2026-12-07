@@ -29,6 +29,12 @@ esp_err_t wifi_live_scan_ui_open(uint8_t band, wifi_live_scan_ui_done_cb_t done_
 /** Cancel the transient scan before parent navigation; idempotent, LVGL thread. */
 void wifi_live_scan_ui_close(void);
 
+/** LVGL callback after the scan drains; the browser and selection remain visible. */
+typedef void (*wifi_live_scan_ui_connect_cb_t)(const wifi_ap_record_t *ap, void *ctx);
+void wifi_live_scan_ui_set_connect_action(wifi_live_scan_ui_connect_cb_t callback, void *ctx);
+/** Prevent resume/selection while a connection worker owns the radio. */
+void wifi_live_scan_ui_set_connecting(bool is_connecting);
+
 bool wifi_live_scan_ui_change_page(uint16_t *page, uint16_t page_size, bool forward);
 /** Keep completed/timed results in this browser until explicit BACK. */
 void wifi_live_scan_ui_keep_results(bool enabled);

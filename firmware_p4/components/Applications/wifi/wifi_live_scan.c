@@ -217,15 +217,38 @@ static esp_err_t scan_step(uint8_t slot) {
   for (uint16_t i = 0; i < status.count; i++) {
     if (atomic_load(&s_stop))
       break;
-    spi_wifi_scan_record_t record;
+    spi_wifi_scan_record_ex_t record;
+    spi_wifi_scan_detail_request_t request = {.index = i, .version = SPI_WIFI_SCAN_DETAIL_VERSION};
     spi_header_t response = {0};
     err = spi_bridge_send_command(SPI_ID_WIFI_SCAN_STEP_RECORD,
-                                  (const uint8_t *)&i,
-                                  sizeof(i),
+                                  (const uint8_t *)&request,
+                                  sizeof(request),
                                   &response,
                                   (uint8_t *)&record,
                                   sizeof(record),
                                   LIVE_RPC_MS);
+    if (err == ESP_ERR_INVALID_ARG || err == ESP_ERR_NOT_SUPPORTED) {
+      spi_wifi_scan_record_t compact;
+      err = spi_bridge_send_command(SPI_ID_WIFI_SCAN_STEP_RECORD,
+                                    (const uint8_t *)&i,
+                                    sizeof(i),
+                                    &response,
+                                    (uint8_t *)&compact,
+                                    sizeof(compact),
+                                    LIVE_RPC_MS);
+      if (err != ESP_OK)
+        return err;
+      if (response.length != sizeof(compact))
+        return ESP_ERR_INVALID_SIZE;
+      memset(&record, 0, sizeof(record));
+      memcpy(record.ssid, compact.ssid, sizeof(record.ssid));
+      memcpy(record.bssid, compact.bssid, sizeof(record.bssid));
+      record.rssi = compact.rssi;
+      record.channel = compact.channel;
+      record.authmode = compact.authmode;
+      record.pairwise_cipher = record.group_cipher = SPI_WIFI_SCAN_FIELD_UNKNOWN;
+      response.length = sizeof(record);
+    }
     if (err != ESP_OK)
       return err;
     if (response.length != sizeof(record))
@@ -236,6 +259,18 @@ static esp_err_t scan_step(uint8_t slot) {
     ap.primary = record.channel;
     ap.rssi = record.rssi;
     ap.authmode = record.authmode;
+    ap.second = record.second;
+    ap.pairwise_cipher = record.pairwise_cipher;
+    ap.group_cipher = record.group_cipher;
+    ap.phy_11b = !!(record.phy & SPI_WIFI_SCAN_PHY_B);
+    ap.phy_11g = !!(record.phy & SPI_WIFI_SCAN_PHY_G);
+    ap.phy_11n = !!(record.phy & SPI_WIFI_SCAN_PHY_N);
+    ap.phy_11ax = !!(record.phy & SPI_WIFI_SCAN_PHY_AX);
+    ap.phy_lr = !!(record.phy & SPI_WIFI_SCAN_PHY_LR);
+    ap.phy_11a = !!(record.phy & SPI_WIFI_SCAN_PHY_A);
+    ap.phy_11ac = !!(record.phy & SPI_WIFI_SCAN_PHY_AC);
+    ap.wps = !!(record.phy & SPI_WIFI_SCAN_PHY_WPS);
+    memcpy(ap.country.cc, record.country, sizeof(record.country));
     merge_record(&ap);
   }
   return ESP_OK;

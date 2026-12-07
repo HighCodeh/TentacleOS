@@ -130,3 +130,7 @@ CONFIG_ESP_WIFI_RX_BA_WIN=4
 # Explicit USB Ethernet hotspot session uses IPv4 forwarding and NAPT.
 CONFIG_LWIP_IP_FORWARD=y
 CONFIG_LWIP_IPV4_NAPT=y
+
+# WPA3 Personal, including H2E-only access points.
+CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=y
+CONFIG_ESP_WIFI_ENABLE_SAE_H2E=y

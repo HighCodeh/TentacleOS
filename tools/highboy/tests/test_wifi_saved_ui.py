@@ -40,6 +40,8 @@ CODE=r'''
 #include "lvgl.h"
 #define ESP_OK 0
 #define ESP_FAIL -1
+#define ESP_ERR_NO_MEM 0x101
+static const char *esp_err_to_name(int err){(void)err;return "Error";}
 #define ESP_ERR_NOT_FOUND 0x105
 #define ESP_LOGI(tag,...) ((void)(tag))
 #define ESP_LOGW(tag,...) ((void)(tag))
@@ -74,6 +76,7 @@ static void (*scan_callback)(void*),(*task_fn)(void*),(*keyboard_cb)(const char*
 void ui_connect_wifi_close(void);
 static int ui_screen_w(void) {return lv_display_get_horizontal_resolution(NULL);}
 static int ui_screen_h(void) {return lv_display_get_vertical_resolution(NULL);}
+static void ui_async_call(void (*cb)(void*),void *arg){cb(arg);}
 static int ui_current_screen(void) {return current_screen;}
 static void ui_switch_screen(int screen) {ui_connect_wifi_close();current_screen=screen;}
 static void ui_input_set_screen_handler(void (*cb)(const input_event_t*,void*),void *ctx) {(void)cb;(void)ctx;}
@@ -109,58 +112,40 @@ static int xTaskCreatePinnedToCore(void (*fn)(void*),const char *name,int stack,
 }
 static void vTaskDelay(int ms) {(void)ms;}
 static void vTaskDelete(void *task) {assert(!task);}
+static void (*selected_cb)(const wifi_ap_record_t*,void*);
+static bool join_busy;
 static int wifi_live_scan_ui_open(uint8_t band,void (*cb)(void*),void *ctx) {
- assert(!band && !ctx);scan_callback=cb;
- lv_obj_t *previous=lv_screen_active();scan_screen=lv_obj_create(NULL);lv_screen_load(scan_screen);lv_obj_delete(previous);
- return ESP_OK;
+ assert(!band&&!ctx);scan_callback=cb;scan_screen=lv_obj_create(NULL);lv_screen_load(scan_screen);return ESP_OK;
 }
-static bool wifi_live_scan_ui_change_page(uint16_t *page,int size,bool next) {(void)page;(void)size;(void)next;return true;}
-static void wifi_live_scan_get_status(wifi_live_scan_status_t *out) {*out=(wifi_live_scan_status_t){.count=2};}
-static int wifi_live_scan_get_record(uint16_t index,wifi_ap_record_t *out) {
- assert(index<2);*out=(wifi_ap_record_t){.rssi=-40,.primary=1,.authmode=3};strcpy(out->ssid,index ? "Other" : "Home");return ESP_OK;
-}
-static lv_timer_t *create_timer(lv_timer_cb_t cb,uint32_t period,void *user) {return fail_timer ? NULL : lv_timer_create(cb,period,user);}
-#define lv_timer_create create_timer
-#include "SCROLL_SOURCE"
+static void wifi_live_scan_ui_close(void){selected_cb=NULL;join_busy=false;}
+static void wifi_live_scan_ui_set_connect_action(void (*cb)(const wifi_ap_record_t*,void*),void *ctx){assert(!ctx);selected_cb=cb;}
+static void wifi_live_scan_ui_set_connecting(bool busy){join_busy=busy;}
+static lv_timer_t *test_timer_create(lv_timer_cb_t cb,uint32_t period,void *data) {return fail_timer?NULL:lv_timer_create(cb,period,data);}
+#define lv_timer_create test_timer_create
 #include "SCREEN_SOURCE"
 #undef lv_timer_create
 static void flush(lv_display_t *display,const lv_area_t *area,uint8_t *data) {(void)area;(void)data;lv_display_flush_ready(display);}
-static void send(int button) {connect_wifi_input(&(input_event_t){.action=INPUT_ACTION_PRESS,.button=button},NULL);}
-static void check_bounds(lv_obj_t *obj) {
- lv_area_t area;lv_obj_get_coords(obj,&area);assert(area.x1>=0 && area.y1>=0 && area.x2<ui_screen_w() && area.y2<ui_screen_h());
+static void select_home(void) {
+ wifi_ap_record_t ap={.authmode=3};strcpy(ap.ssid,"Home");assert(selected_cb);selected_cb(&ap,NULL);
 }
-static void scan_done(void) {
- assert(s_screen==NULL && s_connect_timer==NULL);
- scan_callback(NULL);lv_obj_delete(scan_screen);scan_screen=NULL;lv_obj_update_layout(s_screen);
-}
-static void close_screen(lv_obj_t *blank) {
- ui_connect_wifi_close();assert(!s_connect_timer);lv_screen_load(blank);lv_obj_delete(s_screen);assert(!s_screen);
+static void close_screen(void) {
+ ui_connect_wifi_close();assert(!s_connect_timer);if(scan_screen){lv_obj_t *blank=lv_obj_create(NULL);lv_screen_load(blank);lv_obj_delete(scan_screen);scan_screen=NULL;}
 }
 int main(void) {
  lv_init();lv_display_t *display=lv_display_create(240,320);
  _Alignas(LV_DRAW_BUF_ALIGN) static uint8_t buffer[320*20*2];
  lv_display_set_buffers(display,buffer,NULL,sizeof(buffer),LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(display,flush);
- lv_obj_t *blank=lv_screen_active();
- for(unsigned wide=0;wide<2;wide++)for(unsigned theme=0;theme<2;theme++) {
-  lv_display_set_resolution(display,wide ? 320 : 240,wide ? 240 : 320);
-  current_theme.screen_base=lv_color_hex(theme ? 0xffffff : 0x101010);
-  current_theme.bg_primary=current_theme.bg_secondary=current_theme.screen_base;
-  current_theme.text_main=current_theme.text_secondary=current_theme.border_accent=lv_color_hex(theme ? 0x101010 : 0xffffff);
-  current_screen=SCREEN_CONNECT_WIFI;keyboards=messages=0;connected=false;connect_error=ESP_ERR_NOT_FOUND;
-  ui_connect_wifi_open();scan_done();assert(s_connect_timer && s_ap_count==2);
-  check_bounds(s_join_footer);for(int i=0;i<s_ap_count;i++)check_bounds(s_row[i]);
-  assert(lv_color_eq(lv_obj_get_style_bg_color(s_screen,0),current_theme.screen_base));
-  lv_timer_t *timer=s_connect_timer;send(INPUT_BTN_RIGHT);assert(s_connect_timer==timer);
-  send(INPUT_BTN_OK);assert(connection_busy() && !keyboards);task_fn(NULL);connect_done_cb(NULL);assert(keyboards==1);
-  connect_error=0;connected=true;keyboard_cb("known-password",NULL);task_fn(NULL);connect_done_cb(NULL);assert(messages==1);
-  close_screen(blank);ui_connect_wifi_open();scan_done();keyboards=0;
-  send(INPUT_BTN_OK);task_fn(NULL);connect_done_cb(NULL);assert(received_null && !keyboards);
-  send(INPUT_BTN_OK);send(INPUT_BTN_BACK);task_fn(NULL);assert(s_connect_state==CONNECT_STATE_IDLE);close_screen(blank);
-  current_screen=SCREEN_CONNECT_WIFI;fail_timer=true;ui_connect_wifi_open();scan_done();
-  assert(!s_connect_timer && s_scan_state==SCAN_FAIL);send(INPUT_BTN_BACK);assert(current_screen==SCREEN_WIFI_MENU);
-  close_screen(blank);fail_timer=false;
- }
- puts("PASS: real LVGL saved Wi-Fi flow, scanner replacement, timer reuse, Back/late results, timer failure, themes and both orientations");
+ current_screen=SCREEN_CONNECT_WIFI;connect_error=ESP_ERR_NOT_FOUND;
+ ui_connect_wifi_open();assert(s_connect_timer&&selected_cb);
+ select_home();assert(connection_busy()&&join_busy&&!keyboards);
+ task_fn(NULL);connect_done_cb(NULL);assert(keyboards==1&&!join_busy);
+ connect_error=ESP_OK;connected=true;keyboard_cb("known-password",NULL);task_fn(NULL);connect_done_cb(NULL);assert(messages==1&&!join_busy);
+ select_home();task_fn(NULL);connect_done_cb(NULL);assert(received_null&&keyboards==1);
+ select_home();ui_connect_wifi_close();task_fn(NULL);assert(s_connect_state==CONNECT_STATE_IDLE);close_screen();
+ current_screen=SCREEN_CONNECT_WIFI;fail_timer=true;ui_connect_wifi_open();assert(!s_connect_timer&&current_screen==SCREEN_WIFI_MENU);fail_timer=false;
+ current_screen=SCREEN_CONNECT_WIFI;ui_connect_wifi_open();select_home();ui_connect_wifi_close();
+ ui_connect_wifi_open();assert(current_screen==SCREEN_WIFI_MENU);task_fn(NULL);close_screen();
+ puts("PASS: saved/missing credentials, password submission, drain callback, cancelled worker, timer failure and rapid reentry");
 }
 '''
 source=CODE.replace('SCREEN_SOURCE',str(UI/'screens/connect_wifi/connect_wifi_ui.c')).replace('SCROLL_SOURCE',str(UI/'components/scroll/ui_scroll.c'))

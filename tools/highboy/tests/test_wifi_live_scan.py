@@ -39,6 +39,7 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_SIZE 0x104
 #define ESP_ERR_NO_MEM 0x101
 #define ESP_ERR_NOT_FOUND 0x105
+#define ESP_ERR_NOT_SUPPORTED 0x106
 #define ESP_ERR_TIMEOUT 0x107
 #define EXT_RAM_BSS_ATTR
 #define ESP_LOGE(tag, ...) ((void)(tag))
@@ -52,7 +53,7 @@ typedef int portMUX_TYPE;
 #define SYS_CORE_RADIO 0
 #define SYS_PRIO_SERVICE_LO 4
 #define WIFI_SCAN_LIST_SIZE 64
-typedef struct { uint8_t ssid[33], bssid[6], primary, authmode; int8_t rssi; } wifi_ap_record_t;
+typedef struct { uint8_t ssid[33], bssid[6], primary, authmode,second,pairwise_cipher,group_cipher; int8_t rssi; bool phy_11a,phy_11b,phy_11g,phy_11n,phy_11ac,phy_11ax,phy_lr,wps;struct {char cc[3];} country; } wifi_ap_record_t;
 static bool save_ok = true;
 static bool ap_scanner_save_snapshot(const wifi_ap_record_t *records, uint16_t count) {
  (void)records;(void)count;return save_ok;
@@ -95,7 +96,7 @@ static esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *payload, ui
    spi_wifi_scan_step_status_t status={0};
    if(mode==5) status.busy=1;
    if(mode==2 && step_polls<3) {status.busy=1;wifi_live_scan_stop();}
-   status.count=(mode==0 || mode==1 || mode==6) ? 1 : 0;
+   status.count=(mode==0 || mode==1 || mode==6 || mode==9) ? 1 : 0;
    if(mode==7) status.count=WIFI_SCAN_LIST_SIZE+1;
    memcpy(out,&status,sizeof(status));header->length=sizeof(status);
    if(mode==3) header->length--;
@@ -105,8 +106,14 @@ static esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *payload, ui
    return ESP_OK;
  }
  assert(id==SPI_ID_WIFI_SCAN_STEP_RECORD);
- assert(len==sizeof(uint16_t) && capacity==sizeof(spi_wifi_scan_record_t));
- spi_wifi_scan_record_t record={.bssid={1,2,3,4,5,6},.channel=1,.authmode=3,.rssi=-40};
+ if(mode==9) {
+   if(len==sizeof(spi_wifi_scan_detail_request_t))return ESP_ERR_INVALID_ARG;
+   assert(len==sizeof(uint16_t)&&capacity==sizeof(spi_wifi_scan_record_t));
+   spi_wifi_scan_record_t old={.channel=6,.authmode=3};strcpy((char*)old.ssid,"Legacy");
+   memcpy(out,&old,sizeof(old));header->length=sizeof(old);return ESP_OK;
+ }
+ assert(len==sizeof(spi_wifi_scan_detail_request_t) && capacity==sizeof(spi_wifi_scan_record_ex_t));
+ spi_wifi_scan_record_ex_t record={.bssid={1,2,3,4,5,6},.channel=1,.authmode=3,.rssi=-40,.phy=SPI_WIFI_SCAN_PHY_WPS|SPI_WIFI_SCAN_PHY_AX,.pairwise_cipher=4,.group_cipher=4};
  strcpy((char*)record.ssid,"Network");
  if(mode==0 && starts==2) {record.ssid[0]=0;record.rssi=-60;}
  if(mode==0 && starts==3) {record.bssid[5]=7;record.ssid[0]=1;}
@@ -126,6 +133,10 @@ int main(void) {
  assert(sizeof(spi_wifi_scan_record_t)==42);
  assert(wifi_live_scan_resume()==ESP_ERR_INVALID_STATE);
  assert(wifi_live_scan_start(3)==ESP_ERR_INVALID_ARG);
+ reset(9,2);assert(wifi_live_scan_start(SPI_WIFI_BAND_2G)==ESP_OK);run();
+ wifi_ap_record_t legacy;assert(wifi_live_scan_get_record(0,&legacy)==ESP_OK);
+ assert(legacy.pairwise_cipher==SPI_WIFI_SCAN_FIELD_UNKNOWN&&!legacy.wps);
+
  reset(0,4);
  assert(wifi_live_scan_start(SPI_WIFI_BAND_2G)==ESP_OK);
  assert(wifi_live_scan_start(SPI_WIFI_BAND_DUAL)==ESP_ERR_INVALID_STATE);
@@ -134,6 +145,7 @@ int main(void) {
  assert(wifi_live_scan_get_record(0,&record)==ESP_OK);
  assert(!strcmp((char*)record.ssid,"Network") && record.rssi==-60);
  assert(record.primary==1 && record.authmode==3);
+ assert(record.wps && record.phy_11ax && record.pairwise_cipher==4 && record.group_cipher==4);
  wifi_live_scan_observation_t obs;
  assert(wifi_live_scan_get_observation(0,&obs)==ESP_OK);
  assert(obs.history_count==2 && obs.history_head==2 && obs.recent_rssi[0]==-40 && obs.recent_rssi[1]==-60);
@@ -300,3 +312,50 @@ static inline uint16_t esp_rom_crc16_le(uint16_t crc, const uint8_t *p, uint32_t
                     str(path / "c5_test.c"), "-o", str(path / "c5_test")], check=True, timeout=60)
     subprocess.run([str(path / "c5_test")], check=True, timeout=60)
     print("C5 channel scans: all 42 channels, passive 5 GHz, no bypass bitmap, band/start failures and restore passed")
+
+    dispatcher = (ROOT / "firmware_c5/components/Service/spi_bridge/wifi_dispatcher.c").read_text()
+    worker_start = dispatcher.index("static void scan_step_worker(void)")
+    worker_end = dispatcher.index("// Port scan", worker_start)
+    case_start = dispatcher.index("    case SPI_ID_WIFI_SCAN_STEP_RECORD:")
+    case_end = dispatcher.index("    case SPI_ID_WIFI_QUICK_START:", case_start)
+    metadata_test = r"""
+#include "fakes.h"
+#include <stdatomic.h>
+static struct {spi_wifi_scan_record_ex_t steps[WIFI_SCAN_LIST_SIZE];} storage;
+static __typeof__(storage) *s_scan_storage=&storage;
+static atomic_bool s_step_busy;
+static uint8_t s_step_slot;
+static spi_wifi_scan_step_status_t s_step_status;
+static wifi_ap_record_t ap;
+static int wifi_service_scan_step(uint8_t slot){(void)slot;return ESP_OK;}
+static uint16_t wifi_service_get_ap_count(void){return 1;}
+static const wifi_ap_record_t *wifi_service_get_ap_record(uint16_t i){assert(i==0);return &ap;}
+/*WORKER*/
+static spi_status_t handle(const uint8_t *payload,uint8_t len,uint8_t *out_resp_payload,uint8_t *out_resp_len){
+ switch(SPI_ID_WIFI_SCAN_STEP_RECORD){
+ /*CASE*/
+ default:return SPI_STATUS_INVALID_ARG;
+ }
+}
+int main(void){
+ ap=(wifi_ap_record_t){.authmode=6,.primary=36,.rssi=-55,.wps=true,.phy_11ax=true,.phy_11ac=true,.phy_11a=true,.pairwise_cipher=4,.group_cipher=4};
+ strcpy((char*)ap.ssid,"WPA3 network");memcpy(ap.bssid,"ABCDEF",6);memcpy(ap.country.cc,"US",3);
+ scan_step_worker();assert(s_step_status.count==1&&!atomic_load(&s_step_busy));
+ uint8_t out[sizeof(spi_wifi_scan_record_ex_t)],length=0;uint16_t index=0;
+ assert(handle((uint8_t*)&index,sizeof(index),out,&length)==SPI_STATUS_OK&&length==sizeof(spi_wifi_scan_record_t));
+ spi_wifi_scan_record_t compact;memcpy(&compact,out,sizeof(compact));assert(compact.authmode==6&&!strcmp((char*)compact.ssid,"WPA3 network"));
+ spi_wifi_scan_detail_request_t request={.index=0,.version=SPI_WIFI_SCAN_DETAIL_VERSION};
+ assert(handle((uint8_t*)&request,sizeof(request),out,&length)==SPI_STATUS_OK&&length==sizeof(spi_wifi_scan_record_ex_t));
+ spi_wifi_scan_record_ex_t detail;memcpy(&detail,out,sizeof(detail));assert(detail.phy==(SPI_WIFI_SCAN_PHY_WPS|SPI_WIFI_SCAN_PHY_AX|SPI_WIFI_SCAN_PHY_AC|SPI_WIFI_SCAN_PHY_A));
+ assert(detail.pairwise_cipher==4&&detail.group_cipher==4&&!memcmp(detail.country,"US",3));
+ request.version++;assert(handle((uint8_t*)&request,sizeof(request),out,&length)==SPI_STATUS_INVALID_ARG);
+ request.version--;request.index=1;assert(handle((uint8_t*)&request,sizeof(request),out,&length)==SPI_STATUS_INVALID_ARG);
+ request.index=0;atomic_store(&s_step_busy,true);assert(handle((uint8_t*)&request,sizeof(request),out,&length)==SPI_STATUS_BUSY);
+}
+"""
+    (path / "metadata_test.c").write_text(NOTICE + metadata_test.replace("/*WORKER*/", dispatcher[worker_start:worker_end]).replace("/*CASE*/", dispatcher[case_start:case_end]))
+    subprocess.run(["cc", "-std=gnu11", "-fsanitize=" + SANITIZERS, "-g", "-I" + str(path),
+                    "-I" + str(ROOT / "firmware_c5/components/Service/spi_bridge/include"),
+                    str(path / "metadata_test.c"), "-o", str(path / "metadata_test")], check=True, timeout=60)
+    subprocess.run([str(path / "metadata_test")], check=True, timeout=60)
+    print("C5 metadata: WPS/PHY/ciphers/country, legacy response, extended request and malformed/busy guards passed")

@@ -24,7 +24,7 @@ BASE=Path(sys.argv[1]).resolve()
 WORK=BASE/'wifi-live'
 WORK.mkdir(parents=True,exist_ok=True)
 NOTICE=(UI/'screens/wifi/wifi_live_scan_ui.c').read_text().split('#include',1)[0]
-for name in ('ui_chrome.h','ui_metrics.h','ui_theme.h','ui_feedback.h','input_manager.h','ui_manager.h','esp_timer.h'):
+for name in ('ui_chrome.h','ui_metrics.h','ui_theme.h','ui_feedback.h','input_manager.h','ui_manager.h','esp_timer.h','ui_scroll.h'):
     (WORK/name).write_text(NOTICE+'#pragma once\n')
 (WORK/'esp_attr.h').write_text(NOTICE+'#define EXT_RAM_BSS_ATTR\n')
 (WORK/'esp_log.h').write_text(NOTICE+'#define ESP_LOGE(tag, ...) ((void)(tag))\n#define ESP_LOGI(tag, ...) ((void)(tag))\n')
@@ -55,6 +55,7 @@ enum {INPUT_ACTION_PRESS,INPUT_ACTION_REPEAT,INPUT_ACTION_RELEASE,INPUT_ACTION_L
 enum {INPUT_BTN_BACK,INPUT_BTN_UP,INPUT_BTN_DOWN,INPUT_BTN_LEFT,INPUT_BTN_RIGHT,INPUT_BTN_OK};
 typedef struct {int button,action;} input_event_t;
 static struct {lv_color_t screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_inactive,bg_item_top,bg_item_bot;} current_theme;
+static void ui_scroll_vertical(lv_obj_t *obj){lv_obj_add_flag(obj,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(obj,LV_DIR_VER);}
 static int ui_screen_w(void){return lv_display_get_horizontal_resolution(NULL);}
 static int ui_screen_h(void){return lv_display_get_vertical_resolution(NULL);}
 static void ui_feedback(int event){(void)event;}
@@ -125,9 +126,11 @@ code += f'\n#define TAG control_skin_tag\n#include "{UI / "components/button/con
 typedef enum {WIFI_AUTH_OPEN,WIFI_AUTH_WEP,WIFI_AUTH_WPA_PSK,WIFI_AUTH_WPA2_PSK,
 WIFI_AUTH_WPA_WPA2_PSK,WIFI_AUTH_WPA2_ENTERPRISE,WIFI_AUTH_WPA3_PSK,WIFI_AUTH_WPA2_WPA3_PSK,
 WIFI_AUTH_WPA3_ENT_192,WIFI_AUTH_OWE} wifi_auth_mode_t;
-typedef struct {uint8_t ssid[33], bssid[6], primary; int8_t rssi; wifi_auth_mode_t authmode;} wifi_ap_record_t;
+typedef enum {WIFI_CIPHER_TYPE_NONE,WIFI_CIPHER_TYPE_WEP40,WIFI_CIPHER_TYPE_WEP104,WIFI_CIPHER_TYPE_TKIP,WIFI_CIPHER_TYPE_CCMP,WIFI_CIPHER_TYPE_TKIP_CCMP,WIFI_CIPHER_TYPE_GCMP,WIFI_CIPHER_TYPE_GCMP256} wifi_cipher_type_t;
+typedef struct {uint8_t ssid[33], bssid[6], primary; int8_t rssi; wifi_auth_mode_t authmode;
+wifi_cipher_type_t pairwise_cipher,group_cipher;bool wps,phy_11a,phy_11b,phy_11g,phy_11n,phy_11ac,phy_11ax;struct{char cc[3];}country;} wifi_ap_record_t;
 """)
-(WORK/'spi_protocol.h').write_text(NOTICE+'#pragma once\n#define SPI_WIFI_BAND_DUAL 0\n#define SPI_WIFI_BAND_2G 1\n#define SPI_WIFI_BAND_5G 2\n')
+(WORK/'spi_protocol.h').write_text(NOTICE+'#pragma once\n#define SPI_WIFI_SCAN_FIELD_UNKNOWN UINT8_MAX\n#define SPI_WIFI_BAND_DUAL 0\n#define SPI_WIFI_BAND_2G 1\n#define SPI_WIFI_BAND_5G 2\n')
 code += function(chrome, 'lv_obj_t *ui_chrome_screen_create(').replace("TAG", '"UI_CHROME"')
 code += r'''
 static wifi_ap_record_t fixtures[WIFI_LIVE_SCAN_MAX_APS];
@@ -167,6 +170,9 @@ static lv_timer_t *test_timer_create(lv_timer_cb_t cb,uint32_t period,void *ctx)
 '''
 code += f'\n#include "{UI / "screens/wifi/wifi_live_scan_ui.c"}"\n#undef lv_timer_create\n'
 code += r'''
+static int connects;
+static uint8_t connected_bssid[6];
+static void connect_ap(const wifi_ap_record_t *ap,void *ctx){assert(ctx==(void*)2);assert(!fixture_status.is_running);connects++;memcpy(connected_bssid,ap->bssid,6);wifi_live_scan_ui_set_connecting(true);}
 static void flush(lv_display_t *d,const lv_area_t *a,uint8_t *b){(void)a;(void)b;lv_display_flush_ready(d);}
 static void press(int key){assert(input_cb);input_cb(&(input_event_t){.button=key,.action=INPUT_ACTION_PRESS},NULL);}
 static void done(void *ctx){assert(ctx==(void*)1);dones++;ui_screen_load(ui_chrome_screen_create());}
@@ -254,6 +260,17 @@ int main(void){
   fixture_status.is_running=true;int old=dones;press(INPUT_BTN_BACK);assert(dones==old&&s_finish_requested);
   fixture_status.is_running=false;refresh(NULL);assert(dones==old+1&&!s_timer&&!s_screen);
   lv_tick_inc(20);lv_timer_handler();
+  // Joining drains the scan and keeps this exact browser and selected AP.
+  assert(wifi_live_scan_ui_open(0,done,(void*)1)==ESP_OK);fill(8);refresh(NULL);
+  wifi_live_scan_ui_set_connect_action(connect_ap,(void*)2);press(INPUT_BTN_DOWN);press(INPUT_BTN_OK);
+  lv_obj_t *join_root=s_screen;uint8_t join_mac[6];memcpy(join_mac,s_identity,6);int prior_connects=connects;
+  press(INPUT_BTN_OK);assert(s_connect_pending&&connects==prior_connects&&s_screen==join_root);
+  press(INPUT_BTN_DOWN);fixture_status.is_running=false;refresh(NULL);
+  assert(connects==prior_connects+1&&s_screen==join_root&&s_is_detail&&s_is_connecting);
+  assert(!memcmp(join_mac,connected_bssid,6));snapshot("connect",wide,theme);
+  wifi_live_scan_ui_set_connecting(false);press(INPUT_BTN_BACK);assert(!s_is_detail&&s_screen==join_root);
+  press(INPUT_BTN_OK);fixture_status.is_running=true;press(INPUT_BTN_OK);press(INPUT_BTN_BACK);fixture_status.is_running=false;refresh(NULL);assert(!s_screen&&connects==prior_connects+1);
+  lv_tick_inc(20);lv_timer_handler();
   // Programmatic navigation cancels the worker exactly once, no late done callback.
   assert(wifi_live_scan_ui_open(0,done,(void*)1)==ESP_OK);lv_obj_t *root=s_screen;before=stops;
   wifi_live_scan_ui_close();wifi_live_scan_ui_close();assert(stops==before+1&&!s_timer);lv_screen_load(ui_chrome_screen_create());lv_obj_delete(root);
@@ -291,6 +308,8 @@ int main(void){
   press(INPUT_BTN_OK);assert(fake_inspect.is_busy);fake_inspect.is_saved=true;fake_inspect.is_busy=false;
   snprintf(fake_inspect.path,sizeof(fake_inspect.path),"/sdcard/tentacle/wifi/loot/networks/ap_020406080A00_123456.json");
   refresh(NULL);snapshot("ap-saved",wide,theme);press(INPUT_BTN_OK);assert(s_ap_view==AP_VIEW_ACTIONS);
+  press(INPUT_BTN_DOWN);press(INPUT_BTN_OK);assert(s_ap_view==AP_VIEW_DETAILS);snapshot("ap-profile",wide,theme);
+  assert(strstr(lv_label_get_text(s_profile_text),"WPS:"));press(INPUT_BTN_DOWN);press(INPUT_BTN_BACK);assert(s_ap_view==AP_VIEW_ACTIONS);
   press(INPUT_BTN_BACK);assert(s_ap_view==AP_VIEW_NONE&&!s_is_detail);
   assert(!s_is_detail&&memcmp(identity,s_identity,6)==0);
   press(INPUT_BTN_RIGHT);assert(fixture_status.is_running&&!s_completed&&s_count==8);

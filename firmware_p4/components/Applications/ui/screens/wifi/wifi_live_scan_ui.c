@@ -28,6 +28,7 @@
 #include "ui_theme.h"
 #include "ui_metrics.h"
 #include "control_skin_ui.h"
+#include "ui_scroll.h"
 
 #define LIVE_REFRESH_MS         200
 #define LIVE_MAX_ROWS           5
@@ -70,7 +71,7 @@
 #define LIVE_5G_BASE_MHZ        5000
 #define LIVE_CHANNEL_STEP_MHZ   5
 
-#define AP_ACTION_COUNT  3
+#define AP_ACTION_COUNT  4
 #define AP_ACTION_H      38
 #define AP_DASHBOARD_H   60
 #define AP_DASHBOARD_GAP 6
@@ -81,7 +82,8 @@ typedef enum {
   AP_VIEW_ACTIONS,
   AP_VIEW_SIGNAL,
   AP_VIEW_CLIENTS,
-  AP_VIEW_SAVED
+  AP_VIEW_SAVED,
+  AP_VIEW_DETAILS
 } ap_view_t;
 static ap_view_t s_ap_view;
 static uint8_t s_ap_action, s_client_first;
@@ -93,10 +95,13 @@ EXT_RAM_BSS_ATTR static wifi_ap_inspect_snapshot_t s_inspect;
 static lv_obj_t *s_ap_panel, *s_ap_rows[LIVE_MAX_ROWS], *s_ap_titles[LIVE_MAX_ROWS];
 static lv_obj_t *s_ap_captions[LIVE_MAX_ROWS], *s_ap_icons[LIVE_MAX_ROWS];
 static lv_obj_t *s_ap_message, *s_ap_hint;
+static lv_obj_t *s_profile, *s_profile_text, *s_profile_radio, *s_profile_identity;
 static lv_obj_t *s_ap_signal_card, *s_ap_radio_card, *s_ap_signal, *s_ap_quality, *s_ap_channel,
     *s_ap_auth;
-static const char *const AP_ACTIONS[] = {"Signal monitor", "Observed clients", "Save network"};
-static const char *const AP_CAPTIONS[] = {"Live signal", "Seen in traffic", "Details to microSD"};
+static const char *const AP_ACTIONS[] = {
+    "Signal monitor", "Observed clients", "Save network", "Network details"};
+static const char *const AP_CAPTIONS[] = {
+    "Live signal", "Seen in traffic", "Details to microSD", "Security / WPS / radio"};
 
 static const char *TAG = "WIFI_LIVE_UI";
 static const char *const FILTER_NAMES[] = {"All networks", "Open", "Protected", "2.4 GHz", "5 GHz"};
@@ -113,6 +118,10 @@ static control_skin_action_t s_actions[CONTROL_SKIN_FOOTER_ACTIONS];
 static lv_timer_t *s_timer;
 static wifi_live_scan_ui_done_cb_t s_done_cb;
 static void *s_ctx;
+static wifi_live_scan_ui_connect_cb_t s_connect_cb;
+static void *s_connect_ctx;
+static bool s_connect_pending, s_is_connecting;
+static wifi_ap_record_t s_connect_target;
 EXT_RAM_BSS_ATTR static wifi_ap_record_t s_records[WIFI_LIVE_SCAN_MAX_APS];
 EXT_RAM_BSS_ATTR static wifi_live_scan_observation_t s_stats[WIFI_LIVE_SCAN_MAX_APS];
 EXT_RAM_BSS_ATTR static uint16_t s_order[WIFI_LIVE_SCAN_MAX_APS];
@@ -328,9 +337,94 @@ render_detail(const wifi_ap_record_t *ap, const wifi_live_scan_observation_t *st
   }
 }
 
+static const char *cipher_name(wifi_cipher_type_t cipher) {
+  switch (cipher) {
+    case WIFI_CIPHER_TYPE_NONE:
+      return "None";
+    case WIFI_CIPHER_TYPE_WEP40:
+      return "WEP40";
+    case WIFI_CIPHER_TYPE_WEP104:
+      return "WEP104";
+    case WIFI_CIPHER_TYPE_TKIP:
+      return "TKIP";
+    case WIFI_CIPHER_TYPE_CCMP:
+      return "CCMP / AES";
+    case WIFI_CIPHER_TYPE_TKIP_CCMP:
+      return "TKIP + CCMP";
+    case WIFI_CIPHER_TYPE_GCMP:
+      return "GCMP";
+    case WIFI_CIPHER_TYPE_GCMP256:
+      return "GCMP-256";
+    default:
+      return "Unknown";
+  }
+}
+
+static lv_obj_t *profile_card(const char *title, int width) {
+  lv_obj_t *card = panel(s_profile, 0, 0, width, LV_SIZE_CONTENT);
+  lv_obj_set_width(card, LV_PCT(100));
+  lv_obj_set_style_pad_all(card, LIVE_MARGIN, 0);
+  lv_obj_set_style_pad_row(card, LIVE_ROW_GAP, 0);
+  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_bg_color(card, current_theme.bg_secondary, 0);
+  lv_obj_t *heading = label(card, 0, 0, width, true);
+  lv_obj_set_width(heading, LV_PCT(100));
+  lv_obj_set_style_text_color(heading, current_theme.border_accent, 0);
+  lv_label_set_text(heading, title);
+  lv_obj_t *value = label(card, 0, 0, width, false);
+  lv_obj_set_width(value, LV_PCT(100));
+  lv_label_set_long_mode(value, LV_LABEL_LONG_WRAP);
+  lv_obj_set_height(value, LV_SIZE_CONTENT);
+  return value;
+}
+
+static void render_profile(void) {
+  const wifi_ap_record_t *ap = &s_target;
+  bool known = ap->pairwise_cipher != SPI_WIFI_SCAN_FIELD_UNKNOWN;
+  lv_label_set_text_fmt(s_profile_text,
+                        "%s\nWPS: %s\nPairwise: %s\nGroup: %s",
+                        auth_name(ap->authmode),
+                        !known    ? "Unknown (update C5)"
+                        : ap->wps ? "Advertised"
+                                  : "Not advertised",
+                        cipher_name(ap->pairwise_cipher),
+                        cipher_name(ap->group_cipher));
+  lv_label_set_text_fmt(
+      s_profile_radio,
+      "Channel %u / %d MHz\n%s band / %d dBm\nPHY: %s%s%s%s%s%s\nCountry: %.2s",
+      ap->primary,
+      channel_mhz(ap->primary),
+      ap->primary <= LIVE_2G_LAST_CHANNEL ? "2.4 GHz" : "5 GHz",
+      ap->rssi,
+      ap->phy_11a ? "a " : "",
+      ap->phy_11b ? "b " : "",
+      ap->phy_11g ? "g " : "",
+      ap->phy_11n ? "n " : "",
+      ap->phy_11ac ? "ac " : "",
+      ap->phy_11ax ? "ax"
+                   : (!known ? "Unknown"
+                      : !(ap->phy_11a || ap->phy_11b || ap->phy_11g || ap->phy_11n || ap->phy_11ac)
+                          ? "Not reported"
+                          : ""),
+      ap->country.cc[0] ? ap->country.cc : "--");
+  lv_label_set_text_fmt(s_profile_identity,
+                        "%s\n%02X:%02X:%02X:%02X:%02X:%02X",
+                        ap->ssid[0] ? (const char *)ap->ssid : "Hidden network",
+                        ap->bssid[0],
+                        ap->bssid[1],
+                        ap->bssid[2],
+                        ap->bssid[3],
+                        ap->bssid[4],
+                        ap->bssid[5]);
+}
+
 static void render_ap_panel(void) {
   bool menu = s_ap_view == AP_VIEW_ACTIONS;
   bool clients = s_ap_view == AP_VIEW_CLIENTS;
+  bool profile = s_ap_view == AP_VIEW_DETAILS;
+  visible(s_profile, profile);
+  if (profile)
+    render_profile();
   bool wide = ui_screen_w() > ui_screen_h();
   int width = lv_obj_get_width(s_ap_panel);
   bool waiting = s_owns_inspect && s_inspect.is_busy && !s_inspect.is_monitoring;
@@ -364,7 +458,15 @@ static void render_ap_panel(void) {
                           "CH %u / %s",
                           s_target.primary,
                           s_target.primary <= LIVE_2G_LAST_CHANNEL ? "2.4G" : "5G");
-    lv_label_set_text(s_ap_auth, auth_name(s_target.authmode));
+    lv_label_set_text_fmt(s_ap_auth,
+                          "%s\nWPS: %s",
+                          auth_name(s_target.authmode),
+                          s_target.pairwise_cipher == SPI_WIFI_SCAN_FIELD_UNKNOWN ? "Unknown"
+                          : s_target.wps                                          ? "Advertised"
+                                                                                  : "Not seen");
+    lv_obj_set_height(s_ap_auth, LIVE_LINE_H * 2);
+    lv_obj_set_y(s_ap_auth, card_h - LIVE_LINE_H * 2 - 2);
+    lv_obj_set_y(s_ap_channel, 2);
     lv_obj_set_width(s_state, width);
     visible(s_pause, false);
     lv_label_set_text(s_summary, s_target.ssid[0] ? (const char *)s_target.ssid : "Hidden network");
@@ -387,15 +489,20 @@ static void render_ap_panel(void) {
     else
       lv_label_set_text_fmt(s_summary,
                             "%s / %s",
-                            clients ? "Clients" : "Save",
+                            clients   ? "Clients"
+                            : profile ? "Details"
+                                      : "Save",
                             s_target.ssid[0] ? (const char *)s_target.ssid : "Hidden network");
-    lv_label_set_text(s_state, s_ap_view == AP_VIEW_SAVED ? "Network details" : state);
+    lv_label_set_text(s_state,
+                      profile                      ? "Security & radio"
+                      : s_ap_view == AP_VIEW_SAVED ? "Network details"
+                                                   : state);
     if (clients)
       lv_label_set_text_fmt(s_pause, "%u seen", s_inspect.client_count);
     else if (s_ap_view == AP_VIEW_SIGNAL)
       lv_label_set_text_fmt(s_pause, "%lu frames", (unsigned long)s_inspect.frames);
     else
-      lv_label_set_text(s_pause, "JSON");
+      lv_label_set_text(s_pause, profile ? "Profile" : "JSON");
   }
   bool empty = clients && s_inspect.client_count == 0;
   visible(s_ap_message, empty || s_ap_view == AP_VIEW_SAVED);
@@ -423,15 +530,20 @@ static void render_ap_panel(void) {
     visible(s_ap_rows[i], show);
     if (!show)
       continue;
-    int height = menu ? (wide ? AP_ACTION_H_WIDE : AP_ACTION_H) : LIVE_ROW_H;
+    int action_area =
+        lv_obj_get_height(s_ap_panel) - (wide ? 0 : AP_DASHBOARD_H + AP_DASHBOARD_GAP);
+    int height =
+        menu ? (action_area - (AP_ACTION_COUNT - 1) * LIVE_ROW_GAP) / AP_ACTION_COUNT : LIVE_ROW_H;
     int row_x = menu && wide ? (width + LIVE_MARGIN) / 2 : 0;
     int row_y = menu && !wide ? AP_DASHBOARD_H + AP_DASHBOARD_GAP : 0;
     int row_width = width - row_x;
     lv_obj_set_pos(s_ap_rows[i], row_x, row_y + i * (height + LIVE_ROW_GAP));
     lv_obj_set_size(s_ap_rows[i], row_width, height);
     visible(s_ap_icons[i], menu);
-    visible(s_ap_captions[i], !menu || !wide);
-    lv_obj_set_pos(s_ap_titles[i], menu ? 31 : 8, menu ? (wide ? 9 : 3) : 6);
+    visible(s_ap_captions[i], !menu);
+    lv_obj_set_pos(s_ap_titles[i], menu ? 31 : 8, menu ? (height - LIVE_LINE_H) / 2 : 6);
+    if (menu)
+      lv_obj_set_y(s_ap_icons[i], (height - 18) / 2);
     lv_obj_set_width(s_ap_titles[i], row_width - (menu ? 37 : 16));
     lv_obj_set_width(s_ap_captions[i], row_width - (menu ? 37 : 16));
     lv_obj_set_pos(s_ap_captions[i], menu ? 31 : 8, menu ? 20 : 24);
@@ -463,11 +575,12 @@ static void render_ap_panel(void) {
     }
   }
   control_skin_action_set(&s_actions[0],
-                          menu || clients ? CONTROL_GLYPH_VERTICAL : CONTROL_GLYPH_LEFT,
-                          menu || clients ? "Browse" : "Menu");
+                          menu || clients || profile ? CONTROL_GLYPH_VERTICAL : CONTROL_GLYPH_LEFT,
+                          menu || clients || profile ? "Browse" : "Menu");
   control_skin_action_set(&s_actions[1],
                           CONTROL_GLYPH_OK,
-                          menu                         ? "Open"
+                          profile                      ? "Back"
+                          : menu                       ? "Open"
                           : s_ap_view == AP_VIEW_SAVED ? (s_inspect.is_saved  ? "Done"
                                                           : s_inspect.is_busy ? "Wait"
                                                                               : "Retry")
@@ -497,7 +610,9 @@ static void render(const wifi_live_scan_status_t *status) {
   visible(s_detail, s_ap_view == AP_VIEW_SIGNAL || (s_is_detail && !s_is_options && !ap_function));
   visible(s_options, s_is_options && !ap_function);
   visible(s_ap_panel, ap_function && s_ap_view != AP_VIEW_SIGNAL);
-  const char *state = s_finish_requested                                   ? "Finishing"
+  const char *state = s_is_connecting                                      ? "Connecting"
+                      : s_connect_pending                                  ? "Stopping scan"
+                      : s_finish_requested                                 ? "Finishing"
                       : s_pause_requested && status->is_running            ? "Pausing"
                       : status->error != ESP_OK || s_start_error != ESP_OK ? "Link error"
                       : status->is_running                                 ? "Live"
@@ -559,9 +674,10 @@ static void render(const wifi_live_scan_status_t *status) {
                                         : "Filter");
   control_skin_action_set(&s_actions[1],
                           CONTROL_GLYPH_OK,
-                          s_is_options  ? "Change"
-                          : s_is_detail ? "List"
-                                        : "Open");
+                          s_is_options                  ? "Change"
+                          : s_is_detail && s_connect_cb ? "Connect"
+                          : s_is_detail                 ? "List"
+                                                        : "Open");
   control_skin_action_set(&s_actions[2],
                           CONTROL_GLYPH_BACK,
                           s_is_options || s_is_detail || s_keep_results ? "Back" : "Done");
@@ -583,6 +699,8 @@ void wifi_live_scan_ui_close(void) {
   s_timer = NULL;
   s_screen = NULL;
   s_done_cb = NULL;
+  s_connect_cb = NULL;
+  s_connect_pending = s_is_connecting = false;
 }
 
 static void on_delete(lv_event_t *event) {
@@ -632,6 +750,14 @@ static void refresh(lv_timer_t *timer) {
     finish();
     return;
   }
+  if (s_connect_pending && !status.is_running) {
+    s_connect_pending = false;
+    if (s_connect_cb) {
+      s_connect_cb(&s_connect_target, s_connect_ctx);
+      if (!s_screen)
+        return;
+    }
+  }
   render(&status);
 }
 
@@ -648,6 +774,11 @@ static void move_selection(int step) {
 }
 
 static void start_ap_function(void) {
+  if (s_ap_action == AP_ACTION_COUNT - 1) {
+    s_ap_view = AP_VIEW_DETAILS;
+    lv_obj_scroll_to_y(s_profile, 0, LV_ANIM_OFF);
+    return;
+  }
   if (wifi_ap_inspect_is_busy())
     return;
   wifi_live_scan_stop();
@@ -664,6 +795,19 @@ static void start_ap_function(void) {
 }
 
 static void ap_input(const input_event_t *event) {
+  if (s_ap_view == AP_VIEW_DETAILS) {
+    if (event->action == INPUT_ACTION_PRESS &&
+        (event->button == INPUT_BTN_BACK || event->button == INPUT_BTN_LEFT ||
+         event->button == INPUT_BTN_OK))
+      s_ap_view = AP_VIEW_ACTIONS;
+    else if (event->action == INPUT_ACTION_PRESS || event->action == INPUT_ACTION_REPEAT) {
+      if (event->button == INPUT_BTN_UP)
+        lv_obj_scroll_by(s_profile, 0, LIVE_ROW_H, LV_ANIM_OFF);
+      if (event->button == INPUT_BTN_DOWN)
+        lv_obj_scroll_by(s_profile, 0, -LIVE_ROW_H, LV_ANIM_OFF);
+    }
+    return;
+  }
   bool press = event->action == INPUT_ACTION_PRESS;
   bool nav = press || event->action == INPUT_ACTION_REPEAT;
   if (press && (event->button == INPUT_BTN_BACK || event->button == INPUT_BTN_LEFT)) {
@@ -706,6 +850,14 @@ static void on_input(const input_event_t *event, void *ctx) {
     return;
   wifi_live_scan_status_t status;
   wifi_live_scan_get_status(&status);
+  if (s_is_connecting || s_connect_pending) {
+    if (press && event->button == INPUT_BTN_BACK) {
+      s_connect_pending = false;
+      s_finish_requested = true;
+      wifi_live_scan_stop();
+    }
+    return;
+  }
   if (s_ap_view != AP_VIEW_NONE) {
     ap_input(event);
     refresh(NULL);
@@ -725,7 +877,11 @@ static void on_input(const input_event_t *event, void *ctx) {
         s_sort = (s_sort + LIVE_SORT_COUNT + step) % LIVE_SORT_COUNT;
     }
   } else if (s_is_detail) {
-    if (press && (event->button == INPUT_BTN_BACK || event->button == INPUT_BTN_OK))
+    if (press && event->button == INPUT_BTN_OK && s_connect_cb && s_count) {
+      s_connect_target = s_records[s_order[s_selected]];
+      s_connect_pending = true;
+      wifi_live_scan_stop();
+    } else if (press && (event->button == INPUT_BTN_BACK || event->button == INPUT_BTN_OK))
       s_is_detail = false;
     else if (nav && (event->button == INPUT_BTN_UP || event->button == INPUT_BTN_LEFT))
       move_selection(-1);
@@ -813,6 +969,7 @@ static void on_resize(lv_event_t *event) {
   visible(s_history, !wide);
   visible(s_detail_stats, !wide);
   lv_obj_set_size(s_ap_panel, width, list_h);
+  lv_obj_set_size(s_profile, width, list_h);
   lv_obj_set_width(s_ap_message, width - 16);
   lv_obj_set_width(s_ap_hint, width - 16);
   lv_obj_set_height(s_ap_hint, list_h - 58);
@@ -836,6 +993,8 @@ esp_err_t wifi_live_scan_ui_open(uint8_t band, wifi_live_scan_ui_done_cb_t done_
   s_screen = ui_chrome_screen_create();
   if (!s_screen)
     return ESP_ERR_NO_MEM;
+  s_connect_cb = NULL;
+  s_connect_pending = s_is_connecting = false;
   s_done_cb = done_cb;
   s_ctx = ctx;
   s_selected = s_first = s_count = s_filter = s_sort = s_option = 0;
@@ -945,7 +1104,7 @@ esp_err_t wifi_live_scan_ui_open(uint8_t band, wifi_live_scan_ui_done_cb_t done_
   s_ap_channel = label(s_ap_radio_card, 8, 9, card_w - 16, false);
   s_ap_auth = label(s_ap_radio_card, 8, 39, card_w - 16, true);
   static const control_glyph_t icons[] = {
-      CONTROL_GLYPH_RADIO, CONTROL_GLYPH_GRID, CONTROL_GLYPH_SAVE};
+      CONTROL_GLYPH_RADIO, CONTROL_GLYPH_GRID, CONTROL_GLYPH_SAVE, CONTROL_GLYPH_GRID};
   for (unsigned i = 0; i < LIVE_MAX_ROWS; ++i) {
     s_ap_rows[i] = panel(s_ap_panel, 0, 0, detail_w, AP_ACTION_H);
     ui_chrome_gradient(
@@ -962,6 +1121,14 @@ esp_err_t wifi_live_scan_ui_open(uint8_t band, wifi_live_scan_ui_done_cb_t done_
   lv_label_set_long_mode(s_ap_hint, LV_LABEL_LONG_WRAP);
   lv_obj_set_height(s_ap_hint, list_h - 58);
   lv_obj_set_style_text_align(s_ap_hint, LV_TEXT_ALIGN_CENTER, 0);
+  s_profile = panel(s_ap_panel, 0, 0, detail_w, list_h);
+  lv_obj_set_style_border_width(s_profile, 0, 0);
+  lv_obj_set_flex_flow(s_profile, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(s_profile, LIVE_MARGIN, 0);
+  ui_scroll_vertical(s_profile);
+  s_profile_text = profile_card("SECURITY", detail_w);
+  s_profile_radio = profile_card("RADIO", detail_w);
+  s_profile_identity = profile_card("ACCESS POINT", detail_w);
   control_skin_footer_create(s_screen, s_actions);
   lv_obj_add_event_cb(s_screen, on_delete, LV_EVENT_DELETE, NULL);
   lv_obj_add_event_cb(s_screen, on_resize, LV_EVENT_SIZE_CHANGED, NULL);
@@ -1021,4 +1188,13 @@ void wifi_live_scan_ui_keep_results(bool enabled) {
 void wifi_live_scan_ui_set_limit(uint32_t duration_ms, bool single_sweep) {
   s_limit_ms = duration_ms;
   s_single_sweep = single_sweep;
+}
+
+void wifi_live_scan_ui_set_connect_action(wifi_live_scan_ui_connect_cb_t callback, void *ctx) {
+  s_connect_cb = callback;
+  s_connect_ctx = ctx;
+}
+
+void wifi_live_scan_ui_set_connecting(bool is_connecting) {
+  s_is_connecting = is_connecting;
 }
