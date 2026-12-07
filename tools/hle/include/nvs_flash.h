@@ -47,6 +47,43 @@ esp_err_t nvs_set_u64(nvs_handle_t h, const char *key, uint64_t v);
 esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *v);
 esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t len);
 
+typedef enum {
+    NVS_TYPE_U8 = 0x01,
+    NVS_TYPE_I8 = 0x11,
+    NVS_TYPE_U16 = 0x02,
+    NVS_TYPE_I16 = 0x12,
+    NVS_TYPE_U32 = 0x04,
+    NVS_TYPE_I32 = 0x14,
+    NVS_TYPE_U64 = 0x08,
+    NVS_TYPE_I64 = 0x18,
+    NVS_TYPE_STR = 0x21,
+    NVS_TYPE_BLOB = 0x42,
+    NVS_TYPE_ANY = 0xff,
+} nvs_type_t;
+
+typedef struct {
+    char namespace_name[16];
+    char key[16];
+    nvs_type_t type;
+} nvs_entry_info_t;
+
+typedef struct nvs_opaque_iterator_t *nvs_iterator_t;
+
+static inline esp_err_t nvs_entry_find(const char *part, const char *ns, nvs_type_t type, nvs_iterator_t *it) {
+    (void)part; (void)ns; (void)type;
+    if (it) *it = NULL;
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+static inline esp_err_t nvs_entry_next(nvs_iterator_t *it) {
+    if (it) *it = NULL;
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+static inline esp_err_t nvs_entry_info(nvs_iterator_t it, nvs_entry_info_t *info) {
+    (void)it; (void)info;
+    return ESP_ERR_INVALID_ARG;
+}
+static inline void nvs_release_iterator(nvs_iterator_t it) { (void)it; }
+
 
 #ifdef __cplusplus
 }

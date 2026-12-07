@@ -26,6 +26,17 @@ typedef uint32_t EventBits_t;
 typedef uint8_t StackType_t;
 typedef struct { union { void *opaque[8]; double _align; }; } StaticTask_t;
 typedef struct { union { void *opaque[8]; double _align; }; } StaticQueue_t;
+typedef StaticQueue_t StaticSemaphore_t;
+
+typedef enum { eRunning = 0, eReady, eBlocked, eSuspended, eDeleted, eInvalid } eTaskState;
+
+typedef enum {
+    eNoAction = 0,
+    eSetBits,
+    eIncrement,
+    eSetValueWithOverwrite,
+    eSetValueWithoutOverwrite,
+} eNotifyAction;
 
 #define pdFALSE  ((BaseType_t)0)
 #define pdTRUE   ((BaseType_t)1)
@@ -51,6 +62,15 @@ void vTaskResume(TaskHandle_t handle);
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t handle);
 char *pcTaskGetName(TaskHandle_t handle);
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
+eTaskState eTaskGetState(TaskHandle_t handle);
+BaseType_t xTaskNotify(TaskHandle_t handle, uint32_t value, eNotifyAction action);
+BaseType_t xTaskNotifyGive(TaskHandle_t handle);
+void vTaskNotifyGiveFromISR(TaskHandle_t handle, BaseType_t *higher_prio_woken);
+uint32_t ulTaskNotifyTake(BaseType_t clear_on_exit, TickType_t timeout);
+BaseType_t xTaskNotifyWait(uint32_t clear_on_entry, uint32_t clear_on_exit, uint32_t *value,
+                           TickType_t timeout);
+BaseType_t xTaskNotifyStateClear(TaskHandle_t handle);
+uint32_t ulTaskNotifyValueClear(TaskHandle_t handle, uint32_t bits_to_clear);
 
 TaskHandle_t xTaskCreateStatic(TaskFunction_t func, const char *name, uint32_t stack_depth,
                                 void *params, UBaseType_t prio, StackType_t *stack_buf,
@@ -59,3 +79,5 @@ TaskHandle_t xTaskCreateStatic(TaskFunction_t func, const char *name, uint32_t s
 #ifdef __cplusplus
 }
 #endif
+
+#include "idf_additions.h"
