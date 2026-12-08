@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 <p align="center">
   <img src="pics/banner.png" alt="HighBoy Banner" width="1000"/>
 </p>
@@ -10,7 +27,7 @@
 [![GitHub Forks](https://img.shields.io/github/forks/HighCodeh/TentacleOS)](https://github.com/HighCodeh/TentacleOS/network/members)
 [![Pull Requests](https://img.shields.io/github/issues-pr/HighCodeh/TentacleOS)](https://github.com/HighCodeh/TentacleOS/pulls)
 
-> **Idiomas**:  [🇺🇸 English](README.md) | [🇧🇷 Português](README.pt.md) 
+> **Idiomas**:  [🇺🇸 English](README.md) | [🇧🇷 Português](README.pt.md) | [Español](README.es.md)
 
 Este repositório contém um **firmware em desenvolvimento** para a plataforma **High Boy**.  
 **Atenção:** este firmware está em **fase beta** e **ainda está incompleto**.
