@@ -23,6 +23,9 @@
 extern "C" {
 #endif
 
+/* Accepts .nfc profiles or exact 1 KiB raw dumps; clears output on failure. */
+esp_err_t nfc_flipper_file_load_classic_dump(const char *path, mfc_emu_card_data_t *out_card);
+
 /* Loads complete Classic v3/v4 files; clears output on failure. */
 esp_err_t nfc_flipper_file_load_classic(const char *path, mfc_emu_card_data_t *out_card);
 

@@ -23,7 +23,7 @@ extern "C" {
 #include <stdbool.h>
 #include <stdint.h>
 
-// P4-local BadUSB companion ops (category 0x0A). The USB-HID peripheral is on
+// P4-local BadUSB companion ops (category 0x0C). The USB-HID peripheral is on
 // the P4, so these run locally and are never relayed to the C5. RUN spawns a
 // worker task and returns immediately; poll STATUS for completion.
 
@@ -47,6 +47,9 @@ uint8_t host_badusb_handle(uint16_t cmd,
                            uint8_t *out_data,
                            uint16_t out_cap,
                            uint16_t *out_len);
+
+void host_badusb_stop(void);
+bool host_badusb_is_active(void);
 
 #ifdef __cplusplus
 }

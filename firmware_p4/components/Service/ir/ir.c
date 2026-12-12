@@ -29,16 +29,18 @@
 #include "resource_mgr.h"
 #include "spi_bridge.h"
 
-#define IR_RPC_MS     250
-#define IR_POLL_MS    20
-#define IR_CONTROL_MS 1500
-#define IR_US_PER_MS  1000
-#define IR_BYTE_BITS  8
-#define IR_BYTE_MASK  0xff
-#define IR_MODE_NONE  0
-#define IR_MODE_RX    1
-#define IR_MODE_TX    2
-#define IR_MODE_TORCH 3
+#define IR_RPC_MS          250
+#define IR_POLL_MS         20
+#define IR_CONTROL_MS      1500
+#define IR_US_PER_MS       1000
+#define IR_BYTE_BITS       8
+#define IR_SYMBOL_HALVES   2
+#define IR_BYTE_MASK       0xff
+#define IR_MODE_NONE       0
+#define IR_MODE_RX         1
+#define IR_MODE_TX         2
+#define IR_MODE_TORCH      3
+#define IR_RPC_BUFFER_SIZE (SPI_IR_HEADER_SIZE + SPI_IR_CHUNK_SYMBOLS * SPI_IR_SYMBOL_BYTES)
 
 _Static_assert(sizeof(spi_ir_request_t) == SPI_IR_HEADER_SIZE, "IR request size");
 _Static_assert(sizeof(spi_ir_reply_t) == SPI_IR_HEADER_SIZE, "IR reply size");
@@ -54,6 +56,10 @@ static uint32_t s_operation;
 static res_handle_t s_resource = RES_HANDLE_NONE;
 EXT_RAM_BSS_ATTR static rmt_symbol_word_t s_last_raw[IR_MAX_SYMBOLS];
 static size_t s_last_raw_count;
+// enter() serializes RPC scratch across every owner and rejects ISR use.
+EXT_RAM_BSS_ATTR static uint8_t s_rpc_payload[IR_RPC_BUFFER_SIZE];
+EXT_RAM_BSS_ATTR static uint8_t s_rpc_response[IR_RPC_BUFFER_SIZE + 1];
+EXT_RAM_BSS_ATTR static uint8_t s_fetch_chunk[SPI_IR_CHUNK_SYMBOLS * SPI_IR_SYMBOL_BYTES];
 
 static bool enter(void) {
   if (xPortInIsrContext() || !ir_lease_enter())
@@ -80,17 +86,20 @@ static esp_err_t exchange(const spi_ir_request_t *request,
                           const uint8_t *chunk,
                           spi_ir_reply_t *out_reply,
                           uint8_t *out_chunk) {
-  uint8_t payload[SPI_IR_HEADER_SIZE + SPI_IR_CHUNK_SYMBOLS * SPI_IR_SYMBOL_BYTES];
-  uint8_t response[sizeof(payload) + 1];
   uint8_t length = sizeof(*request);
-  memcpy(payload, request, length);
+  memcpy(s_rpc_payload, request, length);
   if (request->action == SPI_IR_UPLOAD) {
     length += request->count * SPI_IR_SYMBOL_BYTES;
-    memcpy(payload + sizeof(*request), chunk, length - sizeof(*request));
+    memcpy(s_rpc_payload + sizeof(*request), chunk, length - sizeof(*request));
   }
   spi_header_t header = {0};
-  esp_err_t ret = spi_bridge_send_command(
-      SPI_ID_IR_REMOTE, payload, length, &header, response, sizeof(response), IR_RPC_MS);
+  esp_err_t ret = spi_bridge_send_command(SPI_ID_IR_REMOTE,
+                                          s_rpc_payload,
+                                          length,
+                                          &header,
+                                          s_rpc_response,
+                                          sizeof(s_rpc_response),
+                                          IR_RPC_MS);
   if (ret != ESP_OK)
     return ret;
   size_t expected = sizeof(*out_reply);
@@ -98,12 +107,12 @@ static esp_err_t exchange(const spi_ir_request_t *request,
     expected += request->count * SPI_IR_SYMBOL_BYTES;
   if (header.length != expected)
     return ESP_ERR_INVALID_RESPONSE;
-  memcpy(out_reply, response, sizeof(*out_reply));
+  memcpy(out_reply, s_rpc_response, sizeof(*out_reply));
   if (out_reply->revision != SPI_IR_REVISION || out_reply->reserved != 0 || out_reply->epoch == 0 ||
       out_reply->state >= SPI_IR_STATE_COUNT)
     return ESP_ERR_INVALID_RESPONSE;
   if (out_chunk != NULL)
-    memcpy(out_chunk, response + sizeof(*out_reply), expected - sizeof(*out_reply));
+    memcpy(out_chunk, s_rpc_response + sizeof(*out_reply), expected - sizeof(*out_reply));
   return ESP_OK;
 }
 
@@ -312,6 +321,40 @@ void ir_tx_deinit(void) {
   (void)leave(ESP_OK);
 }
 
+static esp_err_t normalize_capture(rmt_symbol_word_t *symbols, size_t count, size_t *out_count) {
+  *out_count = 0;
+  if (count == 0 || count > IR_MAX_SYMBOLS)
+    return ESP_ERR_INVALID_SIZE;
+  for (size_t i = 0; i < count; i++) {
+    if (symbols[i].duration0 == 0 || (symbols[i].duration1 == 0 && i + 1 != count))
+      return ESP_ERR_INVALID_RESPONSE;
+  }
+  size_t pulses = 0;
+  bool has_mark = false;
+  for (size_t i = 0; i < count; i++) {
+    const rmt_symbol_word_t symbol = symbols[i];
+    for (size_t half = 0; half < IR_SYMBOL_HALVES; half++) {
+      uint16_t duration = half == 0 ? symbol.duration0 : symbol.duration1;
+      uint8_t level = half == 0 ? symbol.level0 : symbol.level1;
+      if (duration == 0)
+        continue;
+      has_mark |= level != 0;
+      if (!has_mark)
+        continue;
+      size_t index = pulses / IR_SYMBOL_HALVES;
+      if (pulses % IR_SYMBOL_HALVES == 0) {
+        symbols[index] = (rmt_symbol_word_t){.duration0 = duration, .level0 = level};
+      } else {
+        symbols[index].duration1 = duration;
+        symbols[index].level1 = level;
+      }
+      pulses++;
+    }
+  }
+  *out_count = (pulses + 1) / IR_SYMBOL_HALVES;
+  return has_mark ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
 esp_err_t ir_receive(ir_data_t *out_data, uint32_t timeout_ms) {
   if (out_data == NULL || timeout_ms == 0 || timeout_ms > SPI_IR_RX_TIMEOUT_MS)
     return ESP_ERR_INVALID_ARG;
@@ -335,18 +378,17 @@ esp_err_t ir_receive(ir_data_t *out_data, uint32_t timeout_ms) {
     return leave(ESP_ERR_INVALID_SIZE);
   size_t count = reply.count;
   for (size_t offset = 0; offset < count;) {
-    uint8_t chunk[SPI_IR_CHUNK_SYMBOLS * SPI_IR_SYMBOL_BYTES];
     request = request_for(SPI_IR_FETCH);
     request.offset = offset;
     request.count = count - offset > SPI_IR_CHUNK_SYMBOLS ? SPI_IR_CHUNK_SYMBOLS : count - offset;
-    ret = exchange(&request, NULL, &reply, chunk);
+    ret = exchange(&request, NULL, &reply, s_fetch_chunk);
     if (ret != ESP_OK)
       return leave(ret);
     if (reply.epoch != s_epoch || reply.operation != s_operation || reply.state != SPI_IR_DONE ||
         reply.result != ESP_OK || reply.count != count || reply.offset != offset)
       return leave(ESP_ERR_INVALID_RESPONSE);
     for (uint16_t i = 0; i < request.count; i++) {
-      const uint8_t *bytes = chunk + i * SPI_IR_SYMBOL_BYTES;
+      const uint8_t *bytes = s_fetch_chunk + i * SPI_IR_SYMBOL_BYTES;
       uint16_t first = bytes[0] | ((uint16_t)bytes[1] << IR_BYTE_BITS);
       uint16_t second = bytes[2] | ((uint16_t)bytes[3] << IR_BYTE_BITS);
       s_last_raw[offset + i] = (rmt_symbol_word_t){
@@ -358,8 +400,10 @@ esp_err_t ir_receive(ir_data_t *out_data, uint32_t timeout_ms) {
     }
     offset += request.count;
   }
-  s_last_raw_count = count;
-  bool decoded = ir_decode(s_last_raw, count, out_data);
+  ret = normalize_capture(s_last_raw, count, &s_last_raw_count);
+  if (ret != ESP_OK)
+    return leave(ret);
+  bool decoded = ir_decode(s_last_raw, s_last_raw_count, out_data);
   decoded ? led_signal_info() : led_signal_warning();
   return leave(decoded ? ESP_OK : ESP_ERR_NOT_FOUND);
 }

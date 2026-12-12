@@ -59,6 +59,21 @@ set(SCRIPT_ENGINE_SRCS
     ${SCRIPT_LUA_SRCS} ${SCRIPT_JS_SRCS})
 
 idf_component_register(SRCS
+  "nfc_emv/nfc_emv_service.c"
+  "nfc_config/nfc_config_service.c"
+  "nfc_profile/nfc_profile.c"
+  "nfc_profile/nfc_profile_catalog.c"
+  "nfc_p2p/nfc_p2p_service.c"
+  "rfid_store/rfid_store.c"
+  "media_player/media_player.c"
+  "media_player/speaker_catalog.c"
+  "media_player/audio_spectrum_math.c"
+  "media_player/mic_recording_codec.c"
+  "media_player/mic_recording_capture.c"
+  "media_player/mic_recording_buffer.c"
+  "media_player/mic_recording_playback.c"
+  "media_player/mic_recording_store.c"
+  "media_player/mp4_meta.c"
   "subghz_capture/subghz_capture.c"
   "wallpaper/wallpaper_codec.c"
   "wallpaper/wallpaper_stream.c"
@@ -106,6 +121,7 @@ idf_component_register(SRCS
   "ir/ir.c"
   "ir/ir_lease.c"
   "ir/ir_file.c"
+  "ir/ir_store.c"
   "ir/ir_ac.c"
   "ir/ir_ac_coolix.c"
   "ir/ir_ac_gree.c"
@@ -137,10 +153,13 @@ idf_component_register(SRCS
   ${HOST_LINK_SRCS}
   ${APP_RUNTIME_SRCS}
 
+  "ota/ota_audit.c"
   "ota/ota_service.c"
   "ota/ota_online.c"
 
   INCLUDE_DIRS
+    "rfid_store/include"
+    "media_player/include"
   "subghz_capture/include"
   "wallpaper/include"
   "rf_audio/include"
@@ -173,6 +192,10 @@ idf_component_register(SRCS
   "console/include"
   "spi_bridge/include"
   "host_link/include"
+  "nfc_emv/include"
+  "nfc_config/include"
+  "nfc_profile/include"
+  "nfc_p2p/include"
   "app_runtime/include"
   "c5_flasher/include"
   "bridge_manager/include"
@@ -185,6 +208,7 @@ idf_component_register(SRCS
 
   REQUIRES ota_migration spi_flash bootloader_support esp_rtl_sdr firmware_crypto
     sdmmc
+    esp-dsp
     esp_driver_rmt
     esp_driver_sdmmc
     esp_driver_sdspi

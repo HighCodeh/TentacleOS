@@ -43,9 +43,11 @@ _Static_assert(WIFI_SPECTRUM_BIN_COUNT == SPI_WIFI_SPECTRUM_BIN_COUNT,
 _Static_assert(sizeof(spi_sniffer_stats_t) <= SPI_MAX_PAYLOAD,
                "sniffer statistics exceed one SPI payload");
 
-#define WIFI_SNIFFER_PATH_MAX        256
-#define WIFI_SNIFFER_PCAP_SNAPLEN    65535
-#define WIFI_SNIFFER_OBSERVER_ACK_MS 100
+#define WIFI_SNIFFER_PATH_MAX             256
+#define WIFI_SNIFFER_PCAP_SNAPLEN         65535
+#define WIFI_SNIFFER_OBSERVER_ACK_MS      100
+#define WIFI_SNIFFER_START_BYTES          4
+#define WIFI_SNIFFER_PRESERVE_START_BYTES 5
 
 #define RADIOTAP_PRESENT_FLAGS   (1u << 1)
 #define RADIOTAP_PRESENT_CHANNEL (1u << 3)
@@ -83,6 +85,7 @@ static storage_stream_t s_capture_stream = NULL;
 static StaticSemaphore_t s_capture_mutex_storage;
 static SemaphoreHandle_t s_capture_mutex;
 static esp_err_t s_capture_error = ESP_OK;
+static size_t s_capture_closed_bytes;
 static atomic_bool s_is_ap_capture;
 static char s_capture_path[WIFI_SNIFFER_PATH_MAX];
 static atomic_uint s_session_id = SPI_SESSION_INVALID_ID;
@@ -272,6 +275,8 @@ typedef struct {
   wifi_analysis_band_t band;
   wifi_sniffer_cb_t cb;
   bool observe_only;
+  bool preserve_channel;
+  res_handle_t ap_lease;
 } wifi_sniffer_start_config_t;
 
 static bool start_internal(const wifi_sniffer_start_config_t *config) {
@@ -280,15 +285,21 @@ static bool start_internal(const wifi_sniffer_start_config_t *config) {
   bool monitor_mode = config->monitor_mode;
   wifi_analysis_band_t band = config->band;
   wifi_sniffer_cb_t cb = config->cb;
-  if (band > WIFI_ANALYSIS_BAND_5G || type >= WIFI_SNIFFER_TYPE_COUNT ||
+  if ((unsigned)band > WIFI_ANALYSIS_BAND_5G || (unsigned)type >= WIFI_SNIFFER_TYPE_COUNT ||
+      (config->preserve_channel && (channel != 0 || band != 0)) ||
+      (config->ap_lease != RES_HANDLE_NONE &&
+       (!config->preserve_channel || !resource_handle_valid(config->ap_lease))) ||
       s_session_id != SPI_SESSION_INVALID_ID || s_is_ap_capture ||
       ((monitor_mode || config->observe_only) && s_capture_stream != NULL))
     return false;
-  uint8_t payload[4];
+  uint8_t payload[WIFI_SNIFFER_PRESERVE_START_BYTES];
   payload[0] = (uint8_t)type;
   payload[1] = channel;
   payload[2] = monitor_mode ? 1 : 0;
   payload[3] = (uint8_t)band;
+  payload[WIFI_SNIFFER_START_BYTES] = config->preserve_channel ? 1 : 0;
+  size_t payload_len =
+      config->preserve_channel ? WIFI_SNIFFER_PRESERVE_START_BYTES : WIFI_SNIFFER_START_BYTES;
   memset(&s_cached_stats, 0, sizeof(s_cached_stats));
   s_stream_cb = cb;
 
@@ -310,6 +321,7 @@ static bool start_internal(const wifi_sniffer_start_config_t *config) {
     if (s_capture_mutex == NULL)
       s_capture_mutex = xSemaphoreCreateMutexStatic(&s_capture_mutex_storage);
     xSemaphoreTake(s_capture_mutex, portMAX_DELAY);
+    s_capture_closed_bytes = 0;
     s_capture_error = wifi_ap_capture_start();
     s_is_ap_capture = s_capture_error == ESP_OK;
     if (s_is_ap_capture) {
@@ -337,8 +349,12 @@ static bool start_internal(const wifi_sniffer_start_config_t *config) {
     }
   }
 
-  s_session_id = spi_session_start(
-      SPI_ID_WIFI_APP_SNIFFER, payload, sizeof(payload), session_stream_cb, session_lost_cb);
+  if (config->ap_lease != RES_HANDLE_NONE)
+    s_session_id = spi_session_start_ap_monitor(
+        payload, payload_len, config->ap_lease, session_stream_cb, session_lost_cb);
+  else
+    s_session_id = spi_session_start(
+        SPI_ID_WIFI_APP_SNIFFER, payload, payload_len, session_stream_cb, session_lost_cb);
   if (s_session_id == SPI_SESSION_INVALID_ID) {
     wifi_sniffer_stop_capture();
     s_stream_cb = NULL;
@@ -360,6 +376,17 @@ static bool start_internal(const wifi_sniffer_start_config_t *config) {
 
 bool wifi_sniffer_start(wifi_sniffer_type_t type, uint8_t channel) {
   return start_internal(&(wifi_sniffer_start_config_t){.type = type, .channel = channel});
+}
+
+bool wifi_sniffer_start_current_channel_with_lease(wifi_sniffer_type_t type, res_handle_t lease) {
+  if (lease == RES_HANDLE_NONE)
+    return false;
+  return start_internal(
+      &(wifi_sniffer_start_config_t){.type = type, .preserve_channel = true, .ap_lease = lease});
+}
+
+bool wifi_sniffer_start_current_channel(wifi_sniffer_type_t type) {
+  return start_internal(&(wifi_sniffer_start_config_t){.type = type, .preserve_channel = true});
 }
 
 bool wifi_sniffer_start_band(wifi_sniffer_type_t type, uint8_t channel, wifi_analysis_band_t band) {
@@ -463,6 +490,7 @@ bool wifi_sniffer_start_capture(const char *path) {
     return false;
   }
   s_capture_error = ESP_OK;
+  s_capture_closed_bytes = 0;
   s_capture_path[0] = '\0';
   ensure_parent_dir(path);
   s_capture_stream = storage_stream_open(path, "wb");
@@ -513,18 +541,39 @@ esp_err_t wifi_sniffer_flush_capture(void) {
   return result;
 }
 
+esp_err_t wifi_sniffer_capture_status(wifi_sniffer_capture_status_t *out) {
+  if (out == NULL)
+    return ESP_ERR_INVALID_ARG;
+  memset(out, 0, sizeof(*out));
+  if (s_capture_mutex == NULL)
+    return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(s_capture_mutex, portMAX_DELAY);
+  out->running = atomic_load(&s_session_id) != SPI_SESSION_INVALID_ID;
+  out->error = s_capture_error;
+  out->bytes = s_is_ap_capture            ? wifi_ap_capture_bytes()
+               : s_capture_stream != NULL ? storage_stream_bytes_written(s_capture_stream)
+                                          : s_capture_closed_bytes;
+  memcpy(out->path, s_capture_path, sizeof(out->path));
+  xSemaphoreGive(s_capture_mutex);
+  return ESP_OK;
+}
+
 const char *wifi_sniffer_get_capture_path(void) {
   return s_capture_path;
 }
 
 bool wifi_sniffer_stop_capture(void) {
+  esp_err_t queue_error = ESP_OK;
   if (atomic_load(&s_is_ap_capture))
-    wifi_capture_queue_stop();
+    queue_error = wifi_capture_queue_stop();
   if (s_capture_mutex == NULL)
     return false;
   xSemaphoreTake(s_capture_mutex, portMAX_DELAY);
   bool is_ok = false;
   if (s_is_ap_capture) {
+    s_capture_closed_bytes = wifi_ap_capture_bytes();
+    if (s_capture_error == ESP_OK)
+      s_capture_error = queue_error;
     wifi_ap_capture_stop();
     s_is_ap_capture = false;
     is_ok = s_capture_error == ESP_OK;
@@ -533,6 +582,7 @@ bool wifi_sniffer_stop_capture(void) {
     else
       ESP_LOGE(TAG, "Per-AP capture stopped with error: %s", esp_err_to_name(s_capture_error));
   } else if (s_capture_stream != NULL) {
+    s_capture_closed_bytes = storage_stream_bytes_written(s_capture_stream);
     esp_err_t flush_error = storage_stream_flush(s_capture_stream);
     esp_err_t close_error = storage_stream_close(s_capture_stream);
     s_capture_stream = NULL;

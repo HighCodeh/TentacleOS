@@ -44,7 +44,6 @@ static const char *TAG = "SETTINGS_UI";
 
 #define C5_PROGRESS_TICK_MS       200
 #define C5_DISMISS_DELAY_MS       2000
-#define C5_FLASH_TASK_STACK       8192
 #define C5_ROM_FLASH_TASK_STACK   8192
 #define C5_BOOT_TASK_STACK        4096
 #define C5_PASSTHROUGH_TASK_STACK 8192
@@ -254,50 +253,6 @@ static void c5_flash_done_on_lvgl(void *data) {
                      lv_color_hex(0xFF5470));
 }
 
-static void c5_flash_task(void *arg) {
-  (void)arg;
-  esp_err_t init_r = c5_flasher_init();
-  esp_err_t r = (init_r != ESP_OK) ? init_r : c5_flasher_update(NULL, 0, SPI_OTA_TRANSPORT_SPI);
-  ESP_LOGI(TAG, "c5_flasher result: %s", esp_err_to_name(r));
-
-  ui_async_call(c5_flash_done_on_lvgl, (void *)(intptr_t)r);
-  vTaskDelete(NULL);
-}
-
-static void c5_progress_tick(lv_timer_t *t) {
-  (void)t;
-  if (s_c5_bar == NULL)
-    return;
-  uint32_t sent = 0, total = 0;
-  c5_flasher_progress(&sent, &total);
-  int pct = total ? (int)((uint64_t)sent * 100 / total) : 0;
-  lv_bar_set_value(s_c5_bar, pct, LV_ANIM_OFF);
-}
-
-static void start_c5_flash(void) {
-  if (s_c5_in_progress)
-    return;
-  s_c5_in_progress = true;
-  show_c5_progress(LV_SYMBOL_DOWNLOAD "  UPDATING C5", "Updating C5 (OTA)...\nDo not power off.");
-
-  if (s_c5_bar)
-    lv_obj_remove_flag(s_c5_bar, LV_OBJ_FLAG_HIDDEN);
-  if (s_c5_prog_timer == NULL)
-    s_c5_prog_timer = lv_timer_create(c5_progress_tick, C5_PROGRESS_TICK_MS, NULL);
-
-  if (s_c5_overlay)
-    lv_obj_move_foreground(s_c5_overlay);
-  lv_refr_now(NULL);
-
-  xTaskCreatePinnedToCore(c5_flash_task,
-                          "c5_flash",
-                          C5_FLASH_TASK_STACK,
-                          NULL,
-                          SYS_PRIO_SERVICE_HI,
-                          NULL,
-                          SYS_CORE_RADIO);
-}
-
 static void c5_rom_flash_task(void *arg) {
   (void)arg;
   esp_err_t r = c5_flasher_rom_flash();
@@ -462,7 +417,7 @@ static bool run_action(int target) {
   switch (target) {
     case ACTION_FLASH_C5:
 
-      start_c5_flash();
+      ui_switch_screen(SCREEN_C5_UPDATE);
       return true;
     case ACTION_FLASH_C5_ROM:
 

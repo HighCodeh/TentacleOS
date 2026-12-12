@@ -59,6 +59,17 @@ typedef void (*bluetooth_service_sniffer_cb_t)(
  */
 typedef void (*bluetooth_service_tracker_cb_t)(int rssi);
 
+typedef struct {
+  bool is_active;
+  bool has_sample;
+  uint8_t address[6];
+  int8_t rssi;
+  uint32_t age_ms;
+} bluetooth_service_tracker_snapshot_t;
+
+esp_err_t
+bluetooth_service_get_tracker_snapshot(bluetooth_service_tracker_snapshot_t *out_snapshot);
+
 /**
  * @brief Initialize the BLE subsystem.
  *
@@ -184,6 +195,7 @@ esp_err_t bluetooth_service_start_tracker(const uint8_t *addr, bluetooth_service
  * @brief Stop the RSSI tracker.
  */
 void bluetooth_service_stop_tracker(void);
+esp_err_t bluetooth_service_stop_tracker_checked(void);
 
 /**
  * @brief Start BLE advertising.

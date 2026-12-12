@@ -308,7 +308,7 @@ void meshcore_set_node_name(const char *name);
  * @param lon_e6      Longitude * 1e6.
  * @param has_latlon  If false, omits lat/lon from the next ADVERT.
  */
-void meshcore_set_advert_latlon(int32_t lat_e6, int32_t lon_e6, bool has_latlon);
+esp_err_t meshcore_set_advert_latlon(int32_t lat_e6, int32_t lon_e6, bool has_latlon);
 
 /**
  * @brief Emits ADVERT immediately (ignores cooldown). Used for CMD_SEND_SELF_ADVERT.
@@ -327,16 +327,18 @@ esp_err_t meshcore_send_advert(void);
 esp_err_t meshcore_send_advert_throttled(void);
 
 /**
- * @brief Retrieves pointer to a channel by idx.
+ * @brief Copies a channel slot into caller-owned storage.
  *
  * @param idx  0..MESHCORE_MAX_CHANNELS-1.
- * @return Read-only pointer or NULL if idx invalid or slot empty.
+ * @return Checked status; an unused slot has is_used=false.
  */
 #define MESHCORE_FAST_SF_MAX   8
 #define MESHCORE_FAST_PREAMBLE 32
 #define MESHCORE_SLOW_PREAMBLE 16
 
-const meshcore_channel_t *meshcore_channel_get(uint8_t idx);
+esp_err_t meshcore_channel_snapshot(uint8_t idx, meshcore_channel_t *out_channel);
+esp_err_t meshcore_channel_save(uint8_t idx, const char *name, const uint8_t *secret);
+esp_err_t meshcore_channel_rename(uint8_t idx, const char *name);
 
 /**
  * @brief Sets or removes a channel. Persists in NVS.
@@ -344,7 +346,7 @@ const meshcore_channel_t *meshcore_channel_get(uint8_t idx);
  * @param idx     0..MESHCORE_MAX_CHANNELS-1.
  * @param name    Name (max 32B). May be NULL.
  * @param secret  16B PSK. NULL or all-zero removes the channel.
- * @return true on success, false if idx invalid.
+ * @return true after checked persistence; false on failure or concurrent writer.
  */
 bool meshcore_channel_set(uint8_t idx, const char *name, const uint8_t secret[16]);
 

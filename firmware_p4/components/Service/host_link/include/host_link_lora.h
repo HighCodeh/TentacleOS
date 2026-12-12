@@ -23,10 +23,11 @@ extern "C" {
 #include <stdbool.h>
 #include <stdint.h>
 
-// P4-local LoRa companion ops: radio config (category 0x0B) and broadcast chat
-// (category 0x0C). The SX1262 is on the P4, so these run locally and are never
+// P4-local LoRa companion ops: radio config (category 0x0D) and broadcast chat
+// (category 0x0E). The SX1262 is on the P4, so these run locally and are never
 // relayed to the C5. Chat is backed by the MeshCore stack via the lora_session
-// facade; received messages are pushed to the app as LORACHAT.RX STREAM frames.
+// facade, with Meshtastic supported through JOIN; received messages are pushed to the app as
+// LORACHAT.RX STREAM frames.
 
 /**
  * @brief Execute a LoRa config/chat companion op locally.
@@ -47,12 +48,14 @@ uint8_t host_lora_handle(uint16_t cmd,
                          uint16_t *out_len);
 
 /**
- * @brief Stop the chat RX relay task (leaves the on-device radio running).
+ * @brief Request relay and Companion-owned radio teardown.
  *
- * Called when the host-link session is released so the companion stops emitting
- * LORACHAT.RX streams once the app disconnects.
+ * Called on host-link retirement. The reservation remains active until the
+ * worker and owned radio stop; independently started sessions are not adopted.
  */
 void host_lora_stop(void);
+
+bool host_lora_is_active(void);
 
 #ifdef __cplusplus
 }

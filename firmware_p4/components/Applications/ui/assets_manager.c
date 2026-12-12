@@ -26,6 +26,8 @@
 #include "esp_log.h"
 
 #include "lvgl_glue.h"
+#include "ui_theme.h"
+#include "ui_theme_frames.h"
 
 #include "draw/lv_image_decoder_private.h"
 #include "libs/lz4/lz4.h"
@@ -283,6 +285,7 @@ static lv_result_t asset_decoder_open(lv_image_decoder_t *decoder, lv_image_deco
     return LV_RESULT_INVALID;
   }
 
+  ui_theme_frames_apply(node->path, node->file, buf, current_theme.border_accent);
   dsc->decoded = buf;
 
   if (lv_image_cache_is_enabled()) {

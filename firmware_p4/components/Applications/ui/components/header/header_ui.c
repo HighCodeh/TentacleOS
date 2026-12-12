@@ -611,6 +611,7 @@ void header_ui_attach_status(lv_obj_t *parent, int y_offset) {
   card_img_ref = card_img;
 
   sd_cd_ensure_configured();
+  s_sd_mounted = vfs_sdcard_is_mounted();
   set_card_icon_shown(s_sd_mounted);
   s_card_shown_last = s_sd_mounted;
   s_bt_tint_last = bluetooth_service_is_running_cached();

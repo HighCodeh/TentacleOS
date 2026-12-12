@@ -18,6 +18,7 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -86,7 +87,9 @@ static const ducky_key_map_entry_t KEY_MAP[] = {
     {NULL, 0},
 };
 
-static volatile bool s_is_abort_requested = false;
+static atomic_bool s_is_abort_requested = false;
+static __thread ducky_abort_cb_t s_abort_callback;
+#define DUCKY_ABORT_POLL_MS 25
 static ducky_progress_cb_t s_progress_cb = NULL;
 static ducky_layout_t s_layout = DUCKY_LAYOUT_US;
 static ducky_output_mode_t s_output_mode = DUCKY_OUTPUT_USB;
@@ -109,6 +112,15 @@ void ducky_set_progress_callback(ducky_progress_cb_t cb) {
 void ducky_set_layout(ducky_layout_t layout) {
   s_layout = layout;
   ESP_LOGI(TAG, "Keyboard layout set to: %s", layout == DUCKY_LAYOUT_ABNT2 ? "ABNT2" : "US");
+}
+
+static bool should_abort(void) {
+  return s_is_abort_requested || (s_abort_callback != NULL && s_abort_callback());
+}
+
+void ducky_set_abort_callback(ducky_abort_cb_t callback) {
+  s_abort_callback = callback;
+  hid_layouts_set_abort_callback(should_abort);
 }
 
 void ducky_abort(void) {
@@ -134,7 +146,7 @@ void ducky_parse_and_run(const char *script) {
   char *line = strtok_r(script_copy, "\n", &saveptr);
 
   while (line != NULL) {
-    if (s_is_abort_requested) {
+    if (should_abort()) {
       ESP_LOGW(TAG, "Script aborted at line %d/%d", current_line, total_lines);
       break;
     }
@@ -158,7 +170,7 @@ void ducky_parse_and_run(const char *script) {
   free(script_copy);
   // Single execution chokepoint: both console and UI script runs pass here, so
   // the status LED fires regardless of trigger.
-  s_is_abort_requested ? led_signal_warning() : led_signal_info();
+  should_abort() ? led_signal_warning() : led_signal_info();
 }
 
 esp_err_t ducky_run_from_assets(const char *filename) {
@@ -282,7 +294,12 @@ static void process_line(char *line) {
     if (arg != NULL) {
       int ms = atoi(arg);
       if (ms > 0) {
-        vTaskDelay(pdMS_TO_TICKS(ms));
+        while (ms > 0 && !should_abort()) {
+          int step = ms < DUCKY_ABORT_POLL_MS ? ms : DUCKY_ABORT_POLL_MS;
+          TickType_t ticks = pdMS_TO_TICKS(step);
+          vTaskDelay(ticks == 0 ? 1 : ticks);
+          ms -= step;
+        }
       }
     }
   } else if (strcmp(cmd, "STRING") == 0) {

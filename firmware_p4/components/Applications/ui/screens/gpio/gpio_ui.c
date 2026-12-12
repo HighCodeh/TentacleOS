@@ -290,12 +290,16 @@ static void do_ok(int hdr) {
     return;
   gpio_hdr_mode_t m = gpio_header_mode(hdr);
   if (m == GPIO_HDR_MODE_OUTPUT) {
-    gpio_header_write(hdr, !gpio_header_level(hdr));
-    ui_feedback(UI_FB_SELECT);
+    esp_err_t error = gpio_header_write(hdr, !gpio_header_level(hdr));
+    if (error == ESP_OK)
+      ui_feedback(UI_FB_SELECT);
+    else
+      notify(NOTIFY_WARNING, "GPIO write failed; close and retry");
   } else if (m == GPIO_HDR_MODE_PWM) {
     uint8_t d = gpio_header_pwm_get(hdr);
     d = (uint8_t)(d + PWM_STEP > PWM_FULL ? 0 : d + PWM_STEP);
-    gpio_header_pwm_duty(hdr, d);
+    if (gpio_header_pwm_duty(hdr, d) != ESP_OK)
+      notify(NOTIFY_WARNING, "PWM failed; close and retry");
   }
   update_all();
 }
@@ -318,7 +322,8 @@ static void do_cycle(int hdr, int dir) {
   if (now_driving && !was_driving)
     warn_risky(inf);
 
-  gpio_header_set_mode(hdr, next);
+  if (gpio_header_set_mode(hdr, next) != ESP_OK)
+    notify(NOTIFY_WARNING, "GPIO mode failed; close and retry");
   update_all();
 }
 
@@ -406,8 +411,13 @@ void ui_gpio_close(void) {
     s_poll = NULL;
   }
   if (s_is_header_owned) {
-    gpio_header_restore_all();
-    s_is_header_owned = false;
+    esp_err_t error = gpio_header_restore_all();
+    if (error == ESP_OK)
+      s_is_header_owned = false;
+    else {
+      ESP_LOGE(TAG, "Header cleanup failed: %s", esp_err_to_name(error));
+      notify(NOTIFY_WARNING, "GPIO cleanup failed; reopen to retry");
+    }
   }
 }
 
@@ -423,7 +433,12 @@ static void on_delete(lv_event_t *event) {
 
 void ui_gpio_open(void) {
   ui_gpio_close();
-  gpio_header_begin();
+  if (gpio_header_begin() != ESP_OK) {
+    ESP_LOGW(TAG, "External header is in use");
+    ui_switch_screen(SCREEN_MENU);
+    notify(NOTIFY_WARNING, "GPIO busy: stop GPS first");
+    return;
+  }
   s_is_header_owned = true;
   s_sel = 0;
   s_row_count = 0;

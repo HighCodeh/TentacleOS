@@ -16,6 +16,7 @@
 #include "meshcore_internal.h"
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -34,7 +35,12 @@ static const char *TAG = "MESHCORE";
 #define MC_NVS_KEY_LAT        "adv_lat"
 #define MC_NVS_KEY_LON        "adv_lon"
 #define MC_NVS_KEY_HAS_LATLON "has_latlon"
-#define MC_NVS_KEY_RADIO      "radio"
+#define MC_NVS_KEY_POSITION   "adv_position"
+#define MC_LATITUDE_LIMIT     90000000
+#define MC_LONGITUDE_LIMIT    180000000
+#define MC_POSITION_FIELDS    3U
+
+#define MC_NVS_KEY_RADIO "radio"
 
 static meshcore_identity_t s_identity;
 static meshcore_callbacks_t s_cbs;
@@ -43,6 +49,49 @@ static bool s_is_running = false;
 static int32_t s_adv_lat = 0;
 static int32_t s_adv_lon = 0;
 static bool s_has_latlon = false;
+static bool s_is_position_ready;
+static portMUX_TYPE s_position_lock = portMUX_INITIALIZER_UNLOCKED;
+static atomic_flag s_position_writer = ATOMIC_FLAG_INIT;
+
+static bool valid_position(int32_t lat, int32_t lon) {
+  return lat >= -MC_LATITUDE_LIMIT && lat <= MC_LATITUDE_LIMIT && lon >= -MC_LONGITUDE_LIMIT &&
+         lon <= MC_LONGITUDE_LIMIT;
+}
+
+static esp_err_t load_position(void) {
+  if (atomic_flag_test_and_set(&s_position_writer))
+    return ESP_ERR_INVALID_STATE;
+  int32_t stored[MC_POSITION_FIELDS] = {0};
+  size_t size = sizeof(stored);
+  esp_err_t error = mc_nvs_get_blob(MC_NVS_KEY_POSITION, stored, &size);
+  if (error == ESP_ERR_NVS_NOT_FOUND) {
+    uint32_t enabled = 0, lat = 0, lon = 0;
+    error = mc_nvs_get_u32(MC_NVS_KEY_HAS_LATLON, &enabled);
+    if (error == ESP_ERR_NVS_NOT_FOUND)
+      error = ESP_OK;
+    if (error == ESP_OK && enabled != 0) {
+      error = mc_nvs_get_u32(MC_NVS_KEY_LAT, &lat);
+      if (error == ESP_OK)
+        error = mc_nvs_get_u32(MC_NVS_KEY_LON, &lon);
+    }
+    stored[0] = enabled != 0;
+    stored[1] = (int32_t)lat;
+    stored[2] = (int32_t)lon;
+  } else if (error == ESP_OK && size != sizeof(stored)) {
+    error = ESP_ERR_INVALID_SIZE;
+  }
+  if (error == ESP_OK &&
+      ((stored[0] != 0 && stored[0] != 1) || !valid_position(stored[1], stored[2])))
+    error = ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_position_lock);
+  s_is_position_ready = error == ESP_OK;
+  s_has_latlon = s_is_position_ready && stored[0] != 0;
+  s_adv_lat = s_has_latlon ? stored[1] : 0;
+  s_adv_lon = s_has_latlon ? stored[2] : 0;
+  portEXIT_CRITICAL(&s_position_lock);
+  atomic_flag_clear(&s_position_writer);
+  return error;
+}
 
 static meshcore_radio_prefs_t s_radio_prefs;
 
@@ -53,7 +102,9 @@ esp_err_t meshcore_init(const meshcore_identity_t *identity, const meshcore_call
   if (identity == NULL)
     return ESP_ERR_INVALID_ARG;
 
-  mc_nvs_init();
+  esp_err_t nvs_error = mc_nvs_init();
+  if (nvs_error != ESP_OK)
+    return nvs_error;
 
   memcpy(&s_identity, identity, sizeof(*identity));
 
@@ -63,17 +114,9 @@ esp_err_t meshcore_init(const meshcore_identity_t *identity, const meshcore_call
     s_identity.name[MESHCORE_NAME_MAX - 1] = 0;
   }
 
-  s_has_latlon = false;
-  uint32_t flag_v;
-  if (mc_nvs_get_u32(MC_NVS_KEY_HAS_LATLON, &flag_v) == ESP_OK && flag_v != 0) {
-    uint32_t lat_u, lon_u;
-    if (mc_nvs_get_u32(MC_NVS_KEY_LAT, &lat_u) == ESP_OK &&
-        mc_nvs_get_u32(MC_NVS_KEY_LON, &lon_u) == ESP_OK) {
-      s_adv_lat = (int32_t)lat_u;
-      s_adv_lon = (int32_t)lon_u;
-      s_has_latlon = true;
-    }
-  }
+  esp_err_t position_error = load_position();
+  if (position_error != ESP_OK)
+    return position_error;
 
   esp_err_t radio_error = meshcore_load_radio_prefs(&s_radio_prefs);
   if (radio_error != ESP_OK)
@@ -137,17 +180,36 @@ void meshcore_set_node_name(const char *name) {
   meshcore_send_advert_throttled();
 }
 
-void meshcore_set_advert_latlon(int32_t lat_e6, int32_t lon_e6, bool has_latlon) {
-  s_adv_lat = lat_e6;
-  s_adv_lon = lon_e6;
+esp_err_t meshcore_set_advert_latlon(int32_t lat_e6, int32_t lon_e6, bool has_latlon) {
+  if (has_latlon && !valid_position(lat_e6, lon_e6))
+    return ESP_ERR_INVALID_ARG;
+  if (atomic_flag_test_and_set(&s_position_writer))
+    return ESP_ERR_INVALID_STATE;
+  portENTER_CRITICAL(&s_position_lock);
+  bool is_ready = s_is_position_ready;
+  portEXIT_CRITICAL(&s_position_lock);
+  esp_err_t error = ESP_ERR_INVALID_STATE;
+  if (!is_ready)
+    goto cleanup;
+  int32_t stored[MC_POSITION_FIELDS] = {
+      has_latlon, has_latlon ? lat_e6 : 0, has_latlon ? lon_e6 : 0};
+  error = mc_nvs_set_blob(MC_NVS_KEY_POSITION, stored, sizeof(stored));
+  if (error != ESP_OK)
+    goto cleanup;
+  portENTER_CRITICAL(&s_position_lock);
+  s_adv_lat = stored[1];
+  s_adv_lon = stored[2];
   s_has_latlon = has_latlon;
-  mc_nvs_set_u32(MC_NVS_KEY_HAS_LATLON, has_latlon ? 1 : 0);
-  if (has_latlon) {
-    mc_nvs_set_u32(MC_NVS_KEY_LAT, (uint32_t)lat_e6);
-    mc_nvs_set_u32(MC_NVS_KEY_LON, (uint32_t)lon_e6);
+  portEXIT_CRITICAL(&s_position_lock);
+cleanup:
+  atomic_flag_clear(&s_position_writer);
+  if (error != ESP_OK) {
+    ESP_LOGW(TAG, "Position save failed: %s", esp_err_to_name(error));
+    return error;
   }
-  ESP_LOGI(TAG, "Adv latlon: %d %d (%s)", (int)lat_e6, (int)lon_e6, has_latlon ? "on" : "off");
+  ESP_LOGI(TAG, "Advert position saved (%s)", has_latlon ? "on" : "off");
   meshcore_send_advert_throttled();
+  return ESP_OK;
 }
 
 void meshcore_get_pub_key(uint8_t out[32]) {
@@ -163,12 +225,14 @@ void meshcore_get_name(char *out, size_t max) {
 }
 
 void meshcore_get_advert_latlon(int32_t *out_lat_e6, int32_t *out_lon_e6, bool *out_has) {
+  portENTER_CRITICAL(&s_position_lock);
   if (out_lat_e6 != NULL)
     *out_lat_e6 = s_adv_lat;
   if (out_lon_e6 != NULL)
     *out_lon_e6 = s_adv_lon;
   if (out_has != NULL)
     *out_has = s_has_latlon;
+  portEXIT_CRITICAL(&s_position_lock);
 }
 
 uint8_t meshcore_get_adv_type(void) {
@@ -348,12 +412,7 @@ bool mc_is_running(void) {
 }
 
 void mc_get_advert_latlon_internal(int32_t *out_lat, int32_t *out_lon, bool *out_has) {
-  if (out_lat != NULL)
-    *out_lat = s_adv_lat;
-  if (out_lon != NULL)
-    *out_lon = s_adv_lon;
-  if (out_has != NULL)
-    *out_has = s_has_latlon;
+  meshcore_get_advert_latlon(out_lat, out_lon, out_has);
 }
 
 uint32_t mc_now_ms(void) {

@@ -44,9 +44,12 @@ typedef struct {
 
 bool script_runner_name_is_valid(const char *name);
 esp_err_t script_runner_start(const char *name);
+esp_err_t script_runner_start_remote(const char *name);
 esp_err_t script_runner_authorize(uint32_t generation, bool is_allowed);
 bool script_runner_has_display(void);
 void script_runner_stop(void);
+void script_runner_stop_generation(uint32_t generation);
+bool script_runner_generation_is_running(uint32_t generation);
 void script_runner_snapshot(script_runner_snapshot_t *out_snapshot);
 
 #ifdef __cplusplus

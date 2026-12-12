@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "speaker_ui.h"
+#include "speaker_catalog.h"
 #include "control_skin_ui.h"
 #include "esp_attr.h"
 
@@ -45,202 +46,8 @@ static const char *TAG = "SPEAKER_UI";
 #define SPK_TASK_PRIORITY SYS_PRIO_SERVICE_LO
 #define NP_TIMER_MS       33
 #define MAX_SONG_ROWS     10
-#define COUNT(a)          ((int)(sizeof(a) / sizeof((a)[0])))
 
-typedef struct {
-  const char *name;
-  const audio_note_t *notes;
-  uint16_t count;
-  uint8_t tempo_pct;
-} speaker_song_t;
-
-typedef struct {
-  const char *name;
-  const speaker_song_t *songs;
-  int count;
-} speaker_cat_t;
-
-static const audio_note_t M_MARIO[] = {
-    {659, 120},
-    {0, 60},
-    {659, 120},
-    {0, 120},
-    {659, 120},
-    {0, 120},
-    {523, 120},
-    {659, 120},
-    {0, 60},
-    {784, 160},
-    {0, 320},
-    {392, 160},
-};
-static const audio_note_t M_TETRIS[] = {
-    {659, 300}, {494, 150}, {523, 150}, {587, 300}, {523, 150}, {494, 150}, {440, 300},
-    {440, 150}, {523, 150}, {659, 300}, {587, 150}, {523, 150}, {494, 420}, {523, 150},
-    {587, 300}, {659, 300}, {523, 300}, {440, 360}, {0, 120},
-};
-static const audio_note_t M_ZELDA[] = {
-    {784, 130},
-    {740, 130},
-    {622, 130},
-    {440, 130},
-    {415, 130},
-    {659, 130},
-    {831, 130},
-    {1047, 440},
-};
-static const audio_note_t M_COIN[] = {{988, 90}, {1319, 520}};
-static const audio_note_t M_POWERUP[] = {
-    {523, 60},
-    {659, 60},
-    {784, 60},
-    {1047, 60},
-    {1319, 60},
-    {1047, 60},
-    {1175, 140},
-};
-static const audio_note_t M_LASER[] = {
-    {2600, 40},
-    {2100, 40},
-    {1600, 40},
-    {1100, 40},
-    {700, 60},
-    {400, 80},
-};
-
-static const audio_note_t M_ODE[] = {
-    {659, 200},
-    {659, 200},
-    {698, 200},
-    {784, 200},
-    {784, 200},
-    {698, 200},
-    {659, 200},
-    {587, 200},
-    {523, 200},
-    {523, 200},
-    {587, 200},
-    {659, 200},
-    {659, 280},
-    {587, 360},
-};
-static const audio_note_t M_ELISE[] = {
-    {659, 160},
-    {622, 160},
-    {659, 160},
-    {622, 160},
-    {659, 160},
-    {494, 160},
-    {587, 160},
-    {523, 160},
-    {440, 360},
-};
-static const audio_note_t M_TWINKLE[] = {
-    {523, 300},
-    {523, 300},
-    {784, 300},
-    {784, 300},
-    {880, 300},
-    {880, 300},
-    {784, 500},
-    {698, 300},
-    {698, 300},
-    {659, 300},
-    {659, 300},
-    {587, 300},
-    {587, 300},
-    {523, 500},
-};
-static const audio_note_t M_MINUET[] = {
-    {587, 380},
-    {392, 190},
-    {440, 190},
-    {494, 190},
-    {523, 190},
-    {587, 380},
-    {392, 380},
-    {392, 380},
-};
-
-static const audio_note_t M_BEEP1K[] = {{1000, 350}};
-static const audio_note_t M_BEEP2K[] = {{2000, 350}};
-static const audio_note_t M_CHIME[] = {{523, 140}, {659, 140}, {784, 240}};
-static const audio_note_t M_SIREN[] = {
-    {600, 220},
-    {900, 220},
-    {600, 220},
-    {900, 220},
-    {600, 220},
-    {900, 220},
-    {600, 220},
-    {900, 220},
-};
-static const audio_note_t M_ALARM[] = {
-    {2500, 80},
-    {0, 60},
-    {2500, 80},
-    {0, 60},
-    {2500, 80},
-    {0, 60},
-    {2500, 80},
-    {0, 60},
-    {2500, 80},
-    {0, 60},
-    {2500, 80},
-    {0, 60},
-};
-static const audio_note_t M_SOS[] = {
-    {800, 100},
-    {0, 90},
-    {800, 100},
-    {0, 90},
-    {800, 100},
-    {0, 260},
-    {800, 320},
-    {0, 90},
-    {800, 320},
-    {0, 90},
-    {800, 320},
-    {0, 260},
-    {800, 100},
-    {0, 90},
-    {800, 100},
-    {0, 90},
-    {800, 100},
-    {0, 260},
-};
-static const audio_note_t M_NOTIFY[] = {{880, 120}, {1175, 320}};
-
-#define SONG(n, arr, t) {n, arr, (uint16_t)COUNT(arr), t}
-static const speaker_song_t CHIPTUNE[] = {
-    SONG("Mario", M_MARIO, 100),
-    SONG("Tetris", M_TETRIS, 100),
-    SONG("Zelda Secret", M_ZELDA, 100),
-    SONG("Coin", M_COIN, 100),
-    SONG("Power Up", M_POWERUP, 100),
-    SONG("Laser", M_LASER, 100),
-};
-static const speaker_song_t CLASSICAL[] = {
-    SONG("Ode to Joy", M_ODE, 100),
-    SONG("Fur Elise", M_ELISE, 100),
-    SONG("Twinkle", M_TWINKLE, 100),
-    SONG("Minuet", M_MINUET, 100),
-};
-static const speaker_song_t ALERTS[] = {
-    SONG("Beep 1kHz", M_BEEP1K, 100),
-    SONG("Beep 2kHz", M_BEEP2K, 100),
-    SONG("Chime", M_CHIME, 100),
-    SONG("Siren", M_SIREN, 100),
-    SONG("Alarm", M_ALARM, 100),
-    SONG("SOS", M_SOS, 100),
-    SONG("Notify", M_NOTIFY, 100),
-};
-static const speaker_cat_t CATS[] = {
-    {"Chiptunes", CHIPTUNE, COUNT(CHIPTUNE)},
-    {"Classical", CLASSICAL, COUNT(CLASSICAL)},
-    {"Alerts", ALERTS, COUNT(ALERTS)},
-};
-#define NUM_CATS COUNT(CATS)
+#define NUM_CATS ((int)speaker_catalog_count())
 
 static lv_obj_t *s_screen = NULL;
 EXT_RAM_BSS_ATTR static menu_component_t s_menu;
@@ -254,7 +61,7 @@ static lv_obj_t *s_np_count = NULL;
 static lv_timer_t *s_np_timer = NULL;
 static float s_eq_disp[N_EQ];
 
-static const speaker_song_t *s_active = NULL;
+static const speaker_catalog_song_t *s_active = NULL;
 static volatile bool s_busy = false;
 static volatile bool s_playing = false;
 static volatile bool s_cancel = false;
@@ -295,7 +102,7 @@ static bool progress_cb(int i, int n, uint16_t freq, void *ctx) {
 
 static void speaker_task(void *arg) {
   (void)arg;
-  const speaker_song_t *s = s_active;
+  const speaker_catalog_song_t *s = s_active;
   if (s != NULL && s->notes != NULL) {
     int n = s->count;
     if (n > MAX_SEQ)
@@ -341,7 +148,7 @@ static void speaker_np_input(const input_event_t *ev, void *ctx);
 #define PLAY_PROGRESS_Y (PLAY_COUNT_Y - 16)
 #define PLAY_PLOT_H     (PLAY_PROGRESS_Y - PLAY_PLOT_Y - 8)
 
-static bool nowplaying_open(const speaker_song_t *song) {
+static bool nowplaying_open(const speaker_catalog_song_t *song) {
   if (s_nowplaying != NULL) {
     lv_obj_del(s_nowplaying);
     s_nowplaying = NULL;
@@ -468,7 +275,7 @@ static void np_timer_cb(lv_timer_t *t) {
   lv_label_set_text_fmt(s_np_count, "%d / %d", idx + 1, cnt);
 }
 
-static void play_song_now(const speaker_song_t *song) {
+static void play_song_now(const speaker_catalog_song_t *song) {
   if (song == NULL || s_busy)
     return;
   s_active = song;
@@ -525,7 +332,7 @@ static void speaker_input(const input_event_t *ev, void *ctx) {
         } else if (sel == CATEGORY_ROW) {
           cycle_category(+1);
         } else {
-          const speaker_cat_t *c = &CATS[s_category];
+          const speaker_catalog_category_t *c = speaker_catalog_category((uint16_t)s_category);
           int si = sel - SONG_ROW_BASE;
           if (si >= 0 && si < c->count)
             play_song_now(&c->songs[si]);
@@ -547,7 +354,7 @@ static void speaker_input(const input_event_t *ev, void *ctx) {
         if (sel == CATEGORY_ROW) {
           cycle_category(+1);
         } else if (sel >= SONG_ROW_BASE) {
-          const speaker_cat_t *c = &CATS[s_category];
+          const speaker_catalog_category_t *c = speaker_catalog_category((uint16_t)s_category);
           int si = sel - SONG_ROW_BASE;
           if (si >= 0 && si < c->count)
             play_song_now(&c->songs[si]);
@@ -596,9 +403,11 @@ void ui_speaker_open(void) {
   s_menu = menu_component_create(s_screen, "Speaker", "/assets/icons/speaker.bin");
   menu_component_add_intensity(&s_menu, "/assets/icons/volume_up.bin", "Volume", 3);
   apply_volume(3);
-  menu_component_add_selector(
-      &s_menu, "/assets/icons/category.bin", "Category", CATS[s_category].name);
-  const speaker_cat_t *c = &CATS[s_category];
+  menu_component_add_selector(&s_menu,
+                              "/assets/icons/category.bin",
+                              "Category",
+                              speaker_catalog_category((uint16_t)s_category)->name);
+  const speaker_catalog_category_t *c = speaker_catalog_category((uint16_t)s_category);
   int n = c->count > MAX_SONG_ROWS ? MAX_SONG_ROWS : c->count;
   for (int i = 0; i < n; i++)
     menu_component_add_item(&s_menu, "/assets/icons/music_note.bin", c->songs[i].name);

@@ -18,18 +18,31 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
 
 #include "meshtastic_mesh.h"
 
 static const char *TAG = "MT_MOD_TRACEROUTE";
 
-#define MT_TRACE_HOP_LIMIT 3
+#define MT_TRACE_HOP_LIMIT     3
+#define MT_TRACE_VARINT_BYTES  10
+#define MT_TRACE_FIXED32_BYTES 4
+#define MT_TRACE_FIXED64_BYTES 8
+#define MT_TRACE_MAX_FIELD     0x1FFFFFFF
+#define MT_TRACE_VARINT_MASK   0x7F
+#define MT_TRACE_VARINT_MORE   0x80
+#define MT_TRACE_VARINT_SHIFT  7
 
+static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+static const void *s_owner;
+static char s_native_owner;
+static uint32_t s_generation;
+static bool s_is_sending;
 static uint32_t s_node_num = 0;
 static bool s_pending = false;
 static uint32_t s_pending_target = 0;
 static bool s_result_ready = false;
-static uint32_t s_result_from = 0;
+static uint32_t s_request_id;
 static uint32_t s_result_hops[MT_TRACE_MAX_HOPS];
 static int s_result_count = 0;
 
@@ -56,24 +69,84 @@ enc_packed_fixed32(uint8_t *buf, uint8_t field_num, const uint32_t *values, int 
   return pos;
 }
 
-static uint64_t dec_varint(const uint8_t *buf, uint16_t max_len, uint16_t *out_used) {
+static bool
+dec_varint(const uint8_t *buf, uint16_t max_len, uint16_t *out_used, uint64_t *out_value) {
   uint64_t value = 0;
-  uint16_t shift = 0;
-  uint16_t i = 0;
-  while (i < max_len && i < 10) {
-    uint8_t byte = buf[i++];
-    value |= ((uint64_t)(byte & 0x7F)) << shift;
-    if (!(byte & 0x80))
-      break;
-    shift += 7;
+  *out_used = 0;
+  for (uint16_t index = 0; index < max_len && index < MT_TRACE_VARINT_BYTES; index++) {
+    uint8_t byte = buf[index];
+    if (index == MT_TRACE_VARINT_BYTES - 1 && byte > 1)
+      return false;
+    value |= ((uint64_t)(byte & MT_TRACE_VARINT_MASK)) << (index * MT_TRACE_VARINT_SHIFT);
+    if (!(byte & MT_TRACE_VARINT_MORE)) {
+      *out_used = index + 1;
+      *out_value = value;
+      return true;
+    }
   }
-  if (out_used != NULL)
-    *out_used = i;
-  return value;
+  return false;
+}
+
+static bool
+decode_route(const uint8_t *payload, uint16_t length, uint32_t *out_hops, int *out_count) {
+  uint16_t offset = 0;
+  *out_count = 0;
+  if (payload == NULL && length != 0)
+    return false;
+  while (offset < length) {
+    uint16_t used;
+    uint64_t tag;
+    if (!dec_varint(payload + offset, length - offset, &used, &tag))
+      return false;
+    offset += used;
+    uint64_t field = tag >> 3;
+    uint8_t wire = tag & 7;
+    if (field == 0 || field > MT_TRACE_MAX_FIELD)
+      return false;
+    uint64_t size = 0;
+    if (wire == 0) {
+      uint64_t ignored;
+      if (!dec_varint(payload + offset, length - offset, &used, &ignored))
+        return false;
+      offset += used;
+      continue;
+    } else if (wire == 2) {
+      if (!dec_varint(payload + offset, length - offset, &used, &size))
+        return false;
+      offset += used;
+      if (field == 1 && size % MT_TRACE_FIXED32_BYTES != 0)
+        return false;
+    } else if (wire == 5) {
+      size = MT_TRACE_FIXED32_BYTES;
+    } else if (wire == 1) {
+      size = MT_TRACE_FIXED64_BYTES;
+    } else {
+      return false;
+    }
+    if (size > (uint16_t)(length - offset))
+      return false;
+    if (field == 1 && (wire == 2 || wire == 5)) {
+      for (uint16_t index = 0; index < size && *out_count < MT_TRACE_MAX_HOPS;
+           index += MT_TRACE_FIXED32_BYTES) {
+        memcpy(&out_hops[(*out_count)++], payload + offset + index, MT_TRACE_FIXED32_BYTES);
+      }
+    }
+    offset += (uint16_t)size;
+  }
+  return true;
 }
 
 void mt_mod_traceroute_init(uint32_t node_num) {
+  portENTER_CRITICAL(&s_lock);
+  s_generation++;
   s_node_num = node_num;
+  s_owner = NULL;
+  s_pending = false;
+  s_result_ready = false;
+  s_result_count = 0;
+  s_pending_target = 0;
+  s_request_id = 0;
+  portEXIT_CRITICAL(&s_lock);
   ESP_LOGI(TAG, "Initialized");
 }
 
@@ -83,43 +156,8 @@ void mt_mod_traceroute_on_received(const mt_packet_meta_t *meta,
   uint32_t route_hops[MT_TRACE_MAX_HOPS];
   int route_count = 0;
 
-  uint16_t i = 0;
-  while (i < len) {
-    uint16_t consumed = 0;
-    uint64_t tag = dec_varint(&payload[i], len - i, &consumed);
-    if (consumed == 0)
-      break;
-    i += consumed;
-
-    uint32_t field = (uint32_t)(tag >> 3);
-    uint32_t wire_type = (uint32_t)(tag & 0x07);
-
-    if (wire_type == 2 && field == 1) {
-      uint16_t len_used = 0;
-      uint32_t length = (uint32_t)dec_varint(&payload[i], len - i, &len_used);
-      i += len_used;
-      int n = length / 4;
-      for (int k = 0; k < n && route_count < MT_TRACE_MAX_HOPS; k++) {
-        memcpy(&route_hops[route_count++], &payload[i + k * 4], 4);
-      }
-      i += length;
-    } else if (wire_type == 5) {
-      if (field == 1 && route_count < MT_TRACE_MAX_HOPS) {
-        memcpy(&route_hops[route_count++], &payload[i], 4);
-      }
-      i += 4;
-    } else if (wire_type == 0) {
-      uint16_t used = 0;
-      dec_varint(&payload[i], len - i, &used);
-      i += used;
-    } else if (wire_type == 2) {
-      uint16_t len_used = 0;
-      uint32_t length = (uint32_t)dec_varint(&payload[i], len - i, &len_used);
-      i += len_used + length;
-    } else {
-      break;
-    }
-  }
+  if (meta == NULL || !decode_route(payload, len, route_hops, &route_count))
+    return;
 
   ESP_LOGI(TAG,
            "TraceRoute received from 0x%08lX hops=%d target=0x%08lX",
@@ -127,20 +165,24 @@ void mt_mod_traceroute_on_received(const mt_packet_meta_t *meta,
            route_count,
            (unsigned long)meta->to);
 
-  if (s_pending && meta->to == s_node_num && !meta->want_response &&
-      meta->from == s_pending_target) {
+  portENTER_CRITICAL(&s_lock);
+  uint32_t node_num = s_node_num;
+  if (s_pending && meta->to == node_num && !meta->want_response && meta->from == s_pending_target &&
+      s_request_id != 0 && meta->request_id == s_request_id) {
     s_result_count = 0;
     for (int k = 0; k < route_count && s_result_count < MT_TRACE_MAX_HOPS; k++)
       s_result_hops[s_result_count++] = route_hops[k];
-    s_result_from = meta->from;
+
     s_result_ready = true;
     s_pending = false;
-    ESP_LOGI(
-        TAG, "TraceRoute result from 0x%08lX (%d hops)", (unsigned long)meta->from, s_result_count);
+    int count = s_result_count;
+    portEXIT_CRITICAL(&s_lock);
+    ESP_LOGI(TAG, "TraceRoute result from 0x%08lX (%d hops)", (unsigned long)meta->from, count);
     return;
   }
 
-  if (meta->to != s_node_num || !meta->want_response)
+  portEXIT_CRITICAL(&s_lock);
+  if (meta->to != node_num || !meta->want_response)
     return;
 
   uint32_t route[MT_TRACE_MAX_HOPS + 1];
@@ -148,7 +190,7 @@ void mt_mod_traceroute_on_received(const mt_packet_meta_t *meta,
   for (int k = 0; k < route_count && n < MT_TRACE_MAX_HOPS; k++) {
     route[n++] = route_hops[k];
   }
-  route[n++] = s_node_num;
+  route[n++] = node_num;
 
   uint8_t buf[80];
   uint16_t blen = enc_packed_fixed32(buf, 1, route, n);
@@ -165,29 +207,120 @@ void mt_mod_traceroute_on_received(const mt_packet_meta_t *meta,
                             false);
 }
 
-void mt_mod_traceroute_start(uint32_t to) {
-  uint8_t req[1] = {0};
+static bool remember_packet(uint32_t packet_id, void *context) {
+  uint32_t generation = *(uint32_t *)context;
+  portENTER_CRITICAL(&s_lock);
+  bool is_current = s_pending && generation == s_generation;
+  if (is_current)
+    s_request_id = packet_id;
+  portEXIT_CRITICAL(&s_lock);
+  return is_current;
+}
+
+esp_err_t mt_mod_traceroute_start_owned(uint32_t to, const void *owner) {
+  if (owner == NULL || to == 0 || to == UINT32_MAX)
+    return ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_lock);
+  if (s_node_num == 0 || to == s_node_num || s_pending || s_is_sending ||
+      (s_owner != NULL && s_owner != owner)) {
+    portEXIT_CRITICAL(&s_lock);
+    return ESP_ERR_INVALID_STATE;
+  }
+  uint32_t generation = ++s_generation;
+  s_owner = owner;
+  s_is_sending = true;
   s_pending = true;
   s_pending_target = to;
+  s_request_id = 0;
   s_result_ready = false;
-  ESP_LOGI(TAG, "TraceRoute -> 0x%08lX", (unsigned long)to);
-  meshtastic_mesh_send_data(to, 0, MT_TRACE_HOP_LIMIT, MT_PORT_TRACEROUTE, req, 0, 0, false, true);
+  s_result_count = 0;
+  portEXIT_CRITICAL(&s_lock);
+  uint8_t req = 0;
+  esp_err_t error = meshtastic_mesh_send_data_tracked(to,
+                                                      0,
+                                                      MT_TRACE_HOP_LIMIT,
+                                                      MT_PORT_TRACEROUTE,
+                                                      &req,
+                                                      0,
+                                                      0,
+                                                      false,
+                                                      true,
+                                                      remember_packet,
+                                                      &generation);
+  portENTER_CRITICAL(&s_lock);
+  s_is_sending = false;
+  if (error != ESP_OK) {
+    if (generation == s_generation) {
+      s_pending = false;
+      s_result_ready = false;
+      s_owner = NULL;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    ESP_LOGW(TAG, "Cannot queue traceroute: %s", esp_err_to_name(error));
+    return error;
+  }
+  portEXIT_CRITICAL(&s_lock);
+  ESP_LOGI(TAG, "TraceRoute queued -> 0x%08lX", (unsigned long)to);
+  return ESP_OK;
+}
+
+esp_err_t mt_mod_traceroute_cancel_owned(const void *owner) {
+  if (owner == NULL)
+    return ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_lock);
+  if (s_owner != NULL && s_owner != owner) {
+    portEXIT_CRITICAL(&s_lock);
+    return ESP_ERR_INVALID_STATE;
+  }
+  s_generation++;
+  s_owner = NULL;
+  s_pending = false;
+  s_result_ready = false;
+  s_result_count = 0;
+  portEXIT_CRITICAL(&s_lock);
+  return ESP_OK;
+}
+
+esp_err_t mt_mod_traceroute_snapshot(const void *owner, mt_mod_traceroute_snapshot_t *out) {
+  if (owner == NULL || out == NULL)
+    return ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_lock);
+  memset(out, 0, sizeof(*out));
+  if (s_owner != owner) {
+    portEXIT_CRITICAL(&s_lock);
+    return ESP_ERR_INVALID_STATE;
+  }
+  out->is_pending = s_pending;
+  out->is_ready = s_result_ready;
+  out->target = s_pending_target;
+  out->count = s_result_ready ? s_result_count : 0;
+  memcpy(out->hops, s_result_hops, out->count * sizeof(out->hops[0]));
+  portEXIT_CRITICAL(&s_lock);
+  return ESP_OK;
+}
+
+esp_err_t mt_mod_traceroute_start(uint32_t to) {
+  return mt_mod_traceroute_start_owned(to, &s_native_owner);
+}
+
+void mt_mod_traceroute_cancel(void) {
+  (void)mt_mod_traceroute_cancel_owned(&s_native_owner);
 }
 
 bool mt_mod_traceroute_is_pending(void) {
-  return s_pending;
+  mt_mod_traceroute_snapshot_t snapshot;
+  return mt_mod_traceroute_snapshot(&s_native_owner, &snapshot) == ESP_OK && snapshot.is_pending;
 }
 
 bool mt_mod_traceroute_get_result(uint32_t *out_hops, int *out_count, uint32_t *out_target) {
-  if (!s_result_ready)
+  mt_mod_traceroute_snapshot_t snapshot;
+  if (mt_mod_traceroute_snapshot(&s_native_owner, &snapshot) != ESP_OK || !snapshot.is_ready)
     return false;
-  if (out_hops != NULL) {
-    for (int k = 0; k < s_result_count; k++)
-      out_hops[k] = s_result_hops[k];
-  }
+  if (out_hops != NULL)
+    memcpy(out_hops, snapshot.hops, snapshot.count * sizeof(snapshot.hops[0]));
   if (out_count != NULL)
-    *out_count = s_result_count;
+    *out_count = snapshot.count;
   if (out_target != NULL)
-    *out_target = s_result_from;
+    *out_target = snapshot.target;
   return true;
 }

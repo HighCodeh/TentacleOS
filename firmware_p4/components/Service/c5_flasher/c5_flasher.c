@@ -15,11 +15,13 @@
 
 #include "c5_flasher.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "driver/gpio.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -30,11 +32,12 @@
 #include "spi_session.h"
 #include "spi_bridge.h"
 #include "spi_protocol.h"
+#include "vfs_sdcard.h"
 
 static const char *TAG = "C5_FLASHER";
 
-static volatile uint32_t s_ota_sent = 0;
-static volatile uint32_t s_ota_total = 0;
+static _Atomic uint32_t s_ota_sent = 0;
+static _Atomic uint32_t s_ota_total = 0;
 
 void c5_flasher_progress(uint32_t *sent, uint32_t *total) {
   if (sent != NULL)
@@ -46,7 +49,6 @@ void c5_flasher_progress(uint32_t *sent, uint32_t *total) {
 #define OTA_SPI_CHUNK         240  // firmware bytes per OTA_DATA command (fits the u8 length)
 #define OTA_DATA_TIMEOUT_MS   300  // per-chunk OTA_DATA timeout; short so a lost ack recovers fast
 #define OTA_CHUNK_DEADLINE_MS 5000 // total time to land one chunk (retries BUSY / lost acks)
-#define OTA_MAX_BLOCK         4096 // SD read buffer for SPI OTA
 
 #define C5_SD_FW_PATH "/sdcard/c5/TentacleOS_C5.bin"
 
@@ -129,6 +131,7 @@ static esp_err_t c5_ota_poll(spi_ota_status_t *st) {
 esp_err_t c5_flasher_update(const uint8_t *bin_data, uint32_t bin_size, uint8_t transport) {
   FILE *f = NULL;
   uint8_t *block = NULL;
+  bool has_sd_lease = false;
   bool ota_attempted = false;
   bool ota_terminal = false;
   esp_err_t result = ESP_FAIL;
@@ -138,20 +141,34 @@ esp_err_t c5_flasher_update(const uint8_t *bin_data, uint32_t bin_size, uint8_t 
   if (result != ESP_OK)
     return result;
   result = ESP_FAIL;
+  s_ota_sent = 0;
+  s_ota_total = 0;
 
   if (bin_data == NULL) {
+    if (!vfs_sdcard_try_acquire()) {
+      result = ESP_ERR_INVALID_STATE;
+      ESP_LOGE(TAG, "SD unavailable for C5 update");
+      goto cleanup;
+    }
+    has_sd_lease = true;
     f = fopen(C5_SD_FW_PATH, "rb");
     if (f == NULL) {
       ESP_LOGE(TAG, "C5 firmware not on SD: %s (is the card inserted?)", C5_SD_FW_PATH);
       result = ESP_ERR_NOT_FOUND;
       goto cleanup;
     }
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) {
+      ESP_LOGE(TAG, "Cannot seek C5 image");
+      goto cleanup;
+    }
     long fsz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (fsz <= 0) {
-      ESP_LOGE(TAG, "C5 firmware on SD is empty: %s", C5_SD_FW_PATH);
+    if (fsz <= 0 || (uint64_t)fsz > UINT32_MAX) {
+      ESP_LOGE(TAG, "C5 firmware on SD has invalid size: %s", C5_SD_FW_PATH);
       result = ESP_ERR_INVALID_SIZE;
+      goto cleanup;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+      ESP_LOGE(TAG, "Cannot rewind C5 image");
       goto cleanup;
     }
     bin_size = (uint32_t)fsz;
@@ -162,11 +179,13 @@ esp_err_t c5_flasher_update(const uint8_t *bin_data, uint32_t bin_size, uint8_t 
     goto cleanup;
   }
 
-  block = malloc(OTA_MAX_BLOCK);
-  if (block == NULL) {
-    ESP_LOGE(TAG, "no memory for OTA block buffer");
-    result = ESP_ERR_NO_MEM;
-    goto cleanup;
+  if (f != NULL) {
+    block = heap_caps_malloc(OTA_SPI_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (block == NULL) {
+      ESP_LOGE(TAG, "No PSRAM for C5 OTA read buffer");
+      result = ESP_ERR_NO_MEM;
+      goto cleanup;
+    }
   }
 
   ESP_LOGI(TAG,
@@ -358,6 +377,8 @@ cleanup:
   free(block);
   if (f != NULL)
     fclose(f);
+  if (has_sd_lease)
+    vfs_sdcard_release();
   return result;
 }
 

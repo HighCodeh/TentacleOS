@@ -24,6 +24,8 @@ extern "C" {
 
 /** Full-parent PSK view; NULL PSK shows an error, QR failure keeps the text key usable. */
 lv_obj_t *psk_qr_ui_create(lv_obj_t *parent, const char *psk, const char *status);
+lv_obj_t *
+psk_qr_ui_create_link(lv_obj_t *parent, const char *psk, const char *status, const char *url);
 void psk_qr_ui_toggle_key(lv_obj_t *view);
 void psk_qr_ui_set_status(lv_obj_t *view, const char *status);
 

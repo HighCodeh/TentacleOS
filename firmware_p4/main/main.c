@@ -22,6 +22,7 @@
 #include "kernel.h"
 #include "console_service.h"
 #include "ota_service.h"
+#include "ota_audit.h"
 #include "ota_migration.h"
 #include "esp_system.h"
 #include "ui_manager.h"
@@ -38,6 +39,7 @@ void app_main(void) {
   // kernel_init aborts to safe mode on a required-subsystem failure or a boot
   // loop, and reports it via the return code; the boot map records the details.
   if (kernel_init() != ESP_OK) {
+    (void)ota_audit_record("boot", "p4", "kernel_failed", ESP_FAIL, "Pending OTA left unconfirmed");
     ESP_LOGW("MAIN", "Recovery boot: leaving pending OTA unconfirmed and assets unchanged");
     console_service_start();
     return;

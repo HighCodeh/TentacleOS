@@ -16,6 +16,8 @@
 #ifndef HOST_LINK_SUBGHZ_H
 #define HOST_LINK_SUBGHZ_H
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -33,6 +35,8 @@ uint8_t host_subghz_handle(uint16_t cmd,
 
 /** @brief Stop any running receiver/spectrum poller. Safe to call when idle. */
 void host_subghz_stop(void);
+
+bool host_subghz_is_active(void);
 
 #ifdef __cplusplus
 }

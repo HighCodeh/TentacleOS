@@ -142,6 +142,9 @@ esp_err_t tos_config_set_battery_profile(const char *id);
 esp_err_t tos_config_set_power_saving(bool enabled);
 esp_err_t tos_config_set_wallpaper(const tos_wallpaper_config_t *wallpaper);
 esp_err_t tos_config_save(const char *sd_path, const char *module);
+// Write a caller-owned snapshot; the caller publishes it after persistence succeeds.
+esp_err_t tos_config_save_wifi_snapshot(const tos_config_wifi_t *config);
+esp_err_t tos_config_save_ble_snapshot(const tos_config_ble_t *config);
 
 #ifdef __cplusplus
 }

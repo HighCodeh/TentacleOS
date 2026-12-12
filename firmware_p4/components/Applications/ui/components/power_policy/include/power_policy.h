@@ -44,6 +44,8 @@ void power_policy_init(void);
  * state.
  * Must be called from the LVGL thread.
  */
+/* UI task only, after explicit confirmation and Companion cleanup. */
+void power_policy_shutdown_confirmed(void);
 void power_policy_show_shutdown_dialog(void);
 
 /**

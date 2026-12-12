@@ -72,20 +72,20 @@ mt_region_t mt_region_current(void) {
   return (mt_region_t)value;
 }
 
-void mt_region_set(mt_region_t id) {
+esp_err_t mt_region_save(mt_region_t id) {
   const mt_region_info_t *info = mt_region_info(id);
-  if (info == NULL) {
-    ESP_LOGW(TAG, "Region invalid: %d", (int)id);
-    return;
-  }
-  mt_nvs_set_u32(MT_REGION_NVS_KEY, (uint32_t)id);
-  ESP_LOGI(TAG,
-           "Region applied: %s (%lu-%lu Hz, duty=%u%%, pwr_max=%ddBm)",
-           info->name,
-           (unsigned long)info->freq_start_hz,
-           (unsigned long)info->freq_stop_hz,
-           info->duty_pct,
-           info->tx_pwr_max_dbm);
+  if (info == NULL)
+    return ESP_ERR_INVALID_ARG;
+  esp_err_t error = mt_nvs_set_u32(MT_REGION_NVS_KEY, (uint32_t)id);
+  if (error == ESP_OK)
+    ESP_LOGI(TAG, "Region saved for restart: %s", info->name);
+  else
+    ESP_LOGE(TAG, "Region save failed: %s", esp_err_to_name(error));
+  return error;
+}
+
+void mt_region_set(mt_region_t id) {
+  (void)mt_region_save(id);
 }
 
 uint32_t mt_region_freq_for_channel(mt_region_t id, uint8_t channel_num, uint32_t bw_hz) {

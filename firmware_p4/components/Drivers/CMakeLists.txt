@@ -21,6 +21,7 @@ file(GLOB_RECURSE RF_FRONTEND_SRCS "rf_frontend/*.c")
 
 
 idf_component_register(SRCS
+  "sys_metrics/sys_metrics.c"
   "usb_app_host/usb_app_host.c"
   "usb_ethernet/usb_ethernet.c"
   "usb_ethernet/usb_ethernet_ntb.c"
@@ -44,6 +45,7 @@ idf_component_register(SRCS
   "tusb_desc/tusb_desc.c"
   "buttons_gpio/buttons_gpio.c"
   "gpio_header/gpio_header.c"
+  "gpio_header/header_pin_lease.c"
   "header_spi/header_spi.c"
   "input_manager/input_manager.c"
   "spi_bridge_phy/spi_bridge_phy.c"
@@ -58,6 +60,7 @@ idf_component_register(SRCS
   ${RF_FRONTEND_SRCS}
 
   INCLUDE_DIRS
+  "sys_metrics/include"
   "usb_app_host/include"
   "usb_ethernet/include"
   "sys_prio/include"
@@ -87,7 +90,7 @@ idf_component_register(SRCS
   "lf_rfid/include"
   "rf_frontend/include"
 
-  REQUIRES
+  REQUIRES esp_driver_tsens
   resource_mgr
   driver
   esp_driver_i2s

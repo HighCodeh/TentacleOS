@@ -113,45 +113,8 @@ typedef struct {
 
 EXT_RAM_BSS_ATTR static nfc_emu_dump_entry_t s_dumps[MAX_CARDS];
 
-static esp_err_t load_mfc1k_dump(const char *path, mfc_emu_card_data_t *emu) {
-  if (path == NULL || emu == NULL)
-    return ESP_ERR_INVALID_ARG;
-
-  size_t path_len = strlen(path);
-  if (path_len >= 4 && !strcmp(path + path_len - 4, ".nfc"))
-    return nfc_flipper_file_load_classic(path, emu);
-
-  FILE *fp = fopen(path, "rb");
-  if (fp == NULL)
-    return ESP_ERR_NOT_FOUND;
-
-  memset(emu, 0, sizeof(*emu));
-  size_t blocks = fread(emu->blocks, MFC_BLOCK_SIZE, MFC1K_BLOCKS, fp);
-  int extra = fgetc(fp);
-  fclose(fp);
-  if (blocks != MFC1K_BLOCKS || extra != EOF)
-    return ESP_ERR_INVALID_SIZE;
-
-  memcpy(emu->uid, emu->blocks[0], 4);
-  emu->uid_len = 4;
-  emu->atqa[0] = 0x04;
-  emu->atqa[1] = 0x00;
-  emu->sak = 0x08;
-  emu->type = MF_CLASSIC_1K;
-  emu->sector_count = 16;
-  emu->total_blocks = MFC1K_BLOCKS;
-  for (int sector = 0; sector < emu->sector_count; sector++) {
-    const uint8_t *trailer = emu->blocks[(sector * 4) + 3];
-    memcpy(emu->keys[sector].key_a, trailer, 6);
-    memcpy(emu->keys[sector].key_b, trailer + 10, 6);
-    emu->keys[sector].key_a_known = true;
-    emu->keys[sector].key_b_known = true;
-  }
-  return ESP_OK;
-}
-
 static bool inspect_mfc1k_dump(const char *path, nfc_sim_card_t *card) {
-  if (load_mfc1k_dump(path, &s_hw_card) != ESP_OK)
+  if (nfc_flipper_file_load_classic_dump(path, &s_hw_card) != ESP_OK)
     return false;
   memset(card, 0, sizeof(*card));
   memcpy(card->uid, s_hw_card.uid, s_hw_card.uid_len);
@@ -331,7 +294,7 @@ static hb_nfc_err_t hw_emulation_start(const nfc_emu_dump_entry_t *dump) {
     s_hw_running = error == HB_NFC_OK;
     return error;
   }
-  esp_err_t err = load_mfc1k_dump(dump->path, &s_hw_card);
+  esp_err_t err = nfc_flipper_file_load_classic_dump(dump->path, &s_hw_card);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Cannot load emulation dump: %s (%s)", esp_err_to_name(err), dump->path);
     return HB_NFC_ERR_PARAM;

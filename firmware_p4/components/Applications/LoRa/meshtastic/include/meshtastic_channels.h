@@ -23,6 +23,8 @@ extern "C" {
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "esp_err.h"
+
 #define MT_MAX_CHANNELS 8
 #define MT_PSK_SIZE     16
 
@@ -53,19 +55,20 @@ typedef struct {
 /**
  * @brief Load channels from NVS or install the default PRIMARY on first boot.
  */
-void mt_channels_init(void);
+esp_err_t mt_channels_init(void);
 
 /**
  * @brief Read a channel slot by index.
  *
  * @param idx  Slot index in [0, MT_MAX_CHANNELS).
- * @return Pointer to the internal slot, or NULL if idx is out of range.
+ * @param out_channel Caller-owned snapshot; unchanged on failure.
  */
-const mt_channel_t *mt_channel_get(uint8_t idx);
+esp_err_t mt_channel_snapshot(uint8_t idx, mt_channel_t *out_channel);
 
 /**
  * @brief Configure a channel slot and persist to NVS.
  *
+ * Publishes live state only after successful persistence; concurrent writers fail busy.
  * Computes the 8-bit hash as SHA256(psk)[0]. If role is MT_CH_PRIMARY,
  * any other slot currently marked PRIMARY is demoted to SECONDARY.
  *
@@ -74,27 +77,30 @@ const mt_channel_t *mt_channel_get(uint8_t idx);
  * @param psk   Optional 16-byte PSK. May be NULL to keep the existing PSK.
  * @param role  New role. MT_CH_DISABLED clears is_used.
  */
-void mt_channel_set(uint8_t idx, const char *name, const uint8_t *psk, mt_channel_role_t role);
+esp_err_t mt_channel_set(uint8_t idx, const char *name, const uint8_t *psk, mt_channel_role_t role);
 
 /**
  * @brief Set the user-assigned channel id (fixed32 from app) and persist.
  */
-void mt_channel_set_id(uint8_t idx, uint32_t id);
+esp_err_t mt_channel_set_id(uint8_t idx, uint32_t id);
 
 /**
  * @brief Disable a channel slot and persist to NVS.
  */
-void mt_channel_disable(uint8_t idx);
+esp_err_t mt_channel_disable(uint8_t idx);
+
+/** Rename an active slot, or create a secondary slot with a random key. */
+esp_err_t mt_channel_rename(uint8_t idx, const char *name);
 
 /**
  * @brief Find an enabled channel whose hash matches.
  *
  * @param hash         8-bit channel hash to match.
  * @param[out] out_idx  Slot index on hit. May be NULL.
- * @param[out] out_psk  PSK pointer on hit. May be NULL.
+ * @param[out] out_psk  16-byte PSK copy on hit. May be NULL.
  * @return true if a matching enabled channel was found.
  */
-bool mt_channel_lookup_by_hash(uint8_t hash, uint8_t *out_idx, const uint8_t **out_psk);
+bool mt_channel_lookup_by_hash(uint8_t hash, uint8_t *out_idx, uint8_t *out_psk);
 
 /**
  * @brief Return the hash of the primary channel.
@@ -102,9 +108,9 @@ bool mt_channel_lookup_by_hash(uint8_t hash, uint8_t *out_idx, const uint8_t **o
 uint8_t mt_channel_primary_hash(void);
 
 /**
- * @brief Return the PSK of the primary channel.
+ * @brief Copy the primary PSK (or default) into the caller's 16-byte buffer.
  */
-const uint8_t *mt_channel_primary_psk(void);
+void mt_channel_primary_psk(uint8_t *out_psk);
 
 #ifdef __cplusplus
 }

@@ -113,6 +113,20 @@ esp_err_t meshtastic_mesh_send_data(uint32_t to,
                                     bool want_ack,
                                     bool want_response);
 
+// Called synchronously before enqueueing; false cancels this send.
+typedef bool (*meshtastic_mesh_packet_cb_t)(uint32_t packet_id, void *context);
+esp_err_t meshtastic_mesh_send_data_tracked(uint32_t to,
+                                            uint8_t channel,
+                                            uint8_t hop_limit,
+                                            uint8_t portnum,
+                                            const uint8_t *payload,
+                                            uint16_t plen,
+                                            uint32_t request_id,
+                                            bool want_ack,
+                                            bool want_response,
+                                            meshtastic_mesh_packet_cb_t callback,
+                                            void *context);
+
 /**
  * @brief Cancela uma retransmissao pendente porque o ACK chegou.
  *

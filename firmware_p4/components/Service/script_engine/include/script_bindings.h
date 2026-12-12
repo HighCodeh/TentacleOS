@@ -52,6 +52,7 @@ typedef void (*script_bindings_display_cb_t)(bool is_open);
 typedef struct script_bindings {
   const tos_api_t *api;
   uint32_t caps;
+  bool is_display_blocked;
   struct {
     void *file;
     uint32_t token;

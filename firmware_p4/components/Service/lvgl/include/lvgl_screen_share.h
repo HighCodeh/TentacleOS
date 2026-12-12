@@ -57,6 +57,7 @@ void lvgl_screen_share_stop(void);
 
 /** @brief True while the capture/stream loop is running. */
 bool lvgl_screen_share_is_active(void);
+bool lvgl_screen_share_is_running(void);
 
 #ifdef __cplusplus
 }

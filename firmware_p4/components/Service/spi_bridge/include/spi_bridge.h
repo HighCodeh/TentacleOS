@@ -211,6 +211,18 @@ typedef enum {
   SPI_BRIDGE_PHASE_COUNT
 } spi_bridge_phase_t;
 
+// Per-call outcome, never a shared last-error snapshot. TIMEOUT + LOCK proves no
+// request was sent. SEND and later phases may have executed and must not be retried
+// as a new command solely on the basis of this result.
+esp_err_t spi_bridge_send_command_with_phase(spi_id_t id,
+                                             const uint8_t *payload,
+                                             uint8_t len,
+                                             spi_header_t *out_header,
+                                             uint8_t *out_payload,
+                                             size_t out_capacity,
+                                             uint32_t timeout_ms,
+                                             spi_bridge_phase_t *out_phase);
+
 typedef enum {
   SPI_BRIDGE_FAILURE_BOARD,
   SPI_BRIDGE_FAILURE_ETHERNET,

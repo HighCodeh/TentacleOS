@@ -14,6 +14,8 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "pc_monitor_ui.h"
+
+#include <string.h>
 #include "control_skin_ui.h"
 #include "ui_scroll.h"
 
@@ -78,7 +80,15 @@ void pc_monitor_ui_open(void) {
   lv_obj_remove_flag(s_content, LV_OBJ_FLAG_SCROLLABLE);
   char psk[HOST_LINK_PSK_HEX_SIZE];
   bool has_psk = host_link_sec_get_psk_hex(psk, sizeof(psk)) == ESP_OK;
-  psk_qr_ui_create(s_content, has_psk ? psk : NULL, "Waiting for PC...");
+  lv_obj_t *pair_view = psk_qr_ui_create(s_content, has_psk ? psk : NULL, "Waiting for PC...");
+  memset(psk, 0, sizeof(psk));
+  if (pair_view == NULL) {
+    s_metrics = NULL;
+    ui_chrome_footer_set_text(s_footer, "Low memory   BACK Exit");
+    ui_input_set_screen_handler(handle_input, NULL);
+    ui_screen_load_owned(&s_screen, s_screen);
+    return;
+  }
   s_metrics = lv_obj_create(s_content);
   ui_scroll_vertical(s_metrics);
   lv_obj_set_size(s_metrics, lv_pct(100), lv_pct(100));
@@ -196,7 +206,7 @@ static void handle_input(const input_event_t *event, void *ctx) {
   (void)ctx;
   if (event->action != INPUT_ACTION_PRESS && event->action != INPUT_ACTION_REPEAT)
     return;
-  if ((event->button == INPUT_BTN_UP || event->button == INPUT_BTN_DOWN) &&
+  if ((event->button == INPUT_BTN_UP || event->button == INPUT_BTN_DOWN) && s_metrics != NULL &&
       host_link_sec_is_authenticated()) {
     ui_scroll_move(s_metrics, event->button == INPUT_BTN_UP ? -SCROLL_STEP : SCROLL_STEP);
   } else if (event->action == INPUT_ACTION_PRESS && event->button == INPUT_BTN_BACK) {

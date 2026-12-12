@@ -57,21 +57,33 @@ static void migrate_legacy_nvs(void) {
     return;
 
   int migrated = 0;
+  bool is_complete = true;
   for (uint8_t i = 0; i < count; i++) {
     char key_name[16];
     snprintf(key_name, sizeof(key_name), LEGACY_NVS_KEY_PREFIX "%u", (unsigned)i);
 
     uint8_t key[MF_KEY_SIZE];
     size_t len = MF_KEY_SIZE;
-    if (nvs_get_blob(rw, key_name, key, &len) != ESP_OK || len != MF_KEY_SIZE)
+    if (nvs_get_blob(rw, key_name, key, &len) != ESP_OK || len != MF_KEY_SIZE) {
+      is_complete = false;
       continue;
+    }
 
     if (nfc_dict_append_key(SD_USER_DIC, key, MF_KEY_SIZE) == ESP_OK)
       migrated++;
+    else
+      is_complete = false;
   }
 
-  nvs_erase_all(rw);
-  nvs_commit(rw);
+  if (is_complete) {
+    err = nvs_erase_all(rw);
+    if (err == ESP_OK)
+      err = nvs_commit(rw);
+    if (err != ESP_OK)
+      ESP_LOGW(TAG, "Legacy dictionary cleanup failed: %s", esp_err_to_name(err));
+  } else {
+    ESP_LOGW(TAG, "Legacy dictionary migration incomplete; retaining NVS keys");
+  }
   nvs_close(rw);
 
   ESP_LOGI(TAG, "Migrated %d legacy NVS keys into %s", migrated, SD_USER_DIC);

@@ -61,10 +61,16 @@ typedef struct {
  */
 esp_err_t lora_lab_start(uint32_t frequency_hz);
 
+// Retains ownership until stop acknowledges all worker/radio cleanup.
+esp_err_t lora_lab_start_owned(uint32_t frequency_hz, const void *owner, bool *out_owned);
+// Nonblocking: ESP_ERR_NOT_FINISHED means poll again; foreign owners are refused.
+esp_err_t lora_lab_stop_owned(const void *owner);
+esp_err_t lora_lab_reset_owned(const void *owner);
+
 /** Stop the lab worker, return the radio to idle, and release its power lock. */
 void lora_lab_stop(void);
 
-/** True while the worker owns or is bringing up the SX1262. */
+/** True while a session retains ownership, including pending cleanup acknowledgment. */
 bool lora_lab_active(void);
 
 /** Copy a coherent snapshot for UI or diagnostics. */

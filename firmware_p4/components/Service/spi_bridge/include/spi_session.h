@@ -47,6 +47,7 @@ extern "C" {
 #include "esp_err.h"
 
 #include "spi_protocol.h"
+#include "resource_mgr.h"
 
 /** Stream payload callback (meta header is stripped before invocation). */
 typedef void (*spi_session_stream_cb_t)(const uint8_t *data, uint8_t len);
@@ -96,6 +97,15 @@ uint32_t spi_session_start(spi_id_t op_id,
                            uint8_t params_len,
                            spi_session_stream_cb_t on_stream,
                            spi_session_lost_cb_t on_lost);
+
+/** Borrow an AP owner's valid lease only for a channel-preserving Wi-Fi monitor.
+ * The caller must retain the lease until the session is stopped. STOP never releases it.
+ */
+uint32_t spi_session_start_ap_monitor(const uint8_t *params,
+                                      uint8_t params_len,
+                                      res_handle_t lease,
+                                      spi_session_stream_cb_t on_stream,
+                                      spi_session_lost_cb_t on_lost);
 
 /** Enable progress-driven ACKs for an owned Wi-Fi sniffer stream. interval_ms is
  * 50..2000, or zero for the default two-second heartbeat. The worker sends SPI

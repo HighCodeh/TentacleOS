@@ -16,9 +16,11 @@
 #include "c5_status_ui.h"
 #include "ui_scroll.h"
 
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -42,6 +44,8 @@
 #include "esp_attr.h"
 #include "menu_component_ui.h"
 
+static const char *TAG = "C5_STATUS_UI";
+
 #define MX           8
 #define CONTENT_W    (ui_screen_w() - 2 * MX)
 #define INFO_Y       50
@@ -58,7 +62,8 @@
 #define C5_VER_TIMEOUT_MS 500
 #define C5_VER_BUF_LEN    24
 
-#define C5_OP_TASK_STACK 4096
+#define C5_OP_TASK_STACK      4096
+#define C5_COMPLETION_POLL_MS 100U
 
 #define C5_REBOOT_LABEL    LV_SYMBOL_REFRESH "  Rebooting C5..."
 #define C5_RELINK_ATTEMPTS 10
@@ -91,6 +96,13 @@ static lv_obj_t *s_act_row[ACT_COUNT];
 static int s_sel = 0;
 static bool s_is_busy = false;
 static int s_pending = -1;
+static lv_timer_t *s_completion_timer;
+static atomic_bool s_worker_running;
+static atomic_bool s_worker_done;
+static atomic_bool s_cancel_worker;
+static esp_err_t s_worker_result;
+
+static esp_err_t start_operation(int operation);
 
 static lv_obj_t *info_row(lv_obj_t *card, int index, const char *tag_txt, const char *val_txt) {
   lv_obj_t *tag = lv_label_create(card);
@@ -200,8 +212,13 @@ static void c5_op_task(void *arg) {
     r = c5_flasher_reboot();
     if (r == ESP_OK) {
       spi_bridge_set_alive(false);
-      for (int attempt = 0; attempt < C5_RELINK_ATTEMPTS; attempt++) {
+      for (int attempt = 0; attempt < C5_RELINK_ATTEMPTS && !atomic_load(&s_cancel_worker);
+           attempt++) {
         vTaskDelay(pdMS_TO_TICKS(C5_RELINK_DELAY_MS));
+        if (atomic_load(&s_cancel_worker)) {
+          r = ESP_ERR_INVALID_STATE;
+          break;
+        }
         r = c5_flasher_sync();
         if (r == ESP_OK)
           break;
@@ -210,7 +227,9 @@ static void c5_op_task(void *arg) {
   } else if (operation == ACT_DOWNLOAD) {
     r = c5_flasher_enter_download();
   }
-  ui_async_call(c5_op_done, (void *)(intptr_t)r);
+  s_worker_result = r;
+  atomic_store(&s_worker_done, true);
+  atomic_store(&s_worker_running, false);
   vTaskDelete(NULL);
 }
 
@@ -247,30 +266,34 @@ static bool c5_reboot_overlay_show(void) {
 static void on_op_confirm(bool confirm) {
   if (!confirm || s_is_busy || ui_current_screen() != SCREEN_C5_STATUS)
     return;
-  if (s_pending == ACT_REBOOT && !c5_reboot_overlay_show()) {
-    notify(NOTIFY_WARNING, "Cannot open reboot screen");
-    return;
-  }
-  s_is_busy = true;
-  if (xTaskCreatePinnedToCore(c5_op_task,
-                              "c5_op",
-                              C5_OP_TASK_STACK,
-                              (void *)(intptr_t)s_pending,
-                              SYS_PRIO_SERVICE_HI,
-                              NULL,
-                              SYS_CORE_RADIO) != pdPASS) {
-    s_is_busy = false;
-    ui_switch_screen(SCREEN_C5_STATUS);
-    notify(NOTIFY_WARNING, "C5 busy, try again");
-    return;
+  c5_status_action_t action =
+      s_pending == ACT_REBOOT ? C5_STATUS_ACTION_REBOOT : C5_STATUS_ACTION_DOWNLOAD;
+  if (ui_c5_status_run_maintenance(action) != ESP_OK)
+    notify(NOTIFY_WARNING, "C5 maintenance could not start");
+}
+
+static void completion_poll(lv_timer_t *timer) {
+  (void)timer;
+  if (!atomic_load(&s_worker_running) && atomic_exchange(&s_worker_done, false))
+    c5_op_done((void *)(intptr_t)s_worker_result);
+}
+
+void ui_c5_status_close(void) {
+  atomic_store(&s_cancel_worker, true);
+  if (s_completion_timer != NULL) {
+    lv_timer_delete(s_completion_timer);
+    s_completion_timer = NULL;
   }
 }
 
-static void start_operation(int operation) {
-  if (s_is_busy)
-    return;
+static esp_err_t start_operation(int operation) {
+  if (s_is_busy || s_completion_timer == NULL)
+    return ESP_ERR_INVALID_STATE;
   s_pending = operation;
   s_is_busy = true;
+  atomic_store(&s_worker_done, false);
+  atomic_store(&s_cancel_worker, false);
+  atomic_store(&s_worker_running, true);
   if (xTaskCreatePinnedToCore(c5_op_task,
                               "c5_op",
                               C5_OP_TASK_STACK,
@@ -278,9 +301,30 @@ static void start_operation(int operation) {
                               SYS_PRIO_SERVICE_HI,
                               NULL,
                               SYS_CORE_RADIO) != pdPASS) {
+    atomic_store(&s_worker_running, false);
     s_is_busy = false;
+    s_pending = -1;
+    ESP_LOGE(TAG, "Cannot create C5 maintenance task");
     notify(NOTIFY_WARNING, "C5 busy, try again");
+    return ESP_ERR_NO_MEM;
   }
+  return ESP_OK;
+}
+
+esp_err_t ui_c5_status_run_maintenance(c5_status_action_t action) {
+  if ((unsigned)action >= C5_STATUS_ACTION_COUNT)
+    return ESP_ERR_INVALID_ARG;
+  if (s_is_busy || s_screen == NULL || ui_current_screen() != SCREEN_C5_STATUS)
+    return ESP_ERR_INVALID_STATE;
+  int operation = action == C5_STATUS_ACTION_SYNC     ? ACT_SYNC
+                  : action == C5_STATUS_ACTION_REBOOT ? ACT_REBOOT
+                                                      : ACT_DOWNLOAD;
+  if (operation == ACT_REBOOT && !c5_reboot_overlay_show())
+    return ESP_ERR_NO_MEM;
+  esp_err_t error = start_operation(operation);
+  if (error != ESP_OK && operation == ACT_REBOOT)
+    ui_switch_screen(SCREEN_C5_STATUS);
+  return error;
 }
 
 static void c5_status_input(const input_event_t *ev, void *ctx) {
@@ -336,6 +380,11 @@ static void c5_status_input(const input_event_t *ev, void *ctx) {
 }
 
 void ui_c5_status_open(void) {
+  ui_c5_status_close();
+  if (!atomic_load(&s_worker_running) && !atomic_load(&s_worker_done)) {
+    s_is_busy = false;
+    s_pending = -1;
+  }
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;
@@ -367,4 +416,9 @@ void ui_c5_status_open(void) {
   ui_input_set_screen_handler(c5_status_input, NULL);
 
   ui_screen_load_owned(&s_screen, s_screen);
+  s_completion_timer = lv_timer_create(completion_poll, C5_COMPLETION_POLL_MS, NULL);
+  if (s_completion_timer == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate C5 completion timer");
+    notify(NOTIFY_WARNING, "C5 controls unavailable; BACK to exit");
+  }
 }

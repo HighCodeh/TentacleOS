@@ -18,7 +18,8 @@
 #include <math.h>
 #include <stdlib.h>
 
-#include "esp_dsp.h"
+#include "esp_heap_caps.h"
+#include "audio_spectrum_math.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -36,18 +37,12 @@
 
 static const char *TAG = "SPECTRUM_UI";
 
-#define SAMPLE_RATE            16000
-#define FFT_N                  512
-#define N_BARS                 24
-#define BIN_LO                 2
-#define BIN_HI                 200
-#define GMAX_FLOOR             6000.0f
-#define NOISE_GATE             4000.0f
-#define GMAX_DECAY             0.95f
+#define SAMPLE_RATE            AUDIO_SPECTRUM_MATH_RATE
+#define FFT_N                  AUDIO_SPECTRUM_MATH_SAMPLES
+#define N_BARS                 AUDIO_SPECTRUM_MATH_BANDS
 #define CAP_H                  3
 #define HOLD_FRAMES            12
 #define PEAK_FALL              0.015f
-#define CLIP_SAMPLE            32000
 #define PEAK_DB_FLOOR          (-60.0f)
 #define TASK_STOP_RETRIES      40
 #define TASK_STOP_DELAY_MS     10
@@ -78,7 +73,6 @@ static volatile float s_peak_db = PEAK_DB_FLOOR;
 static volatile bool s_clip = false;
 static volatile bool s_running = false;
 static volatile bool s_task_active = false;
-static float s_gmax = GMAX_FLOOR;
 static float s_disp[N_BARS];
 static float s_peak[N_BARS];
 static uint8_t s_hold[N_BARS];
@@ -88,30 +82,14 @@ static void spectrum_task(void *arg) {
   (void)arg;
   s_task_active = true;
 
-  int16_t *raw = malloc(FFT_N * sizeof(int16_t));
-  float *y = malloc(2 * FFT_N * sizeof(float));
-  float *win = malloc(FFT_N * sizeof(float));
-  if (!raw || !y || !win) {
-    ESP_LOGE(TAG, "FFT buffer alloc failed");
+  audio_spectrum_math_t *context = NULL;
+  int16_t *raw = heap_caps_malloc(FFT_N * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (raw == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate microphone samples in PSRAM");
     goto done;
   }
-
-  static bool dsp_inited = false;
-  if (!dsp_inited && dsps_fft2r_init_fc32(NULL, CONFIG_DSP_MAX_FFT_SIZE) == ESP_OK)
-    dsp_inited = true;
-  dsps_wind_hann_f32(win, FFT_N);
-
-  int blo[N_BARS], bhi[N_BARS];
-  for (int i = 0; i < N_BARS; i++) {
-    float e0 = (float)BIN_LO * powf((float)BIN_HI / BIN_LO, (float)i / N_BARS);
-    float e1 = (float)BIN_LO * powf((float)BIN_HI / BIN_LO, (float)(i + 1) / N_BARS);
-    blo[i] = (int)(e0 + 0.5f);
-    bhi[i] = (int)(e1 + 0.5f);
-    if (bhi[i] <= blo[i])
-      bhi[i] = blo[i] + 1;
-    if (bhi[i] > FFT_N / 2)
-      bhi[i] = FFT_N / 2;
-  }
+  if (audio_spectrum_math_create(&context) != ESP_OK)
+    goto done;
 
   if (audio_i2s_mic_stream_start(SAMPLE_RATE) != ESP_OK) {
     ESP_LOGE(TAG, "mic stream start failed");
@@ -129,60 +107,23 @@ static void spectrum_task(void *arg) {
     if (filled < FFT_N)
       continue;
 
-    int rawpk = 0;
-    for (int i = 0; i < FFT_N; i++) {
-      int a = raw[i] < 0 ? -raw[i] : raw[i];
-      if (a > rawpk)
-        rawpk = a;
-      y[2 * i] = (float)raw[i] * win[i];
-      y[2 * i + 1] = 0.0f;
+    audio_spectrum_math_frame_t frame;
+    esp_err_t error = audio_spectrum_math_process(context, raw, &frame);
+    if (error != ESP_OK) {
+      ESP_LOGE(TAG, "Spectrum processing failed: %s", esp_err_to_name(error));
+      break;
     }
-
-    s_peak_db = rawpk > 0 ? 20.0f * log10f((float)rawpk / 32768.0f) : PEAK_DB_FLOOR;
-    if (s_peak_db < PEAK_DB_FLOOR)
-      s_peak_db = PEAK_DB_FLOOR;
-    s_clip = (rawpk >= CLIP_SAMPLE);
-
-    if (dsp_inited) {
-      dsps_fft2r_fc32(y, FFT_N);
-      dsps_bit_rev_fc32(y, FFT_N);
-      dsps_cplx2reC_fc32(y, FFT_N);
-    }
-
-    float mag[N_BARS];
-    float fmax = 1.0f;
-    for (int b = 0; b < N_BARS; b++) {
-      float p = 0.0f;
-      for (int k = blo[b]; k < bhi[b]; k++) {
-        float re = y[2 * k], im = y[2 * k + 1];
-        p += re * re + im * im;
-      }
-      float m = sqrtf(p / (float)(bhi[b] - blo[b]));
-      mag[b] = m;
-      if (m > fmax)
-        fmax = m;
-    }
-
-    s_gmax *= GMAX_DECAY;
-    if (fmax > s_gmax)
-      s_gmax = fmax;
-    if (s_gmax < GMAX_FLOOR)
-      s_gmax = GMAX_FLOOR;
-    bool gate = (fmax < NOISE_GATE);
-    for (int b = 0; b < N_BARS; b++) {
-      float n = gate ? 0.0f : (mag[b] / s_gmax);
-      if (n > 1.0f)
-        n = 1.0f;
-      s_bands[b] = sqrtf(n);
-    }
+    s_peak_db = frame.peak_db;
+    s_clip = frame.is_clipped;
+    for (int band = 0; band < N_BARS; band++)
+      s_bands[band] = frame.bands[band];
   }
 
   audio_i2s_mic_stream_stop();
 
 done:
   free(raw);
-  free(y);
-  free(win);
+  audio_spectrum_math_destroy(context);
   for (int b = 0; b < N_BARS; b++)
     s_bands[b] = 0.0f;
   s_running = false;
@@ -277,7 +218,6 @@ void ui_spectrum_open(void) {
     s_peak[i] = 0.0f;
     s_hold[i] = 0;
   }
-  s_gmax = GMAX_FLOOR;
   s_peak_db = PEAK_DB_FLOOR;
   s_clip = false;
 

@@ -107,6 +107,17 @@ esp_err_t host_link_sec_get_psk_hex(char *out, size_t out_cap);
 /** @brief Generate, persist, and switch to a new random PSK (invalidates pairings). */
 esp_err_t host_link_sec_regenerate_psk(void);
 
+#define HOST_LINK_WEB_USER_SIZE 33U
+
+esp_err_t host_link_sec_handle_web_hello(
+    const uint8_t *payload, uint16_t length, uint8_t *ack, size_t capacity, size_t *out_length);
+uint8_t host_link_sec_web_account_handle(uint16_t command,
+                                         const uint8_t *payload,
+                                         uint16_t length,
+                                         uint8_t *out,
+                                         uint16_t capacity,
+                                         uint16_t *out_length);
+
 #ifdef __cplusplus
 }
 #endif

@@ -16,6 +16,7 @@
 #include "host_link_rf.h"
 
 #include <string.h>
+#include <stdatomic.h>
 
 #include "esp_log.h"
 
@@ -32,6 +33,7 @@
 #define HOST_RF_OP_STATUS            3
 #define HOST_RF_OP_READ_BLOCK        4
 #define HOST_RF_OP_WRITE_BLOCK       5
+#define HOST_RF_OP_READ_IDENTIFIED   6
 #define HOST_RF_BLOCK_PAYLOAD_SIZE   (1 + HOST_RF_NFC_KEY_SIZE)
 #define HOST_RF_OP_MASK              0xFF
 #define HOST_RF_CATEGORY_SHIFT       8
@@ -60,8 +62,11 @@
 static const char *TAG = "HOST_LINK_RF";
 
 // Accessed exclusively by the host-link core worker, including deferred disconnect cleanup.
-static rf_frontend_mode_t s_reserved_mode = RF_FRONTEND_IDLE;
-static bool s_has_no_sleep;
+static _Atomic(rf_frontend_mode_t) s_reserved_mode = RF_FRONTEND_IDLE;
+static atomic_bool s_has_no_sleep;
+static hb_nfc_card_data_t s_identified_card;
+static uint32_t s_identified_ticket;
+static bool s_has_identified_card;
 
 static esp_err_t release_antenna(void) {
   esp_err_t error = ESP_OK;
@@ -83,7 +88,23 @@ static esp_err_t release_antenna(void) {
   return error;
 }
 
+esp_err_t host_rf_identified_snapshot(hb_nfc_card_data_t *out_card, uint32_t *out_ticket) {
+  if (out_card != NULL)
+    memset(out_card, 0, sizeof(*out_card));
+  if (out_ticket != NULL)
+    *out_ticket = 0;
+  if (out_card == NULL || out_ticket == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (!s_has_identified_card)
+    return ESP_ERR_INVALID_STATE;
+  *out_card = s_identified_card;
+  *out_ticket = s_identified_ticket;
+  return ESP_OK;
+}
+
 void host_rf_stop(void) {
+  s_has_identified_card = false;
+  memset(&s_identified_card, 0, sizeof(s_identified_card));
   if (release_antenna() != ESP_OK)
     ESP_LOGW(TAG, "RF cleanup failed; recovery remains pending");
 }
@@ -131,6 +152,7 @@ static esp_err_t read_nfc(host_rf_request_t *request) {
   out[HOST_RF_UID_LENGTH_OFFSET] = length;
   memcpy(out + HOST_RF_NFC_UID_OFFSET, uid, length);
   request->out_length = HOST_RF_RESPONSE_MAX;
+  s_identified_card = card;
   return ESP_OK;
 }
 
@@ -164,6 +186,11 @@ uint8_t host_rf_handle(host_rf_request_t *request) {
   uint8_t operation = (uint8_t)(request->command & HOST_RF_OP_MASK);
   if (category != SPI_CAT_NFC && category != SPI_CAT_RFID)
     return SPI_STATUS_UNSUPPORTED;
+  bool is_identified_read = category == SPI_CAT_NFC && operation == HOST_RF_OP_READ_IDENTIFIED;
+  if (operation == HOST_RF_OP_READ || is_identified_read) {
+    s_has_identified_card = false;
+    memset(&s_identified_card, 0, sizeof(s_identified_card));
+  }
   if (request->out == NULL || request->capacity < HOST_RF_RESPONSE_MAX ||
       (request->length != 0 && request->payload == NULL))
     return SPI_STATUS_INVALID_ARG;
@@ -208,8 +235,10 @@ uint8_t host_rf_handle(host_rf_request_t *request) {
     }
     return SPI_STATUS_OK;
   }
-  if (operation != HOST_RF_OP_READ)
+  if (operation != HOST_RF_OP_READ && !is_identified_read)
     return SPI_STATUS_UNSUPPORTED;
+  if (is_identified_read && request->capacity < HOST_RF_IDENTIFIED_RESPONSE_MAX)
+    return SPI_STATUS_INVALID_ARG;
   if (category == SPI_CAT_NFC) {
     if (request->length != 1 || request->payload[0] >= NFC_MANAGER_TECH_COUNT)
       return SPI_STATUS_INVALID_ARG;
@@ -238,6 +267,17 @@ uint8_t host_rf_handle(host_rf_request_t *request) {
   }
   if (error == ESP_ERR_NOT_FOUND)
     request->out_length = 1;
+  else if (category == SPI_CAT_NFC) {
+    if (++s_identified_ticket == 0)
+      ++s_identified_ticket;
+    s_has_identified_card = true;
+    if (is_identified_read) {
+      for (size_t i = 0; i < sizeof(s_identified_ticket); ++i)
+        request->out[HOST_RF_RESPONSE_MAX + i] =
+            (uint8_t)(s_identified_ticket >> (i * HOST_RF_BYTE_SHIFT));
+      request->out_length = HOST_RF_IDENTIFIED_RESPONSE_MAX;
+    }
+  }
   return SPI_STATUS_OK;
 }
 
@@ -298,4 +338,8 @@ cleanup:
   if (error == ESP_OK && !request->is_write)
     memcpy(request->data, data, sizeof(data));
   return error;
+}
+
+bool host_rf_is_active(void) {
+  return s_reserved_mode != RF_FRONTEND_IDLE || s_has_no_sleep;
 }

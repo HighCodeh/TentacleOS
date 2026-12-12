@@ -59,6 +59,9 @@ uint8_t host_stream_session_ctrl(uint16_t cmd,
                                  uint16_t out_cap,
                                  uint16_t *out_len);
 
+/** Active until local stream teardown has returned. */
+bool host_stream_is_active(void);
+
 /** @brief Tear down any active stream (called on companion link loss). */
 void host_stream_teardown(void);
 

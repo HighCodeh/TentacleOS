@@ -21,8 +21,20 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#include <stdbool.h>
+
+#include "esp_err.h"
 
 #include "mt_modules.h"
+
+typedef struct {
+  bool is_enabled;
+  int32_t latitude_e7;
+  int32_t longitude_e7;
+  int32_t altitude_m;
+} mt_mod_position_snapshot_t;
+
+esp_err_t mt_mod_position_snapshot(mt_mod_position_snapshot_t *out_position);
 
 /**
  * @brief Initialize the PositionModule.
@@ -53,12 +65,12 @@ void mt_mod_position_tick(uint32_t now_s);
  * @param lon_e7  Longitude in degrees * 1e7.
  * @param alt_m   Altitude in meters.
  */
-void mt_mod_position_set_fixed(int32_t lat_e7, int32_t lon_e7, int32_t alt_m);
+esp_err_t mt_mod_position_set_fixed(int32_t lat_e7, int32_t lon_e7, int32_t alt_m);
 
 /**
  * @brief Remove the fixed position (and delete from NVS).
  */
-void mt_mod_position_remove_fixed(void);
+esp_err_t mt_mod_position_remove_fixed(void);
 
 #ifdef __cplusplus
 }

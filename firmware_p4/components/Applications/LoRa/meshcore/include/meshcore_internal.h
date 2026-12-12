@@ -172,7 +172,6 @@ esp_err_t mc_db_init(void);
  * @brief Read-only access to the channels array (use meshcore_channel_get
  *        for an individual slot).
  */
-const meshcore_channel_t *mc_channels_array(void);
 
 /**
  * @brief Update the current contact matching a public key under the writer lock.

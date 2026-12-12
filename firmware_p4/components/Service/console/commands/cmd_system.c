@@ -13,6 +13,7 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
+#include "ota_audit.h"
 #include "console_service.h"
 
 #include <stdio.h>
@@ -665,7 +666,39 @@ static int cmd_ethernet(int argc, char **argv) {
   return 0;
 }
 
+#define AUDIT_COMMAND_ARGC       5
+#define AUDIT_COMMAND_SHA_LENGTH 64U
+
+static int cmd_ota_log(int argc, char **argv) {
+  if (argc != AUDIT_COMMAND_ARGC || (strcmp(argv[1], "p4") != 0 && strcmp(argv[1], "c5") != 0) ||
+      (strcmp(argv[2], "prepare") != 0 && strcmp(argv[2], "verified") != 0 &&
+       strcmp(argv[2], "failed") != 0) ||
+      strlen(argv[3]) != AUDIT_COMMAND_SHA_LENGTH ||
+      strspn(argv[3], "0123456789abcdef") != AUDIT_COMMAND_SHA_LENGTH ||
+      (strcmp(argv[4], "app") != 0 && strcmp(argv[4], "full") != 0))
+    return 1;
+  char detail[128];
+  snprintf(detail, sizeof(detail), "mode=%s expected_elf_sha256=%s", argv[4], argv[3]);
+  const char *event = strcmp(argv[2], "prepare") == 0    ? "host_update_started"
+                      : strcmp(argv[2], "verified") == 0 ? "host_write_verified"
+                                                         : "host_update_failed";
+  esp_err_t error = ota_audit_record(
+      "cable", argv[1], event, strcmp(argv[2], "failed") == 0 ? ESP_FAIL : ESP_OK, detail);
+  if (error != ESP_OK) {
+    ESP_LOGW(TAG, "OTA audit unavailable: %s", esp_err_to_name(error));
+    return 1;
+  }
+  ESP_LOGI(TAG, "OTA audit saved");
+  return 0;
+}
+
 void register_system_commands(void) {
+  const esp_console_cmd_t audit_cmd = {
+      .command = "ota-log",
+      .help = "Record cable update: chip prepare|verified|failed ELF_SHA256 app|full",
+      .func = &cmd_ota_log,
+  };
+  ESP_ERROR_CHECK_WITHOUT_ABORT(esp_console_cmd_register(&audit_cmd));
   const esp_console_cmd_t cmd_ethernet_def = {
       .command = "ethernet",
       .help = "Show local Ethernet sharing state and retained power failure",

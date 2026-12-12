@@ -62,7 +62,11 @@ void connection_settings_get_radios(connection_settings_radio_state_t *out_state
 esp_err_t connection_settings_refresh_radios(void);
 
 esp_err_t connection_settings_request_wifi(const tos_config_wifi_t *config);
+// Save the master preset without changing the active AP. Poll status for persistence.
+esp_err_t connection_settings_store_wifi(const tos_config_wifi_t *config);
 esp_err_t connection_settings_request_ble(const tos_config_ble_t *config);
+// Persist the master BLE preset without interrupting active connections.
+esp_err_t connection_settings_store_ble(const tos_config_ble_t *config);
 void connection_settings_get_status(connection_settings_status_t *out_status);
 void connection_settings_get_config(tos_config_wifi_t *out_wifi, tos_config_ble_t *out_ble);
 esp_err_t connection_settings_validate_wifi(const tos_config_wifi_t *config);

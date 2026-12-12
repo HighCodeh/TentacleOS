@@ -152,7 +152,7 @@ static int log_vprintf(const char *fmt, va_list args) {
   // authenticated. Skipping this keeps this frame tiny on the common path (no
   // companion): the render buffers below would otherwise be reserved on entry
   // and overflow small driver tasks (TinyUSB / wifi_status) just by logging.
-  if (!host_link_is_emitting() && s_log_queue != NULL &&
+  if (!host_link_is_emitting() && !host_link_console_is_capturing() && s_log_queue != NULL &&
       (host_link_output_generation() != 0 || busb_msc_is_exposed()))
     queue_relay_line(fmt, args);
 

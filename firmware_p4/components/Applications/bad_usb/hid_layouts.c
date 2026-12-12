@@ -32,10 +32,18 @@ static const char *TAG = "HID_LAYOUTS";
 #define HID_KEY_NON_US_BACKSLASH 0x64
 #endif
 
+static __thread hid_layouts_abort_cb_t s_abort_callback;
+
 static bool try_decode_abnt2_utf8(uint8_t c1, uint8_t c2);
+
+void hid_layouts_set_abort_callback(hid_layouts_abort_cb_t callback) {
+  s_abort_callback = callback;
+}
 
 void hid_layouts_type_string_us(const char *str) {
   for (size_t i = 0; str[i] != '\0'; ++i) {
+    if (s_abort_callback != NULL && s_abort_callback())
+      return;
     char c = str[i];
     uint8_t keycode = 0;
     uint8_t modifier = 0;
@@ -154,6 +162,8 @@ void hid_layouts_type_string_us(const char *str) {
 
 void hid_layouts_type_string_abnt2(const char *str) {
   for (size_t i = 0; str[i] != '\0'; ++i) {
+    if (s_abort_callback != NULL && s_abort_callback())
+      return;
     uint8_t c1 = (uint8_t)str[i];
     uint8_t c2 = (uint8_t)str[i + 1];
 

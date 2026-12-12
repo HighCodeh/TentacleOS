@@ -57,6 +57,8 @@ esp_err_t subghz_replay_load(const char *name, subghz_replay_t *out_replay);
 esp_err_t subghz_replay_send(const subghz_replay_t *replay);
 void subghz_replay_from_raw(subghz_raw_file_t *file, subghz_replay_t *out_replay);
 void subghz_replay_free(subghz_replay_t *replay);
+/* Describe decoded fields without generating pulses or accessing the radio. */
+esp_err_t subghz_replay_describe(const char *fields, char *out_text, size_t capacity);
 
 #ifdef __cplusplus
 }

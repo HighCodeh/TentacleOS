@@ -21,23 +21,26 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "highboy_nfc.h"
+#include "led_control.h"
 #include "llcp.h"
 #include "ndef.h"
 #include "nfc_poller.h"
 #include "power_manager.h"
+#include "rf_frontend.h"
 #include "snep.h"
 #include "sys_prio.h"
 
-#define P2P_TASK_STACK      6144
-#define P2P_SEARCH_ATTEMPTS 120
-#define P2P_SEARCH_DELAY_MS 100
-#define P2P_RADIO_SETTLE_MS 100
-#define P2P_SNEP_TIMEOUT_MS 1000
-#define P2P_NDEF_MAX        256
+#define P2P_TASK_STACK       6144
+#define P2P_SEARCH_ATTEMPTS  120
+#define P2P_SEARCH_DELAY_MS  100
+#define P2P_RADIO_SETTLE_MS  100
+#define P2P_SNEP_TIMEOUT_MS  1000
+#define P2P_NDEF_MAX         256
+#define P2P_STOP_POLL_MS     10
+#define P2P_CLEANUP_RETRY_MS 100
 
 static const char *TAG = "NFC_P2P";
 
-static TaskHandle_t s_task;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static nfc_p2p_status_t s_status;
 static bool s_cancel;
@@ -61,7 +64,6 @@ static void finish(nfc_p2p_state_t state, hb_nfc_err_t error) {
   s_status.state = state;
   s_status.error = error;
   s_status.running = false;
-  s_task = NULL;
   portEXIT_CRITICAL(&s_mux);
 }
 
@@ -80,29 +82,69 @@ build_payload(nfc_p2p_payload_t payload, uint8_t *out, size_t max, size_t *out_l
   return err;
 }
 
+static void release_resources(bool radio_attempted, bool reserved, bool lease) {
+  esp_err_t reported = ESP_OK;
+  while (radio_attempted || reserved || lease) {
+    esp_err_t error;
+    if (radio_attempted) {
+      error = highboy_nfc_field_off();
+      if (error == ESP_OK)
+        radio_attempted = false;
+    } else if (reserved) {
+      error = rf_frontend_unreserve(RF_FRONTEND_NFC_13MHZ);
+      if (error == ESP_OK)
+        reserved = false;
+    } else {
+      error = power_manager_no_sleep_release();
+      if (error == ESP_OK)
+        lease = false;
+    }
+    if (error != ESP_OK) {
+      portENTER_CRITICAL(&s_mux);
+      s_status.error = error;
+      portEXIT_CRITICAL(&s_mux);
+      if (error != reported) {
+        reported = error;
+        ESP_LOGW(TAG, "Cleanup pending: %s", esp_err_to_name(error));
+        led_signal_warning();
+      }
+      vTaskDelay(pdMS_TO_TICKS(P2P_CLEANUP_RETRY_MS));
+    }
+  }
+}
+
 static void p2p_task(void *arg) {
   const nfc_p2p_payload_t payload = (nfc_p2p_payload_t)(uintptr_t)arg;
   bool no_sleep_held = false;
-  bool poller_started = false;
+  bool reserved = false;
+  bool radio_attempted = false;
+  uint8_t ndef[P2P_NDEF_MAX];
+  size_t ndef_len = 0;
   hb_nfc_err_t err = HB_NFC_ERR_INTERNAL;
 
   set_state(NFC_P2P_STATE_INITIALIZING);
-  if (!highboy_nfc_is_initialized()) {
-    highboy_nfc_config_t cfg = HIGHBOY_NFC_CONFIG_DEFAULT();
-    if (highboy_nfc_init(&cfg) != ESP_OK)
-      goto done;
-  }
-  if (power_manager_no_sleep_acquire() != ESP_OK)
+  err = power_manager_no_sleep_acquire();
+  if (err != ESP_OK)
     goto done;
   no_sleep_held = true;
+  err = rf_frontend_reserve(RF_FRONTEND_NFC_13MHZ);
+  if (err != ESP_OK)
+    goto done;
+  reserved = true;
+  if (cancel_requested())
+    goto done;
+  radio_attempted = true;
+  if (!highboy_nfc_is_initialized()) {
+    highboy_nfc_config_t cfg = HIGHBOY_NFC_CONFIG_DEFAULT();
+    err = highboy_nfc_init(&cfg);
+    if (err != ESP_OK)
+      goto done;
+  }
   err = nfc_poller_start();
   if (err != HB_NFC_OK)
     goto done;
-  poller_started = true;
   vTaskDelay(pdMS_TO_TICKS(P2P_RADIO_SETTLE_MS));
 
-  uint8_t ndef[P2P_NDEF_MAX];
-  size_t ndef_len = 0;
   err = build_payload(payload, ndef, sizeof(ndef), &ndef_len);
   if (err != HB_NFC_OK || ndef_len == 0)
     goto done;
@@ -143,21 +185,19 @@ static void p2p_task(void *arg) {
   portEXIT_CRITICAL(&s_mux);
 
 done:
-  if (poller_started)
-    nfc_poller_stop();
-  else if (highboy_nfc_is_initialized())
-    (void)highboy_nfc_field_off();
-  if (no_sleep_held)
-    (void)power_manager_no_sleep_release();
+  release_resources(radio_attempted, reserved, no_sleep_held);
 
   if (cancel_requested()) {
     ESP_LOGI(TAG, "P2P transfer cancelled");
+    led_signal_info();
     finish(NFC_P2P_STATE_CANCELLED, ESP_ERR_INVALID_STATE);
   } else if (err == HB_NFC_OK) {
     ESP_LOGI(TAG, "SNEP PUT complete (%u NDEF bytes)", (unsigned)ndef_len);
+    led_signal_info();
     finish(NFC_P2P_STATE_DONE, HB_NFC_OK);
   } else {
     ESP_LOGW(TAG, "P2P stopped: %s", hb_nfc_err_str(err));
+    led_signal_warning();
     finish(NFC_P2P_STATE_ERROR, err);
   }
   vTaskDelete(NULL);
@@ -168,7 +208,7 @@ hb_nfc_err_t nfc_p2p_service_start(nfc_p2p_payload_t payload) {
     return HB_NFC_ERR_PARAM;
 
   portENTER_CRITICAL(&s_mux);
-  if (s_task != NULL || s_status.running) {
+  if (s_status.running) {
     portEXIT_CRITICAL(&s_mux);
     return ESP_ERR_INVALID_STATE;
   }
@@ -179,21 +219,17 @@ hb_nfc_err_t nfc_p2p_service_start(nfc_p2p_payload_t payload) {
   s_cancel = false;
   portEXIT_CRITICAL(&s_mux);
 
-  TaskHandle_t task = NULL;
   BaseType_t rc = xTaskCreatePinnedToCore(p2p_task,
                                           "nfc_p2p",
                                           P2P_TASK_STACK,
                                           (void *)(uintptr_t)payload,
                                           SYS_PRIO_SERVICE_HI,
-                                          &task,
+                                          NULL,
                                           SYS_CORE_RADIO);
   if (rc != pdPASS) {
     finish(NFC_P2P_STATE_ERROR, HB_NFC_ERR_INTERNAL);
     return HB_NFC_ERR_INTERNAL;
   }
-  portENTER_CRITICAL(&s_mux);
-  s_task = task;
-  portEXIT_CRITICAL(&s_mux);
   return HB_NFC_OK;
 }
 
@@ -207,11 +243,11 @@ void nfc_p2p_service_stop(void) {
   nfc_p2p_service_cancel();
   for (;;) {
     portENTER_CRITICAL(&s_mux);
-    const bool running = s_task != NULL;
+    const bool running = s_status.running;
     portEXIT_CRITICAL(&s_mux);
     if (!running)
       break;
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(P2P_STOP_POLL_MS));
   }
 }
 

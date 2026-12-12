@@ -43,6 +43,7 @@ typedef struct {
   size_t length;
   uint8_t pin;
   bool level;
+  bool needs_cleanup;
 } tos_header_request_t;
 static void *s_owner;
 static uint32_t s_session;
@@ -51,8 +52,13 @@ static uint32_t s_sequence;
 static esp_err_t execute(void *context) {
   tos_header_request_t *request = context;
   switch (request->operation) {
-    case HEADER_OPEN:
-      return header_spi_open(&request->config);
+    case HEADER_OPEN: {
+      if (header_spi_is_active())
+        return ESP_ERR_INVALID_STATE;
+      esp_err_t error = header_spi_open(&request->config);
+      request->needs_cleanup = header_spi_is_active();
+      return error;
+    }
     case HEADER_TRANSFER:
       return header_spi_transfer(request->tx, request->rx, request->length);
     case HEADER_WRITE:
@@ -105,6 +111,8 @@ static esp_err_t open_session(const tos_header_spi_config_t *config, uint32_t *o
     ESP_LOGI(TAG, "App owns external header session %lu", (unsigned long)s_session);
     led_signal_info();
   } else {
+    if (request.needs_cleanup)
+      s_owner = xTaskGetCurrentTaskHandle();
     ESP_LOGE(TAG, "Cannot open external header: %s", esp_err_to_name(error));
     led_signal_error();
   }

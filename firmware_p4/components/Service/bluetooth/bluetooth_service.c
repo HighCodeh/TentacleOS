@@ -28,11 +28,16 @@
 
 static const char *TAG = "BT_SERVICE_P4";
 
-#define SPI_TIMEOUT_MS         2000
-#define SPI_DATA_TIMEOUT_MS    1000
-#define SPI_CONNECT_TIMEOUT_MS 5000
-#define SPI_SCAN_TIMEOUT_MS    10000
-#define BLE_MAC_LEN            6
+#define SPI_TIMEOUT_MS             2000
+#define SPI_DATA_TIMEOUT_MS        1000
+#define SPI_CONNECT_TIMEOUT_MS     5000
+#define SPI_SCAN_TIMEOUT_MS        10000
+#define BLE_MAC_LEN                6
+#define BLE_TRACKER_STATUS_LEN     14
+#define BLE_TRACKER_STATUS_VERSION 1
+#define BLE_TRACKER_AGE_OFFSET     10
+#define BLE_TRACKER_ADDRESS_OFFSET 4
+#define BLE_TRACKER_BYTE_BITS      8
 
 static bluetooth_service_sniffer_cb_t s_sniffer_cb = NULL;
 static uint32_t s_sniffer_session = SPI_SESSION_INVALID_ID;
@@ -169,8 +174,39 @@ esp_err_t bluetooth_service_start_tracker(const uint8_t *addr, bluetooth_service
       SPI_ID_BT_TRACKER_START, addr, BLE_MAC_LEN, NULL, NULL, 0, SPI_TIMEOUT_MS);
 }
 
+esp_err_t
+bluetooth_service_get_tracker_snapshot(bluetooth_service_tracker_snapshot_t *out_snapshot) {
+  if (out_snapshot == NULL)
+    return ESP_ERR_INVALID_ARG;
+  *out_snapshot = (bluetooth_service_tracker_snapshot_t){.age_ms = UINT32_MAX};
+  uint8_t data[BLE_TRACKER_STATUS_LEN];
+  spi_header_t header = {0};
+  esp_err_t error = spi_bridge_send_command(
+      SPI_ID_BT_TRACKER_STATUS, NULL, 0, &header, data, sizeof(data), SPI_TIMEOUT_MS);
+  if (error != ESP_OK)
+    return error;
+  if (header.length != sizeof(data) || data[0] != BLE_TRACKER_STATUS_VERSION || data[1] > 1 ||
+      data[2] > 1 || (!data[1] && data[2]))
+    return ESP_ERR_INVALID_RESPONSE;
+  out_snapshot->is_active = data[1];
+  out_snapshot->has_sample = data[2];
+  out_snapshot->rssi = (int8_t)data[3];
+  memcpy(out_snapshot->address, data + BLE_TRACKER_ADDRESS_OFFSET, BLE_MAC_LEN);
+  out_snapshot->age_ms = 0;
+  for (size_t index = 0; index < sizeof(out_snapshot->age_ms); index++)
+    out_snapshot->age_ms |= (uint32_t)data[BLE_TRACKER_AGE_OFFSET + index]
+                            << (index * BLE_TRACKER_BYTE_BITS);
+  return ESP_OK;
+}
+
 void bluetooth_service_stop_tracker(void) {
-  spi_bridge_send_command(SPI_ID_BT_TRACKER_STOP, NULL, 0, NULL, NULL, 0, SPI_TIMEOUT_MS);
+  esp_err_t error = bluetooth_service_stop_tracker_checked();
+  if (error != ESP_OK)
+    ESP_LOGW(TAG, "Tracker cleanup pending: %s", esp_err_to_name(error));
+}
+
+esp_err_t bluetooth_service_stop_tracker_checked(void) {
+  return spi_bridge_send_command(SPI_ID_BT_TRACKER_STOP, NULL, 0, NULL, NULL, 0, SPI_TIMEOUT_MS);
 }
 
 esp_err_t bluetooth_service_start_advertising(void) {

@@ -807,8 +807,13 @@ static void cycle_config(int sel, int dir) {
     int n = mt_region_count();
     if (n <= 0)
       return;
-    s_cfg_region = (s_cfg_region + dir + n) % n;
-    mt_region_set((mt_region_t)s_cfg_region);
+    int next = (s_cfg_region + dir + n) % n;
+    esp_err_t err = mt_region_save((mt_region_t)next);
+    if (err != ESP_OK) {
+      radio_save_feedback(err);
+      return;
+    }
+    s_cfg_region = next;
     const mt_region_info_t *rg = mt_region_info((mt_region_t)s_cfg_region);
     menu_component_set_selector_value(&s_menu, sel, (rg != NULL) ? rg->name : "?");
   } else if (sel == CFG_PRESET) {
@@ -993,8 +998,9 @@ static void lora_chat_input(const input_event_t *ev, void *ctx) {
             radio_save_feedback(err);
           } else if (press && lora_session_active() == LORA_PROTO_MESHTASTIC && sel == CFG_ROUTER) {
             bool now = (mt_role_current() == MT_ROLE_ROUTER);
-            mt_role_set(now ? MT_ROLE_CLIENT : MT_ROLE_ROUTER);
-            menu_component_toggle_item(&s_menu, sel);
+            esp_err_t err = mt_role_save(now ? MT_ROLE_CLIENT : MT_ROLE_ROUTER);
+            build_screen();
+            radio_save_feedback(err);
           }
           break;
         case INPUT_BTN_BACK:

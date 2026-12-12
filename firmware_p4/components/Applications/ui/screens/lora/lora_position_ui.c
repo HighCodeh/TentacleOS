@@ -21,6 +21,8 @@
 #include <string.h>
 
 #include "lvgl.h"
+#include "esp_log.h"
+#include "led_control.h"
 #include "st7789.h"
 
 #include "keyboard_ui.h"
@@ -34,6 +36,8 @@
 #include "ui_metrics.h"
 #include "ui_semantic.h"
 #include "ui_theme.h"
+
+static const char *TAG = "LORA_POSITION_UI";
 
 #define HDR_TITLE   "POSITION"
 #define HDR_ICON    NULL
@@ -264,20 +268,22 @@ static void refresh_broadcast(void) {
   }
 }
 
-static void apply_position(void) {
+static esp_err_t apply_position(void) {
   if (s_proto == LORA_PROTO_MESHTASTIC) {
-    mt_mod_position_set_fixed(s_lat_e7, s_lon_e7, s_alt_m);
+    return mt_mod_position_set_fixed(s_lat_e7, s_lon_e7, s_alt_m);
   } else if (s_proto == LORA_PROTO_MESHCORE) {
-    meshcore_set_advert_latlon(s_lat_e7 / 10, s_lon_e7 / 10, true);
+    return meshcore_set_advert_latlon(s_lat_e7 / 10, s_lon_e7 / 10, true);
   }
+  return ESP_ERR_INVALID_STATE;
 }
 
-static void clear_position(void) {
+static esp_err_t clear_position(void) {
   if (s_proto == LORA_PROTO_MESHTASTIC) {
-    mt_mod_position_remove_fixed();
+    return mt_mod_position_remove_fixed();
   } else if (s_proto == LORA_PROTO_MESHCORE) {
-    meshcore_set_advert_latlon(0, 0, false);
+    return meshcore_set_advert_latlon(0, 0, false);
   }
+  return ESP_ERR_INVALID_STATE;
 }
 
 static void on_kb_submit(const char *text, void *user_data) {
@@ -295,8 +301,11 @@ static void on_kb_submit(const char *text, void *user_data) {
   }
   refresh_values();
   ui_feedback(UI_FB_WRITE);
-  if (s_bcast)
-    apply_position();
+  if (s_bcast && apply_position() != ESP_OK) {
+    ESP_LOGW(TAG, "Position edit was not saved");
+    led_signal_warning();
+    notify(NOTIFY_WARNING, "Position save failed");
+  }
 }
 
 static void lora_position_input(const input_event_t *ev, void *ctx) {
@@ -345,14 +354,17 @@ static void lora_position_input(const input_event_t *ev, void *ctx) {
       break;
     case INPUT_BTN_OK:
       if (press) {
-        s_bcast = !s_bcast;
-        if (s_bcast) {
-          apply_position();
-          notify(NOTIFY_LORA, "Position broadcasting");
-        } else {
-          clear_position();
-          notify(NOTIFY_LORA, "Position cleared");
+        esp_err_t error = s_bcast ? clear_position() : apply_position();
+        if (error != ESP_OK) {
+          ESP_LOGW(TAG, "Position update failed: %s", esp_err_to_name(error));
+          led_signal_warning();
+          notify(NOTIFY_WARNING, "Position save failed");
+          break;
         }
+        s_bcast = !s_bcast;
+        ESP_LOGI(TAG, "Position %s", s_bcast ? "enabled" : "cleared");
+        led_signal_info();
+        notify(NOTIFY_LORA, s_bcast ? "Position broadcasting" : "Position cleared");
         refresh_broadcast();
         ui_feedback(UI_FB_SELECT);
       }
@@ -402,6 +414,16 @@ void ui_lora_position_open(void) {
     ui_input_set_screen_handler(lora_position_input, NULL);
     ui_screen_load_owned(&s_screen, s_screen);
     return;
+  }
+
+  if (s_proto == LORA_PROTO_MESHTASTIC) {
+    mt_mod_position_snapshot_t position;
+    if (mt_mod_position_snapshot(&position) == ESP_OK) {
+      s_lat_e7 = position.latitude_e7;
+      s_lon_e7 = position.longitude_e7;
+      s_alt_m = position.altitude_m;
+      s_bcast = position.is_enabled;
+    }
   }
 
   if (s_proto == LORA_PROTO_MESHCORE) {

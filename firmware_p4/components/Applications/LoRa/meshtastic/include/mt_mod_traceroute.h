@@ -48,7 +48,20 @@ void mt_mod_traceroute_on_received(const mt_packet_meta_t *meta,
  *
  * Records @p to as the pending target; the reply is captured for the UI.
  */
-void mt_mod_traceroute_start(uint32_t to);
+esp_err_t mt_mod_traceroute_start(uint32_t to);
+void mt_mod_traceroute_cancel(void);
+
+typedef struct {
+  bool is_pending;
+  bool is_ready;
+  uint32_t target;
+  uint8_t count;
+  uint32_t hops[MT_TRACE_MAX_HOPS];
+} mt_mod_traceroute_snapshot_t;
+
+esp_err_t mt_mod_traceroute_start_owned(uint32_t to, const void *owner);
+esp_err_t mt_mod_traceroute_cancel_owned(const void *owner);
+esp_err_t mt_mod_traceroute_snapshot(const void *owner, mt_mod_traceroute_snapshot_t *out);
 
 /** @brief True while a traceroute we started is awaiting its reply. */
 bool mt_mod_traceroute_is_pending(void);

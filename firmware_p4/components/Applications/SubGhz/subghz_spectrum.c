@@ -252,9 +252,11 @@ bool subghz_spectrum_get_line(subghz_spectrum_line_t *out_line) {
   }
 
   if (xSemaphoreTake(s_spectrum_mutex, pdMS_TO_TICKS(GET_LINE_TIMEOUT_MS)) == pdTRUE) {
-    memcpy(out_line, &s_latest_line, sizeof(subghz_spectrum_line_t));
+    bool has_complete_sweep = s_latest_line.timestamp != 0;
+    if (has_complete_sweep)
+      memcpy(out_line, &s_latest_line, sizeof(subghz_spectrum_line_t));
     xSemaphoreGive(s_spectrum_mutex);
-    return true;
+    return has_complete_sweep;
   }
   return false;
 }

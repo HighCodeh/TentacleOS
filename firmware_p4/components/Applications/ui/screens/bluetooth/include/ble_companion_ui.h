@@ -20,10 +20,10 @@
 extern "C" {
 #endif
 
-/** @brief Open host-link BLE pairing and display authenticated session status. */
+/** @brief Select Bluetooth/WebUI and display the exclusive Companion session. */
 void ui_companion_pairing_open(void);
 
-/** @brief Release the status timer and an unlinked BLE relay owned by this screen. */
+/** @brief Request session shutdown and release presentation resources. */
 void ui_companion_pairing_stop(void);
 
 #ifdef __cplusplus

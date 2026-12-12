@@ -81,6 +81,16 @@ typedef struct {
 /** Start the persistent ISO-DEP APDU laboratory session. */
 hb_nfc_err_t nfc_apdu_lab_start(void);
 
+/* Admission is reserved before task creation; stop requests are nonblocking. */
+hb_nfc_err_t nfc_apdu_lab_start_owned(const void *owner);
+esp_err_t nfc_apdu_lab_request_stop_owned(const void *owner);
+bool nfc_apdu_lab_is_active_owned(const void *owner);
+hb_nfc_err_t
+nfc_apdu_lab_submit_owned(const void *owner, const uint8_t *apdu, size_t apdu_len, bool confirmed);
+esp_err_t nfc_apdu_lab_status_owned(const void *owner, nfc_apdu_lab_status_t *out);
+bool nfc_apdu_lab_history_owned(const void *owner, uint8_t newest_index, nfc_apdu_lab_entry_t *out);
+esp_err_t nfc_apdu_lab_clear_history_owned(const void *owner);
+
 /** Stop the session, disable the RF field and release the no-sleep lock. */
 void nfc_apdu_lab_stop(void);
 

@@ -198,3 +198,7 @@ void subghz_replay_from_raw(subghz_raw_file_t *file, subghz_replay_t *out_replay
   out_replay->config.has_radio_config = true;
   snprintf(out_replay->protocol, sizeof(out_replay->protocol), "RAW");
 }
+
+esp_err_t subghz_replay_describe(const char *fields, char *out_text, size_t capacity) {
+  return flipper_subghz_describe(fields, out_text, capacity);
+}

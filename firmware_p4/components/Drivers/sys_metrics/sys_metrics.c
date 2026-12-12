@@ -15,15 +15,31 @@
 
 #include "sys_metrics.h"
 
+#include <stdatomic.h>
+
 #include "driver/temperature_sensor.h"
+#include "esp_log.h"
 
 #define SM_TEMP_MIN_C (-10)
 #define SM_TEMP_MAX_C 80
 
+static const char *TAG = "SYS_METRICS";
+static atomic_flag s_reading = ATOMIC_FLAG_INIT;
+
 static temperature_sensor_handle_t s_tsens = NULL;
 static bool s_tsens_failed = false;
 
+static bool read_temperature(float *out_celsius);
+
 bool sys_metrics_die_temp_c(float *out_celsius) {
+  if (out_celsius == NULL || atomic_flag_test_and_set(&s_reading))
+    return false;
+  bool is_valid = read_temperature(out_celsius);
+  atomic_flag_clear(&s_reading);
+  return is_valid;
+}
+
+static bool read_temperature(float *out_celsius) {
   if (out_celsius == NULL || s_tsens_failed) {
     return false;
   }
@@ -33,12 +49,14 @@ bool sys_metrics_die_temp_c(float *out_celsius) {
     if (temperature_sensor_install(&cfg, &s_tsens) != ESP_OK) {
       s_tsens = NULL;
       s_tsens_failed = true;
+      ESP_LOGW(TAG, "Die temperature sensor unavailable");
       return false;
     }
     if (temperature_sensor_enable(s_tsens) != ESP_OK) {
       temperature_sensor_uninstall(s_tsens);
       s_tsens = NULL;
       s_tsens_failed = true;
+      ESP_LOGW(TAG, "Die temperature sensor unavailable");
       return false;
     }
   }

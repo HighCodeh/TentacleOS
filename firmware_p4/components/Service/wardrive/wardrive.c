@@ -33,6 +33,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "pin_def.h"
+#include "header_pin_lease.h"
 #include "rf_frontend.h"
 #include "lf_rfid.h"
 #include "resource_mgr.h"
@@ -454,6 +455,7 @@ static esp_err_t scan_cycle(uint8_t band) {
 static void worker(void *arg) {
   (void)arg;
   res_handle_t wifi = RES_HANDLE_NONE;
+  uint32_t pin_lease = 0;
   bool rf = false, has_power_hold = false, has_session = false;
   s_history_next = 0;
   s_last_epoch = UINT32_MAX;
@@ -470,6 +472,9 @@ static void worker(void *arg) {
     err = ESP_ERR_INVALID_STATE;
     goto cleanup;
   }
+  err = header_pin_lease_acquire(&pin_lease);
+  if (err != ESP_OK)
+    goto cleanup;
   err = rf_frontend_reserve(RF_FRONTEND_LF_125KHZ);
   if (err != ESP_OK)
     goto cleanup;
@@ -558,7 +563,11 @@ cleanup:
       storage_error(ESP_FAIL);
   }
   if (s_uart_installed) {
-    uart_driver_delete(WARD_UART);
+    esp_err_t cleanup_error = uart_driver_delete(WARD_UART);
+    if (cleanup_error != ESP_OK) {
+      err = cleanup_error;
+      pin_lease = 0; // Retain ownership until reboot if UART cleanup fails.
+    }
     s_uart_installed = false;
     s_uart_queue = NULL;
   }
@@ -569,6 +578,8 @@ cleanup:
     gpio_set_direction(GPIO_GPS_UART_TX_PIN, GPIO_MODE_OUTPUT);
     rf_frontend_unreserve(RF_FRONTEND_LF_125KHZ);
   }
+  if (pin_lease != 0)
+    header_pin_lease_release(pin_lease);
   if (has_power_hold)
     power_manager_no_sleep_release();
   if (wifi != RES_HANDLE_NONE)

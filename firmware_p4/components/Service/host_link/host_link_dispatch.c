@@ -25,7 +25,6 @@
 #include "host_link_files.h"
 #include "spi_protocol.h"
 
-#define HOST_LINK_MAX_HANDLERS      32
 #define HOST_LINK_RETIRE_POLL_TICKS 1
 
 typedef struct {

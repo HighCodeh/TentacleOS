@@ -188,7 +188,7 @@ void ui_nfc_p2p_stop(void) {
     lv_timer_delete(s_timer);
     s_timer = NULL;
   }
-  nfc_p2p_service_stop();
+  nfc_p2p_service_cancel();
 }
 
 void ui_nfc_p2p_open(void) {

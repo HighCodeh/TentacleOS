@@ -43,6 +43,7 @@ static const char *TAG = "CONNECTION_SETTINGS";
 
 typedef struct {
   connection_settings_kind_t kind;
+  bool is_deferred;
   union {
     tos_config_wifi_t wifi;
     tos_config_ble_t ble;
@@ -55,7 +56,8 @@ static connection_settings_radio_state_t s_radios;
 static int64_t s_radios_observed_at;
 static uint32_t s_radio_generation;
 
-static esp_err_t request(connection_settings_kind_t kind, const void *config, size_t size);
+static esp_err_t
+request(connection_settings_kind_t kind, const void *config, size_t size, bool is_deferred);
 static void apply_task(void *argument);
 static esp_err_t apply_wifi(const tos_config_wifi_t *config);
 static esp_err_t apply_ble(const tos_config_ble_t *config);
@@ -135,12 +137,23 @@ esp_err_t connection_settings_validate_ble(const tos_config_ble_t *config) {
 
 esp_err_t connection_settings_request_wifi(const tos_config_wifi_t *config) {
   esp_err_t error = connection_settings_validate_wifi(config);
-  return error == ESP_OK ? request(CONNECTION_SETTINGS_WIFI, config, sizeof(*config)) : error;
+  return error == ESP_OK ? request(CONNECTION_SETTINGS_WIFI, config, sizeof(*config), false)
+                         : error;
+}
+
+esp_err_t connection_settings_store_wifi(const tos_config_wifi_t *config) {
+  esp_err_t error = connection_settings_validate_wifi(config);
+  return error == ESP_OK ? request(CONNECTION_SETTINGS_WIFI, config, sizeof(*config), true) : error;
+}
+
+esp_err_t connection_settings_store_ble(const tos_config_ble_t *config) {
+  esp_err_t error = connection_settings_validate_ble(config);
+  return error == ESP_OK ? request(CONNECTION_SETTINGS_BLE, config, sizeof(*config), true) : error;
 }
 
 esp_err_t connection_settings_request_ble(const tos_config_ble_t *config) {
   esp_err_t error = connection_settings_validate_ble(config);
-  return error == ESP_OK ? request(CONNECTION_SETTINGS_BLE, config, sizeof(*config)) : error;
+  return error == ESP_OK ? request(CONNECTION_SETTINGS_BLE, config, sizeof(*config), false) : error;
 }
 
 void connection_settings_get_status(connection_settings_status_t *out_status) {
@@ -160,15 +173,18 @@ void connection_settings_get_config(tos_config_wifi_t *out_wifi, tos_config_ble_
   portEXIT_CRITICAL(&s_lock);
 }
 
-static esp_err_t request(connection_settings_kind_t kind, const void *config, size_t size) {
+static esp_err_t
+request(connection_settings_kind_t kind, const void *config, size_t size, bool is_deferred) {
   portENTER_CRITICAL(&s_lock);
   if (s_status.is_busy) {
     portEXIT_CRITICAL(&s_lock);
     return ESP_ERR_INVALID_STATE;
   }
   s_status.is_busy = true;
-  ++s_radio_generation;
-  s_radios.is_known = false;
+  if (!is_deferred) {
+    ++s_radio_generation;
+    s_radios.is_known = false;
+  }
   s_status.has_result = false;
   s_status.is_applied = false;
   s_status.kind = kind;
@@ -181,6 +197,7 @@ static esp_err_t request(connection_settings_kind_t kind, const void *config, si
     goto cleanup;
   }
   pending->kind = kind;
+  pending->is_deferred = is_deferred;
   memcpy(&pending->config, config, size);
   if (xTaskCreatePinnedToCoreWithCaps(apply_task,
                                       "radio_settings",
@@ -230,8 +247,11 @@ static esp_err_t apply_ble(const tos_config_ble_t *config) {
 static void apply_task(void *argument) {
   connection_settings_request_t *pending = argument;
   bool is_wifi = pending->kind == CONNECTION_SETTINGS_WIFI;
-  esp_err_t error = is_wifi ? apply_wifi(&pending->config.wifi) : apply_ble(&pending->config.ble);
-  if (error == ESP_OK) {
+  bool is_deferred = pending->is_deferred;
+  esp_err_t error =
+      is_deferred ? ESP_OK
+                  : (is_wifi ? apply_wifi(&pending->config.wifi) : apply_ble(&pending->config.ble));
+  if (error == ESP_OK && !is_deferred) {
     bool expected = is_wifi ? pending->config.wifi.enabled : pending->config.ble.enabled;
     for (uint32_t attempt = 0; attempt < RADIO_VERIFY_ATTEMPTS; ++attempt) {
       error = connection_settings_refresh_radios();
@@ -246,11 +266,24 @@ static void apply_task(void *argument) {
       if (attempt + 1 < RADIO_VERIFY_ATTEMPTS)
         vTaskDelay(pdMS_TO_TICKS(RADIO_VERIFY_DELAY_MS));
     }
-  } else {
+  } else if (!is_deferred) {
     (void)connection_settings_refresh_radios();
   }
-  bool is_applied = error == ESP_OK;
-  if (is_applied) {
+  bool is_applied = error == ESP_OK && !is_deferred;
+  if (error == ESP_OK && is_deferred) {
+    if (is_wifi)
+      pending->config.wifi.ap.enabled = pending->config.wifi.enabled;
+    error = is_wifi ? tos_config_save_wifi_snapshot(&pending->config.wifi)
+                    : tos_config_save_ble_snapshot(&pending->config.ble);
+    if (error == ESP_OK) {
+      portENTER_CRITICAL(&s_lock);
+      if (is_wifi)
+        g_config_wifi = pending->config.wifi;
+      else
+        g_config_ble = pending->config.ble;
+      portEXIT_CRITICAL(&s_lock);
+    }
+  } else if (is_applied) {
     portENTER_CRITICAL(&s_lock);
     if (is_wifi) {
       g_config_wifi = pending->config.wifi;
@@ -265,13 +298,16 @@ static void apply_task(void *argument) {
   memset(&pending->config, 0, sizeof(pending->config));
   free(pending);
   if (error == ESP_OK) {
-    ESP_LOGI(TAG, "%s settings applied and saved", is_wifi ? "Wi-Fi" : "Bluetooth");
+    ESP_LOGI(TAG,
+             "%s settings %s",
+             is_wifi ? "Wi-Fi" : "Bluetooth",
+             is_deferred ? "saved for next restart" : "applied and saved");
     led_signal_info();
   } else {
     ESP_LOGE(TAG,
              "%s settings %s: %s",
              is_wifi ? "Wi-Fi" : "Bluetooth",
-             is_applied ? "save failed" : "apply failed",
+             is_applied || is_deferred ? "save failed" : "apply failed",
              esp_err_to_name(error));
     led_signal_error();
   }

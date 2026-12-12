@@ -62,7 +62,10 @@ typedef struct {
   char power_detail[ETHERNET_SHARE_POWER_DETAIL_SIZE];
 } ethernet_share_snapshot_t;
 esp_err_t ethernet_share_start(void);
+/** Use the existing Companion AP; C5 validates ownership before routing. */
+esp_err_t ethernet_share_start_companion(void);
 void ethernet_share_stop(void);
+bool ethernet_share_is_running(void);
 void ethernet_share_get(ethernet_share_snapshot_t *out);
 const char *ethernet_share_stage_name(ethernet_share_stage_t stage);
 #ifdef __cplusplus

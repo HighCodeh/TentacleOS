@@ -27,6 +27,8 @@ extern "C" {
 
 #include "esp_err.h"
 
+#include "resource_mgr.h"
+
 /**
  * @brief Sniffer capture filter type.
  */
@@ -94,6 +96,22 @@ esp_err_t wifi_sniffer_capture_snapshot(wifi_ap_capture_snapshot_t *out_snapshot
 bool wifi_sniffer_start(wifi_sniffer_type_t type, uint8_t channel);
 
 /** Start a capture constrained to dual, 2.4 GHz, or 5 GHz hopping. */
+#define WIFI_SNIFFER_CAPTURE_PATH_BYTES 256U
+
+typedef struct {
+  bool running;
+  esp_err_t error;
+  size_t bytes;
+  char path[WIFI_SNIFFER_CAPTURE_PATH_BYTES];
+} wifi_sniffer_capture_status_t;
+
+esp_err_t wifi_sniffer_capture_status(wifi_sniffer_capture_status_t *out);
+
+/** Capture to SD without retuning the AP/STA channel; uses the normal capture lifecycle. */
+bool wifi_sniffer_start_current_channel(wifi_sniffer_type_t type);
+/** AP owner retains its lease until capture stops; no channel changes are allowed. */
+bool wifi_sniffer_start_current_channel_with_lease(wifi_sniffer_type_t type, res_handle_t lease);
+
 bool wifi_sniffer_start_band(wifi_sniffer_type_t type, uint8_t channel, wifi_analysis_band_t band);
 
 /**

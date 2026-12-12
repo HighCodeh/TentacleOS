@@ -22,6 +22,7 @@ extern "C" {
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "esp_err.h"
 
 /**
  * @brief Regulatory region identifiers.
@@ -97,6 +98,8 @@ mt_region_t mt_region_current(void);
  * @brief Persist the given region to NVS.
  */
 void mt_region_set(mt_region_t id);
+/** Checked save for next start; does not retune a running session. */
+esp_err_t mt_region_save(mt_region_t id);
 
 /**
  * @brief Compute the center frequency of a channel slot within a region.

@@ -50,9 +50,12 @@ mt_role_t mt_role_current(void) {
   return (mt_role_t)value;
 }
 
-void mt_role_set(mt_role_t role) {
-  mt_nvs_set_u32(MT_ROLE_NVS_KEY, (uint32_t)role);
-  ESP_LOGI(TAG, "Role applied: %s", mt_role_name(role));
+esp_err_t mt_role_save(mt_role_t role) {
+  if ((unsigned)role >= MT_ROLE_COUNT)
+    return ESP_ERR_INVALID_ARG;
+  esp_err_t error = mt_nvs_set_u32(MT_ROLE_NVS_KEY, (uint32_t)role);
+  if (error != ESP_OK)
+    return error;
 
   mt_rebr_mode_t mode;
   if (role == MT_ROLE_ROUTER || role == MT_ROLE_ROUTER_LATE) {
@@ -64,11 +67,22 @@ void mt_role_set(mt_role_t role) {
   } else {
     mode = MT_REBR_ALL;
   }
-  mt_rebr_mode_set(mode);
+  error = mt_nvs_set_u32(MT_REBR_NVS_KEY, (uint32_t)mode);
+  if (error == ESP_OK)
+    ESP_LOGI(TAG, "Role applied: %s", mt_role_name(role));
+  else
+    ESP_LOGW(TAG, "Role saved but rebroadcast policy failed: %s", esp_err_to_name(error));
+  return error;
+}
+
+void mt_role_set(mt_role_t role) {
+  esp_err_t error = mt_role_save(role);
+  if (error != ESP_OK)
+    ESP_LOGW(TAG, "Role save failed: %s", esp_err_to_name(error));
 }
 
 const char *mt_role_name(mt_role_t role) {
-  if (role < MT_ROLE_COUNT)
+  if ((unsigned)role < MT_ROLE_COUNT)
     return ROLE_NAMES[role];
   return "UNKNOWN";
 }

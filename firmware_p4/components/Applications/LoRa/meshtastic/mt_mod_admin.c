@@ -326,7 +326,8 @@ handle_set_owner(const mt_packet_meta_t *meta, const uint8_t *user_bytes, uint16
 }
 
 static void handle_get_channel(const mt_packet_meta_t *meta, uint8_t idx, uint32_t now_s) {
-  const mt_channel_t *ch = mt_channel_get(idx);
+  mt_channel_t snapshot;
+  const mt_channel_t *ch = mt_channel_snapshot(idx, &snapshot) == ESP_OK ? &snapshot : NULL;
 
   uint8_t channel[160];
   uint16_t cl = 0;

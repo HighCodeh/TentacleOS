@@ -137,6 +137,13 @@ void lora_session_process_tx(lora_proto_t proto);
 /** Copy a node or count (out may be NULL); inactive session and lock errors propagate. */
 esp_err_t lora_session_nodes_snapshot(uint16_t index, lora_node_t *out, uint16_t *out_count);
 
+#define LORA_SESSION_PUBLIC_KEY_BYTES 32U
+// Reports stored public-key material, not verified identity or delivery guarantees.
+esp_err_t lora_session_peer_key(const uint8_t *peer,
+                                uint8_t peer_len,
+                                uint8_t out_key[LORA_SESSION_PUBLIC_KEY_BYTES],
+                                bool *out_has_key);
+
 /** Internal database guard; never call callbacks while held. */
 esp_err_t lora_session_nodes_acquire(void);
 void lora_session_nodes_release(void);

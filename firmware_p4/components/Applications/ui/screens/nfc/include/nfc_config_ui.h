@@ -16,7 +16,16 @@
 #ifndef NFC_CONFIG_UI_H
 #define NFC_CONFIG_UI_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Real NFC RF-field, poll timing, regulator, and bus diagnostics. */
 void ui_nfc_config_open(void);
+void ui_nfc_config_close(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // NFC_CONFIG_UI_H

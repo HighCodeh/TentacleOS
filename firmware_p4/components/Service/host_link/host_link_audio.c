@@ -14,6 +14,11 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "host_link_audio.h"
+#include "host_link_recorder.h"
+#include "host_link_rf_audio.h"
+#include "host_link_player.h"
+#include "host_link_speaker.h"
+#include "host_link_audio_spectrum.h"
 
 #include <stdlib.h>
 
@@ -48,6 +53,28 @@ uint8_t host_audio_handle(uint16_t cmd,
   (void)out;
   (void)out_cap;
   *out_len = 0;
+
+  if (host_recorder_is_active() &&
+      (cmd == SPI_ID_AUDIO_PLAYER_START || cmd == SPI_ID_AUDIO_SPEAKER_START ||
+       cmd == SPI_ID_AUDIO_SPECTRUM_START || cmd == SPI_ID_AUDIO_TONE ||
+       cmd == SPI_ID_AUDIO_CHIME || cmd == SPI_ID_AUDIO_CLICK))
+    return SPI_STATUS_BUSY;
+
+  if (cmd >= SPI_ID_AUDIO_RECORDER_OPEN && cmd <= SPI_ID_AUDIO_RECORDER_CLOSE)
+    return host_recorder_handle(cmd, payload, plen, out, out_cap, out_len);
+
+  if (host_rf_audio_is_active() &&
+      (cmd == SPI_ID_AUDIO_PLAYER_START || cmd == SPI_ID_AUDIO_SPEAKER_START ||
+       cmd == SPI_ID_AUDIO_TONE || cmd == SPI_ID_AUDIO_CHIME || cmd == SPI_ID_AUDIO_CLICK))
+    return SPI_STATUS_BUSY;
+
+  if (cmd >= SPI_ID_AUDIO_SPECTRUM_START && cmd <= SPI_ID_AUDIO_SPECTRUM_STOP)
+    return host_audio_spectrum_handle(cmd, payload, plen, out, out_cap, out_len);
+  if (cmd >= SPI_ID_AUDIO_SPEAKER_CATALOG && cmd <= SPI_ID_AUDIO_SPEAKER_STOP)
+    return host_speaker_handle(cmd, payload, plen, out, out_cap, out_len);
+
+  if (cmd >= SPI_ID_AUDIO_PLAYER_START && cmd <= SPI_ID_AUDIO_VIDEO_COVER)
+    return host_player_handle(cmd, payload, plen, out, out_cap, out_len);
 
   switch (cmd) {
     case SPI_ID_AUDIO_SET_VOLUME:

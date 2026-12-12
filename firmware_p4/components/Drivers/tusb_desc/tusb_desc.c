@@ -593,6 +593,10 @@ static void set_msc_exposed_locked(bool exposed) {
 #endif
 }
 
+bool busb_hid_is_exposed(void) {
+  return atomic_load(&s_hid_exposed);
+}
+
 bool busb_msc_is_exposed(void) {
   return s_msc_exposed;
 }

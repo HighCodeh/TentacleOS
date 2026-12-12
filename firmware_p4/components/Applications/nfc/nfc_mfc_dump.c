@@ -39,6 +39,7 @@
 #include "nfc_poller.h"
 #include "poller.h"
 #include "storage_mkdir.h"
+#include "vfs_sdcard.h"
 #include "tos_storage_paths.h"
 
 static const char *TAG = "NFC_MFC_DUMP";
@@ -69,6 +70,62 @@ int nfc_mfc_dump_block_sector(int block) {
   return block < MF_4K_BIG_BLOCK_BASE
              ? block / MF_SMALL_BLOCK_COUNT
              : MF_4K_BIG_SECTOR_START + (block - MF_4K_BIG_BLOCK_BASE) / MF_4K_BIG_BLOCK_COUNT;
+}
+
+esp_err_t nfc_mfc_dump_format_page(const nfc_mfc_dump_result_t *dump,
+                                   size_t page,
+                                   char *out,
+                                   size_t capacity) {
+  if (out == NULL || capacity == 0)
+    return ESP_ERR_INVALID_ARG;
+  out[0] = '\0';
+  if (dump == NULL || dump->total_blocks <= 0 || dump->total_blocks > NFC_MFC_MAX_BLOCKS ||
+      dump->sector_count <= 0 || dump->sector_count > NFC_MFC_MAX_SECTORS ||
+      nfc_mfc_dump_block_sector(dump->total_blocks - 1) + 1 != dump->sector_count)
+    return ESP_ERR_INVALID_ARG;
+  const size_t pages =
+      ((size_t)dump->total_blocks + NFC_MFC_DUMP_PAGE_BLOCKS - 1U) / NFC_MFC_DUMP_PAGE_BLOCKS;
+  if (page >= pages)
+    return ESP_ERR_INVALID_ARG;
+  size_t used = 0;
+  const size_t first = page * NFC_MFC_DUMP_PAGE_BLOCKS;
+  for (size_t block = first;
+       block < (size_t)dump->total_blocks && block < first + NFC_MFC_DUMP_PAGE_BLOCKS;
+       block++) {
+    const int sector = nfc_mfc_dump_block_sector((int)block);
+    const bool trailer =
+        (int)block == nfc_mfc_dump_first_block(sector) + nfc_mfc_dump_sector_blocks(sector) - 1;
+    int length = snprintf(out + used,
+                          capacity - used,
+                          "Block %03u / Sector %02d%s\n",
+                          (unsigned)block,
+                          sector,
+                          trailer ? " / Trailer" : "");
+    if (length < 0 || (size_t)length >= capacity - used)
+      goto too_small;
+    used += (size_t)length;
+    for (size_t byte = 0; byte < NFC_MFC_BLOCK_SIZE; byte++) {
+      bool known = dump->block_read[block];
+      uint8_t value = dump->blocks[block][byte];
+      if (trailer && byte < NFC_MFC_KEY_SIZE) {
+        known = dump->key_a_found[sector];
+        value = dump->key_a[sector][byte];
+      } else if (trailer && byte >= KEY_B_OFFSET) {
+        known = dump->key_b_found[sector];
+        value = dump->key_b[sector][byte - KEY_B_OFFSET];
+      }
+      const char separator = byte + 1U == NFC_MFC_BLOCK_SIZE ? '\n' : ' ';
+      length = known ? snprintf(out + used, capacity - used, "%02X%c", value, separator)
+                     : snprintf(out + used, capacity - used, "??%c", separator);
+      if (length < 0 || (size_t)length >= capacity - used)
+        goto too_small;
+      used += (size_t)length;
+    }
+  }
+  return ESP_OK;
+too_small:
+  out[0] = '\0';
+  return ESP_ERR_INVALID_SIZE;
 }
 
 typedef struct {
@@ -323,7 +380,8 @@ hb_nfc_err_t nfc_mfc_dump_read(nfc_iso14443a_data_t *card,
   esp_err_t pm_err = power_manager_no_sleep_acquire();
   if (pm_err != ESP_OK) {
     ESP_LOGE(TAG, "failed to acquire NFC no-sleep lock: %s", esp_err_to_name(pm_err));
-    return HB_NFC_ERR_INTERNAL;
+    out->err = HB_NFC_ERR_INTERNAL;
+    return out->err;
   }
 
   mf_key_dict_init();
@@ -341,11 +399,13 @@ hb_nfc_err_t nfc_mfc_dump_read(nfc_iso14443a_data_t *card,
   if (dc.dict_count <= 0) {
     ESP_LOGE(TAG, "No MIFARE Classic dictionary available");
     (void)power_manager_no_sleep_release();
-    return HB_NFC_ERR_NOT_FOUND;
+    out->err = HB_NFC_ERR_NOT_FOUND;
+    return out->err;
   }
   if (nfc_poller_start() != HB_NFC_OK) {
     (void)power_manager_no_sleep_release();
-    return HB_NFC_ERR_FIELD;
+    out->err = HB_NFC_ERR_FIELD;
+    return out->err;
   }
   vTaskDelay(pdMS_TO_TICKS(RADIO_START_DELAY_MS));
 
@@ -523,7 +583,7 @@ static esp_err_t save_profile(const nfc_iso14443a_data_t *card, nfc_mfc_dump_res
   return ESP_OK;
 }
 
-esp_err_t nfc_mfc_dump_save(const nfc_iso14443a_data_t *card, nfc_mfc_dump_result_t *dump) {
+static esp_err_t save_dump_files(const nfc_iso14443a_data_t *card, nfc_mfc_dump_result_t *dump) {
   if (card == NULL || dump == NULL || (card->uid_len != 4 && card->uid_len != 7) ||
       (dump->sector_count != 5 && dump->sector_count != 16 && dump->sector_count != 40) ||
       dump->total_blocks != nfc_mfc_dump_first_block(dump->sector_count) ||
@@ -563,4 +623,17 @@ esp_err_t nfc_mfc_dump_save(const nfc_iso14443a_data_t *card, nfc_mfc_dump_resul
   dump->saved = true;
   ESP_LOGI(TAG, "Saved Classic profile: %d/%d blocks", dump->blocks_read, dump->total_blocks);
   return ESP_OK;
+}
+
+esp_err_t nfc_mfc_dump_save(const nfc_iso14443a_data_t *card, nfc_mfc_dump_result_t *dump) {
+  if (card == NULL || dump == NULL)
+    return ESP_ERR_INVALID_STATE;
+  dump->saved = false;
+  if (!vfs_sdcard_try_acquire()) {
+    ESP_LOGW(TAG, "Cannot save Classic capture: SD unavailable or externally owned");
+    return ESP_ERR_INVALID_STATE;
+  }
+  const esp_err_t error = save_dump_files(card, dump);
+  vfs_sdcard_release();
+  return error;
 }

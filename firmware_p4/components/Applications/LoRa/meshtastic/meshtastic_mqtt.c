@@ -119,9 +119,11 @@ esp_err_t meshtastic_mqtt_init(const char *broker_uri, const char *username, con
     return ESP_ERR_INVALID_ARG;
   if (lora_session_active() != LORA_PROTO_MESHTASTIC)
     return ESP_ERR_INVALID_STATE;
+  mt_channel_t snapshot;
   const mt_channel_t *primary = NULL;
   for (uint8_t index = 0; index < MT_MAX_CHANNELS; ++index) {
-    const mt_channel_t *channel = mt_channel_get(index);
+    const mt_channel_t *channel =
+        mt_channel_snapshot(index, &snapshot) == ESP_OK ? &snapshot : NULL;
     if (channel != NULL && channel->is_used && channel->role == MT_CH_PRIMARY) {
       primary = channel;
       break;

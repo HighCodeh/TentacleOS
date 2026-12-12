@@ -27,6 +27,7 @@
 #include "lvgl.h"
 
 #include "lf_rfid.h"
+#include "rfid_store.h"
 #include "st7789.h"
 #include "sys_prio.h"
 
@@ -174,18 +175,10 @@ static const struct {
 #define IDX_SAVED 1
 #define IDX_ADD   2
 
-typedef struct {
-  char name[24];
-  char proto[16];
-  char uid[24];
-  char bits[28];
-} rfid_card_t;
-
-#define RFID_MAX_CARDS 16
-
-static rfid_card_t s_cards[RFID_MAX_CARDS];
-static int s_card_count = 0;
-static bool s_store_ready = false;
+typedef rfid_store_card_t rfid_card_t;
+#define RFID_MAX_CARDS RFID_STORE_CAPACITY
+EXT_RAM_BSS_ATTR static rfid_card_t s_cards[RFID_MAX_CARDS];
+static int s_card_count;
 
 static const char *ADD_PROTOS[] = {"EM4100", "HIDProx", "Indala", "T5577"};
 #define ADD_PROTO_COUNT ((int)(sizeof(ADD_PROTOS) / sizeof(ADD_PROTOS[0])))
@@ -248,11 +241,11 @@ static void build_screen(void);
 static void reader_start(void);
 
 static void store_init(void) {
-  if (s_store_ready)
-    return;
-  s_card_count = 0;
-  memset(&s_last_card, 0, sizeof(s_last_card));
-  s_store_ready = true;
+  uint32_t count = 0;
+  esp_err_t error = rfid_store_snapshot(s_cards, RFID_MAX_CARDS, &count);
+  s_card_count = error == ESP_OK ? (int)count : 0;
+  if (error != ESP_OK)
+    ESP_LOGE(TAG, "Cannot read session library: %s", esp_err_to_name(error));
 }
 
 static bool reader_is_current(uint32_t generation) {
@@ -810,7 +803,12 @@ static void read_name_submit(const char *name, void *context) {
     return;
   }
   snprintf(s_last_card.name, sizeof(s_last_card.name), "%s", name);
-  s_cards[s_card_count++] = s_last_card;
+  uint32_t id;
+  if (rfid_store_add(&s_last_card, &id) != ESP_OK) {
+    notify(NOTIFY_WARNING, "Cannot save session tag");
+    return;
+  }
+  store_init();
   s_saved = true;
   capture_result_mark_saved(&s_cr);
   ui_feedback(UI_FB_WRITE);
@@ -823,12 +821,19 @@ static void manual_name_submit(const char *name, void *context) {
     notify(NOTIFY_WARNING, "Session library full");
     return;
   }
-  rfid_card_t *c = &s_cards[s_card_count];
+  rfid_card_t card = {0};
+  rfid_card_t *c = &card;
   snprintf(c->name, sizeof(c->name), "%s", name);
   snprintf(c->proto, sizeof(c->proto), "%s", ADD_PROTOS[s_add_proto]);
   snprintf(c->uid, sizeof(c->uid), "%s", s_add_uid);
   snprintf(c->bits, sizeof(c->bits), "%s  |  Read-only", ADD_BITS[s_add_bits]);
-  s_saved_sel = s_card_count++;
+  uint32_t id;
+  if (rfid_store_add(c, &id) != ESP_OK) {
+    notify(NOTIFY_WARNING, "Cannot save session tag");
+    return;
+  }
+  store_init();
+  s_saved_sel = s_card_count - 1;
   ui_feedback(UI_FB_WRITE);
   notify(NOTIFY_SAVED, "Saved for this session");
   msgbox_open_info(
@@ -853,10 +858,12 @@ static void add_manual_commit(void) {
 static void on_saved_delete_confirm(bool confirm) {
   if (!confirm)
     return;
-  for (int i = s_saved_sel; i < s_card_count - 1; i++)
-    s_cards[i] = s_cards[i + 1];
-  if (s_card_count > 0)
-    s_card_count--;
+  if (s_saved_sel < 0 || s_saved_sel >= s_card_count ||
+      rfid_store_delete(s_cards[s_saved_sel].id) != ESP_OK) {
+    notify(NOTIFY_WARNING, "Cannot delete session tag");
+    return;
+  }
+  store_init();
   if (s_saved_sel >= s_card_count)
     s_saved_sel = s_card_count > 0 ? s_card_count - 1 : 0;
 

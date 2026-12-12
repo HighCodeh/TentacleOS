@@ -30,6 +30,12 @@
 
 static const char *TAG = "SPI_SESSION";
 
+#define AP_MONITOR_PARAMS_SIZE    5
+#define AP_MONITOR_CHANNEL_INDEX  1
+#define AP_MONITOR_MODE_INDEX     2
+#define AP_MONITOR_BAND_INDEX     3
+#define AP_MONITOR_PRESERVE_INDEX 4
+
 #define HEARTBEAT_INTERVAL_MS 2000
 #define HEARTBEAT_FAIL_LIMIT  3
 #define HEARTBEAT_TIMEOUT_MS  1000
@@ -46,6 +52,7 @@ typedef struct {
   spi_session_lost_cb_t on_lost;
   TaskHandle_t heartbeat_task;
   bool stop_requested;
+  bool stop_in_flight;
 } session_state_t;
 
 static session_state_t s_state = {0};
@@ -251,15 +258,20 @@ void spi_session_init(void) {
   led_signal_info();
 }
 
-uint32_t spi_session_start(spi_id_t op_id,
-                           const uint8_t *params,
-                           uint8_t params_len,
-                           spi_session_stream_cb_t on_stream,
-                           spi_session_lost_cb_t on_lost) {
+static uint32_t start_session(spi_id_t op_id,
+                              const uint8_t *params,
+                              uint8_t params_len,
+                              spi_session_stream_cb_t on_stream,
+                              spi_session_lost_cb_t on_lost,
+                              res_handle_t borrowed_lease) {
   if (!s_initialized)
     spi_session_init();
 
   xSemaphoreTake(s_mutex, portMAX_DELAY);
+  if (s_state.session_id != SPI_SESSION_INVALID_ID && s_state.stop_requested) {
+    xSemaphoreGive(s_mutex);
+    return SPI_SESSION_INVALID_ID;
+  }
   if (s_state.session_id != SPI_SESSION_INVALID_ID) {
     ESP_LOGW(TAG,
              "Replacing active session 0x%08lx with new start of op 0x%02X",
@@ -282,8 +294,10 @@ uint32_t spi_session_start(spi_id_t op_id,
                            .allow_preempt = true,
                            .on_revoke = session_res_revoked,
                            .user = NULL};
-  res_handle_t new_handle = RES_HANDLE_NONE;
-  if (resource_acquire(&res_req, &new_handle) != ESP_OK) {
+  bool is_borrowed = borrowed_lease != RES_HANDLE_NONE;
+  res_handle_t new_handle = borrowed_lease;
+  if ((!is_borrowed && resource_acquire(&res_req, &new_handle) != ESP_OK) ||
+      (is_borrowed && !resource_handle_valid(new_handle))) {
     ESP_LOGW(TAG, "WiFi radio busy; cannot start op 0x%04X", op_id);
     led_signal_error();
     return SPI_SESSION_INVALID_ID;
@@ -311,13 +325,15 @@ uint32_t spi_session_start(spi_id_t op_id,
                (unsigned long)generation,
                (unsigned long)spi_bridge_link_generation());
     led_signal_error();
-    resource_release(new_handle);
+    if (!is_borrowed)
+      resource_release(new_handle);
     return SPI_SESSION_INVALID_ID;
   }
   if (resp.session_id == SPI_SESSION_INVALID_ID) {
     ESP_LOGE(TAG, "START op 0x%04X did not return a session id", op_id);
     led_signal_error();
-    resource_release(new_handle);
+    if (!is_borrowed)
+      resource_release(new_handle);
     return SPI_SESSION_INVALID_ID;
   }
 
@@ -340,7 +356,8 @@ uint32_t spi_session_start(spi_id_t op_id,
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   if (generation != spi_bridge_link_generation()) {
     xSemaphoreGive(s_mutex);
-    resource_release(new_handle);
+    if (!is_borrowed)
+      resource_release(new_handle);
     return SPI_SESSION_INVALID_ID;
   }
   s_state.session_id = resp.session_id;
@@ -350,7 +367,7 @@ uint32_t spi_session_start(spi_id_t op_id,
   s_state.on_stream = on_stream;
   s_state.on_lost = on_lost;
   s_state.stop_requested = false;
-  s_res_handle = new_handle;
+  s_res_handle = is_borrowed ? RES_HANDLE_NONE : new_handle;
   spi_bridge_register_stream_cb(op_id, on_session_stream);
   BaseType_t ok = xTaskCreatePinnedToCore(heartbeat_task,
                                           "spi_session_hb",
@@ -372,6 +389,27 @@ uint32_t spi_session_start(spi_id_t op_id,
   ESP_LOGI(TAG, "Session 0x%08lx started for op 0x%04X", (unsigned long)session_id, op_id);
   led_signal_info();
   return session_id;
+}
+
+uint32_t spi_session_start(spi_id_t op_id,
+                           const uint8_t *params,
+                           uint8_t params_len,
+                           spi_session_stream_cb_t on_stream,
+                           spi_session_lost_cb_t on_lost) {
+  return start_session(op_id, params, params_len, on_stream, on_lost, RES_HANDLE_NONE);
+}
+
+uint32_t spi_session_start_ap_monitor(const uint8_t *params,
+                                      uint8_t params_len,
+                                      res_handle_t lease,
+                                      spi_session_stream_cb_t on_stream,
+                                      spi_session_lost_cb_t on_lost) {
+  if (lease == RES_HANDLE_NONE || !resource_handle_valid(lease) || params == NULL ||
+      params_len != AP_MONITOR_PARAMS_SIZE || params[AP_MONITOR_CHANNEL_INDEX] != 0 ||
+      params[AP_MONITOR_MODE_INDEX] > 1 || params[AP_MONITOR_BAND_INDEX] != SPI_WIFI_BAND_DUAL ||
+      params[AP_MONITOR_PRESERVE_INDEX] != 1)
+    return SPI_SESSION_INVALID_ID;
+  return start_session(SPI_ID_WIFI_APP_SNIFFER, params, params_len, on_stream, on_lost, lease);
 }
 
 esp_err_t spi_session_set_ack_interval(uint32_t session_id, uint32_t interval_ms) {
@@ -403,23 +441,33 @@ esp_err_t spi_session_stop(uint32_t session_id) {
     xSemaphoreGive(s_mutex);
     return ESP_ERR_NOT_FOUND;
   }
-  if (s_state.stop_requested) {
+  if (s_state.stop_in_flight) {
     xSemaphoreGive(s_mutex);
-    return ESP_OK;
+    return ESP_ERR_INVALID_STATE;
   }
+  s_state.stop_in_flight = true;
+  bool first_stop = !s_state.stop_requested;
   s_state.stop_requested = true;
-  if (s_state.heartbeat_task != NULL)
+  if (first_stop && s_state.heartbeat_task != NULL)
     xTaskNotifyGive(s_state.heartbeat_task);
   xSemaphoreGive(s_mutex);
 
   spi_session_stop_req_t req = {.session_id = session_id};
-  spi_bridge_send_command(SPI_ID_SESSION_STOP,
-                          (uint8_t *)&req,
-                          sizeof(req),
-                          NULL,
-                          NULL,
-                          0,
-                          spi_bridge_get_timeout(SPI_ID_SESSION_STOP));
+  esp_err_t stop_error = spi_bridge_send_command(SPI_ID_SESSION_STOP,
+                                                 (uint8_t *)&req,
+                                                 sizeof(req),
+                                                 NULL,
+                                                 NULL,
+                                                 0,
+                                                 spi_bridge_get_timeout(SPI_ID_SESSION_STOP));
+
+  if (stop_error != ESP_OK && stop_error != ESP_ERR_NOT_FOUND) {
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_state.session_id == session_id)
+      s_state.stop_in_flight = false;
+    xSemaphoreGive(s_mutex);
+    return stop_error;
+  }
 
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   if (s_state.session_id == session_id) {

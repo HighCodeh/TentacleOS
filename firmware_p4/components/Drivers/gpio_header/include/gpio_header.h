@@ -17,12 +17,9 @@
  * @file gpio_header.h
  * @brief Backend for the external 18-position GPIO header (HighBoy V2).
  *
- * The header is almost entirely the board's own shared buses: SPI3 (display +
- * radios), I2C0 (charger/gauge/LED/haptic), the console UART0, plus the charger
- * CE and USB mux control lines. This driver owns the position table and drives
- * the general-purpose pins; the power rails, grounds, and the four control lines
- * (charger CE, USB mux, console UART) stay read-only and refuse set_mode/write.
- * The remaining shared-bus pins are drivable, with an on-drive warning in the UI.
+ * V2.03 schematic numbering matches docs/pins. Shared SPI/I2C, console,
+ * charger, USB and RFID pins are metadata only here; their owning drivers
+ * arbitrate access. GPIO12 is available only while the GPS diagnostic is idle.
  */
 
 #ifndef GPIO_HEADER_H
@@ -42,8 +39,8 @@ extern "C" {
 
 /** @brief Safety class of a header position. */
 typedef enum {
-  GPIO_HDR_FREE = 0, ///< genuinely free GPIO (GPIO12) — full IN/OUT/PWM, no confirm
-  GPIO_HDR_PERIPH,   ///< single-signal peripheral pin, drivable only while its owner is idle
+  GPIO_HDR_FREE = 0, ///< GPIO12 — shared with the optional GPS diagnostic
+  GPIO_HDR_PERIPH,   ///< single-signal peripheral pin — use its owning driver
   GPIO_HDR_SPI_BUS,  ///< shared SPI3 bus — never raw GPIO
   GPIO_HDR_I2C_BUS,  ///< shared I2C0 bus — use via the I2C master only
   GPIO_HDR_CONSOLE,  ///< console UART0 + P4 strap pin — locked
@@ -70,9 +67,9 @@ typedef struct {
   const char *owner;      ///< what it is shared with (for the detail card)
 } gpio_hdr_info_t;
 
-/** @brief Reset the driver's per-pin state on screen entry. Touches no hardware:
+/** @brief Reserve GPIO12 and reset per-pin state on entry. Touches no hardware:
  *         pins keep their current function until the user drives one. */
-void gpio_header_begin(void);
+esp_err_t gpio_header_begin(void);
 
 /** @brief Number of header positions (always GPIO_HEADER_COUNT). */
 int gpio_header_count(void);
@@ -80,8 +77,8 @@ int gpio_header_count(void);
 /** @brief Static description of position @p idx (0..GPIO_HEADER_COUNT-1). */
 const gpio_hdr_info_t *gpio_header_info(int idx);
 
-/** @brief True if position @p idx may be driven: any GPIO except the locked
- *         control lines (charger CE, USB mux, console UART) and power/ground. */
+/** @brief True if position @p idx is the general-purpose GPIO12 position.
+ *         Shared peripheral and bus positions cannot be reconfigured here. */
 bool gpio_header_is_actionable(int idx);
 
 /** @brief Current mode of position @p idx. */
@@ -108,8 +105,8 @@ esp_err_t gpio_header_pwm_duty(int idx, uint8_t duty_pct);
 /** @brief Current PWM duty (0..100%) of position @p idx. */
 uint8_t gpio_header_pwm_get(int idx);
 
-/** @brief Revert every touched pin to a safe input, stop PWM. Idempotent. */
-void gpio_header_restore_all(void);
+/** @brief Disable touched pads and pause PWM. Failed cleanup retains the lease for retry. */
+esp_err_t gpio_header_restore_all(void);
 
 #ifdef __cplusplus
 }

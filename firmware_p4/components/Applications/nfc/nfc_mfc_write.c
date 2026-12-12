@@ -30,6 +30,7 @@
 #include "nfc_mfc_ndef.h"
 #include "nfc_poller.h"
 #include "poller.h"
+#include "vfs_sdcard.h"
 
 static const char *TAG = "NFC_MFC_WRITE";
 
@@ -176,13 +177,22 @@ static hb_nfc_err_t write_and_verify(write_ctx_t *wc, int sector, int block, tar
 
 static hb_nfc_err_t load_dump(const char *path,
                               uint8_t blocks[NFC_MFC1K_BLOCKS][NFC_MFC_BLOCK_SIZE]) {
+  if (!vfs_sdcard_try_acquire())
+    return ESP_ERR_INVALID_STATE;
+  hb_nfc_err_t error = HB_NFC_ERR_NOT_FOUND;
   FILE *fp = fopen(path, "rb");
   if (fp == NULL)
-    return HB_NFC_ERR_NOT_FOUND;
+    goto cleanup;
   size_t count = fread(blocks, NFC_MFC_BLOCK_SIZE, NFC_MFC1K_BLOCKS, fp);
   int extra = fgetc(fp);
-  fclose(fp);
-  return count == NFC_MFC1K_BLOCKS && extra == EOF ? HB_NFC_OK : HB_NFC_ERR_PARAM;
+  bool read_failed = ferror(fp) != 0;
+  int close_error = fclose(fp);
+  error = read_failed || close_error != 0             ? HB_NFC_ERR_INTERNAL
+          : count == NFC_MFC1K_BLOCKS && extra == EOF ? HB_NFC_OK
+                                                      : HB_NFC_ERR_PARAM;
+cleanup:
+  vfs_sdcard_release();
+  return error;
 }
 
 static bool sector_has_writes(const write_ctx_t *wc, int sector) {

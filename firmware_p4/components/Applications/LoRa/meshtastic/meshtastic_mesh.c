@@ -187,8 +187,11 @@ static uint16_t enc_field_bytes(uint8_t *buf, uint8_t fn, const uint8_t *data, u
 
 static bool mesh_crypt_with_psk(
     const uint8_t *psk, uint32_t from_node, uint32_t packet_id, uint8_t *data, size_t len) {
-  if (psk == NULL)
-    psk = mt_channel_primary_psk();
+  uint8_t primary_psk[MT_PSK_SIZE];
+  if (psk == NULL) {
+    mt_channel_primary_psk(primary_psk);
+    psk = primary_psk;
+  }
 
   uint8_t nonce[16];
   memset(nonce, 0, sizeof(nonce));
@@ -584,11 +587,11 @@ static void process_rx_packet(const sx1262_packet_t *pkt) {
     }
   }
 
-  const uint8_t *psk = NULL;
+  uint8_t psk[MT_PSK_SIZE];
   uint8_t ch_idx = 0;
   if (!pki_decrypted) {
-    if (!mt_channel_lookup_by_hash(hdr.channel, &ch_idx, &psk)) {
-      psk = mt_channel_primary_psk();
+    if (!mt_channel_lookup_by_hash(hdr.channel, &ch_idx, psk)) {
+      mt_channel_primary_psk(psk);
     }
     memcpy(decrypted, pkt->buf + MT_HEADER_SIZE, payload_len);
     if (!mesh_crypt_with_psk(psk, hdr.from, hdr.id, decrypted, payload_len))
@@ -732,7 +735,18 @@ static void process_rx_packet(const sx1262_packet_t *pkt) {
   }
 }
 
-static uint32_t s_tx_pkt_id = 0;
+static _Atomic uint32_t s_tx_pkt_id;
+
+static uint32_t next_packet_id(void) {
+  uint32_t current = atomic_load(&s_tx_pkt_id);
+  uint32_t next;
+  do {
+    next = current == 0 ? esp_random() : current + 1;
+    if (next == 0)
+      next = 1;
+  } while (!atomic_compare_exchange_weak(&s_tx_pkt_id, &current, next));
+  return next;
+}
 
 static uint16_t build_wire_packet(uint8_t *out,
                                   uint32_t to,
@@ -746,9 +760,7 @@ static uint16_t build_wire_packet(uint8_t *out,
   if (cipher_len > MT_MAX_PAYLOAD)
     return 0;
 
-  if (s_tx_pkt_id == 0)
-    s_tx_pkt_id = esp_random();
-  uint32_t pkt_id = s_tx_pkt_id++;
+  uint32_t pkt_id = next_packet_id();
   if (out_pkt_id)
     *out_pkt_id = pkt_id;
 
@@ -912,6 +924,30 @@ esp_err_t meshtastic_mesh_send_data(uint32_t to,
                                     uint32_t request_id,
                                     bool want_ack,
                                     bool want_response) {
+  return meshtastic_mesh_send_data_tracked(to,
+                                           channel,
+                                           hop_limit,
+                                           portnum,
+                                           payload,
+                                           plen,
+                                           request_id,
+                                           want_ack,
+                                           want_response,
+                                           NULL,
+                                           NULL);
+}
+
+esp_err_t meshtastic_mesh_send_data_tracked(uint32_t to,
+                                            uint8_t channel,
+                                            uint8_t hop_limit,
+                                            uint8_t portnum,
+                                            const uint8_t *payload,
+                                            uint16_t plen,
+                                            uint32_t request_id,
+                                            bool want_ack,
+                                            bool want_response,
+                                            meshtastic_mesh_packet_cb_t callback,
+                                            void *context) {
   if (plen > 200)
     return ESP_ERR_INVALID_SIZE;
 
@@ -931,7 +967,9 @@ esp_err_t meshtastic_mesh_send_data(uint32_t to,
   if (to == s_node_num || to == 0) {
     uint8_t mp[320];
     uint16_t mp_len = 0;
-    uint32_t local_id = esp_random();
+    uint32_t local_id = next_packet_id();
+    if (callback != NULL && !callback(local_id, context))
+      return ESP_ERR_INVALID_STATE;
     mp_len += enc_field_fixed32(&mp[mp_len], 1, s_node_num);
     mp_len += enc_field_fixed32(&mp[mp_len], 2, s_node_num);
     mp_len += enc_field_varint(&mp[mp_len], 3, channel);
@@ -957,6 +995,8 @@ esp_err_t meshtastic_mesh_send_data(uint32_t to,
       build_wire_packet(wire, to, channel, hop_limit, data, d_len, &pkt_id, peer_pub);
   if (wire_len == 0)
     return ESP_ERR_INVALID_ARG;
+  if (callback != NULL && !callback(pkt_id, context))
+    return ESP_ERR_INVALID_STATE;
 
   if (want_ack) {
     wire[12] |= MT_WANT_ACK_MASK;
@@ -1108,9 +1148,7 @@ esp_err_t meshtastic_mesh_send(const uint8_t *mp_data, uint16_t mp_len) {
   }
 
   if (pkt_id == 0) {
-    if (s_tx_pkt_id == 0)
-      s_tx_pkt_id = esp_random();
-    pkt_id = s_tx_pkt_id++;
+    pkt_id = next_packet_id();
   }
 
   from = s_node_num;
@@ -1358,7 +1396,9 @@ static void mesh_task(void *arg) {
 esp_err_t meshtastic_mesh_init(uint32_t node_num) {
   s_node_num = node_num;
   mt_pkt_history_init();
-  mt_channels_init();
+  esp_err_t channel_error = mt_channels_init();
+  if (channel_error != ESP_OK)
+    return channel_error;
 
   memset(s_tx_queue, 0, sizeof(s_tx_queue));
   if (s_tx_mutex == NULL) {

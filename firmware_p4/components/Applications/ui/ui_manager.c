@@ -135,6 +135,7 @@
 #include "system_update_ui.h"
 #include "c5_console_ui.h"
 #include "c5_status_ui.h"
+#include "c5_update_ui.h"
 #include "led_ctrl_ui.h"
 #include "lora_traceroute_ui.h"
 #include "lora_rnode_ui.h"
@@ -171,6 +172,7 @@
 #include "wifi_packets_ui.h"
 #include "wifi_evil_twin_ui.h"
 #include "ble_companion_ui.h"
+#include "companion_session.h"
 #include "ble_spam_ui.h"
 #include "display_settings_ui.h"
 #include "interface_settings_ui.h"
@@ -457,6 +459,12 @@ typedef void (*ui_close_fn_t)(void);
 
 static ui_close_fn_t screen_close_fn(screen_id_t s) {
   switch (s) {
+    case SCREEN_C5_UPDATE:
+      return ui_c5_update_close;
+    case SCREEN_C5_STATUS:
+      return ui_c5_status_close;
+    case SCREEN_NFC_CONFIG:
+      return ui_nfc_config_close;
     case SCREEN_APPS:
       return ui_apps_close;
     case SCREEN_SYSTEM_UPDATE:
@@ -861,6 +869,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_subghz_send_open;
     case SCREEN_SYSTEM_UPDATE:
       return ui_system_update_open;
+    case SCREEN_C5_UPDATE:
+      return ui_c5_update_open;
     case SCREEN_C5_STATUS:
       return ui_c5_status_open;
     case SCREEN_C5_CONSOLE:
@@ -1098,6 +1108,8 @@ void ui_prepare_shutdown(void) {
 }
 
 void ui_switch_screen(screen_id_t new_screen) {
+  if (companion_session_is_exclusive())
+    return;
   ui_open_fn_t open_fn = screen_open_fn(new_screen);
   if (open_fn == NULL) {
     ESP_LOGW(TAG, "Screen %d not available — staying put", (int)new_screen);

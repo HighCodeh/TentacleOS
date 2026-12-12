@@ -384,6 +384,9 @@ esp_err_t script_bindings_call(script_bindings_t *bindings, script_bindings_call
       break;
   if (method == SCRIPT_METHOD_COUNT)
     return ESP_ERR_NOT_SUPPORTED;
+  if (bindings->is_display_blocked && strncmp(call->method, "ui.", sizeof("ui.") - 1) == 0 &&
+      method != SCRIPT_BINDINGS_UI_METRICS)
+    return ESP_ERR_NOT_SUPPORTED;
   const script_bindings_method_t *entry = &METHODS[method];
   if ((bindings->caps & entry->caps) != entry->caps)
     return ESP_ERR_NOT_SUPPORTED;

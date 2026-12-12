@@ -36,6 +36,8 @@ void vfs_sdcard_release(void);
 
 esp_err_t vfs_sdcard_init(void);
 esp_err_t vfs_sdcard_deinit(void);
+// Hold lifecycle exclusion across both steps; refuse open files before unmount.
+esp_err_t vfs_sdcard_remount(void);
 
 bool vfs_sdcard_is_mounted(void);
 void vfs_sdcard_print_info(void);
@@ -89,6 +91,13 @@ const char *vfs_sdcard_fs_type(void);
  * @return ESP_OK on success, ESP_ERR_INVALID_STATE if not mounted, or an I/O error.
  */
 esp_err_t vfs_sdcard_benchmark(float *out_read_mbs, float *out_write_mbs);
+
+// Worker callback: false cancels between chunks. Caller owns the lifecycle lease.
+typedef bool (*vfs_sdcard_benchmark_cb_t)(uint8_t percent, void *context);
+esp_err_t vfs_sdcard_benchmark_progress(float *out_read_mbs,
+                                        float *out_write_mbs,
+                                        vfs_sdcard_benchmark_cb_t callback,
+                                        void *context);
 
 esp_err_t vfs_register_sd_backend(void);
 esp_err_t vfs_unregister_sd_backend(void);

@@ -23,6 +23,7 @@
 #include "esp_err.h"
 
 #include "port_scan.h"
+#include "resource_mgr.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -146,6 +147,8 @@ typedef struct {
 
 esp_err_t port_scanner_validate(const port_scanner_config_t *config);
 esp_err_t port_scanner_start(const port_scanner_config_t *config);
+// Caller retains the Wi-Fi lease until the scanner becomes idle.
+esp_err_t port_scanner_start_with_lease(const port_scanner_config_t *config, res_handle_t lease);
 void port_scanner_stop(void);
 void port_scanner_get_snapshot(port_scanner_snapshot_t *out_snapshot);
 bool port_scanner_get_result(uint16_t index, port_scan_result_t *out_result);
@@ -154,6 +157,7 @@ esp_err_t port_scanner_request_page(const char *path, uint32_t page);
 esp_err_t port_scanner_browse(const port_scanner_browse_request_t *request);
 void port_scanner_get_page(port_scanner_page_t *out_page);
 void port_scanner_close_page(void);
+bool port_scanner_is_browsing(void);
 
 #ifdef __cplusplus
 }

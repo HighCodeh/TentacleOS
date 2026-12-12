@@ -79,6 +79,7 @@ void sys_time_init(void);
  *   - ESP_OK on success
  *   - ESP_ERR_INVALID_ARG if @p epoch is implausibly early
  *   - ESP_FAIL if the clock could not be set
+ *   - NVS error if the running clock changed but persistence failed
  */
 esp_err_t sys_time_set(time_t epoch, sys_time_source_t source);
 

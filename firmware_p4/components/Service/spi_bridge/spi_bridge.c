@@ -54,9 +54,8 @@ static const char *TAG = "SPI_BRIDGE_P4";
 // its RX and TX transactions (a longer window for payload-carrying commands like
 // OTA_DATA) desyncs it, and the response is then read as garbage for the whole
 // timeout - which was making the C5 OTA fall back to slow per-chunk resyncs.
-#define SPI_POLL_PREWAIT_US            400
-#define SPI_CACHED_REQUEST_RETRY_US    20000
-#define SPI_CACHED_REQUEST_RETRY_LIMIT 3
+#define SPI_POLL_PREWAIT_US         400
+#define SPI_CACHED_REQUEST_RETRY_US 20000
 
 // All transport state and DMA scratch are owned by the bridge mutex.
 static uint64_t s_master_session;
@@ -70,6 +69,42 @@ static EXT_RAM_BSS_ATTR uint8_t s_wire_rx[SPI_TRANSPORT_STREAM_SIZE];
 static EXT_RAM_BSS_ATTR uint8_t s_cached_request[SPI_TRANSPORT_STREAM_SIZE];
 static bool s_can_retry_request;
 static size_t s_cached_request_size;
+
+typedef struct {
+  uint32_t raw_zero, raw_ones, invalid_envelope, other_session, other_sequence;
+  uint32_t other_kind, oversized, accepted;
+} spi_wire_diag_t;
+static spi_wire_diag_t s_wire_diag;
+
+static void record_wire_reply(const uint8_t *wire,
+                              size_t size,
+                              const spi_transport_header_t *reply,
+                              bool is_valid,
+                              size_t capacity) {
+  uint32_t *counter;
+  if (!is_valid) {
+    bool is_zero = true, is_ones = true;
+    for (size_t i = 0; i < size && (is_zero || is_ones); ++i) {
+      is_zero = is_zero && wire[i] == 0;
+      is_ones = is_ones && wire[i] == UINT8_MAX;
+    }
+    counter = is_zero   ? &s_wire_diag.raw_zero
+              : is_ones ? &s_wire_diag.raw_ones
+                        : &s_wire_diag.invalid_envelope;
+  } else if (reply->kind != SPI_TRANSPORT_RESPONSE) {
+    counter = &s_wire_diag.other_kind;
+  } else if (reply->master_session != s_master_session || reply->slave_session != s_slave_session) {
+    counter = &s_wire_diag.other_session;
+  } else if (reply->sequence != s_transaction) {
+    counter = &s_wire_diag.other_sequence;
+  } else if (reply->frame_size > capacity) {
+    counter = &s_wire_diag.oversized;
+  } else {
+    counter = &s_wire_diag.accepted;
+  }
+  if (*counter != UINT32_MAX)
+    ++*counter;
+}
 
 static uint64_t new_session(void) {
   uint64_t session;
@@ -163,8 +198,12 @@ static esp_err_t transport_send_frame(const uint8_t *frame, size_t frame_size, i
   const spi_header_t *header = (const spi_header_t *)frame;
   spi_id_t command = spi_header_cmd(header);
   s_can_retry_request = SPI_CMD_CAT(command) == SPI_CAT_ETHERNET || command == SPI_ID_HOST_TX ||
-                        command == SPI_ID_HOST_STATUS || command == SPI_ID_BOARD_NEGOTIATE ||
-                        command == SPI_ID_BOARD_STATE || command == SPI_ID_BOARD_SET;
+                        command == SPI_ID_HOST_STATUS || command == SPI_ID_HOST_WEB_STATUS ||
+                        command == SPI_ID_HOST_WEB_TX || command == SPI_ID_HOST_WEB_RX ||
+                        command == SPI_ID_SYSTEM_STATUS || command == SPI_ID_SYSTEM_PING ||
+                        command == SPI_ID_SYSTEM_STREAM || command == SPI_ID_WIFI_SCAN_STATUS ||
+                        command == SPI_ID_BOARD_NEGOTIATE || command == SPI_ID_BOARD_STATE ||
+                        command == SPI_ID_BOARD_SET;
   s_cached_request_size = frame_size + SPI_TRANSPORT_HEADER_SIZE;
   if (s_can_retry_request)
     memcpy(s_cached_request, s_wire_tx, s_cached_request_size);
@@ -198,9 +237,11 @@ static esp_err_t transport_read(uint8_t *out_frame, size_t frame_size) {
     return ret;
   }
   spi_transport_header_t reply;
-  if (spi_transport_valid(s_wire_rx, wire_size, &reply) && transport_recovery(&reply))
+  bool is_valid = spi_transport_valid(s_wire_rx, wire_size, &reply);
+  record_wire_reply(s_wire_rx, wire_size, &reply, is_valid, frame_size);
+  if (is_valid && transport_recovery(&reply))
     return ESP_ERR_INVALID_STATE;
-  if (spi_transport_valid(s_wire_rx, wire_size, &reply) && reply.frame_size <= frame_size &&
+  if (is_valid && reply.frame_size <= frame_size &&
       spi_transport_matches(&reply, s_master_session, s_slave_session, s_transaction))
     memcpy(out_frame, s_wire_rx + SPI_TRANSPORT_HEADER_SIZE, reply.frame_size);
   return ESP_OK;
@@ -257,7 +298,7 @@ static uint32_t s_rx_serial = 0;
 static uint32_t s_rx_success = 0;
 
 typedef struct {
-  uint32_t serial, polls, zero, ones, bad_sync, bad_type, bad_len, bad_crc, wrong_id;
+  uint32_t serial, polls, zero, ones, bad_sync, bad_type, bad_len, bad_crc, wrong_id, retries;
   int64_t started;
   // Only the first nonblank bad-sync command frame. Analyse after failure,
   // never during polling; these bytes are transient and are never logged.
@@ -317,7 +358,7 @@ static void log_rx_failure(const rx_diag_t *d, uint16_t cmd, esp_err_t error) {
   // pairing material, SSIDs or audio; blank polls stay silent individually.
   ESP_LOGW(TAG,
            "rx_fail cmd=0x%04x serial=%lu ok=%lu hz=%lu err=0x%x ms=%lu "
-           "polls=%lu zero=%lu ones=%lu sync=%lu type=%lu len=%lu crc=%lu other=%lu",
+           "polls=%lu zero=%lu ones=%lu sync=%lu type=%lu len=%lu crc=%lu other=%lu retries=%lu",
            (unsigned)cmd,
            (unsigned long)d->serial,
            (unsigned long)s_rx_success,
@@ -331,7 +372,20 @@ static void log_rx_failure(const rx_diag_t *d, uint16_t cmd, esp_err_t error) {
            (unsigned long)d->bad_type,
            (unsigned long)d->bad_len,
            (unsigned long)d->bad_crc,
-           (unsigned long)d->wrong_id);
+           (unsigned long)d->wrong_id,
+           (unsigned long)d->retries);
+  ESP_LOGW(TAG,
+           "rx_wire cmd=0x%04x zero=%lu ones=%lu invalid=%lu session=%lu sequence=%lu "
+           "kind=%lu oversized=%lu accepted=%lu",
+           (unsigned)cmd,
+           (unsigned long)s_wire_diag.raw_zero,
+           (unsigned long)s_wire_diag.raw_ones,
+           (unsigned long)s_wire_diag.invalid_envelope,
+           (unsigned long)s_wire_diag.other_session,
+           (unsigned long)s_wire_diag.other_sequence,
+           (unsigned long)s_wire_diag.other_kind,
+           (unsigned long)s_wire_diag.oversized,
+           (unsigned long)s_wire_diag.accepted);
   if (d->sample_poll) {
     rx_shape_t shape = classify_rx_shape(d->sample, sizeof(d->sample), cmd);
     ESP_LOGW(TAG,
@@ -438,6 +492,7 @@ static esp_err_t recv_frame(uint8_t *tx_buf,
                             bool match_cmd,
                             int64_t deadline) {
   rx_diag_t diag = {.serial = ++s_rx_serial, .started = esp_timer_get_time()};
+  memset(&s_wire_diag, 0, sizeof(s_wire_diag));
   memset(tx_buf, 0, frame_size);
 
   if (s_bridge_mode == SPI_BRIDGE_MODE_IRQ) {
@@ -462,7 +517,6 @@ static esp_err_t recv_frame(uint8_t *tx_buf,
   // POLL mode.
   esp_rom_delay_us(SPI_POLL_PREWAIT_US); // let the slave arm its response first
   uint32_t tries = 0;
-  uint32_t cached_retries = 0;
   int64_t next_cached_retry = diag.started + SPI_CACHED_REQUEST_RETRY_US;
   while (esp_timer_get_time() < deadline) {
     memset(rx_buf, 0, frame_size);
@@ -539,8 +593,7 @@ static esp_err_t recv_frame(uint8_t *tx_buf,
       }
     }
     int64_t now = esp_timer_get_time();
-    if (match_cmd && s_can_retry_request && cached_retries < SPI_CACHED_REQUEST_RETRY_LIMIT &&
-        now >= next_cached_retry && now < deadline) {
+    if (match_cmd && s_can_retry_request && now >= next_cached_retry && now < deadline) {
       // The locked session/sequence stays identical: C5 returns its cache without redispatch.
       ret = spi_bridge_phy_transmit(s_cached_request, NULL, s_cached_request_size);
       if (ret != ESP_OK) {
@@ -548,7 +601,7 @@ static esp_err_t recv_frame(uint8_t *tx_buf,
         log_rx_failure(&diag, expect_cmd, ret);
         return ret;
       }
-      ++cached_retries;
+      ++diag.retries;
       next_cached_retry = now + SPI_CACHED_REQUEST_RETRY_US;
     }
     if (tries++ < SPI_POLL_FAST_TRIES) {
@@ -825,10 +878,13 @@ static esp_err_t send_command(spi_id_t id,
                               uint8_t *out_payload,
                               size_t out_capacity,
                               uint32_t timeout_ms,
-                              bool is_locked) {
+                              bool is_locked,
+                              spi_bridge_phase_t *out_phase) {
   const int64_t started = esp_timer_get_time();
   const int64_t deadline = started + (int64_t)timeout_ms * 1000;
   spi_bridge_phase_t phase = SPI_BRIDGE_PHASE_LOCAL;
+  if (out_phase != NULL)
+    *out_phase = phase;
   if ((!payload && len) || !timeout_ms)
     return retain_failure(id, phase, started, ESP_ERR_INVALID_ARG);
   if (s_suspended || !recovery_allows_command(id) ||
@@ -848,6 +904,8 @@ static esp_err_t send_command(spi_id_t id,
   if (!s_spi_mutex)
     return retain_failure(id, phase, started, ESP_ERR_NO_MEM);
   phase = SPI_BRIDGE_PHASE_LOCK;
+  if (out_phase != NULL)
+    *out_phase = phase;
   int64_t remaining = deadline - esp_timer_get_time();
   if (remaining <= 0 ||
       (!is_locked &&
@@ -855,6 +913,8 @@ static esp_err_t send_command(spi_id_t id,
     return retain_failure(id, phase, started, ESP_ERR_TIMEOUT);
   }
   phase = SPI_BRIDGE_PHASE_LOCAL;
+  if (out_phase != NULL)
+    *out_phase = phase;
   if (s_suspended || !recovery_allows_command(id) ||
       (!s_bridge_alive && id != SPI_ID_SYSTEM_PING &&
        atomic_load(&s_recovery_owner) != xTaskGetCurrentTaskHandle())) {
@@ -869,6 +929,8 @@ static esp_err_t send_command(spi_id_t id,
     return retain_failure(id, phase, started, ESP_ERR_INVALID_STATE);
   }
   phase = SPI_BRIDGE_PHASE_SEND;
+  if (out_phase != NULL)
+    *out_phase = phase;
   s_is_command_in_flight = true;
 
   spi_header_t header = {.sync = SPI_SYNC_BYTE,
@@ -900,6 +962,8 @@ static esp_err_t send_command(spi_id_t id,
   }
 
   phase = SPI_BRIDGE_PHASE_RECEIVE;
+  if (out_phase != NULL)
+    *out_phase = phase;
   ret = recv_frame(tx_buf, rx_buf, SPI_FRAME_SIZE, id, true, deadline);
   if (ret != ESP_OK) {
     s_transport_ready = false;
@@ -912,6 +976,8 @@ static esp_err_t send_command(spi_id_t id,
   }
 
   phase = SPI_BRIDGE_PHASE_VALIDATE;
+  if (out_phase != NULL)
+    *out_phase = phase;
   spi_header_t *resp = (spi_header_t *)rx_buf;
 
   if (resp->sync != SPI_SYNC_BYTE) {
@@ -986,6 +1052,8 @@ static esp_err_t send_command(spi_id_t id,
       status != SPI_STATUS_OK)
     s_peer_may_sleep = false;
   phase = SPI_BRIDGE_PHASE_PEER;
+  if (out_phase != NULL)
+    *out_phase = phase;
   esp_err_t out = status_to_err(status);
   s_is_command_in_flight = false;
   if (!is_locked)
@@ -1000,7 +1068,20 @@ esp_err_t spi_bridge_send_command(spi_id_t id,
                                   uint8_t *out_payload,
                                   size_t out_capacity,
                                   uint32_t timeout_ms) {
-  return send_command(id, payload, len, out_header, out_payload, out_capacity, timeout_ms, false);
+  return send_command(
+      id, payload, len, out_header, out_payload, out_capacity, timeout_ms, false, NULL);
+}
+
+esp_err_t spi_bridge_send_command_with_phase(spi_id_t id,
+                                             const uint8_t *payload,
+                                             uint8_t len,
+                                             spi_header_t *out_header,
+                                             uint8_t *out_payload,
+                                             size_t out_capacity,
+                                             uint32_t timeout_ms,
+                                             spi_bridge_phase_t *out_phase) {
+  return send_command(
+      id, payload, len, out_header, out_payload, out_capacity, timeout_ms, false, out_phase);
 }
 
 esp_err_t spi_bridge_request_deep_sleep_locked(uint32_t timeout_ms) {
@@ -1008,7 +1089,7 @@ esp_err_t spi_bridge_request_deep_sleep_locked(uint32_t timeout_ms) {
   if (s_spi_mutex == NULL)
     return ESP_ERR_INVALID_STATE;
   return send_command(
-      SPI_ID_SYSTEM_POWER_STATE, request, sizeof(request), NULL, NULL, 0, timeout_ms, true);
+      SPI_ID_SYSTEM_POWER_STATE, request, sizeof(request), NULL, NULL, 0, timeout_ms, true, NULL);
 }
 
 static esp_err_t decode_ethernet_reply(const uint8_t *frame,

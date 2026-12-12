@@ -99,7 +99,10 @@ esp_err_t meshcore_send_advert_throttled(void) {
 esp_err_t meshcore_send_grp_txt(uint8_t channel_idx, const char *text) {
   if (channel_idx >= MESHCORE_MAX_CHANNELS)
     return ESP_ERR_INVALID_ARG;
-  const meshcore_channel_t *ch = meshcore_channel_get(channel_idx);
+  meshcore_channel_t snapshot;
+  const meshcore_channel_t *ch =
+      meshcore_channel_snapshot(channel_idx, &snapshot) == ESP_OK && snapshot.is_used ? &snapshot
+                                                                                      : NULL;
   if (ch == NULL)
     return ESP_ERR_NOT_FOUND;
   if (text == NULL)
@@ -441,17 +444,17 @@ static void process_grp_txt(const meshcore_packet_view_t *pkt) {
     return;
   }
   uint8_t ch_hash = pkt->payload[0];
-  const meshcore_channel_t *channels = mc_channels_array();
 
   for (int idx = 0; idx < MESHCORE_MAX_CHANNELS; idx++) {
-    if (!channels[idx].is_used)
+    meshcore_channel_t channel;
+    if (meshcore_channel_snapshot((uint8_t)idx, &channel) != ESP_OK || !channel.is_used)
       continue;
-    if (channels[idx].hash != ch_hash)
+    if (channel.hash != ch_hash)
       continue;
 
     uint8_t shared[32];
     memset(shared, 0, 32);
-    memcpy(shared, channels[idx].secret, 16);
+    memcpy(shared, channel.secret, 16);
 
     uint8_t plaintext[MC_TEXT_PLAINTEXT_MAX];
     int pt_len =

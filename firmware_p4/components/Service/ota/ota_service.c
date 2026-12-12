@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ota_service.h"
+#include "ota_audit.h"
 #include "ota_migration.h"
 #include "spi_bridge.h"
 
@@ -280,6 +281,7 @@ esp_err_t ota_start_update(ota_progress_cb_t progress_cb) {
     goto cleanup;
   }
 
+  (void)ota_audit_record("installer", "p4", "image_written", ESP_OK, update_partition->label);
   ret = esp_ota_set_boot_partition(update_partition);
   if (ret != ESP_OK) {
     ESP_LOGE(TAG, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(ret));
@@ -290,6 +292,7 @@ esp_err_t ota_start_update(ota_progress_cb_t progress_cb) {
     progress_cb(PROGRESS_REBOOT, "Update complete. Rebooting...");
   }
 
+  (void)ota_audit_record("installer", "p4", "partition_selected", ESP_OK, update_partition->label);
   ESP_LOGI(TAG, "OTA successful. Rebooting...");
   s_state = OTA_STATE_REBOOTING;
 
@@ -302,6 +305,7 @@ esp_err_t ota_start_update(ota_progress_cb_t progress_cb) {
   return ESP_OK; // Never reached
 
 cleanup:
+  (void)ota_audit_record("installer", "p4", "installation_failed", ret, "Image not confirmed");
   s_state = OTA_STATE_ERROR;
   if (ota_begun) {
     s_pending_handle = ota_handle;
@@ -349,6 +353,7 @@ static bool ota_local_health_ok(void) {
 }
 
 esp_err_t ota_post_boot_check(void) {
+  ota_audit_boot();
   const esp_partition_t *running = esp_ota_get_running_partition();
   if (running == NULL) {
     ESP_LOGE(TAG, "Could not determine running partition");
@@ -375,18 +380,23 @@ esp_err_t ota_post_boot_check(void) {
   if (!ota_local_health_ok()) {
     // Do NOT confirm: the bootloader rolls back to the previous good image on the
     // next reboot. This is the safety net for a broken update.
+    (void)ota_audit_record("boot", "p4", "health_failed", ESP_FAIL, "Rollback on next boot");
     ESP_LOGE(TAG, "Local health check failed — NOT confirming; rollback on next reboot");
     return ESP_FAIL;
   }
 
   ret = esp_ota_mark_app_valid_cancel_rollback();
   if (ret != ESP_OK) {
+    (void)ota_audit_record("boot", "p4", "confirmation_failed", ret, "mark_app_valid");
     ESP_LOGE(TAG, "OTA confirmation failed: %s", esp_err_to_name(ret));
     return ret;
   }
   ret = ota_migration_confirm();
-  if (ret != ESP_OK)
+  if (ret != ESP_OK) {
+    (void)ota_audit_record("boot", "p4", "confirmation_failed", ret, "Migration journal");
     return ret;
+  }
+  (void)ota_audit_record("boot", "p4", "boot_confirmed", ESP_OK, FIRMWARE_VERSION);
   ESP_LOGI(TAG, "Firmware update confirmed: v%s", FIRMWARE_VERSION);
   ota_sync_version_to_assets();
   return ESP_OK;

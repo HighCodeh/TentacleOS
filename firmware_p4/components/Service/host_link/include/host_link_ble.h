@@ -42,6 +42,8 @@ esp_err_t host_link_ble_start(void);
 
 /** @brief Ask the C5 to stop the GATT server. */
 esp_err_t host_link_ble_stop(void);
+bool host_link_ble_reserve(void);
+bool host_link_ble_unreserve(void);
 
 /** @brief True if a companion is connected over BLE. */
 bool host_link_ble_is_connected(void);

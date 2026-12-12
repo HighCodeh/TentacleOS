@@ -23,6 +23,8 @@ extern "C" {
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "esp_err.h"
+
 /**
  * @brief Device role identifiers.
  *
@@ -76,6 +78,7 @@ mt_role_t mt_role_current(void);
  * (ROUTER -> CORE_PORTNUMS_ONLY, CLIENT_HIDDEN -> LOCAL_ONLY,
  * REPEATER -> ALL_SKIP_DECODING, others -> ALL).
  */
+esp_err_t mt_role_save(mt_role_t role);
 void mt_role_set(mt_role_t role);
 
 /**

@@ -16,6 +16,9 @@
 #ifndef HOST_LINK_DISPATCH_H
 #define HOST_LINK_DISPATCH_H
 
+#define HOST_LINK_MAX_HANDLERS     64U
+#define HOST_LINK_DYNAMIC_HANDLERS 8U
+
 #ifdef __cplusplus
 extern "C" {
 #endif

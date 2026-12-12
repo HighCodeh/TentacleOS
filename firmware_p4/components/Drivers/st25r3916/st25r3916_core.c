@@ -291,6 +291,7 @@ esp_err_t st25r3916_core_field_off(void) {
   }
   s_drv.is_field_on = false;
   s_drv.has_field_fault = false;
+  rf_frontend_release(RF_FRONTEND_NFC_13MHZ);
   return ESP_OK;
 }
 

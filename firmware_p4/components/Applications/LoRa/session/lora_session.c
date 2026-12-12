@@ -556,6 +556,60 @@ uint16_t lora_session_msg_since(uint32_t *io_seq, lora_msg_t *out, uint16_t max)
   return copied;
 }
 
+esp_err_t lora_session_peer_key(const uint8_t *peer,
+                                uint8_t peer_len,
+                                uint8_t out_key[LORA_SESSION_PUBLIC_KEY_BYTES],
+                                bool *out_has_key) {
+  if (peer == NULL || out_key == NULL || out_has_key == NULL)
+    return ESP_ERR_INVALID_ARG;
+  *out_has_key = false;
+  memset(out_key, 0, LORA_SESSION_PUBLIC_KEY_BYTES);
+  lora_proto_t protocol = lora_session_active();
+  if (protocol != LORA_PROTO_MESHTASTIC && protocol != LORA_PROTO_MESHCORE)
+    return ESP_ERR_INVALID_STATE;
+  if (peer_len !=
+      (protocol == LORA_PROTO_MESHTASTIC ? sizeof(uint32_t) : LORA_SESSION_PUBLIC_KEY_BYTES))
+    return ESP_ERR_INVALID_ARG;
+  uint16_t count = 0;
+  esp_err_t error = protocol == LORA_PROTO_MESHTASTIC ? mt_nodedb_snapshot(0, NULL, &count)
+                                                      : meshcore_contacts_snapshot(0, NULL, &count);
+  if (error != ESP_OK)
+    return error;
+  uint32_t node_num = 0;
+  if (protocol == LORA_PROTO_MESHTASTIC) {
+    for (uint8_t index = 0; index < sizeof(node_num); index++)
+      node_num = (node_num << 8) | peer[index];
+  }
+  for (uint16_t index = 0; index < count; index++) {
+    if (lora_session_active() != protocol)
+      return ESP_ERR_INVALID_STATE;
+    uint16_t current_count;
+    if (protocol == LORA_PROTO_MESHTASTIC) {
+      mt_node_entry_t entry;
+      error = mt_nodedb_snapshot(index, &entry, &current_count);
+      if (error != ESP_OK)
+        return error;
+      if (entry.num != node_num)
+        continue;
+      if (entry.has_public_key) {
+        memcpy(out_key, entry.public_key, LORA_SESSION_PUBLIC_KEY_BYTES);
+        *out_has_key = true;
+      }
+      return ESP_OK;
+    }
+    meshcore_contact_t entry;
+    error = meshcore_contacts_snapshot(index, &entry, &current_count);
+    if (error != ESP_OK)
+      return error;
+    if (memcmp(entry.pub_key, peer, LORA_SESSION_PUBLIC_KEY_BYTES) != 0)
+      continue;
+    memcpy(out_key, entry.pub_key, LORA_SESSION_PUBLIC_KEY_BYTES);
+    *out_has_key = true;
+    return ESP_OK;
+  }
+  return ESP_ERR_NOT_FOUND;
+}
+
 esp_err_t lora_session_nodes_snapshot(uint16_t index, lora_node_t *out, uint16_t *out_count) {
   if (out_count == NULL)
     return ESP_ERR_INVALID_ARG;

@@ -38,20 +38,96 @@ static const char *TAG = "MT_MODULES";
 
 static uint32_t s_our_node = 0;
 
-static uint64_t dec_varint(const uint8_t *buf, uint16_t max_len, uint16_t *out_consumed) {
+#define DATA_VARINT_BYTES  10U
+#define DATA_VARINT_SHIFT  7U
+#define DATA_VARINT_MASK   0x7FU
+#define DATA_VARINT_MORE   0x80U
+#define DATA_FIXED32_BYTES 4U
+#define DATA_FIXED64_BYTES 8U
+#define DATA_MAX_FIELD     0x1FFFFFFFU
+
+static bool
+dec_varint(const uint8_t *buf, uint16_t length, uint16_t *out_used, uint64_t *out_value) {
+  *out_used = 0;
   uint64_t value = 0;
-  uint16_t shift = 0;
-  uint16_t i = 0;
-  while (i < max_len && i < 10) {
-    uint8_t byte = buf[i++];
-    value |= ((uint64_t)(byte & 0x7F)) << shift;
-    if (!(byte & 0x80))
-      break;
-    shift += 7;
+  for (uint16_t index = 0; index < length && index < DATA_VARINT_BYTES; index++) {
+    uint8_t byte = buf[index];
+    if (index == DATA_VARINT_BYTES - 1 && byte > 1)
+      return false;
+    value |= (uint64_t)(byte & DATA_VARINT_MASK) << (index * DATA_VARINT_SHIFT);
+    if (!(byte & DATA_VARINT_MORE)) {
+      *out_used = index + 1;
+      *out_value = value;
+      return true;
+    }
   }
-  if (out_consumed != NULL)
-    *out_consumed = i;
-  return value;
+  return false;
+}
+
+static bool parse_data(const uint8_t *data,
+                       uint16_t length,
+                       uint32_t *out_port,
+                       const uint8_t **out_payload,
+                       uint16_t *out_length,
+                       uint32_t *out_request,
+                       bool *out_wants_response) {
+  if ((data == NULL && length != 0) || out_port == NULL || out_payload == NULL ||
+      out_length == NULL)
+    return false;
+  *out_port = 0;
+  *out_payload = NULL;
+  *out_length = 0;
+  if (out_request != NULL)
+    *out_request = 0;
+  if (out_wants_response != NULL)
+    *out_wants_response = false;
+  uint16_t offset = 0;
+  while (offset < length) {
+    uint64_t tag, value;
+    uint16_t used;
+    if (!dec_varint(data + offset, length - offset, &used, &tag))
+      return false;
+    offset += used;
+    uint64_t field = tag >> 3;
+    uint8_t wire = tag & 7;
+    if (field == 0 || field > DATA_MAX_FIELD)
+      return false;
+    if (wire == 0) {
+      if (!dec_varint(data + offset, length - offset, &used, &value))
+        return false;
+      offset += used;
+      if (field == 1) {
+        if (value > UINT32_MAX)
+          return false;
+        *out_port = value;
+      } else if (field == 3 && out_wants_response != NULL) {
+        *out_wants_response = value != 0;
+      }
+      continue;
+    }
+    uint64_t size;
+    if (wire == 2) {
+      if (!dec_varint(data + offset, length - offset, &used, &size))
+        return false;
+      offset += used;
+    } else if (wire == 5) {
+      size = DATA_FIXED32_BYTES;
+    } else if (wire == 1) {
+      size = DATA_FIXED64_BYTES;
+    } else {
+      return false;
+    }
+    if (size > (uint16_t)(length - offset))
+      return false;
+    if (field == 2 && wire == 2) {
+      *out_payload = data + offset;
+      *out_length = size;
+    } else if (field == 6 && wire == 5 && out_request != NULL) {
+      memcpy(out_request, data + offset, DATA_FIXED32_BYTES);
+    }
+    offset += (uint16_t)size;
+  }
+  return true;
 }
 
 bool mt_parse_data(const uint8_t *data_bytes,
@@ -60,53 +136,8 @@ bool mt_parse_data(const uint8_t *data_bytes,
                    const uint8_t **out_payload,
                    uint16_t *out_payload_len,
                    uint32_t *out_request_id) {
-  *out_portnum = 0;
-  *out_payload = NULL;
-  *out_payload_len = 0;
-  if (out_request_id != NULL)
-    *out_request_id = 0;
-
-  uint16_t i = 0;
-  while (i < data_len) {
-    uint16_t consumed = 0;
-    uint64_t tag = dec_varint(&data_bytes[i], data_len - i, &consumed);
-    if (consumed == 0)
-      return false;
-    i += consumed;
-
-    uint32_t field = (uint32_t)(tag >> 3);
-    uint32_t wire_type = (uint32_t)(tag & 0x07);
-
-    if (wire_type == 0) {
-      uint16_t used = 0;
-      uint64_t value = dec_varint(&data_bytes[i], data_len - i, &used);
-      i += used;
-      if (field == 1)
-        *out_portnum = (uint32_t)value;
-    } else if (wire_type == 2) {
-      uint16_t used = 0;
-      uint32_t length = (uint32_t)dec_varint(&data_bytes[i], data_len - i, &used);
-      i += used;
-      if (i + length > data_len)
-        return false;
-      if (field == 2) {
-        *out_payload = &data_bytes[i];
-        *out_payload_len = (uint16_t)length;
-      }
-      i += length;
-    } else if (wire_type == 5) {
-      if (i + 4 > data_len)
-        return false;
-      if (field == 6 && out_request_id != NULL) {
-        *out_request_id = ((uint32_t)data_bytes[i]) | ((uint32_t)data_bytes[i + 1] << 8) |
-                          ((uint32_t)data_bytes[i + 2] << 16) | ((uint32_t)data_bytes[i + 3] << 24);
-      }
-      i += 4;
-    } else {
-      return false;
-    }
-  }
-  return true;
+  return parse_data(
+      data_bytes, data_len, out_portnum, out_payload, out_payload_len, out_request_id, NULL);
 }
 
 esp_err_t mt_modules_init(uint32_t node_num) {
@@ -145,13 +176,17 @@ void mt_modules_dispatch(const mt_packet_meta_t *meta,
   const uint8_t *payload = NULL;
   uint16_t payload_len = 0;
 
-  if (!mt_parse_data(data_bytes, data_len, &portnum, &payload, &payload_len, &request_id)) {
+  bool wants_response = false;
+  if (meta == NULL ||
+      !parse_data(
+          data_bytes, data_len, &portnum, &payload, &payload_len, &request_id, &wants_response)) {
     ESP_LOGW(TAG, "Malformed Data proto (%u bytes)", data_len);
     return;
   }
 
   mt_packet_meta_t m = *meta;
   m.request_id = request_id;
+  m.want_response = wants_response;
 
   if (meta->from != 0 && meta->from != s_our_node && portnum != MT_PORT_NODEINFO &&
       mt_nodedb_get(meta->from) == NULL) {

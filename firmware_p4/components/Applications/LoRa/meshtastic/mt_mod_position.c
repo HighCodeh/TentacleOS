@@ -16,8 +16,11 @@
 #include "mt_mod_position.h"
 
 #include <string.h>
+#include <stdatomic.h>
 
 #include "esp_log.h"
+#include "nvs.h"
+#include "freertos/FreeRTOS.h"
 
 #include "meshtastic_mesh.h"
 #include "meshtastic_nvs.h"
@@ -25,16 +28,32 @@
 
 static const char *TAG = "MT_MOD_POSITION";
 
-#define MT_POSITION_BROADCAST_SECS 900
-#define MT_POSITION_HOP_LIMIT      3
-#define MT_POSITION_BCAST_ADDR     0xFFFFFFFF
+#define MT_POSITION_LATITUDE_LIMIT  900000000
+#define MT_POSITION_LONGITUDE_LIMIT 1800000000
+#define MT_POSITION_NVS_KEY         "fix_pos"
+#define MT_POSITION_HOP_LIMIT       3
+#define MT_POSITION_BCAST_ADDR      0xFFFFFFFF
 
-static uint32_t s_node_num = 0;
-static bool s_has_fixed_position = false;
-static int32_t s_lat_e7 = 0;
-static int32_t s_lon_e7 = 0;
-static int32_t s_alt_m = 0;
-static uint32_t s_last_broadcast_s = 0;
+static mt_mod_position_snapshot_t s_position;
+static bool s_is_ready;
+static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+static atomic_flag s_writer = ATOMIC_FLAG_INIT;
+static uint32_t s_last_broadcast_s;
+
+static bool valid_coordinates(int32_t latitude, int32_t longitude) {
+  return latitude >= -MT_POSITION_LATITUDE_LIMIT && latitude <= MT_POSITION_LATITUDE_LIMIT &&
+         longitude >= -MT_POSITION_LONGITUDE_LIMIT && longitude <= MT_POSITION_LONGITUDE_LIMIT;
+}
+
+esp_err_t mt_mod_position_snapshot(mt_mod_position_snapshot_t *out_position) {
+  if (out_position == NULL)
+    return ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_lock);
+  bool is_ready = s_is_ready;
+  *out_position = s_position;
+  portEXIT_CRITICAL(&s_lock);
+  return is_ready ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
 
 static uint16_t enc_varint(uint8_t *buf, uint64_t value) {
   uint16_t pos = 0;
@@ -59,32 +78,34 @@ static uint16_t enc_field_fixed32(uint8_t *buf, uint8_t field_num, uint32_t valu
   return 5;
 }
 
-static uint16_t build_position(uint8_t *out) {
+static uint16_t build_position(uint8_t *out, const mt_mod_position_snapshot_t *position) {
   uint16_t pos = 0;
-  pos += enc_field_fixed32(&out[pos], 1, (uint32_t)s_lat_e7);
-  pos += enc_field_fixed32(&out[pos], 2, (uint32_t)s_lon_e7);
-  pos += enc_field_varint(&out[pos], 3, s_alt_m);
+  pos += enc_field_fixed32(&out[pos], 1, (uint32_t)position->latitude_e7);
+  pos += enc_field_fixed32(&out[pos], 2, (uint32_t)position->longitude_e7);
+  pos += enc_field_varint(&out[pos], 3, position->altitude_m);
   return pos;
 }
 
 void mt_mod_position_init(uint32_t node_num) {
-  s_node_num = node_num;
-
-  int32_t stored[3] = {0};
-  int read_len = mt_nvs_get_blob("fix_pos", stored, sizeof(stored));
-  if (read_len == sizeof(stored)) {
-    s_lat_e7 = stored[0];
-    s_lon_e7 = stored[1];
-    s_alt_m = stored[2];
-    s_has_fixed_position = true;
-    ESP_LOGI(TAG,
-             "Fixed position loaded - lat=%.6f lon=%.6f alt=%ldm",
-             s_lat_e7 / 1.0e7,
-             s_lon_e7 / 1.0e7,
-             (long)s_alt_m);
-  } else {
-    ESP_LOGI(TAG, "No fixed position configured");
+  (void)node_num;
+  if (atomic_flag_test_and_set(&s_writer)) {
+    ESP_LOGW(TAG, "Position initialization busy");
+    return;
   }
+  int32_t stored[3] = {0};
+  int read_length = mt_nvs_get_blob(MT_POSITION_NVS_KEY, stored, sizeof(stored));
+  bool is_enabled = read_length == sizeof(stored) && valid_coordinates(stored[0], stored[1]);
+  bool is_ready = read_length == 0 || is_enabled;
+  portENTER_CRITICAL(&s_lock);
+  s_position = (mt_mod_position_snapshot_t){0};
+  if (is_enabled)
+    s_position = (mt_mod_position_snapshot_t){true, stored[0], stored[1], stored[2]};
+  s_is_ready = is_ready;
+  s_last_broadcast_s = 0;
+  portEXIT_CRITICAL(&s_lock);
+  atomic_flag_clear(&s_writer);
+  if (!is_ready)
+    ESP_LOGW(TAG, "Cannot load fixed position");
 }
 
 void mt_mod_position_on_received(const mt_packet_meta_t *meta,
@@ -93,13 +114,14 @@ void mt_mod_position_on_received(const mt_packet_meta_t *meta,
   (void)payload;
   ESP_LOGI(TAG, "Position received from 0x%08lX (%u bytes)", (unsigned long)meta->from, len);
 
-  if (!meta->want_response || !s_has_fixed_position)
+  mt_mod_position_snapshot_t position;
+  if (!meta->want_response || mt_mod_position_snapshot(&position) != ESP_OK || !position.is_enabled)
     return;
   if (!mt_role_should_respond(mt_role_current()))
     return;
 
   uint8_t pos[48];
-  uint16_t plen = build_position(pos);
+  uint16_t plen = build_position(pos, &position);
   meshtastic_mesh_send_data(meta->from,
                             meta->channel,
                             MT_POSITION_HOP_LIMIT,
@@ -112,18 +134,26 @@ void mt_mod_position_on_received(const mt_packet_meta_t *meta,
 }
 
 void mt_mod_position_tick(uint32_t now_s) {
-  if (!s_has_fixed_position)
+  mt_mod_position_snapshot_t position;
+  if (mt_mod_position_snapshot(&position) != ESP_OK || !position.is_enabled)
     return;
   uint32_t interval = mt_role_position_interval_secs(mt_role_current());
   if (interval == 0)
     return;
-  if (now_s - s_last_broadcast_s < interval)
+  portENTER_CRITICAL(&s_lock);
+  bool is_due = now_s - s_last_broadcast_s >= interval;
+  if (is_due)
+    s_last_broadcast_s = now_s;
+  portEXIT_CRITICAL(&s_lock);
+  if (!is_due)
     return;
-  s_last_broadcast_s = now_s;
 
   uint8_t pos[48];
-  uint16_t plen = build_position(pos);
-  ESP_LOGI(TAG, "Broadcast Position - lat=%.6f lon=%.6f", s_lat_e7 / 1.0e7, s_lon_e7 / 1.0e7);
+  uint16_t plen = build_position(pos, &position);
+  ESP_LOGI(TAG,
+           "Broadcast Position - lat=%.6f lon=%.6f",
+           position.latitude_e7 / 1.0e7,
+           position.longitude_e7 / 1.0e7);
   meshtastic_mesh_send_data(MT_POSITION_BCAST_ADDR,
                             0,
                             MT_POSITION_HOP_LIMIT,
@@ -135,25 +165,46 @@ void mt_mod_position_tick(uint32_t now_s) {
                             false);
 }
 
-void mt_mod_position_set_fixed(int32_t lat_e7, int32_t lon_e7, int32_t alt_m) {
-  s_lat_e7 = lat_e7;
-  s_lon_e7 = lon_e7;
-  s_alt_m = alt_m;
-  s_has_fixed_position = true;
-
-  int32_t stored[3] = {lat_e7, lon_e7, alt_m};
-  mt_nvs_set_blob("fix_pos", stored, sizeof(stored));
-
+static esp_err_t save_position(const mt_mod_position_snapshot_t *candidate) {
+  if (atomic_flag_test_and_set(&s_writer))
+    return ESP_ERR_INVALID_STATE;
+  mt_mod_position_snapshot_t current;
+  esp_err_t error = mt_mod_position_snapshot(&current);
+  if (error != ESP_OK)
+    goto cleanup;
+  if (candidate->is_enabled) {
+    int32_t stored[3] = {candidate->latitude_e7, candidate->longitude_e7, candidate->altitude_m};
+    error = mt_nvs_set_blob(MT_POSITION_NVS_KEY, stored, sizeof(stored));
+  } else {
+    error = mt_nvs_erase(MT_POSITION_NVS_KEY);
+    if (error == ESP_ERR_NVS_NOT_FOUND)
+      error = ESP_OK;
+    if (error == ESP_OK)
+      error = mt_nvs_commit();
+  }
+  if (error != ESP_OK)
+    goto cleanup;
+  portENTER_CRITICAL(&s_lock);
+  s_position = *candidate;
   s_last_broadcast_s = 0;
-  ESP_LOGI(TAG,
-           "Fixed position set - lat=%.6f lon=%.6f alt=%ldm",
-           lat_e7 / 1.0e7,
-           lon_e7 / 1.0e7,
-           (long)alt_m);
+  portEXIT_CRITICAL(&s_lock);
+cleanup:
+  atomic_flag_clear(&s_writer);
+  if (error != ESP_OK)
+    ESP_LOGW(TAG, "Position save failed: %s", esp_err_to_name(error));
+  else
+    ESP_LOGI(TAG, "Fixed position %s", candidate->is_enabled ? "saved" : "removed");
+  return error;
 }
 
-void mt_mod_position_remove_fixed(void) {
-  s_has_fixed_position = false;
-  mt_nvs_erase("fix_pos");
-  ESP_LOGI(TAG, "Fixed position removed");
+esp_err_t mt_mod_position_set_fixed(int32_t lat_e7, int32_t lon_e7, int32_t alt_m) {
+  if (!valid_coordinates(lat_e7, lon_e7))
+    return ESP_ERR_INVALID_ARG;
+  mt_mod_position_snapshot_t candidate = {true, lat_e7, lon_e7, alt_m};
+  return save_position(&candidate);
+}
+
+esp_err_t mt_mod_position_remove_fixed(void) {
+  mt_mod_position_snapshot_t candidate = {0};
+  return save_position(&candidate);
 }

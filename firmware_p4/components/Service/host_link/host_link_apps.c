@@ -26,6 +26,7 @@
 #include "tos_app_mgr.h"
 #include "tos_grants.h"
 #include "tos_hb.h"
+#include "companion_session.h"
 
 #define APPS_DIR      "/sdcard/apps"
 #define APP_MAX_BYTES (512 * 1024)
@@ -167,6 +168,8 @@ uint8_t host_apps_handle(uint16_t cmd,
       return tos_grants_set(name, meta.caps) == ESP_OK ? SPI_STATUS_OK : SPI_STATUS_ERROR;
     }
     case SPI_ID_APP_START: {
+      if (companion_session_is_exclusive())
+        return SPI_STATUS_BUSY;
       size_t len;
       uint8_t *hb = read_hb(name, &len);
       if (hb == NULL)

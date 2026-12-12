@@ -41,6 +41,10 @@
 #define MINI_BLOCKS         20
 #define CLASSIC_1K_BLOCKS   64
 #define CLASSIC_4K_BLOCKS   256
+#define CLASSIC_1K_SECTORS  16
+#define CLASSIC_1K_ATQA     0x04
+#define CLASSIC_1K_SAK      0x08
+#define EXTENSION_BYTES     4
 
 typedef enum {
   NFC_FLIPPER_HEADER_FILETYPE,
@@ -89,6 +93,44 @@ static size_t parse_hex(const char *text, uint8_t *out, size_t capacity) {
     text += 2;
   }
   return count;
+}
+
+esp_err_t nfc_flipper_file_load_classic_dump(const char *path, mfc_emu_card_data_t *out_card) {
+  if (out_card == NULL)
+    return ESP_ERR_INVALID_ARG;
+  memset(out_card, 0, sizeof(*out_card));
+  if (path == NULL)
+    return ESP_ERR_INVALID_ARG;
+  size_t length = strlen(path);
+  if (length >= EXTENSION_BYTES && strcmp(path + length - EXTENSION_BYTES, ".nfc") == 0)
+    return nfc_flipper_file_load_classic(path, out_card);
+  FILE *file = fopen(path, "rb");
+  if (file == NULL)
+    return ESP_ERR_NOT_FOUND;
+  size_t blocks = fread(out_card->blocks, MFC_EMU_BLOCK_SIZE, CLASSIC_1K_BLOCKS, file);
+  int extra = fgetc(file);
+  bool has_error = ferror(file) != 0;
+  if (fclose(file) != 0)
+    has_error = true;
+  if (has_error || blocks != CLASSIC_1K_BLOCKS || extra != EOF) {
+    memset(out_card, 0, sizeof(*out_card));
+    return has_error ? ESP_FAIL : ESP_ERR_INVALID_SIZE;
+  }
+  memcpy(out_card->uid, out_card->blocks[0], UID_SINGLE_SIZE);
+  out_card->uid_len = UID_SINGLE_SIZE;
+  out_card->atqa[0] = CLASSIC_1K_ATQA;
+  out_card->sak = CLASSIC_1K_SAK;
+  out_card->type = MF_CLASSIC_1K;
+  out_card->sector_count = CLASSIC_1K_SECTORS;
+  out_card->total_blocks = CLASSIC_1K_BLOCKS;
+  for (size_t sector = 0; sector < CLASSIC_1K_SECTORS; ++sector) {
+    const uint8_t *trailer = out_card->blocks[(sector + 1) * SMALL_SECTOR_BLOCKS - 1];
+    memcpy(out_card->keys[sector].key_a, trailer, KEY_SIZE);
+    memcpy(out_card->keys[sector].key_b, trailer + KEY_B_OFFSET, KEY_SIZE);
+    out_card->keys[sector].key_a_known = true;
+    out_card->keys[sector].key_b_known = true;
+  }
+  return ESP_OK;
 }
 
 esp_err_t nfc_flipper_file_load_classic(const char *path, mfc_emu_card_data_t *out_card) {

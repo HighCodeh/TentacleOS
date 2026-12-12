@@ -752,7 +752,11 @@ static void handle_set_advert_latlon(const uint8_t *p, uint16_t len) {
   memcpy(&lat, &p[1], 4);
   memcpy(&lon, &p[5], 4);
   bool has = (lat != 0 || lon != 0);
-  meshcore_set_advert_latlon(lat, lon, has);
+  esp_err_t error = meshcore_set_advert_latlon(lat, lon, has);
+  if (error != ESP_OK) {
+    send_err(error == ESP_ERR_INVALID_ARG ? ERR_CODE_ILLEGAL_ARG : ERR_CODE_FILE_IO_ERROR);
+    return;
+  }
   send_ok();
 }
 
@@ -909,7 +913,9 @@ static void handle_get_channel(const uint8_t *p, uint16_t len) {
     send_err(ERR_CODE_NOT_FOUND);
     return;
   }
-  const meshcore_channel_t *ch = meshcore_channel_get(idx);
+  meshcore_channel_t snapshot;
+  const meshcore_channel_t *ch =
+      meshcore_channel_snapshot(idx, &snapshot) == ESP_OK && snapshot.is_used ? &snapshot : NULL;
   uint8_t resp[2 + MESHCORE_NAME_MAX + MESHCORE_CHANNEL_SECRET_LEN];
   uint16_t o = 0;
   resp[o++] = RESP_CODE_CHANNEL_INFO;

@@ -26,6 +26,7 @@
 #include "esp_timer.h"
 
 #include "gps_nmea.h"
+#include "header_pin_lease.h"
 #include "wardrive.h"
 #include "pin_def.h"
 
@@ -75,6 +76,7 @@ static int cmd_gps(int argc, char **argv) {
     ESP_LOGW(TAG, "GPS command already running");
     return 1;
   }
+  uint32_t pin_lease = 0;
   bool is_installed = false;
   bool has_result = false;
   unsigned bytes = 0;
@@ -83,6 +85,9 @@ static int cmd_gps(int argc, char **argv) {
   size_t used = 0;
   esp_err_t err = ESP_ERR_INVALID_STATE;
   if (wardrive_is_running() || uart_is_driver_installed(GPS_UART))
+    goto cleanup;
+  err = header_pin_lease_acquire(&pin_lease);
+  if (err != ESP_OK)
     goto cleanup;
   err = uart_driver_install(GPS_UART, GPS_UART_BUFFER, 0, 0, NULL, 0);
   if (err != ESP_OK)
@@ -171,9 +176,16 @@ static int cmd_gps(int argc, char **argv) {
              valid);
 cleanup:
   if (is_installed) {
-    uart_driver_delete(GPS_UART);
-    gpio_reset_pin(GPIO_EXT_GPS_RX_PIN);
+    esp_err_t cleanup_error = uart_driver_delete(GPS_UART);
+    if (cleanup_error == ESP_OK)
+      cleanup_error = gpio_reset_pin(GPIO_EXT_GPS_RX_PIN);
+    if (cleanup_error != ESP_OK) {
+      err = cleanup_error;
+      pin_lease = 0; // Retain ownership until reboot if hardware cleanup fails.
+    }
   }
+  if (pin_lease != 0)
+    header_pin_lease_release(pin_lease);
   atomic_store(&s_is_busy, false);
   if (err != ESP_OK)
     ESP_LOGE(TAG, "UART: %s", esp_err_to_name(err));

@@ -42,9 +42,13 @@ static const char *TAG = "RF_AUDIO";
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static rf_audio_status_t s_status;
 static atomic_bool s_stop;
+static const void *s_owner;
+static const char s_local_owner;
 static void publish(const rf_audio_status_t *status) {
   portENTER_CRITICAL(&s_lock);
   s_status = *status;
+  if (!status->active)
+    s_owner = NULL;
   portEXIT_CRITICAL(&s_lock);
 }
 void rf_audio_get_status(rf_audio_status_t *status) {
@@ -54,8 +58,24 @@ void rf_audio_get_status(rf_audio_status_t *status) {
   *status = s_status;
   portEXIT_CRITICAL(&s_lock);
 }
+bool rf_audio_session_is_active(const void *owner) {
+  portENTER_CRITICAL(&s_lock);
+  bool is_active = owner != NULL && s_owner == owner && s_status.active;
+  portEXIT_CRITICAL(&s_lock);
+  return is_active;
+}
+esp_err_t rf_audio_session_stop(const void *owner) {
+  if (owner == NULL)
+    return ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_lock);
+  bool is_owned = s_owner == owner && s_status.active;
+  if (is_owned)
+    atomic_store(&s_stop, true);
+  portEXIT_CRITICAL(&s_lock);
+  return is_owned ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
 void rf_audio_stop(void) {
-  atomic_store(&s_stop, true);
+  (void)rf_audio_session_stop(&s_local_owner);
 }
 static void worker(void *unused) {
   if (unused) {
@@ -191,7 +211,9 @@ static void worker(void *unused) {
            esp_err_to_name(status.cleanup_error));
   vTaskDelete(NULL);
 }
-static esp_err_t start_mode(bool live) {
+esp_err_t rf_audio_session_start(const void *owner, bool live) {
+  if (owner == NULL)
+    return ESP_ERR_INVALID_ARG;
   portENTER_CRITICAL(&s_lock);
   bool busy = s_status.active;
   if (!busy) {
@@ -199,11 +221,12 @@ static esp_err_t start_mode(bool live) {
     s_status.active = true;
     s_status.phase = RF_AUDIO_LISTENING;
     s_status.live = live;
+    s_owner = owner;
+    atomic_store(&s_stop, false);
   }
   portEXIT_CRITICAL(&s_lock);
   if (busy)
     return ESP_ERR_INVALID_STATE;
-  atomic_store(&s_stop, false);
   if (xTaskCreatePinnedToCore(worker,
                               "rf_audio",
                               RF_AUDIO_STACK_BYTES,
@@ -221,8 +244,8 @@ static esp_err_t start_mode(bool live) {
 }
 
 esp_err_t rf_audio_start(void) {
-  return start_mode(false);
+  return rf_audio_session_start(&s_local_owner, false);
 }
 esp_err_t rf_audio_start_live(void) {
-  return start_mode(true);
+  return rf_audio_session_start(&s_local_owner, true);
 }

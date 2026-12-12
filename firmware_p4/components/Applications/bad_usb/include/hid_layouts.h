@@ -16,6 +16,8 @@
 #ifndef HID_LAYOUTS_H
 #define HID_LAYOUTS_H
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -30,6 +32,8 @@ extern "C" {
  *
  * @param str  Null-terminated string to type.
  */
+typedef bool (*hid_layouts_abort_cb_t)(void);
+void hid_layouts_set_abort_callback(hid_layouts_abort_cb_t callback);
 void hid_layouts_type_string_us(const char *str);
 
 /**

@@ -70,6 +70,12 @@ idf_component_get_property(LED_STRIP_LIB espressif__led_strip COMPONENT_LIB)
 target_compile_options(${LED_STRIP_LIB} PRIVATE -include esp_heap_caps.h)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../tools/cmake/highboy_console.cmake")
+# The SDK REPL and Companion share the SDK parser and command argument tables.
+idf_build_get_property(HIGHBOY_CONSOLE_APP EXECUTABLE)
+target_link_options(${HIGHBOY_CONSOLE_APP} PRIVATE "-Wl,--wrap=esp_console_run")
+# Keep the SDK parser external so LTO cannot bypass linker interposition.
+set_property(SOURCE "${HIGHBOY_CONSOLE_DIR}/commands.c"
+    TARGET_DIRECTORY ${HIGHBOY_CONSOLE_LIB} APPEND PROPERTY COMPILE_OPTIONS "-fno-lto")
 
 # Generate filesystem assets with the existing converter on every assets build.
 set(HIGHBOY_ASSETS_DIR "${CMAKE_BINARY_DIR}/temp")

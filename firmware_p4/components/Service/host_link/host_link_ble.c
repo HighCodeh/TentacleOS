@@ -22,6 +22,7 @@
 #include "host_link_ble.h"
 
 #include <string.h>
+#include <stdatomic.h>
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -56,15 +57,16 @@ typedef struct {
 } ble_reassembly_t;
 
 static bool s_is_initialized = false;
-static volatile bool s_is_running = false;
+static atomic_bool s_is_running = false;
 static TaskHandle_t s_status_task = NULL;
 static SemaphoreHandle_t s_tx_mutex = NULL;
+static SemaphoreHandle_t s_control_mutex = NULL;
 static uint8_t s_tx_seq = 0;
 static ble_reassembly_t s_rx = {0};
-static volatile bool s_want_ble_active = false;
+static atomic_bool s_want_ble_active = false;
 static bool s_ble_active_on_c5 = false;
 static uint16_t s_reconcile_ticks_remaining = BLE_RECONCILE_INTERVAL;
-static bool s_was_connected = false;
+static atomic_bool s_was_connected = false;
 // RES_BLE held while the companion wants the BLE transport, so an app BLE attack
 // gets BUSY instead of tearing down the companion's GATT on the C5.
 static res_handle_t s_ble_res = RES_HANDLE_NONE;
@@ -98,6 +100,14 @@ esp_err_t host_link_ble_init(void) {
     return ESP_ERR_NO_MEM;
   }
 
+  s_control_mutex = xSemaphoreCreateMutex();
+  if (s_control_mutex == NULL) {
+    vSemaphoreDelete(s_tx_mutex);
+    s_tx_mutex = NULL;
+    ESP_LOGE(TAG, "Failed to create lifecycle mutex");
+    return ESP_ERR_NO_MEM;
+  }
+
   spi_bridge_register_stream_cb(SPI_ID_HOST_RX, on_rx_stream);
   host_link_mark_ble_writer(ble_write); // lets the log-over-BLE toggle gate BLE only
 
@@ -111,6 +121,8 @@ esp_err_t host_link_ble_init(void) {
                               SYS_CORE_RADIO) != pdPASS) {
     s_is_running = false;
     spi_bridge_unregister_stream_cb(SPI_ID_HOST_RX);
+    vSemaphoreDelete(s_control_mutex);
+    s_control_mutex = NULL;
     vSemaphoreDelete(s_tx_mutex);
     s_tx_mutex = NULL;
     ESP_LOGE(TAG, "Failed to create status task");
@@ -123,26 +135,40 @@ esp_err_t host_link_ble_init(void) {
 }
 
 esp_err_t host_link_ble_start(void) {
-  s_want_ble_active = true;
-  // Reserve the BLE radio for the companion. Preempts an app BLE attack (its
-  // session is stopped) so the control channel wins; apps then get BUSY.
+  if (!s_is_initialized)
+    return ESP_ERR_INVALID_STATE;
+  xSemaphoreTake(s_control_mutex, portMAX_DELAY);
+  esp_err_t error = ESP_OK;
   if (s_ble_res == RES_HANDLE_NONE) {
     res_request_t req = {.id = RES_BLE,
                          .lane = RES_LANE_MAIN,
                          .owner_kind = RES_OWNER_COMPANION,
-                         .owner_task = NULL,
-                         .allow_preempt = true};
-    resource_acquire(&req, &s_ble_res);
+                         .allow_preempt = false};
+    error = resource_acquire(&req, &s_ble_res);
+    if (error != ESP_OK)
+      goto cleanup;
   }
-  return request_ble_init();
+  s_want_ble_active = true;
+  error = request_ble_init();
+cleanup:
+  xSemaphoreGive(s_control_mutex);
+  return error;
 }
 
 esp_err_t host_link_ble_stop(void) {
+  if (!s_is_initialized)
+    return ESP_OK;
+  xSemaphoreTake(s_control_mutex, portMAX_DELAY);
   s_want_ble_active = false;
+  s_was_connected = false;
   host_link_session_release(ble_write);
-  resource_release(s_ble_res);
-  s_ble_res = RES_HANDLE_NONE;
-  return request_ble_stop();
+  esp_err_t error = request_ble_stop();
+  if (error == ESP_OK) {
+    resource_release(s_ble_res);
+    s_ble_res = RES_HANDLE_NONE;
+  }
+  xSemaphoreGive(s_control_mutex);
+  return error;
 }
 
 bool host_link_ble_is_connected(void) {
@@ -160,6 +186,11 @@ static void status_task(void *pvParameters) {
   while (s_is_running) {
     vTaskDelay(pdMS_TO_TICKS(BLE_STATUS_TICK_MS));
 
+    xSemaphoreTake(s_control_mutex, portMAX_DELAY);
+    if (!s_want_ble_active && !s_ble_active_on_c5) {
+      xSemaphoreGive(s_control_mutex);
+      continue;
+    }
     if (s_reconcile_ticks_remaining == 0) {
       reconcile_transports();
       s_reconcile_ticks_remaining = BLE_RECONCILE_INTERVAL;
@@ -173,11 +204,12 @@ static void status_task(void *pvParameters) {
         host_link_session_release(ble_write);
         s_was_connected = false;
       }
+      xSemaphoreGive(s_control_mutex);
       continue;
     }
     failures = 0;
 
-    bool is_connected = (status.ble_connected != 0);
+    bool is_connected = s_want_ble_active && (status.ble_connected != 0);
     if (is_connected && !s_was_connected) {
       // New BLE companion: claim the single session for the BLE writer.
       if (!host_link_session_acquire(ble_write)) {
@@ -189,6 +221,7 @@ static void status_task(void *pvParameters) {
       host_link_session_release(ble_write);
     }
     s_was_connected = is_connected;
+    xSemaphoreGive(s_control_mutex);
   }
 
   s_status_task = NULL;
@@ -345,4 +378,12 @@ static void reconcile_transports(void) {
   } else if (!s_want_ble_active && s_ble_active_on_c5) {
     request_ble_stop();
   }
+}
+
+bool host_link_ble_reserve(void) {
+  return host_link_transport_reserve(ble_write);
+}
+
+bool host_link_ble_unreserve(void) {
+  return host_link_transport_unreserve(ble_write);
 }

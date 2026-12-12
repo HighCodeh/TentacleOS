@@ -72,7 +72,7 @@ esp_err_t mt_nvs_set_blob(const char *key, const void *data, size_t len) {
     return ESP_ERR_INVALID_STATE;
   esp_err_t ret = nvs_set_blob(s_handle, key, data, len);
   if (ret == ESP_OK)
-    nvs_commit(s_handle);
+    ret = nvs_commit(s_handle);
   return ret;
 }
 
@@ -93,7 +93,7 @@ esp_err_t mt_nvs_set_u32(const char *key, uint32_t value) {
     return ESP_ERR_INVALID_STATE;
   esp_err_t ret = nvs_set_u32(s_handle, key, value);
   if (ret == ESP_OK)
-    nvs_commit(s_handle);
+    ret = nvs_commit(s_handle);
   return ret;
 }
 

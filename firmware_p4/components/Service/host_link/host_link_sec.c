@@ -28,13 +28,21 @@
 #include "nvs.h"
 
 #include "host_link.h"
+#include "spi_protocol.h"
+#include "led_control.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
 static const char *TAG = "HOST_LINK_SEC";
 
-#define HL_NVS_NAMESPACE "hostlink"
-#define HL_NVS_PSK_KEY   "psk"
+#define HL_NVS_NAMESPACE    "hostlink"
+#define HL_NVS_PSK_KEY      "psk"
+#define HL_WEB_NVS_KEY      "web_account"
+#define HL_WEB_USER_SIZE    HOST_LINK_WEB_USER_SIZE
+#define HL_WEB_DEFAULT_USER "octobit"
+#define HL_WEB_RECORD_SIZE  (HL_WEB_USER_SIZE + HOST_LINK_KEY_SIZE)
+#define HL_WEB_UPDATE_SIZE  (HL_WEB_RECORD_SIZE + HOST_LINK_KEY_SIZE)
+#define HL_WEB_RETRY_US     1000000LL
 
 #define HL_PAIR_PENDING_MS   30000
 #define HL_US_PER_MS         1000
@@ -61,6 +69,14 @@ _Static_assert(HOST_LINK_ECDH_SIZE == crypto_scalarmult_curve25519_BYTES,
 
 static uint8_t s_psk[HOST_LINK_PSK_SIZE];
 static bool s_psk_loaded = false;
+static uint8_t s_pair_key[HOST_LINK_KEY_SIZE];
+static uint8_t s_web_account[HL_WEB_RECORD_SIZE];
+static bool s_web_loaded;
+static int64_t s_web_retry_us;
+static const uint8_t WEB_DEFAULT_KEY[HOST_LINK_KEY_SIZE] = {
+    0x4b, 0x8f, 0x23, 0x9a, 0xf5, 0x3a, 0x4a, 0x90, 0xe3, 0x3f, 0x13, 0x16, 0x04, 0xe8, 0x9c, 0x39,
+    0x9d, 0x41, 0xb0, 0x6a, 0x1e, 0x00, 0x4f, 0x02, 0x87, 0xdc, 0xd5, 0xb2, 0xac, 0x79, 0xf0, 0x45};
+
 static SemaphoreHandle_t s_crypto_lock = NULL;
 
 static bool s_authed = false;
@@ -93,6 +109,49 @@ static bool ct_equal(const uint8_t *a, const uint8_t *b, size_t len) {
   return diff == 0;
 }
 
+static bool valid_web_user(const uint8_t *user) {
+  size_t length = strnlen((const char *)user, HL_WEB_USER_SIZE);
+  if (length == 0 || length >= HL_WEB_USER_SIZE)
+    return false;
+  for (size_t i = 0; i < length; i++) {
+    uint8_t c = user[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+          c == '-' || c == '.'))
+      return false;
+  }
+  for (size_t i = length; i < HL_WEB_USER_SIZE; i++)
+    if (user[i] != 0)
+      return false;
+  return true;
+}
+
+static esp_err_t load_web_account(void) {
+  if (s_web_loaded)
+    return ESP_OK;
+  nvs_handle_t handle;
+  esp_err_t error = nvs_open(HL_NVS_NAMESPACE, NVS_READWRITE, &handle);
+  if (error != ESP_OK)
+    return error;
+  size_t size = sizeof(s_web_account);
+  error = nvs_get_blob(handle, HL_WEB_NVS_KEY, s_web_account, &size);
+  if (error == ESP_ERR_NVS_NOT_FOUND) {
+    memset(s_web_account, 0, sizeof(s_web_account));
+    memcpy(s_web_account, HL_WEB_DEFAULT_USER, sizeof(HL_WEB_DEFAULT_USER));
+    memcpy(s_web_account + HL_WEB_USER_SIZE, WEB_DEFAULT_KEY, sizeof(WEB_DEFAULT_KEY));
+    error = nvs_set_blob(handle, HL_WEB_NVS_KEY, s_web_account, sizeof(s_web_account));
+    if (error == ESP_OK)
+      error = nvs_commit(handle);
+    size = sizeof(s_web_account);
+  }
+  nvs_close(handle);
+  if (error == ESP_OK && (size != sizeof(s_web_account) || !valid_web_user(s_web_account)))
+    error = ESP_ERR_INVALID_STATE;
+  s_web_loaded = error == ESP_OK;
+  if (!s_web_loaded)
+    ESP_LOGE(TAG, "Cannot load WebUI account: %s", esp_err_to_name(error));
+  return error;
+}
+
 static esp_err_t persist_psk(void) {
   nvs_handle_t h;
   esp_err_t err = nvs_open(HL_NVS_NAMESPACE, NVS_READWRITE, &h);
@@ -107,6 +166,8 @@ static esp_err_t persist_psk(void) {
 
 static esp_err_t sec_init_locked(void) {
   host_link_sec_reset();
+  s_web_loaded = false;
+  mbedtls_platform_zeroize(s_web_account, sizeof(s_web_account));
   if (sodium_init() < 0) {
     ESP_LOGE(TAG, "Cannot initialize pairing cryptography");
     return ESP_FAIL;
@@ -147,6 +208,7 @@ static void sec_reset_locked(void) {
   s_pending_deadline = 0;
   s_rx_valid = false;
   s_rx_counter = 0;
+  mbedtls_platform_zeroize(s_pair_key, sizeof(s_pair_key));
   mbedtls_platform_zeroize(s_k_a2d, sizeof(s_k_a2d));
   mbedtls_platform_zeroize(s_k_d2a, sizeof(s_k_d2a));
 }
@@ -159,7 +221,7 @@ transcript_proof(const char *label, const uint8_t *transcript, size_t length, ui
     return false;
   memcpy(context, label, prefix);
   memcpy(context + prefix, transcript, length);
-  return hmac_trunc(s_psk, sizeof(s_psk), context, prefix + length, out);
+  return hmac_trunc(s_pair_key, sizeof(s_pair_key), context, prefix + length, out);
 }
 
 static int
@@ -171,7 +233,7 @@ derive_key(const uint8_t *secret, const uint8_t *transcript, const char *label, 
   memcpy(info, label, prefix);
   memcpy(info + prefix, transcript, HL_TRANSCRIPT_SIZE);
   firmware_crypto_hkdf_t params = {.secret = {secret, HOST_LINK_ECDH_SIZE},
-                                   .salt = {s_psk, sizeof(s_psk)},
+                                   .salt = {s_pair_key, sizeof(s_pair_key)},
                                    .info = {info, prefix + HL_TRANSCRIPT_SIZE}};
   return firmware_crypto_hkdf(&params, out, HOST_LINK_KEY_SIZE);
 }
@@ -181,8 +243,12 @@ static void expire_pairing(void) {
     sec_reset_locked();
 }
 
-static esp_err_t sec_hello_locked(
-    const uint8_t *payload, uint16_t plen, uint8_t *ack_out, size_t ack_cap, size_t *out_len) {
+static esp_err_t sec_hello_locked(const uint8_t *key,
+                                  const uint8_t *payload,
+                                  uint16_t plen,
+                                  uint8_t *ack_out,
+                                  size_t ack_cap,
+                                  size_t *out_len) {
   if (out_len != NULL)
     *out_len = 0;
   if (!s_psk_loaded)
@@ -193,6 +259,7 @@ static esp_err_t sec_hello_locked(
   if (ack_cap < HOST_LINK_HELLO_ACK_SIZE)
     return ESP_ERR_INVALID_SIZE;
   sec_reset_locked();
+  memcpy(s_pair_key, key, sizeof(s_pair_key));
   uint8_t proof[HL_MAC_SIZE];
   if (!transcript_proof(HL_CLIENT_PROOF, payload, HL_HELLO_PREFIX_SIZE, proof) ||
       !ct_equal(proof, payload + HL_HELLO_PREFIX_SIZE, sizeof(proof)))
@@ -342,7 +409,7 @@ esp_err_t host_link_sec_handle_hello(
   if (s_crypto_lock == NULL)
     return ESP_ERR_INVALID_STATE;
   xSemaphoreTakeRecursive(s_crypto_lock, portMAX_DELAY);
-  esp_err_t err = sec_hello_locked(payload, plen, ack_out, ack_cap, out_len);
+  esp_err_t err = sec_hello_locked(s_psk, payload, plen, ack_out, ack_cap, out_len);
   xSemaphoreGiveRecursive(s_crypto_lock);
   return err;
 }
@@ -390,4 +457,85 @@ esp_err_t host_link_sec_regenerate_psk(void) {
   // that whole interval too, so it cannot publish an ACK using the old PSK.
   host_link_reset_rx();
   return err;
+}
+
+esp_err_t host_link_sec_handle_web_hello(
+    const uint8_t *payload, uint16_t length, uint8_t *ack, size_t capacity, size_t *out_length) {
+  if (s_crypto_lock == NULL)
+    return ESP_ERR_INVALID_STATE;
+  xSemaphoreTakeRecursive(s_crypto_lock, portMAX_DELAY);
+  esp_err_t error = ESP_ERR_TIMEOUT;
+  int64_t now = esp_timer_get_time();
+  if (now >= s_web_retry_us) {
+    s_web_retry_us = now + HL_WEB_RETRY_US;
+    error = load_web_account();
+    if (error == ESP_OK)
+      error = sec_hello_locked(
+          s_web_account + HL_WEB_USER_SIZE, payload, length, ack, capacity, out_length);
+  }
+  xSemaphoreGiveRecursive(s_crypto_lock);
+  return error;
+}
+
+uint8_t host_link_sec_web_account_handle(uint16_t command,
+                                         const uint8_t *payload,
+                                         uint16_t length,
+                                         uint8_t *out,
+                                         uint16_t capacity,
+                                         uint16_t *out_length) {
+  if (out_length == NULL || s_crypto_lock == NULL)
+    return SPI_STATUS_INVALID_ARG;
+  *out_length = 0;
+  uint8_t status = SPI_STATUS_ERROR;
+  uint8_t record[HL_WEB_RECORD_SIZE] = {0};
+  uint8_t mask[HOST_LINK_KEY_SIZE] = {0};
+  xSemaphoreTakeRecursive(s_crypto_lock, portMAX_DELAY);
+  if (!s_authed || load_web_account() != ESP_OK)
+    goto cleanup;
+  if (command == SPI_ID_HOST_WEB_ACCOUNT_GET) {
+    if (length != 0 || out == NULL || capacity < HL_WEB_USER_SIZE) {
+      status = SPI_STATUS_INVALID_ARG;
+      goto cleanup;
+    }
+    memcpy(out, s_web_account, HL_WEB_USER_SIZE);
+    *out_length = HL_WEB_USER_SIZE;
+    status = SPI_STATUS_OK;
+    goto cleanup;
+  }
+  if (command != SPI_ID_HOST_WEB_ACCOUNT_SET || payload == NULL || length != HL_WEB_UPDATE_SIZE ||
+      !valid_web_user(payload)) {
+    status = SPI_STATUS_INVALID_ARG;
+    goto cleanup;
+  }
+  static const char wrap_info[] = "highboy-web-account-v1";
+  firmware_crypto_hkdf_t params = {.secret = {s_k_a2d, sizeof(s_k_a2d)},
+                                   .salt = {payload + HL_WEB_USER_SIZE, HOST_LINK_KEY_SIZE},
+                                   .info = {(const uint8_t *)wrap_info, sizeof(wrap_info) - 1}};
+  if (firmware_crypto_hkdf(&params, mask, sizeof(mask)) != ESP_OK)
+    goto cleanup;
+  memcpy(record, payload, HL_WEB_USER_SIZE);
+  for (size_t i = 0; i < sizeof(mask); i++)
+    record[HL_WEB_USER_SIZE + i] = payload[HL_WEB_RECORD_SIZE + i] ^ mask[i];
+  nvs_handle_t handle;
+  esp_err_t error = nvs_open(HL_NVS_NAMESPACE, NVS_READWRITE, &handle);
+  if (error == ESP_OK) {
+    error = nvs_set_blob(handle, HL_WEB_NVS_KEY, record, sizeof(record));
+    if (error == ESP_OK)
+      error = nvs_commit(handle);
+    nvs_close(handle);
+  }
+  if (error == ESP_OK) {
+    memcpy(s_web_account, record, sizeof(record));
+    status = SPI_STATUS_OK;
+    ESP_LOGI(TAG, "WebUI account saved to flash");
+    led_signal_info();
+  } else {
+    ESP_LOGE(TAG, "WebUI account save failed: %s", esp_err_to_name(error));
+    led_signal_error();
+  }
+cleanup:
+  mbedtls_platform_zeroize(record, sizeof(record));
+  mbedtls_platform_zeroize(mask, sizeof(mask));
+  xSemaphoreGiveRecursive(s_crypto_lock);
+  return status;
 }

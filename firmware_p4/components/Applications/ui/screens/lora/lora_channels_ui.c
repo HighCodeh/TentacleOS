@@ -20,11 +20,13 @@
 #include <string.h>
 
 #include "esp_random.h"
+#include "esp_log.h"
 
 #include "lvgl.h"
 #include "st7789.h"
 
 #include "keyboard_ui.h"
+#include "led_control.h"
 #include "lora_session.h"
 #include "meshcore.h"
 #include "meshtastic_channels.h"
@@ -35,6 +37,8 @@
 #include "ui_metrics.h"
 #include "ui_theme.h"
 #include "ui_scroll.h"
+
+static const char *TAG = "LORA_CHANNELS";
 
 #define HDR_TITLE   "CHANNELS"
 #define HDR_ICON    NULL
@@ -110,14 +114,17 @@ static void load_slots(void) {
 
   if (s_proto == LORA_PROTO_MESHTASTIC) {
     for (int i = 0; i < TILE_CNT; i++) {
-      const mt_channel_t *ch = mt_channel_get((uint8_t)i);
+      mt_channel_t snapshot;
+      const mt_channel_t *ch =
+          mt_channel_snapshot((uint8_t)i, &snapshot) == ESP_OK ? &snapshot : NULL;
       if (ch == NULL || !ch->is_used || ch->role == MT_CH_DISABLED)
         continue;
       s_slot[i].used = true;
       s_slot[i].primary = (ch->role == MT_CH_PRIMARY);
       snprintf(s_slot[i].name,
                sizeof(s_slot[i].name),
-               "%s",
+               "%.*s",
+               (int)sizeof(s_slot[i].name) - 1,
                (ch->name[0] != '\0') ? ch->name : "channel");
       snprintf(s_slot[i].role,
                sizeof(s_slot[i].role),
@@ -127,14 +134,17 @@ static void load_slots(void) {
     }
   } else if (s_proto == LORA_PROTO_MESHCORE) {
     for (int i = 0; i < TILE_CNT; i++) {
-      const meshcore_channel_t *ch = meshcore_channel_get((uint8_t)i);
+      meshcore_channel_t snapshot;
+      const meshcore_channel_t *ch =
+          meshcore_channel_snapshot((uint8_t)i, &snapshot) == ESP_OK ? &snapshot : NULL;
       if (ch == NULL || !ch->is_used)
         continue;
       s_slot[i].used = true;
       s_slot[i].primary = (i == MESHCORE_PUBLIC_CHANNEL);
       snprintf(s_slot[i].name,
                sizeof(s_slot[i].name),
-               "%s",
+               "%.*s",
+               (int)sizeof(s_slot[i].name) - 1,
                (ch->name[0] != '\0') ? ch->name : "channel");
       snprintf(s_slot[i].role,
                sizeof(s_slot[i].role),
@@ -319,26 +329,23 @@ static void on_kb_rename(const char *text, void *user_data) {
 
   lora_proto_t proto = lora_session_active();
   if (proto == LORA_PROTO_MESHTASTIC) {
-    const mt_channel_t *ch = mt_channel_get((uint8_t)idx);
-    uint8_t psk[MT_PSK_SIZE];
-    mt_channel_role_t role;
-    if (ch != NULL && ch->is_used && ch->role != MT_CH_DISABLED) {
-      memcpy(psk, ch->psk, sizeof(psk));
-      role = ch->role;
-    } else {
-      esp_fill_random(psk, sizeof(psk));
-      role = MT_CH_SECONDARY;
+    esp_err_t error = mt_channel_rename((uint8_t)idx, text);
+    if (error != ESP_OK) {
+      ESP_LOGW(TAG, "Channel save failed: %s", esp_err_to_name(error));
+      led_signal_warning();
+      notify(NOTIFY_WARNING, "Channel save failed");
+      load_slots();
+      build_grid_content();
+      return;
     }
-    mt_channel_set((uint8_t)idx, text, psk, role);
   } else if (proto == LORA_PROTO_MESHCORE) {
-    const meshcore_channel_t *ch = meshcore_channel_get((uint8_t)idx);
-    uint8_t secret[KEY_LEN];
-    if (ch != NULL && ch->is_used) {
-      memcpy(secret, ch->secret, sizeof(secret));
-    } else {
-      esp_fill_random(secret, sizeof(secret));
+    esp_err_t error = meshcore_channel_rename((uint8_t)idx, text);
+    if (error != ESP_OK) {
+      ESP_LOGW(TAG, "MeshCore channel save failed: %s", esp_err_to_name(error));
+      led_signal_warning();
+      notify(NOTIFY_WARNING, "Channel save failed");
+      return;
     }
-    meshcore_channel_set((uint8_t)idx, text, secret);
   } else {
     return;
   }
@@ -356,11 +363,25 @@ static void disable_slot(int idx) {
     ui_feedback(UI_FB_SELECT);
     return;
   }
-  if (s_proto == LORA_PROTO_MESHTASTIC)
-    mt_channel_disable((uint8_t)idx);
-  else if (s_proto == LORA_PROTO_MESHCORE)
-    meshcore_channel_set((uint8_t)idx, NULL, NULL);
-  else
+  if (s_proto == LORA_PROTO_MESHTASTIC) {
+    esp_err_t error = mt_channel_disable((uint8_t)idx);
+    if (error != ESP_OK) {
+      ESP_LOGW(TAG, "Channel disable save failed: %s", esp_err_to_name(error));
+      led_signal_warning();
+      notify(NOTIFY_WARNING, "Channel save failed");
+      load_slots();
+      build_grid_content();
+      return;
+    }
+  } else if (s_proto == LORA_PROTO_MESHCORE) {
+    esp_err_t error = meshcore_channel_save((uint8_t)idx, NULL, NULL);
+    if (error != ESP_OK) {
+      ESP_LOGW(TAG, "MeshCore channel disable failed: %s", esp_err_to_name(error));
+      led_signal_warning();
+      notify(NOTIFY_WARNING, "Channel save failed");
+      return;
+    }
+  } else
     return;
 
   ui_feedback(UI_FB_WRITE);

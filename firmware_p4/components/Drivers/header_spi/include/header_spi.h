@@ -36,6 +36,8 @@ esp_err_t header_spi_open(const header_spi_config_t *config);
 esp_err_t header_spi_transfer(const uint8_t *tx, uint8_t *out_rx, size_t length);
 esp_err_t header_spi_write(uint8_t pin, bool level);
 esp_err_t header_spi_close(void);
+/* Includes incomplete initialization/cleanup; serialized firmware worker only. */
+bool header_spi_is_active(void);
 #ifdef __cplusplus
 }
 #endif

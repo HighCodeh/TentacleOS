@@ -44,12 +44,13 @@
 #define APDU_LAB_FIELD_SETTLE_MS   120
 #define APDU_LAB_RF_REGULATOR_MV   3300U
 #define APDU_LAB_RECOVERY_DELAY_MS 12
+#define APDU_LAB_POLL_MS           100
+#define APDU_LAB_STOP_WAIT_MS      10
 
 typedef struct {
   uint8_t command[NFC_APDU_LAB_TX_MAX];
   size_t command_len;
   nfc_apdu_risk_t risk;
-  bool stop;
 } apdu_lab_request_t;
 
 static const char *TAG = "NFC_APDU_LAB";
@@ -61,7 +62,17 @@ EXT_RAM_BSS_ATTR static nfc_apdu_lab_entry_t s_history[NFC_APDU_LAB_HISTORY_MAX]
 static uint8_t s_history_next;
 static uint32_t s_sequence;
 static QueueHandle_t s_queue;
-static TaskHandle_t s_task;
+static const uint8_t NATIVE_OWNER;
+static const void *s_owner;
+static bool s_is_running;
+static bool s_cancel;
+
+static bool is_cancelled(void) {
+  portENTER_CRITICAL(&s_mux);
+  bool cancelled = s_cancel;
+  portEXIT_CRITICAL(&s_mux);
+  return cancelled;
+}
 
 static void set_state(nfc_apdu_lab_state_t state, hb_nfc_err_t error) {
   portENTER_CRITICAL(&s_mux);
@@ -156,6 +167,8 @@ static void publish_entry(nfc_apdu_lab_entry_t *entry, hb_nfc_protocol_t protoco
 
 static hb_nfc_err_t activate_type_a(nfc_iso14443a_data_t *card, nfc_iso_dep_data_t *dep) {
   for (int attempt = 0; attempt < APDU_LAB_A_SCAN_ATTEMPTS; attempt++) {
+    if (is_cancelled())
+      return ESP_ERR_INVALID_STATE;
     hb_nfc_err_t err = iso14443a_poller_select(card);
     if (err == HB_NFC_OK) {
       if ((card->sak & 0x20U) == 0U)
@@ -214,6 +227,8 @@ static void apdu_lab_task(void *arg) {
   nfc_iso14443b_data_t card_b = {0};
   nfc_apdu_channel_t channel = {0};
 
+  if (is_cancelled())
+    goto done;
   set_state(NFC_APDU_LAB_STARTING, HB_NFC_OK);
   if (!highboy_nfc_is_initialized()) {
     highboy_nfc_config_t config = HIGHBOY_NFC_CONFIG_DEFAULT();
@@ -243,6 +258,8 @@ static void apdu_lab_task(void *arg) {
 
   set_state(NFC_APDU_LAB_SEARCHING, HB_NFC_OK);
   hb_nfc_err_t err = activate_type_a(&card_a, &dep_a);
+  if (is_cancelled())
+    goto done;
   if (err != HB_NFC_OK) {
     ESP_LOGW(TAG,
              "Type A activation failed at %umV; retrying with automatic RF regulator",
@@ -251,6 +268,8 @@ static void apdu_lab_task(void *arg) {
     if (rf_err == HB_NFC_OK)
       err = activate_type_a(&card_a, &dep_a);
   }
+  if (is_cancelled())
+    goto done;
   if (err == HB_NFC_OK) {
     channel.proto = HB_PROTO_ISO14443_4A;
     channel.ctx = &dep_a;
@@ -273,10 +292,12 @@ static void apdu_lab_task(void *arg) {
 
   set_state(NFC_APDU_LAB_READY, HB_NFC_OK);
   for (;;) {
+    if (is_cancelled())
+      break;
     apdu_lab_request_t request;
-    if (xQueueReceive(s_queue, &request, pdMS_TO_TICKS(100)) != pdTRUE)
+    if (xQueueReceive(s_queue, &request, pdMS_TO_TICKS(APDU_LAB_POLL_MS)) != pdTRUE)
       continue;
-    if (request.stop)
+    if (is_cancelled())
       break;
 
     set_state(NFC_APDU_LAB_EXCHANGING, HB_NFC_OK);
@@ -327,18 +348,27 @@ done:
   if (no_sleep)
     (void)power_manager_no_sleep_release();
   portENTER_CRITICAL(&s_mux);
-  s_task = NULL;
+  s_is_running = false;
   s_status.state = NFC_APDU_LAB_STOPPED;
   portEXIT_CRITICAL(&s_mux);
   vTaskDelete(NULL);
 }
 
 hb_nfc_err_t nfc_apdu_lab_start(void) {
+  return nfc_apdu_lab_start_owned(&NATIVE_OWNER);
+}
+
+hb_nfc_err_t nfc_apdu_lab_start_owned(const void *owner) {
+  if (owner == NULL)
+    return HB_NFC_ERR_PARAM;
   portENTER_CRITICAL(&s_mux);
-  if (s_task != NULL) {
+  if (s_is_running) {
     portEXIT_CRITICAL(&s_mux);
     return ESP_ERR_INVALID_STATE;
   }
+  s_is_running = true;
+  s_owner = owner;
+  s_cancel = false;
   memset(&s_status, 0, sizeof(s_status));
   memset(s_history, 0, sizeof(s_history));
   s_history_next = 0;
@@ -349,8 +379,8 @@ hb_nfc_err_t nfc_apdu_lab_start(void) {
   if (s_queue == NULL) {
     s_queue = xQueueCreate(APDU_LAB_QUEUE_DEPTH, sizeof(apdu_lab_request_t));
     if (s_queue == NULL) {
-      set_state(NFC_APDU_LAB_ERROR, ESP_ERR_NO_MEM);
-      return ESP_ERR_NO_MEM;
+      ESP_LOGE(TAG, "Cannot allocate APDU queue");
+      goto cleanup;
     }
   } else {
     xQueueReset(s_queue);
@@ -360,38 +390,52 @@ hb_nfc_err_t nfc_apdu_lab_start(void) {
                               APDU_LAB_TASK_STACK,
                               NULL,
                               SYS_PRIO_SERVICE_HI,
-                              &s_task,
+                              NULL,
                               SYS_CORE_RADIO) != pdPASS) {
-    s_task = NULL;
-    set_state(NFC_APDU_LAB_ERROR, ESP_ERR_NO_MEM);
-    return ESP_ERR_NO_MEM;
+    ESP_LOGE(TAG, "Cannot start APDU worker");
+    goto cleanup;
   }
   return HB_NFC_OK;
+cleanup:
+  portENTER_CRITICAL(&s_mux);
+  s_is_running = false;
+  s_owner = NULL;
+  s_status.state = NFC_APDU_LAB_ERROR;
+  s_status.error = ESP_ERR_NO_MEM;
+  portEXIT_CRITICAL(&s_mux);
+  return ESP_ERR_NO_MEM;
+}
+
+esp_err_t nfc_apdu_lab_request_stop_owned(const void *owner) {
+  portENTER_CRITICAL(&s_mux);
+  bool matches = owner != NULL && s_owner == owner;
+  if (matches)
+    s_cancel = true;
+  portEXIT_CRITICAL(&s_mux);
+  return matches ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+bool nfc_apdu_lab_is_active_owned(const void *owner) {
+  portENTER_CRITICAL(&s_mux);
+  bool active = owner != NULL && s_owner == owner && s_is_running;
+  portEXIT_CRITICAL(&s_mux);
+  return active;
 }
 
 void nfc_apdu_lab_stop(void) {
-  TaskHandle_t task;
-  portENTER_CRITICAL(&s_mux);
-  task = s_task;
-  portEXIT_CRITICAL(&s_mux);
-  if (task == NULL)
+  if (nfc_apdu_lab_request_stop_owned(&NATIVE_OWNER) != ESP_OK)
     return;
-
-  apdu_lab_request_t request = {.stop = true};
-  if (s_queue != NULL)
-    (void)xQueueSend(s_queue, &request, pdMS_TO_TICKS(100));
-  for (;;) {
-    portENTER_CRITICAL(&s_mux);
-    task = s_task;
-    portEXIT_CRITICAL(&s_mux);
-    if (task == NULL)
-      break;
-    vTaskDelay(pdMS_TO_TICKS(10));
-  }
+  while (nfc_apdu_lab_is_active_owned(&NATIVE_OWNER))
+    vTaskDelay(pdMS_TO_TICKS(APDU_LAB_STOP_WAIT_MS));
 }
 
 hb_nfc_err_t nfc_apdu_lab_submit(const uint8_t *apdu, size_t apdu_len, bool confirmed) {
-  if (apdu == NULL || apdu_len == 0U || apdu_len > NFC_APDU_LAB_TX_MAX || s_queue == NULL)
+  return nfc_apdu_lab_submit_owned(&NATIVE_OWNER, apdu, apdu_len, confirmed);
+}
+
+hb_nfc_err_t
+nfc_apdu_lab_submit_owned(const void *owner, const uint8_t *apdu, size_t apdu_len, bool confirmed) {
+  if (owner == NULL || apdu == NULL || apdu_len == 0U || apdu_len > NFC_APDU_LAB_TX_MAX)
     return HB_NFC_ERR_PARAM;
   nfc_apdu_cmd_info_t parsed;
   if (!nfc_apdu_parse_command(apdu, apdu_len, &parsed))
@@ -402,36 +446,46 @@ hb_nfc_err_t nfc_apdu_lab_submit(const uint8_t *apdu, size_t apdu_len, bool conf
   if (risk != NFC_APDU_RISK_READ_ONLY && !confirmed)
     return ESP_ERR_INVALID_STATE;
 
-  portENTER_CRITICAL(&s_mux);
-  const bool ready = s_status.state == NFC_APDU_LAB_READY;
-  portEXIT_CRITICAL(&s_mux);
-  if (!ready)
-    return ESP_ERR_INVALID_STATE;
-
   apdu_lab_request_t request = {
       .command_len = apdu_len,
       .risk = risk,
   };
   memcpy(request.command, apdu, apdu_len);
-  if (xQueueSend(s_queue, &request, 0) != pdTRUE)
-    return ESP_ERR_TIMEOUT;
-  return HB_NFC_OK;
+  portENTER_CRITICAL(&s_mux);
+  bool ready = s_owner == owner && s_is_running && !s_cancel &&
+               s_status.state == NFC_APDU_LAB_READY && s_queue != NULL;
+  BaseType_t sent = ready ? xQueueSend(s_queue, &request, 0) : pdFALSE;
+  portEXIT_CRITICAL(&s_mux);
+  memset(&request, 0, sizeof(request));
+  if (!ready)
+    return ESP_ERR_INVALID_STATE;
+  return sent == pdTRUE ? HB_NFC_OK : ESP_ERR_TIMEOUT;
+}
+
+esp_err_t nfc_apdu_lab_status_owned(const void *owner, nfc_apdu_lab_status_t *out) {
+  if (owner == NULL || out == NULL)
+    return ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_mux);
+  bool matches = s_owner == owner;
+  if (matches)
+    *out = s_status;
+  portEXIT_CRITICAL(&s_mux);
+  return matches ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
 void nfc_apdu_lab_get_status(nfc_apdu_lab_status_t *out) {
-  if (out == NULL)
-    return;
-  portENTER_CRITICAL(&s_mux);
-  *out = s_status;
-  portEXIT_CRITICAL(&s_mux);
+  if (out != NULL && nfc_apdu_lab_status_owned(&NATIVE_OWNER, out) != ESP_OK)
+    memset(out, 0, sizeof(*out));
 }
 
-bool nfc_apdu_lab_get_history(uint8_t newest_index, nfc_apdu_lab_entry_t *out) {
-  if (out == NULL)
+bool nfc_apdu_lab_history_owned(const void *owner,
+                                uint8_t newest_index,
+                                nfc_apdu_lab_entry_t *out) {
+  if (owner == NULL || out == NULL)
     return false;
   bool ok = false;
   portENTER_CRITICAL(&s_mux);
-  if (newest_index < s_status.history_count) {
+  if (s_owner == owner && newest_index < s_status.history_count) {
     const uint8_t index =
         (uint8_t)((s_history_next + NFC_APDU_LAB_HISTORY_MAX - 1U - newest_index) %
                   NFC_APDU_LAB_HISTORY_MAX);
@@ -442,13 +496,25 @@ bool nfc_apdu_lab_get_history(uint8_t newest_index, nfc_apdu_lab_entry_t *out) {
   return ok;
 }
 
-void nfc_apdu_lab_clear_history(void) {
+bool nfc_apdu_lab_get_history(uint8_t newest_index, nfc_apdu_lab_entry_t *out) {
+  return nfc_apdu_lab_history_owned(&NATIVE_OWNER, newest_index, out);
+}
+
+esp_err_t nfc_apdu_lab_clear_history_owned(const void *owner) {
   portENTER_CRITICAL(&s_mux);
-  memset(s_history, 0, sizeof(s_history));
-  s_history_next = 0;
-  s_status.history_count = 0;
-  s_status.latest_sequence = 0;
+  bool matches = owner != NULL && s_owner == owner;
+  if (matches) {
+    memset(s_history, 0, sizeof(s_history));
+    s_history_next = 0;
+    s_status.history_count = 0;
+    s_status.latest_sequence = 0;
+  }
   portEXIT_CRITICAL(&s_mux);
+  return matches ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+void nfc_apdu_lab_clear_history(void) {
+  (void)nfc_apdu_lab_clear_history_owned(&NATIVE_OWNER);
 }
 
 const char *nfc_apdu_lab_trace_path(void) {

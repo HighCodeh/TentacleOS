@@ -105,6 +105,9 @@ esp_err_t ducky_run_from_sdcard(const char *path);
  * Sets an internal flag that is checked between lines. The script
  * will stop at the next line boundary.
  */
+typedef bool (*ducky_abort_cb_t)(void);
+/** Cancellation predicate belongs to the calling task and survives parser initialization. */
+void ducky_set_abort_callback(ducky_abort_cb_t callback);
 void ducky_abort(void);
 
 #ifdef __cplusplus

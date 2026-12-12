@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "ota_online.h"
+#include "ota_audit.h"
 
 #include <errno.h>
 #include <ctype.h>
@@ -1063,6 +1064,8 @@ static esp_err_t migrate_p4(const uint8_t *table) {
     error = ESP_FAIL;
     goto cleanup;
   }
+  (void)ota_audit_record(
+      "migration", "p4", "migration_started", ESP_OK, "Backup and layout transition");
   error = ota_migration_begin(&plan);
   if (error != ESP_OK)
     goto cleanup;
@@ -1090,8 +1093,11 @@ cleanup:
   if (file != NULL && fclose(file) != 0)
     error = ESP_FAIL;
   free(buffer);
-  if (error == ESP_OK)
+  if (error == ESP_OK) {
+    (void)ota_audit_record(
+        "migration", "p4", "migration_staged", ESP_OK, "Next boot must confirm layout and image");
     esp_restart();
+  }
   return error;
 }
 
@@ -1135,6 +1141,8 @@ static esp_err_t install_migration(void) {
           info.boot_state == ESP_OTA_IMG_VALID &&
           memcmp(info.elf_sha256, s_images[ONLINE_C5].elf_sha, ONLINE_HASH_SIZE) == 0 &&
           memcmp(info.partition_sha256, s_images[ONLINE_C5].partition_sha, ONLINE_HASH_SIZE) == 0) {
+        (void)ota_audit_record(
+            "migration", "c5", "boot_confirmed", ESP_OK, "Expected ELF and layout hashes matched");
         error = migration_power();
         if (error == ESP_OK)
           error = migrate_p4(tables);
@@ -1205,8 +1213,14 @@ static esp_err_t install_images(void) {
     spi_update_info_t info;
     if (rpc(SPI_ID_SYSTEM_UPDATE_INFO, NULL, 0, &info, sizeof(info)) == ESP_OK &&
         info.boot_state == ESP_OTA_IMG_VALID &&
-        memcmp(info.elf_sha256, s_images[ONLINE_C5].elf_sha, ONLINE_HASH_SIZE) == 0)
+        memcmp(info.elf_sha256, s_images[ONLINE_C5].elf_sha, ONLINE_HASH_SIZE) == 0) {
+      (void)ota_audit_record(s_use_ethernet ? "ethernet" : "wifi",
+                             "c5",
+                             "boot_confirmed",
+                             ESP_OK,
+                             "Expected ELF hash matched; C5 image valid");
       return ota_start_update(p4_progress);
+    }
   }
   return ESP_ERR_TIMEOUT;
 }
@@ -1224,6 +1238,10 @@ static esp_err_t prepare_storage(void) {
 static void worker(void *argument) {
   (void)argument;
   bool owns_ethernet = false;
+  const char *audit_source = s_action == OTA_ONLINE_LOCAL ? "local"
+                             : s_use_ethernet             ? "ethernet"
+                                                          : "wifi";
+  (void)ota_audit_record(audit_source, "p4", "operation_started", ESP_OK, "Online update workflow");
   esp_err_t error = s_has_power_hold ? ESP_OK : power_manager_no_sleep_acquire();
   if (error != ESP_OK) {
     publish(OTA_ONLINE_CHECKING, 0, 0, "Could not keep device awake for update");
@@ -1300,6 +1318,7 @@ cleanup:
       error = release;
   }
   if (atomic_load(&s_cancel)) {
+    (void)ota_audit_record(audit_source, "p4", "cancelled", error, "User cancelled");
     publish(OTA_ONLINE_CANCELLED, 0, 0, "Cancelled. Installed firmware unchanged.");
   } else if (error != ESP_OK) {
     char message[OTA_ONLINE_MESSAGE_SIZE];
@@ -1307,6 +1326,7 @@ cleanup:
     ota_online_get(&last);
     snprintf(message, sizeof(message), "%.60s: %s", last.message, esp_err_to_name(error));
     publish(OTA_ONLINE_FAILED, 0, 0, message);
+    (void)ota_audit_record(audit_source, "p4", "operation_failed", error, message);
     ESP_LOGE(TAG, "%s", message);
     led_signal_error();
   } else {
@@ -1321,6 +1341,7 @@ cleanup:
                                        : "Installed version is newer than this server's release.";
     }
     publish(state, 0, 0, message);
+    (void)ota_audit_record(audit_source, "p4", "step_completed", ESP_OK, message);
     ESP_LOGI(TAG, "Update step complete");
     led_signal_info();
   }

@@ -78,6 +78,14 @@ int nfc_poller_classic_nonce(const uint8_t auth[2], uint8_t nonce[4], int timeou
  * @param fdt_min_us     Minimum FDT in microseconds.
  * @param validate_fdt   True to enable FDT validation.
  */
+typedef struct {
+  uint32_t guard_time_us;
+  uint32_t fdt_min_us;
+  bool validate_fdt;
+} nfc_poller_timing_t;
+
+// Coherent snapshot shared by native configuration and Companion.
+nfc_poller_timing_t nfc_poller_get_timing(void);
 void nfc_poller_set_timing(uint32_t guard_time_us, uint32_t fdt_min_us, bool validate_fdt);
 
 /**

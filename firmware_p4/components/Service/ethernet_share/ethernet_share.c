@@ -59,6 +59,7 @@ static const char *TAG = "ETH_SHARE";
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static ethernet_share_snapshot_t s_snapshot;
 static atomic_bool s_running, s_stop;
+static bool s_adopt_companion_ap;
 
 const char *ethernet_share_stage_name(ethernet_share_stage_t stage) {
   static const char *const names[ETHERNET_SHARE_STAGE_COUNT] = {"Power lease",
@@ -119,7 +120,8 @@ static esp_err_t command(
       return ret;
     }
     // A full RX queue may already have consumed the final fragment: never replay it.
-    if (id == SPI_ID_ETHERNET_RX || id == SPI_ID_ETHERNET_START)
+    if (id == SPI_ID_ETHERNET_RX || id == SPI_ID_ETHERNET_START ||
+        id == SPI_ID_ETHERNET_START_COMPANION)
       return ESP_ERR_NOT_FINISHED;
     if (atomic_load(&s_stop) && id != SPI_ID_ETHERNET_STOP)
       return ESP_ERR_INVALID_STATE;
@@ -135,6 +137,18 @@ static bool recover_exchange_timeout(esp_err_t result, unsigned *timeouts) {
   return ++(*timeouts) < RX_TIMEOUT_LIMIT;
 }
 
+static esp_err_t prepare_hotspot(bool adopt_companion_ap) {
+  if (adopt_companion_ap)
+    return ESP_OK;
+  if (wifi_service_is_active())
+    return ESP_ERR_INVALID_STATE;
+  return wifi_service_save_ap_config(WIFI_HOTSPOT_PRESET_SSID,
+                                     WIFI_HOTSPOT_PRESET_PASSWORD,
+                                     WIFI_HOTSPOT_PRESET_MAX_CLIENTS,
+                                     WIFI_HOTSPOT_PRESET_IP,
+                                     false);
+}
+
 static void worker(void *unused) {
   (void)unused;
   uint8_t *rx = NULL, *tx = NULL;
@@ -147,15 +161,7 @@ static void worker(void *unused) {
     goto cleanup;
   awake = true;
   set_stage(ETHERNET_SHARE_STAGE_PRESET);
-  if (wifi_service_is_active()) {
-    ret = ESP_ERR_INVALID_STATE;
-    goto cleanup;
-  }
-  ret = wifi_service_save_ap_config(WIFI_HOTSPOT_PRESET_SSID,
-                                    WIFI_HOTSPOT_PRESET_PASSWORD,
-                                    WIFI_HOTSPOT_PRESET_MAX_CLIENTS,
-                                    WIFI_HOTSPOT_PRESET_IP,
-                                    false);
+  ret = prepare_hotspot(s_adopt_companion_ap);
   if (ret != ESP_OK)
     goto cleanup;
   set_stage(ETHERNET_SHARE_STAGE_ROUTER_START);
@@ -170,6 +176,10 @@ static void worker(void *unused) {
   if (ret != ESP_OK)
     goto cleanup;
   if (capability_bytes != sizeof(capabilities) || !(capabilities & SPI_ETHERNET_CAP_PACKET)) {
+    ret = ESP_ERR_NOT_SUPPORTED;
+    goto cleanup;
+  }
+  if (s_adopt_companion_ap && !(capabilities & SPI_ETHERNET_CAP_COMPANION_AP)) {
     ret = ESP_ERR_NOT_SUPPORTED;
     goto cleanup;
   }
@@ -353,7 +363,12 @@ static void worker(void *unused) {
       request.token = esp_random();
       if (request.token == 0)
         request.token = 1;
-      ret = command(SPI_ID_ETHERNET_START, &request, sizeof(request), NULL, 0, NULL);
+      ret = command(s_adopt_companion_ap ? SPI_ID_ETHERNET_START_COMPANION : SPI_ID_ETHERNET_START,
+                    &request,
+                    sizeof(request),
+                    NULL,
+                    0,
+                    NULL);
       if (ret == ESP_ERR_NOT_FINISHED) {
         if (start_deadline == 0)
           start_deadline = now + START_RETRY_US;
@@ -473,10 +488,11 @@ cleanup:
   vTaskDelete(NULL);
 }
 
-esp_err_t ethernet_share_start(void) {
+static esp_err_t start(bool adopt_companion_ap) {
   bool expected = false;
   if (!atomic_compare_exchange_strong(&s_running, &expected, true))
     return ESP_ERR_INVALID_STATE;
+  s_adopt_companion_ap = adopt_companion_ap;
   atomic_store(&s_stop, false);
   portENTER_CRITICAL(&s_lock);
   s_snapshot = (ethernet_share_snapshot_t){0};
@@ -489,6 +505,15 @@ esp_err_t ethernet_share_start(void) {
     return ESP_ERR_NO_MEM;
   }
   return ESP_OK;
+}
+esp_err_t ethernet_share_start(void) {
+  return start(false);
+}
+esp_err_t ethernet_share_start_companion(void) {
+  return start(true);
+}
+bool ethernet_share_is_running(void) {
+  return atomic_load(&s_running);
 }
 void ethernet_share_stop(void) {
   atomic_store(&s_stop, true);

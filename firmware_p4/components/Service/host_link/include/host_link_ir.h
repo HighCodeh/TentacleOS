@@ -16,12 +16,16 @@
 #ifndef HOST_LINK_IR_H
 #define HOST_LINK_IR_H
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #include <stdbool.h>
 #include <stdint.h>
+
+#include "esp_err.h"
 
 /**
  * @brief Handle an IR host-link command locally on the P4 (driving Service/ir).
@@ -39,8 +43,13 @@ uint8_t host_ir_handle(uint16_t cmd,
                        uint16_t out_cap,
                        uint16_t *out_len);
 
-/** @brief Stop the RX capture task if running. Safe to call when idle. */
+/** @brief Stop RX and retry retained TX cleanup. Safe to call when idle. */
 void host_ir_stop_rx(void);
+
+/* Called by the serialized Host Link worker after a TX attempt. */
+esp_err_t host_ir_close_tx(void);
+
+bool host_ir_is_active(void);
 
 #ifdef __cplusplus
 }

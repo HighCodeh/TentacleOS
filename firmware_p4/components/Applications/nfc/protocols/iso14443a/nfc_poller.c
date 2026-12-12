@@ -22,6 +22,7 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 
 #include "nfc_common.h"
 #include "st25r3916_core.h"
@@ -45,6 +46,7 @@ static const char *TAG = "nfc_poller";
 #define NFC_POLLER_CLASSIC_KEY_B       0x61U
 #define NFC_POLLER_FIFO_ERROR_MASK     0x30U
 
+static portMUX_TYPE s_timing_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_guard_time_us = 0;
 static uint32_t s_fdt_min_us = 0;
 static bool s_validate_fdt = false;
@@ -95,8 +97,9 @@ static int exchange(const nfc_poller_exchange_t *request) {
   if (tx == NULL || rx == NULL || tx_len == 0 || tx_len > NFC_POLLER_FIFO_CAPACITY || rx_max == 0 ||
       rx_min > rx_max || timeout_ms <= 0 || timeout_ms > NFC_POLLER_TIMEOUT_MAX_MS)
     return 0;
-  if (s_guard_time_us > 0) {
-    hb_nfc_timer_delay_us(s_guard_time_us);
+  nfc_poller_timing_t timing = nfc_poller_get_timing();
+  if (timing.guard_time_us > 0) {
+    hb_nfc_timer_delay_us(timing.guard_time_us);
   }
 
   int64_t t0 = esp_timer_get_time();
@@ -129,9 +132,13 @@ static int exchange(const nfc_poller_exchange_t *request) {
 
   int64_t t1 = esp_timer_get_time();
   if (t1 > t0) {
-    s_last_fdt_us = (uint32_t)(t1 - t0);
-    if (s_validate_fdt && s_fdt_min_us > 0 && s_last_fdt_us < s_fdt_min_us) {
-      ESP_LOGW(TAG, "FDT below min: %uus < %uus", (unsigned)s_last_fdt_us, (unsigned)s_fdt_min_us);
+    uint32_t last_fdt_us = (uint32_t)(t1 - t0);
+    portENTER_CRITICAL(&s_timing_lock);
+    s_last_fdt_us = last_fdt_us;
+    portEXIT_CRITICAL(&s_timing_lock);
+    if (timing.validate_fdt && timing.fdt_min_us > 0 && last_fdt_us < timing.fdt_min_us) {
+      ESP_LOGW(
+          TAG, "FDT below min: %uus < %uus", (unsigned)last_fdt_us, (unsigned)timing.fdt_min_us);
     }
   }
 
@@ -212,13 +219,25 @@ int nfc_poller_classic_nonce(const uint8_t auth[2], uint8_t nonce[4], int timeou
 }
 
 void nfc_poller_set_timing(uint32_t guard_time_us, uint32_t fdt_min_us, bool validate_fdt) {
+  portENTER_CRITICAL(&s_timing_lock);
   s_guard_time_us = guard_time_us;
   s_fdt_min_us = fdt_min_us;
   s_validate_fdt = validate_fdt;
+  portEXIT_CRITICAL(&s_timing_lock);
+}
+
+nfc_poller_timing_t nfc_poller_get_timing(void) {
+  portENTER_CRITICAL(&s_timing_lock);
+  nfc_poller_timing_t timing = {s_guard_time_us, s_fdt_min_us, s_validate_fdt};
+  portEXIT_CRITICAL(&s_timing_lock);
+  return timing;
 }
 
 uint32_t nfc_poller_get_last_fdt_us(void) {
-  return s_last_fdt_us;
+  portENTER_CRITICAL(&s_timing_lock);
+  uint32_t last_fdt_us = s_last_fdt_us;
+  portEXIT_CRITICAL(&s_timing_lock);
+  return last_fdt_us;
 }
 
 void nfc_log_hex(const char *label, const uint8_t *data, size_t len) {

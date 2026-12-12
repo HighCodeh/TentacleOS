@@ -158,6 +158,15 @@ int audio_i2s_mic_stream_read(int16_t *buf, int max_samples);
  */
 void audio_i2s_mic_stream_stop(void);
 
+/** Retains the channel on failure; the owner must retry before retiring. */
+esp_err_t audio_i2s_mic_stream_stop_checked(void);
+
+/** Stable non-NULL owner token; failed cleanup retains ownership for retry. */
+esp_err_t audio_i2s_mic_session_start(const void *owner, uint32_t sample_rate);
+int audio_i2s_mic_session_read(const void *owner, int16_t *buf, int max_samples);
+/** ESP_ERR_NOT_FOUND means another owner holds RX; other errors retain ownership. */
+esp_err_t audio_i2s_mic_session_stop(const void *owner);
+
 /**
  * @brief Begin a continuous 16-bit mono TX stream at @p sample_rate (e.g. WAV
  *        playback). Reuses the shared TX channel (reconfigures its clock) and
@@ -185,6 +194,8 @@ int audio_i2s_stream_write(const int16_t *pcm, int n_samples);
  *        Safe to call when not started.
  */
 void audio_i2s_stream_stop(void);
+/** Checked stop; callers retain stream ownership until ESP_OK. */
+esp_err_t audio_i2s_stream_stop_checked(void);
 
 /**
  * @brief Queue a 3-note "boot chime" (C5 -> E5 -> G5, ~200 ms each).

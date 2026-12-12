@@ -34,15 +34,18 @@ static const char *TAG = "SYS_TIME";
 static sys_time_state_t s_state = SYS_TIME_STATE_ESTIMATED;
 static sys_time_source_t s_source = SYS_TIME_SOURCE_NONE;
 
-static void sys_time_persist(time_t epoch, sys_time_source_t source) {
-  nvs_handle_t h;
-  if (nvs_open(SYS_TIME_NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
-    return;
-  }
-  nvs_set_u64(h, SYS_TIME_NVS_KEY_EPOCH, (uint64_t)epoch);
-  nvs_set_u8(h, SYS_TIME_NVS_KEY_SRC, (uint8_t)source);
-  nvs_commit(h);
-  nvs_close(h);
+static esp_err_t sys_time_persist(time_t epoch, sys_time_source_t source) {
+  nvs_handle_t handle;
+  esp_err_t error = nvs_open(SYS_TIME_NVS_NS, NVS_READWRITE, &handle);
+  if (error != ESP_OK)
+    return error;
+  error = nvs_set_u64(handle, SYS_TIME_NVS_KEY_EPOCH, (uint64_t)epoch);
+  if (error == ESP_OK)
+    error = nvs_set_u8(handle, SYS_TIME_NVS_KEY_SRC, (uint8_t)source);
+  if (error == ESP_OK)
+    error = nvs_commit(handle);
+  nvs_close(handle);
+  return error;
 }
 
 static time_t sys_time_build_epoch(void) {
@@ -118,7 +121,11 @@ esp_err_t sys_time_set(time_t epoch, sys_time_source_t source) {
 
   s_state = SYS_TIME_STATE_SYNCED;
   s_source = source;
-  sys_time_persist(epoch, source);
+  esp_err_t error = sys_time_persist(epoch, source);
+  if (error != ESP_OK) {
+    ESP_LOGE(TAG, "Clock applied, but persistence failed: %s", esp_err_to_name(error));
+    return error;
+  }
 
   struct tm tm;
   gmtime_r(&epoch, &tm);

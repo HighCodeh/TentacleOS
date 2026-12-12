@@ -26,6 +26,7 @@ extern "C" {
 #endif
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -33,13 +34,14 @@ extern "C" {
 #include "highboy_nfc_error.h"
 #include "highboy_nfc_types.h"
 
-#define NFC_MFC1K_SECTORS   16
-#define NFC_MFC1K_BLOCKS    64
-#define NFC_MFC_BLOCK_SIZE  16
-#define NFC_MFC_KEY_SIZE    6
-#define NFC_MFC_MAX_SECTORS 40
-#define NFC_MFC_MAX_BLOCKS  256
-#define NFC_MFC_PATH_MAX    128
+#define NFC_MFC1K_SECTORS        16
+#define NFC_MFC1K_BLOCKS         64
+#define NFC_MFC_BLOCK_SIZE       16
+#define NFC_MFC_KEY_SIZE         6
+#define NFC_MFC_MAX_SECTORS      40
+#define NFC_MFC_MAX_BLOCKS       256
+#define NFC_MFC_PATH_MAX         128
+#define NFC_MFC_DUMP_PAGE_BLOCKS 4U
 
 typedef enum {
   NFC_MFC_DUMP_PHASE_KEYS,
@@ -92,6 +94,13 @@ int nfc_mfc_dump_first_block(int sector);
 int nfc_mfc_dump_sector_blocks(int sector);
 int nfc_mfc_dump_block_sector(int block);
 
+/* Read-only view of a stable result. Unknown bytes are ??, including unknown keys.
+ * Page count is ceil(total_blocks / NFC_MFC_DUMP_PAGE_BLOCKS). No allocation or RF. */
+esp_err_t nfc_mfc_dump_format_page(const nfc_mfc_dump_result_t *dump,
+                                   size_t page,
+                                   char *out,
+                                   size_t capacity);
+
 /* Reads Mini, 1K or 4K. Cancellation retains verified blocks and cached keys. */
 hb_nfc_err_t nfc_mfc_dump_read(nfc_iso14443a_data_t *card,
                                const nfc_mfc_dump_callbacks_t *callbacks,
@@ -116,6 +125,7 @@ hb_nfc_err_t nfc_mfc_dump_read_1k(nfc_iso14443a_data_t *card,
  * A raw binary is emitted only when every block and both keys are known.
  * Known keys are reconstructed into each sector trailer. Complete profiles
  * and partial profiles produce a Flipper .nfc file; unknown bytes are ??.
+ * Holds the SD access lease through completion; unavailable storage is retryable.
  */
 esp_err_t nfc_mfc_dump_save(const nfc_iso14443a_data_t *card, nfc_mfc_dump_result_t *dump);
 

@@ -71,6 +71,10 @@ static const char *TAG = "AUDIO_I2S";
 
 // Ceiling on how long a caller waits for the shared TX channel. Bounds the
 // worst-case UI stall; past this the sound is dropped.
+#define MIC_READ_WAIT_MS 300
+#define MIC_SETTLE_MS    120
+#define MIC_SAMPLE_BYTES sizeof(int16_t)
+
 #define TX_LOCK_WAIT_MS     250
 #define TX_DRAIN_WAIT_MS    300
 #define TX_DRAIN_MAX_WRITES (AUDIO_DMA_DESC_NUM * 2)
@@ -119,6 +123,11 @@ static atomic_bool s_locator_pending;
 static atomic_uint_least32_t s_locator_generation;
 
 static i2s_chan_handle_t s_rx_stream = NULL;
+static bool s_rx_enabled;
+static uint32_t s_rx_rate;
+static atomic_bool s_rx_busy;
+static const void *s_rx_owner;
+static const uint8_t s_rx_legacy_owner;
 
 static _Atomic(float) s_play_vol = 1.0f;
 
@@ -724,11 +733,11 @@ int audio_i2s_stream_write(const int16_t *pcm, int n_samples) {
   return done;
 }
 
-void audio_i2s_stream_stop(void) {
+esp_err_t audio_i2s_stream_stop_checked(void) {
   if (!s_streaming)
-    return;
+    return ESP_OK;
   if (!tx_lock(pdMS_TO_TICKS(TX_LOCK_WAIT_MS)))
-    return;
+    return ESP_ERR_TIMEOUT;
   // Drain rather than a short tail: the last chunk of the track is still
   // sitting in the DMA queue at this point and would be lost on the next
   // rate change (which disables the channel).
@@ -739,12 +748,17 @@ void audio_i2s_stream_stop(void) {
     if (result != ESP_OK) {
       ESP_LOGE(TAG, "Stream disable failed: %s", esp_err_to_name(result));
       tx_unlock();
-      return;
+      return result;
     }
     s_tx_enabled = false;
   }
   s_streaming = false;
   tx_unlock();
+  return ESP_OK;
+}
+
+void audio_i2s_stream_stop(void) {
+  (void)audio_i2s_stream_stop_checked();
 }
 
 // ---------------------------------------------------------------------------
@@ -839,48 +853,110 @@ esp_err_t audio_i2s_mic_record(int16_t *out,
   return err;
 }
 
-esp_err_t audio_i2s_mic_stream_start(uint32_t sample_rate) {
-  if (s_rx_stream)
+static esp_err_t mic_release(void) {
+  if (s_rx_stream == NULL)
     return ESP_OK;
-
-  i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  esp_err_t err = i2s_new_channel(&chan_cfg, NULL, &s_rx_stream);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "mic stream: new_channel %s", esp_err_to_name(err));
-    s_rx_stream = NULL;
-    return err;
+  if (s_rx_enabled) {
+    esp_err_t error = i2s_channel_disable(s_rx_stream);
+    if (error != ESP_OK)
+      return error;
+    s_rx_enabled = false;
   }
+  esp_err_t error = i2s_del_channel(s_rx_stream);
+  if (error == ESP_OK) {
+    s_rx_stream = NULL;
+    s_rx_rate = 0;
+    s_rx_owner = NULL;
+  }
+  return error;
+}
+
+esp_err_t audio_i2s_mic_session_start(const void *owner, uint32_t sample_rate) {
+  if (owner == NULL)
+    return ESP_ERR_INVALID_ARG;
+  bool expected = false;
+  if (!atomic_compare_exchange_strong(&s_rx_busy, &expected, true))
+    return ESP_ERR_TIMEOUT;
+  esp_err_t error = ESP_OK;
+  if (s_rx_stream != NULL && s_rx_owner != owner) {
+    error = ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  if (s_rx_enabled) {
+    error = s_rx_rate == sample_rate ? ESP_OK : ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  error = mic_release();
+  if (error != ESP_OK)
+    goto cleanup;
+  i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  error = i2s_new_channel(&chan_cfg, NULL, &s_rx_stream);
+  if (error != ESP_OK)
+    goto cleanup;
+  s_rx_owner = owner;
   i2s_pdm_rx_config_t pdm_cfg;
   mic_pdm_config(&pdm_cfg, sample_rate);
-  err = i2s_channel_init_pdm_rx_mode(s_rx_stream, &pdm_cfg);
-  if (err == ESP_OK)
-    err = i2s_channel_enable(s_rx_stream);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "mic stream: init/enable %s", esp_err_to_name(err));
-    i2s_del_channel(s_rx_stream);
-    s_rx_stream = NULL;
-    return err;
+  error = i2s_channel_init_pdm_rx_mode(s_rx_stream, &pdm_cfg);
+  if (error == ESP_OK)
+    error = i2s_channel_enable(s_rx_stream);
+  if (error != ESP_OK) {
+    esp_err_t release_error = mic_release();
+    if (release_error != ESP_OK)
+      ESP_LOGE(TAG, "mic startup cleanup pending: %s", esp_err_to_name(release_error));
+    goto cleanup;
   }
-  vTaskDelay(pdMS_TO_TICKS(120));
+  s_rx_enabled = true;
+  s_rx_rate = sample_rate;
+  vTaskDelay(pdMS_TO_TICKS(MIC_SETTLE_MS));
   ESP_LOGI(TAG, "mic stream started @ %lu Hz", (unsigned long)sample_rate);
-  return ESP_OK;
+cleanup:
+  atomic_store(&s_rx_busy, false);
+  return error;
+}
+
+int audio_i2s_mic_session_read(const void *owner, int16_t *buf, int max_samples) {
+  if (owner == NULL || buf == NULL || max_samples <= 0 ||
+      (size_t)max_samples > SIZE_MAX / MIC_SAMPLE_BYTES)
+    return 0;
+  bool expected = false;
+  if (!atomic_compare_exchange_strong(&s_rx_busy, &expected, true))
+    return 0;
+  size_t got = 0;
+  size_t bytes = (size_t)max_samples * MIC_SAMPLE_BYTES;
+  esp_err_t error = ESP_ERR_INVALID_STATE;
+  if (s_rx_enabled && s_rx_owner == owner)
+    error = i2s_channel_read(s_rx_stream, buf, bytes, &got, MIC_READ_WAIT_MS);
+  atomic_store(&s_rx_busy, false);
+  if (error != ESP_OK || got > bytes || got % MIC_SAMPLE_BYTES != 0)
+    return 0;
+  return (int)(got / MIC_SAMPLE_BYTES);
+}
+
+esp_err_t audio_i2s_mic_session_stop(const void *owner) {
+  if (owner == NULL)
+    return ESP_ERR_INVALID_ARG;
+  bool expected = false;
+  if (!atomic_compare_exchange_strong(&s_rx_busy, &expected, true))
+    return ESP_ERR_TIMEOUT;
+  esp_err_t error = s_rx_stream != NULL && s_rx_owner != owner ? ESP_ERR_NOT_FOUND : mic_release();
+  atomic_store(&s_rx_busy, false);
+  return error;
+}
+
+esp_err_t audio_i2s_mic_stream_start(uint32_t sample_rate) {
+  return audio_i2s_mic_session_start(&s_rx_legacy_owner, sample_rate);
 }
 
 int audio_i2s_mic_stream_read(int16_t *buf, int max_samples) {
-  if (s_rx_stream == NULL || buf == NULL || max_samples <= 0)
-    return 0;
-  size_t got = 0;
-  if (i2s_channel_read(s_rx_stream, buf, max_samples * sizeof(int16_t), &got, pdMS_TO_TICKS(300)) !=
-      ESP_OK)
-    return 0;
-  return (int)(got / sizeof(int16_t));
+  return audio_i2s_mic_session_read(&s_rx_legacy_owner, buf, max_samples);
+}
+
+esp_err_t audio_i2s_mic_stream_stop_checked(void) {
+  return audio_i2s_mic_session_stop(&s_rx_legacy_owner);
 }
 
 void audio_i2s_mic_stream_stop(void) {
-  if (s_rx_stream == NULL)
-    return;
-  i2s_channel_disable(s_rx_stream);
-  i2s_del_channel(s_rx_stream);
-  s_rx_stream = NULL;
-  ESP_LOGI(TAG, "mic stream stopped");
+  esp_err_t error = audio_i2s_mic_stream_stop_checked();
+  if (error != ESP_OK)
+    ESP_LOGW(TAG, "mic cleanup pending: %s", esp_err_to_name(error));
 }

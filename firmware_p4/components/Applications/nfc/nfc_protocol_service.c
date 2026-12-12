@@ -15,7 +15,13 @@
 
 #include "nfc_protocol_service.h"
 #include "nfc_v_file.h"
+#include "vfs_sdcard.h"
 #include "nfc_archive.h"
+#include "nfc_mfc_write.h"
+#include "nfc_mfc_dump.h"
+#include "nfc_mfc_ndef.h"
+#include "nfc_flipper_file.h"
+#include "nfc_listener.h"
 #include "nfc_library.h"
 #include "nfc_desfire.h"
 #include "nfc_ntag4xx.h"
@@ -65,6 +71,13 @@
 #include "hb_nfc_v_rx.h"
 #include "rf_frontend.h"
 #include "st25r3916_cmd.h"
+
+#define PROFILE_LISTENER_POLL_MS  20U
+#define PROFILE_COPY_LIMIT        1000U
+#define PROFILE_COPY_SUFFIX_BYTES 32U
+#define PROFILE_COPY_NAME_BYTES   110U
+#define UTF8_CONTINUATION_MASK    0xC0U
+#define UTF8_CONTINUATION_TAG     0x80U
 
 #define DESFIRE_FILE_LIMIT 10000U
 #define DESFIRE_RETRY_MS   10U
@@ -116,10 +129,40 @@
 #define HEX_ALPHA_VALUE            10U
 
 static const char *TAG = "NFC_PROTOCOL";
+static nfc_store_info_t s_file_identity;
+static bool s_has_file_identity;
+
+typedef struct {
+  const char *filename;
+  const char *text;
+  nfc_protocol_op_t previous_operation;
+  const nfc_store_info_t *card;
+  const nfc_store_info_t *file_identity;
+  uint8_t card_index;
+  bool encrypted;
+  bool copy_key;
+  uint8_t block;
+  const uint8_t *block_data;
+} nfc_protocol_start_options_t;
+
+typedef struct {
+  nfc_iso14443a_data_t card;
+  nfc_mfc_dump_result_t dump;
+} nfc_protocol_classic_capture_t;
+
+#define CLASSIC_CAPTURE_SETTLE_MS  100
+#define CLASSIC_CAPTURE_CLEANUP_MS 20
+
+static nfc_protocol_classic_capture_t *s_classic_capture;
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static nfc_protocol_status_t s_status;
 static bool s_cancel;
+static bool s_release_pending;
+static const uint8_t NATIVE_OWNER;
+static const void *s_owner;
+static bool s_is_scoped_read;
+static nfc_protocol_read_credentials_t s_read_credentials;
 static char s_archive_path[NFC_ARCHIVE_PATH_SIZE];
 static char s_archive_name[NFC_STORE_NAME_MAX];
 static nfc_store_info_t s_delete_card;
@@ -127,14 +170,26 @@ EXT_RAM_BSS_ATTR static nfc_plus_file_t s_plus_card;
 static uint8_t s_plus_key[MFP_BLOCK_SIZE];
 static bool s_has_plus_key;
 static bool s_plus_write_pending;
+static bool s_plus_write_loaded;
 static bool s_plus_write_encrypted = true;
 static char s_plus_last_path[PLUS_PATH_SIZE];
 static char s_plus_write_path[PLUS_PATH_SIZE];
+static char s_plus_load_path[NFC_ARCHIVE_PATH_SIZE];
+static bool s_has_plus_profile;
+static bool s_plus_result_valid;
 static texkom_data_t s_texkom_last;
 static bool s_has_texkom;
+static nfc_store_info_t s_texkom_expected;
+static nfc_store_info_t s_v_expected;
+static uint8_t s_v_index;
+static uint8_t s_texkom_index;
+EXT_RAM_BSS_ATTR static mfc_emu_card_data_t s_classic_card;
+static bool s_has_classic;
+static char s_classic_path[NFC_ARCHIVE_PATH_SIZE];
 EXT_RAM_BSS_ATTR static iso15693_listener_card_t s_v_card;
 static iso15693_listener_t s_v_listener;
 static bool s_has_v;
+static char s_v_load_path[NFC_ARCHIVE_PATH_SIZE];
 static bool s_v_result_valid;
 EXT_RAM_BSS_ATTR static nfc_t2t_file_t s_ul_card;
 static bool s_has_ul_card;
@@ -147,12 +202,16 @@ static uint8_t s_ul_aes_key[T2T_AES_BLOCK_SIZE];
 static char s_aes_last_path[UL_AES_PATH_SIZE];
 static char s_aes_write_path[UL_AES_PATH_SIZE];
 static bool s_aes_write_pending;
+static bool s_aes_write_loaded;
+static char s_mfc_write_path[NFC_ARCHIVE_PATH_SIZE];
+EXT_RAM_BSS_ATTR static char s_mfc_write_text[NFC_MFC_NDEF_TEXT_MAX + 1U];
 static bool s_aes_copy_key;
 static bool s_has_slix_password[SLIX_PASSWORD_COUNT];
 static uint8_t s_slix_password[SLIX_PASSWORD_COUNT][SLIX_PASSWORD_BYTES];
 static char s_slix_last_path[UL_AES_PATH_SIZE];
 static char s_slix_write_path[UL_AES_PATH_SIZE];
 static bool s_slix_write_pending;
+static bool s_slix_write_loaded;
 static uint8_t s_st25tb_uid[ST25TB_WRITE_UID_SIZE];
 static uint16_t s_st25tb_blocks;
 static bool s_has_st25tb;
@@ -258,6 +317,19 @@ static esp_err_t save_aes_card(const nfc_t2t_file_t *card) {
   return error;
 }
 
+static void clear_read_credentials(void) {
+  volatile uint8_t *bytes = (volatile uint8_t *)&s_read_credentials;
+  for (size_t index = 0; index < sizeof(s_read_credentials); index++)
+    bytes[index] = 0;
+  s_is_scoped_read = false;
+}
+
+static const uint8_t *selected_read_key(const uint8_t *native_key, bool has_native_key) {
+  if (s_is_scoped_read)
+    return s_read_credentials.has_key ? s_read_credentials.key : NULL;
+  return has_native_key ? native_key : NULL;
+}
+
 static hb_nfc_err_t read_plus(nfc_protocol_result_t *result) {
   nfc_iso14443a_data_t identity = {0};
   hb_nfc_err_t err = select_type_a(&identity);
@@ -265,8 +337,9 @@ static hb_nfc_err_t read_plus(nfc_protocol_result_t *result) {
     return err;
   uint8_t keys[PLUS_MAX_KEYS][MFP_BLOCK_SIZE];
   size_t count = 0;
-  if (s_has_plus_key)
-    memcpy(keys[count++], s_plus_key, MFP_BLOCK_SIZE);
+  const uint8_t *candidate = selected_read_key(s_plus_key, s_has_plus_key);
+  if (candidate != NULL)
+    memcpy(keys[count++], candidate, MFP_BLOCK_SIZE);
   memset(keys[count++], 0, MFP_BLOCK_SIZE);
   memset(keys[count++], 0xFF, MFP_BLOCK_SIZE);
   nfc_dict_load_params_t dictionary = {.sd_path = "/sdcard/nfc/assets/dict/mf_plus.dic",
@@ -333,9 +406,12 @@ static hb_nfc_err_t write_plus(nfc_protocol_result_t *result) {
   if (!s_plus_write_pending)
     return ESP_ERR_INVALID_STATE;
   s_plus_write_pending = false;
-  hb_nfc_err_t err = nfc_plus_file_load(s_plus_write_path, &s_plus_card);
-  if (err != ESP_OK)
-    return err;
+  bool use_loaded = s_plus_write_loaded;
+  s_plus_write_loaded = false;
+  hb_nfc_err_t err = use_loaded ? (s_has_plus_profile ? ESP_OK : ESP_ERR_INVALID_STATE)
+                                : nfc_plus_file_load(s_plus_write_path, &s_plus_card);
+  if (err != ESP_OK || cancel_requested())
+    return err != ESP_OK ? err : ESP_ERR_INVALID_STATE;
   nfc_iso14443a_data_t identity = {0};
   err = select_type_a(&identity);
   if (err != HB_NFC_OK)
@@ -355,8 +431,10 @@ static esp_err_t
 capture_aes(nfc_iso14443a_data_t *identity, const uint8_t *version, nfc_t2t_file_t *capture) {
   uint8_t keys[PLUS_MAX_KEYS][T2T_AES_BLOCK_SIZE];
   size_t count = 0;
-  if (s_has_ul_aes_key)
-    memcpy(keys[count++], s_ul_aes_key, T2T_AES_BLOCK_SIZE);
+  const uint8_t *selected_key = selected_read_key(s_ul_aes_key, s_has_ul_aes_key);
+  bool secure = s_is_scoped_read ? s_read_credentials.secure : s_ul_aes_secure;
+  if (selected_key != NULL)
+    memcpy(keys[count++], selected_key, T2T_AES_BLOCK_SIZE);
   else {
     memset(keys[count++], 0, T2T_AES_BLOCK_SIZE);
     memset(keys[count++], UINT8_MAX, T2T_AES_BLOCK_SIZE);
@@ -370,7 +448,7 @@ capture_aes(nfc_iso14443a_data_t *identity, const uint8_t *version, nfc_t2t_file
   }
   esp_err_t error = ESP_ERR_INVALID_RESPONSE;
   for (size_t candidate = 0; candidate < count; candidate++) {
-    for (unsigned mode = 0; mode < (s_has_ul_aes_key ? 1U : 2U); mode++) {
+    for (unsigned mode = 0; mode < (selected_key != NULL ? 1U : 2U); mode++) {
       if (cancel_requested()) {
         error = ESP_ERR_INVALID_STATE;
         goto cleanup;
@@ -379,8 +457,8 @@ capture_aes(nfc_iso14443a_data_t *identity, const uint8_t *version, nfc_t2t_file
       if (error != ESP_OK)
         goto cleanup;
       t2t_aes_session_t session = {0};
-      error = mful_aes_auth(
-          &session, keys[candidate], 0, s_has_ul_aes_key ? s_ul_aes_secure : mode != 0);
+      error =
+          mful_aes_auth(&session, keys[candidate], 0, selected_key != NULL ? secure : mode != 0);
       if (error != ESP_OK) {
         t2t_aes_reset(&session);
         break;
@@ -399,7 +477,10 @@ static hb_nfc_err_t write_ul_aes(nfc_protocol_result_t *result) {
   if (!s_aes_write_pending)
     return ESP_ERR_INVALID_STATE;
   s_aes_write_pending = false;
-  nfc_t2t_file_t *source = calloc(1, sizeof(*source));
+  bool use_loaded = s_aes_write_loaded;
+  s_aes_write_loaded = false;
+  nfc_t2t_file_t *source =
+      heap_caps_calloc(1, sizeof(*source), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   nfc_t2t_file_t *target = NULL;
   t2t_aes_session_t session = {0};
   uint8_t key[T2T_AES_BLOCK_SIZE] = {0};
@@ -409,14 +490,26 @@ static hb_nfc_err_t write_ul_aes(nfc_protocol_result_t *result) {
     ESP_LOGE(TAG, "No memory for AES write image");
     goto cleanup;
   }
-  error = nfc_t2t_file_load(s_aes_write_path, source);
-  if (error != ESP_OK)
+  if (use_loaded) {
+    if (!s_has_ul_card) {
+      error = ESP_ERR_INVALID_STATE;
+      goto cleanup;
+    }
+    *source = s_ul_card;
+  } else {
+    error = nfc_t2t_file_load(s_aes_write_path, source);
+    if (error != ESP_OK)
+      goto cleanup;
+  }
+  if (cancel_requested()) {
+    error = ESP_ERR_INVALID_STATE;
     goto cleanup;
+  }
   error = ESP_ERR_INVALID_ARG;
   if (source->config.type != T2T_TAG_ULTRALIGHT_AES || source->length != 60U * UL_AES_PAGE_SIZE ||
       (s_aes_copy_key && source->config.aes_key_known[0] != UINT16_MAX))
     goto cleanup;
-  target = calloc(1, sizeof(*target));
+  target = heap_caps_calloc(1, sizeof(*target), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!target) {
     ESP_LOGE(TAG, "No memory for AES target");
     error = ESP_ERR_NO_MEM;
@@ -729,6 +822,12 @@ hb_nfc_err_t nfc_protocol_service_ul_file(const char *filename) {
   return error;
 }
 
+static bool matches_file_identity(const uint8_t *uid, uint8_t uid_len) {
+  return !s_has_file_identity ||
+         (uid_len > 0 && uid_len <= sizeof(s_file_identity.uid) &&
+          uid_len == s_file_identity.uid_len && memcmp(uid, s_file_identity.uid, uid_len) == 0);
+}
+
 static esp_err_t load_ul(nfc_protocol_result_t *result) {
   nfc_t2t_file_t *card = heap_caps_calloc(1, sizeof(*card), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!card) {
@@ -736,6 +835,8 @@ static esp_err_t load_ul(nfc_protocol_result_t *result) {
     return ESP_ERR_NO_MEM;
   }
   esp_err_t error = nfc_t2t_file_load(s_ul_load_path, card);
+  if (error == ESP_OK && !matches_file_identity(card->config.uid, card->config.uid_len))
+    error = ESP_ERR_INVALID_RESPONSE;
   t2t_tag_type_t type;
   if (error == ESP_OK && (!card->config.has_version || !ul_type(card->config.version, &type) ||
                           type != card->config.type))
@@ -816,7 +917,8 @@ static hb_nfc_err_t read_ultralight(nfc_protocol_result_t *result) {
   memset(s_ul_candidate, 0, sizeof(s_ul_candidate));
   uint16_t i2c_pages = version_len == UL_VERSION_SIZE ? mful_i2c_pages(version) : 0;
   int pages = 0;
-  if (s_has_ul_aes_key || (version_len == UL_VERSION_SIZE && mful_is_aes(version))) {
+  if (selected_read_key(s_ul_aes_key, s_has_ul_aes_key) != NULL ||
+      (version_len == UL_VERSION_SIZE && mful_is_aes(version))) {
     if (version_len != UL_VERSION_SIZE || !mful_is_aes(version)) {
       add_line(result, "AES key set; tag is not Ultralight AES");
       return HB_NFC_ERR_PROTOCOL;
@@ -1575,7 +1677,7 @@ static esp_err_t save_felica(nfc_protocol_result_t *result) {
 static hb_nfc_err_t read_felica(nfc_protocol_result_t *result) {
   nfc_felica_free(&s_felica_card);
   s_has_felica = false;
-  nfc_felica_read_options_t options = {.key = s_has_felica_key ? s_felica_key : NULL,
+  nfc_felica_read_options_t options = {.key = selected_read_key(s_felica_key, s_has_felica_key),
                                        .should_cancel = cancel_requested};
   esp_err_t error = nfc_felica_read(&s_felica_card, &options);
   if (error != ESP_OK)
@@ -1945,12 +2047,26 @@ static bool is_slix2(const iso15693_tag_t *tag) {
          ((tag->uid[4] >> SLIX_GENERATION_SHIFT) & SLIX_GENERATION_MASK) == 1;
 }
 
+static const uint8_t *selected_slix_password(slix_password_t type) {
+  if ((int)type < 0 || type >= SLIX_PASSWORD_COUNT)
+    return NULL;
+  if (s_is_scoped_read)
+    return (s_read_credentials.slix_mask & (1U << type)) ? s_read_credentials.slix_passwords[type]
+                                                         : NULL;
+  if (s_owner == &NATIVE_OWNER)
+    return s_has_slix_password[type] ? s_slix_password[type] : NULL;
+  if (s_owner != NULL && s_status.operation == NFC_PROTOCOL_OP_SLIX_WRITE)
+    return s_v_card.has_password[type] ? s_v_card.passwords[type] : NULL;
+  return NULL;
+}
+
 static hb_nfc_err_t select_slix(iso15693_tag_t *out_tag) {
   hb_nfc_err_t err = iso15693_poller_init();
   if (err != HB_NFC_OK)
     return err;
-  if (s_has_slix_password[SLIX_PASSWORD_PRIVACY]) {
-    err = slix_authenticate(NULL, SLIX_PASSWORD_PRIVACY, s_slix_password[SLIX_PASSWORD_PRIVACY]);
+  const uint8_t *privacy = selected_slix_password(SLIX_PASSWORD_PRIVACY);
+  if (privacy != NULL) {
+    err = slix_authenticate(NULL, SLIX_PASSWORD_PRIVACY, privacy);
     if (err != HB_NFC_OK)
       return err;
   }
@@ -1967,9 +2083,10 @@ static hb_nfc_err_t select_slix(iso15693_tag_t *out_tag) {
       !out_tag->block_size || out_tag->block_size > ISO15693_MAX_BLOCK_SIZE)
     return HB_NFC_ERR_PROTOCOL;
   for (slix_password_t type = SLIX_PASSWORD_READ; type < SLIX_PASSWORD_COUNT; type++) {
-    if (type == SLIX_PASSWORD_PRIVACY || !s_has_slix_password[type])
+    const uint8_t *password = selected_slix_password(type);
+    if (type == SLIX_PASSWORD_PRIVACY || password == NULL)
       continue;
-    err = slix_authenticate(out_tag, type, s_slix_password[type]);
+    err = slix_authenticate(out_tag, type, password);
     if (err != HB_NFC_OK)
       return err;
   }
@@ -1997,8 +2114,13 @@ static hb_nfc_err_t read_slix(nfc_protocol_result_t *result) {
   s_v_card.dsfid = tag.dsfid;
   s_v_card.afi = tag.afi;
   s_v_card.ic_ref = tag.ic_ref;
-  memcpy(s_v_card.has_password, s_has_slix_password, sizeof(s_has_slix_password));
-  memcpy(s_v_card.passwords, s_slix_password, sizeof(s_slix_password));
+  for (slix_password_t type = SLIX_PASSWORD_READ; type < SLIX_PASSWORD_COUNT; type++) {
+    const uint8_t *password = selected_slix_password(type);
+    if (password != NULL) {
+      s_v_card.has_password[type] = true;
+      memcpy(s_v_card.passwords[type], password, SLIX_PASSWORD_BYTES);
+    }
+  }
   if (is_slix2(&tag)) {
     slix_system_info_t info;
     err = slix_get_system_info(&tag, &info);
@@ -2065,11 +2187,14 @@ static hb_nfc_err_t write_slix(nfc_protocol_result_t *result) {
   if (!s_slix_write_pending)
     return ESP_ERR_INVALID_STATE;
   s_slix_write_pending = false;
+  bool use_loaded = s_slix_write_loaded;
+  s_slix_write_loaded = false;
+  hb_nfc_err_t err = use_loaded ? (s_has_v ? ESP_OK : ESP_ERR_INVALID_STATE)
+                                : nfc_v_file_load(s_slix_write_path, &s_v_card);
   s_has_v = false;
   s_v_result_valid = false;
-  hb_nfc_err_t err = nfc_v_file_load(s_slix_write_path, &s_v_card);
-  if (err != ESP_OK)
-    return err;
+  if (err != ESP_OK || cancel_requested())
+    return err != ESP_OK ? err : ESP_ERR_INVALID_STATE;
   if (!s_v_card.is_slix)
     return HB_NFC_ERR_PARAM;
   iso15693_tag_t tag = {0};
@@ -2209,6 +2334,7 @@ static esp_err_t v_reply(void *context,
 }
 
 static hb_nfc_err_t emulate_v(void) {
+  s_v_result_valid = false;
   if (!s_has_v)
     return HB_NFC_ERR_NOT_FOUND;
   esp_err_t err = rf_frontend_reserve(RF_FRONTEND_NFC_13MHZ);
@@ -2361,8 +2487,441 @@ static hb_nfc_err_t mutate_library(nfc_protocol_op_t operation, nfc_protocol_res
   return error;
 }
 
+static esp_err_t load_v_saved(nfc_protocol_result_t *result) {
+  s_has_v = false;
+  s_v_result_valid = false;
+  memset(&s_v_card, 0, sizeof(s_v_card));
+  esp_err_t error = ESP_ERR_NO_MEM;
+  nfc_store_entry_t *entry =
+      heap_caps_calloc(1, sizeof(*entry), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (entry == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate saved NFC-V profile");
+    goto cleanup;
+  }
+  error = nfc_store_load(s_v_index, entry);
+  if (error != ESP_OK)
+    goto cleanup;
+  error = ESP_ERR_INVALID_RESPONSE;
+  if (entry->protocol != s_v_expected.protocol || entry->uid_len != sizeof(s_v_card.uid) ||
+      entry->payload_len != s_v_expected.payload_len ||
+      entry->payload_len < NFC_V_DUMP_HEADER_SIZE || entry->payload[0] != NFC_V_DUMP_VERSION ||
+      memcmp(entry->uid, s_v_expected.uid, sizeof(s_v_card.uid)) != 0 ||
+      memcmp(entry->name, s_v_expected.name, sizeof(entry->name)) != 0 ||
+      memcmp(entry->atqa, s_v_expected.atqa, sizeof(entry->atqa)) != 0 ||
+      entry->sak != s_v_expected.sak)
+    goto cleanup;
+  uint16_t blocks = entry->payload[1] | ((uint16_t)entry->payload[2] << NFC_V_BYTE_BITS);
+  uint8_t size = entry->payload[3];
+  if (!blocks || blocks > ISO15693_LISTENER_BLOCKS || !size ||
+      size > ISO15693_LISTENER_BLOCK_BYTES ||
+      entry->payload_len != NFC_V_DUMP_HEADER_SIZE + (size_t)blocks * size)
+    goto cleanup;
+  if (cancel_requested()) {
+    error = ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  memcpy(s_v_card.uid, entry->uid, sizeof(s_v_card.uid));
+  s_v_card.block_count = blocks;
+  s_v_card.block_size = size;
+  s_v_card.dsfid = entry->payload[4];
+  s_v_card.afi = entry->payload[5];
+  s_v_card.ic_ref = entry->payload[6];
+  s_v_card.is_slix = entry->protocol == HB_PROTO_SLIX;
+  s_v_card.is_read_only = true;
+  memcpy(s_v_card.memory, entry->payload + NFC_V_DUMP_HEADER_SIZE, (size_t)blocks * size);
+  s_has_v = true;
+  error = ESP_OK;
+  strlcpy(result->heading, "NFC-V profile loaded", sizeof(result->heading));
+  add_line(result, "%s", entry->name);
+  add_line(result, "%u blocks / %u bytes", blocks, size);
+  add_line(result, "Read-only emulation ready");
+cleanup:
+  if (entry != NULL) {
+    memset(entry, 0, sizeof(*entry));
+    free(entry);
+  }
+  return error;
+}
+
+static esp_err_t load_texkom(nfc_protocol_result_t *result) {
+  s_has_texkom = false;
+  memset(&s_texkom_last, 0, sizeof(s_texkom_last));
+  esp_err_t error = ESP_ERR_NO_MEM;
+  nfc_store_entry_t *entry =
+      heap_caps_calloc(1, sizeof(*entry), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (entry == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate saved Texkom profile");
+    goto cleanup;
+  }
+  error = nfc_store_load(s_texkom_index, entry);
+  if (error != ESP_OK)
+    goto cleanup;
+  if (entry->protocol != HB_PROTO_TEXKOM || entry->payload_len != TEXKOM_FRAME_SIZE ||
+      entry->uid_len != s_texkom_expected.uid_len ||
+      memcmp(entry->uid, s_texkom_expected.uid, entry->uid_len) != 0 ||
+      memcmp(entry->name, s_texkom_expected.name, sizeof(entry->name)) != 0 ||
+      memcmp(entry->atqa, s_texkom_expected.atqa, sizeof(entry->atqa)) != 0 ||
+      entry->sak != s_texkom_expected.sak) {
+    error = ESP_ERR_INVALID_RESPONSE;
+    goto cleanup;
+  }
+  texkom_data_t data = {0};
+  memcpy(data.frame, entry->payload, sizeof(data.frame));
+  uint16_t cycles[TEXKOM_MAX_GAPS + 1];
+  error = ESP_ERR_INVALID_RESPONSE;
+  for (data.type = 0; data.type < TEXKOM_TYPE_COUNT; data.type++) {
+    size_t count = TEXKOM_MAX_GAPS + 1;
+    if (texkom_encode(&data, cycles, &count) == ESP_OK) {
+      error = ESP_OK;
+      break;
+    }
+  }
+  if (error != ESP_OK)
+    goto cleanup;
+  if (cancel_requested()) {
+    error = ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  s_texkom_last = data;
+  s_has_texkom = true;
+  strlcpy(result->heading, "Texkom profile loaded", sizeof(result->heading));
+  add_line(result, "%s", entry->name);
+  add_line(result, "Saved frame validated; ready to emulate");
+cleanup:
+  if (entry != NULL) {
+    memset(entry, 0, sizeof(*entry));
+    free(entry);
+  }
+  return error;
+}
+
+static esp_err_t load_plus(nfc_protocol_result_t *result) {
+  s_has_plus_profile = false;
+  s_plus_result_valid = false;
+  memset(&s_plus_card, 0, sizeof(s_plus_card));
+  esp_err_t error = nfc_plus_file_load(s_plus_load_path, &s_plus_card);
+  if (error == ESP_OK &&
+      !matches_file_identity(s_plus_card.identity.uid, s_plus_card.identity.uid_len))
+    error = ESP_ERR_INVALID_RESPONSE;
+  if (error != ESP_OK || cancel_requested()) {
+    memset(&s_plus_card, 0, sizeof(s_plus_card));
+    return error != ESP_OK ? error : ESP_ERR_INVALID_STATE;
+  }
+  s_has_plus_profile = true;
+  strlcpy(result->heading, "Plus profile loaded", sizeof(result->heading));
+  char uid[32];
+  format_uid(s_plus_card.identity.uid, s_plus_card.identity.uid_len, false, uid, sizeof(uid));
+  add_line(result, "UID %s", uid);
+  add_line(result, "%s / %u blocks", s_plus_card.card_type, s_plus_card.block_count);
+  add_line(result, "Read-only replay; missing data stays unavailable");
+  return ESP_OK;
+}
+
+static esp_err_t emulate_plus(nfc_protocol_result_t *result, bool allow_writes) {
+  s_plus_result_valid = false;
+  if (!s_has_plus_profile || cancel_requested())
+    return ESP_ERR_INVALID_STATE;
+  mfp_listener_config_t config;
+  if (allow_writes)
+    nfc_plus_file_listener_mutable(&s_plus_card, &config);
+  else
+    nfc_plus_file_listener(&s_plus_card, &config);
+  esp_err_t error = nfc_listener_start_plus(&s_plus_card.identity, &config);
+  if (error != ESP_OK)
+    return error;
+  strlcpy(result->heading, "Plus emulation", sizeof(result->heading));
+  while (nfc_listener_is_active()) {
+    if (cancel_requested())
+      nfc_listener_stop();
+    vTaskDelay(pdMS_TO_TICKS(PROFILE_LISTENER_POLL_MS));
+  }
+  if (!cancel_requested()) {
+    add_line(result, "Listener stopped unexpectedly");
+    return ESP_FAIL;
+  }
+  s_plus_result_valid = allow_writes;
+  add_line(result, "Emulation stopped; source preserved");
+  return ESP_OK;
+}
+
+static esp_err_t save_session_copy_reserved(nfc_protocol_result_t *result, bool is_v) {
+  bool *valid = is_v ? &s_v_result_valid : &s_plus_result_valid;
+  const char *source = is_v ? s_v_load_path : s_plus_load_path;
+  if (!*valid || nfc_listener_is_active() || cancel_requested())
+    return ESP_ERR_INVALID_STATE;
+  char path[NFC_ARCHIVE_PATH_SIZE + PROFILE_COPY_SUFFIX_BYTES];
+  const char *name = strrchr(source, '/');
+  if (name == NULL || name[1] == '\0')
+    return ESP_ERR_INVALID_STATE;
+  ++name;
+  size_t name_length = strlen(name);
+  if (name_length > PROFILE_COPY_NAME_BYTES - PROFILE_COPY_SUFFIX_BYTES) {
+    name_length = PROFILE_COPY_NAME_BYTES - PROFILE_COPY_SUFFIX_BYTES;
+    while (name_length > 0 &&
+           ((unsigned char)name[name_length] & UTF8_CONTINUATION_MASK) == UTF8_CONTINUATION_TAG)
+      --name_length;
+  }
+  int fd = -1;
+  for (unsigned index = 0; index < PROFILE_COPY_LIMIT; ++index) {
+    int length = snprintf(path,
+                          sizeof(path),
+                          "%.*s%.*s.session-%u.nfc",
+                          (int)(name - source),
+                          source,
+                          (int)name_length,
+                          name,
+                          index);
+    if (length < 0 || (size_t)length >= sizeof(path))
+      return ESP_ERR_INVALID_SIZE;
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+    if (fd >= 0 || errno != EEXIST)
+      break;
+  }
+  if (fd < 0)
+    return ESP_FAIL;
+  esp_err_t error = close(fd) == 0 ? (is_v ? nfc_v_file_save(path, &s_v_card)
+                                           : nfc_plus_file_save(path, &s_plus_card))
+                                   : ESP_FAIL;
+  if (error != ESP_OK) {
+    unlink(path);
+    return error;
+  }
+  *valid = false;
+  strlcpy(result->heading,
+          is_v ? "NFC-V session saved" : "Plus session saved",
+          sizeof(result->heading));
+  add_line(result, "%s", strrchr(path, '/') + 1);
+  add_line(result, "Original profile preserved");
+  ESP_LOGI(TAG, "%s session saved: %s", is_v ? "NFC-V" : "Plus", path);
+  led_signal_info();
+  return ESP_OK;
+}
+
+static esp_err_t save_session_copy(nfc_protocol_result_t *result, bool is_v) {
+  if (!vfs_sdcard_try_acquire())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = save_session_copy_reserved(result, is_v);
+  vfs_sdcard_release();
+  return error;
+}
+
+static esp_err_t save_plus(nfc_protocol_result_t *result) {
+  return save_session_copy(result, false);
+}
+
+static esp_err_t save_v_session(nfc_protocol_result_t *result) {
+  return save_session_copy(result, true);
+}
+
+static esp_err_t load_classic(nfc_protocol_result_t *result) {
+  s_has_classic = false;
+  memset(&s_classic_card, 0, sizeof(s_classic_card));
+  esp_err_t error = nfc_flipper_file_load_classic_dump(s_classic_path, &s_classic_card);
+  if (error == ESP_OK && !matches_file_identity(s_classic_card.uid, s_classic_card.uid_len))
+    error = ESP_ERR_INVALID_RESPONSE;
+  if (error != ESP_OK || cancel_requested()) {
+    memset(&s_classic_card, 0, sizeof(s_classic_card));
+    return error != ESP_OK ? error : ESP_ERR_INVALID_STATE;
+  }
+  s_has_classic = true;
+  strlcpy(result->heading, "Classic profile loaded", sizeof(result->heading));
+  char uid[32];
+  format_uid(s_classic_card.uid, s_classic_card.uid_len, false, uid, sizeof(uid));
+  add_line(result, "UID %s", uid);
+  add_line(
+      result, "%d sectors / %d blocks", s_classic_card.sector_count, s_classic_card.total_blocks);
+  add_line(result, "Emulation uses a session copy");
+  return ESP_OK;
+}
+
+static esp_err_t emulate_classic(nfc_protocol_result_t *result) {
+  if (!s_has_classic || cancel_requested())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = nfc_listener_start_emu(&s_classic_card);
+  if (error != ESP_OK)
+    return error;
+  strlcpy(result->heading, "Classic emulation", sizeof(result->heading));
+  while (nfc_listener_is_active()) {
+    if (cancel_requested())
+      nfc_listener_stop();
+    vTaskDelay(pdMS_TO_TICKS(PROFILE_LISTENER_POLL_MS));
+  }
+  if (!cancel_requested()) {
+    add_line(result, "Listener stopped unexpectedly");
+    return ESP_FAIL;
+  }
+  add_line(result, "Emulation stopped; source preserved");
+  return ESP_OK;
+}
+
+static esp_err_t load_v(nfc_protocol_result_t *result) {
+  s_has_v = false;
+  memset(&s_v_card, 0, sizeof(s_v_card));
+  esp_err_t error = nfc_v_file_load(s_v_load_path, &s_v_card);
+  if (error == ESP_OK && !matches_file_identity(s_v_card.uid, sizeof(s_v_card.uid)))
+    error = ESP_ERR_INVALID_RESPONSE;
+  if (error != ESP_OK || cancel_requested()) {
+    memset(&s_v_card, 0, sizeof(s_v_card));
+    return error != ESP_OK ? error : ESP_ERR_INVALID_STATE;
+  }
+  s_v_card.is_read_only = true;
+  s_has_v = true;
+  strlcpy(result->heading, "NFC-V profile loaded", sizeof(result->heading));
+  char uid[32];
+  format_uid(s_v_card.uid, sizeof(s_v_card.uid), false, uid, sizeof(uid));
+  add_line(result, "UID %s", uid);
+  add_line(result, "%u blocks of %u bytes", s_v_card.block_count, s_v_card.block_size);
+  add_line(result, "AFI %02X / DSFID %02X", s_v_card.afi, s_v_card.dsfid);
+  add_line(result, "Read-only emulation; profile preserved");
+  return ESP_OK;
+}
+
+static bool classic_write_cancel(void *context) {
+  (void)context;
+  return cancel_requested();
+}
+
+static void classic_write_progress(const nfc_mfc_write_progress_t *progress, void *context) {
+  (void)context;
+  nfc_protocol_result_t result = {0};
+  snprintf(result.heading, sizeof(result.heading), "Classic write in progress");
+  add_line(&result, "Sector %d / block %d", progress->sector, progress->block);
+  add_line(
+      &result, "%d written / %d verified", progress->blocks_written, progress->blocks_verified);
+  portENTER_CRITICAL(&s_mux);
+  s_status.result = result;
+  portEXIT_CRITICAL(&s_mux);
+}
+
+static hb_nfc_err_t write_classic(nfc_protocol_result_t *result, bool is_text) {
+  if (cancel_requested())
+    return ESP_ERR_INVALID_STATE;
+  nfc_mfc_write_result_t written = {0};
+  hb_nfc_err_t error =
+      is_text ? nfc_mfc_write_text_1k(
+                    s_mfc_write_text, classic_write_cancel, classic_write_progress, NULL, &written)
+              : nfc_mfc_write_data_1k(
+                    s_mfc_write_path, classic_write_cancel, classic_write_progress, NULL, &written);
+  snprintf(result->heading, sizeof(result->heading), "Classic write result");
+  add_line(result, "%d / %d blocks verified", written.blocks_verified, written.blocks_expected);
+  add_line(result, "%d blocks written", written.blocks_written);
+  add_line(result, "UID, keys and access bits preserved");
+  if (error != ESP_OK)
+    add_line(result, "Partial write possible; inspect target");
+  return error;
+}
+
+static nfc_protocol_classic_capture_t *detach_classic_capture(void) {
+  nfc_protocol_classic_capture_t *capture = s_classic_capture;
+  s_classic_capture = NULL;
+  return capture;
+}
+
+static bool classic_capture_cancel(void *context) {
+  (void)context;
+  return cancel_requested();
+}
+
+static void classic_capture_progress(const nfc_mfc_dump_progress_t *progress, void *context) {
+  (void)context;
+  nfc_protocol_result_t result = {0};
+  snprintf(result.heading, sizeof(result.heading), "Reading Classic");
+  add_line(&result, "Sector %d / %d", progress->sector + 1, progress->sector_count);
+  add_line(&result, "%d / %d blocks", progress->blocks_read, progress->total_blocks);
+  add_line(&result, "%d keys found", progress->keys_found);
+  portENTER_CRITICAL(&s_mux);
+  s_status.result = result;
+  portEXIT_CRITICAL(&s_mux);
+}
+
+static hb_nfc_err_t read_classic_capture(nfc_protocol_result_t *result) {
+  hb_nfc_err_t error = ESP_ERR_NO_MEM;
+  bool reserved = false;
+  bool no_sleep = false;
+  bool field = false;
+  nfc_protocol_classic_capture_t *capture =
+      heap_caps_calloc(1, sizeof(*capture), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (capture == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate Classic capture in PSRAM");
+    goto cleanup;
+  }
+  portENTER_CRITICAL(&s_mux);
+  s_classic_capture = capture;
+  portEXIT_CRITICAL(&s_mux);
+  error = rf_frontend_reserve(RF_FRONTEND_NFC_13MHZ);
+  if (error != ESP_OK)
+    goto cleanup;
+  reserved = true;
+  error = power_manager_no_sleep_acquire();
+  if (error != ESP_OK)
+    goto cleanup;
+  no_sleep = true;
+  error = nfc_poller_start();
+  if (error != HB_NFC_OK)
+    goto cleanup;
+  field = true;
+  vTaskDelay(pdMS_TO_TICKS(CLASSIC_CAPTURE_SETTLE_MS));
+  error = select_type_a(&capture->card);
+  nfc_poller_stop();
+  field = false;
+  if (error != HB_NFC_OK || cancel_requested())
+    goto cleanup;
+  const nfc_mfc_dump_callbacks_t callbacks = {.cancel = classic_capture_cancel,
+                                              .progress = classic_capture_progress};
+  error = nfc_mfc_dump_read(&capture->card, &callbacks, &capture->dump);
+cleanup:
+  if (field)
+    nfc_poller_stop();
+  if (reserved) {
+    highboy_nfc_deinit();
+    while (highboy_nfc_is_initialized()) {
+      vTaskDelay(pdMS_TO_TICKS(CLASSIC_CAPTURE_CLEANUP_MS));
+      highboy_nfc_deinit();
+    }
+    const esp_err_t released = rf_frontend_unreserve(RF_FRONTEND_NFC_13MHZ);
+    if (error == HB_NFC_OK)
+      error = released;
+  }
+  if (no_sleep)
+    (void)power_manager_no_sleep_release();
+  snprintf(result->heading, sizeof(result->heading), "Classic capture");
+  if (capture != NULL) {
+    add_line(result, "%d / %d blocks", capture->dump.blocks_read, capture->dump.total_blocks);
+    add_line(result,
+             "%d / %d sectors complete",
+             capture->dump.sectors_complete,
+             capture->dump.sector_count);
+    add_line(result, "Keys A %d / B %d", capture->dump.keys_a_found, capture->dump.keys_b_found);
+    if (capture->dump.total_blocks != 0)
+      add_line(result, "Partial results available; save explicitly");
+  }
+  return error;
+}
+
+static hb_nfc_err_t save_classic_capture(nfc_protocol_result_t *result) {
+  const esp_err_t error = nfc_mfc_dump_save(&s_classic_capture->card, &s_classic_capture->dump);
+  snprintf(result->heading, sizeof(result->heading), "Classic capture save");
+  if (error == ESP_OK) {
+    add_line(result, "Saved %d blocks", s_classic_capture->dump.blocks_read);
+    const char *filename = strrchr(s_classic_capture->dump.nfc_path, '/');
+    add_line(result, "%s", filename != NULL ? filename + 1 : s_classic_capture->dump.nfc_path);
+    led_signal_info();
+  } else {
+    ESP_LOGW(TAG, "Classic capture save failed: %s", esp_err_to_name(error));
+    led_signal_warning();
+    add_line(result, "Save failed; capture retained for retry");
+  }
+  return error;
+}
+
 static void protocol_task(void *arg) {
   const nfc_protocol_op_t operation = (nfc_protocol_op_t)(uintptr_t)arg;
+  if (operation != NFC_PROTOCOL_OP_CLASSIC_SAVE) {
+    portENTER_CRITICAL(&s_mux);
+    nfc_protocol_classic_capture_t *previous = detach_classic_capture();
+    portEXIT_CRITICAL(&s_mux);
+    free(previous);
+  }
   ESP_LOGI(TAG, "Starting %s", nfc_protocol_operation_name(operation));
   nfc_protocol_result_t result = {0};
   hb_nfc_err_t err = HB_NFC_ERR_INTERNAL;
@@ -2372,12 +2931,24 @@ static void protocol_task(void *arg) {
                              operation == NFC_PROTOCOL_OP_ARCHIVE_DELETE ||
                              operation == NFC_PROTOCOL_OP_CARD_DELETE;
   bool is_archive =
-      is_library_mutation || operation == NFC_PROTOCOL_OP_UL_LOAD ||
+      is_library_mutation || operation == NFC_PROTOCOL_OP_CLASSIC_SAVE ||
+      operation == NFC_PROTOCOL_OP_V_SAVE || operation == NFC_PROTOCOL_OP_V_STORE_LOAD ||
+      operation == NFC_PROTOCOL_OP_PLUS_SAVE || operation == NFC_PROTOCOL_OP_PLUS_LOAD ||
+      operation == NFC_PROTOCOL_OP_CLASSIC_LOAD || operation == NFC_PROTOCOL_OP_TEXKOM_LOAD ||
+      operation == NFC_PROTOCOL_OP_V_LOAD || operation == NFC_PROTOCOL_OP_UL_LOAD ||
       operation == NFC_PROTOCOL_OP_ARCHIVE || operation == NFC_PROTOCOL_OP_ARCHIVE_EXPORT ||
       operation == NFC_PROTOCOL_OP_DESFIRE_LOAD || operation == NFC_PROTOCOL_OP_FELICA_LOAD ||
       operation == NFC_PROTOCOL_OP_NTAG4XX_LOAD || operation == NFC_PROTOCOL_OP_T4T_LOAD;
   if (is_archive) {
-    err = is_library_mutation                         ? mutate_library(operation, &result)
+    err = operation == NFC_PROTOCOL_OP_CLASSIC_SAVE   ? save_classic_capture(&result)
+          : is_library_mutation                       ? mutate_library(operation, &result)
+          : operation == NFC_PROTOCOL_OP_V_SAVE       ? save_v_session(&result)
+          : operation == NFC_PROTOCOL_OP_PLUS_SAVE    ? save_plus(&result)
+          : operation == NFC_PROTOCOL_OP_PLUS_LOAD    ? load_plus(&result)
+          : operation == NFC_PROTOCOL_OP_CLASSIC_LOAD ? load_classic(&result)
+          : operation == NFC_PROTOCOL_OP_V_STORE_LOAD ? load_v_saved(&result)
+          : operation == NFC_PROTOCOL_OP_TEXKOM_LOAD  ? load_texkom(&result)
+          : operation == NFC_PROTOCOL_OP_V_LOAD       ? load_v(&result)
           : operation == NFC_PROTOCOL_OP_UL_LOAD      ? load_ul(&result)
           : operation == NFC_PROTOCOL_OP_T4T_LOAD     ? load_t4t(&result)
           : operation == NFC_PROTOCOL_OP_NTAG4XX_LOAD ? load_ntag4xx(&result)
@@ -2393,11 +2964,24 @@ static void protocol_task(void *arg) {
     if (highboy_nfc_init(&config) != ESP_OK)
       goto done;
   }
+  if (operation == NFC_PROTOCOL_OP_CLASSIC_READ) {
+    err = read_classic_capture(&result);
+    goto done;
+  }
   if (power_manager_no_sleep_acquire() != ESP_OK)
     goto done;
   no_sleep = true;
   if (operation == NFC_PROTOCOL_OP_UL_READER_UNLOCK || operation == NFC_PROTOCOL_OP_UL_EMULATE) {
     err = emulate_ul(&result, operation == NFC_PROTOCOL_OP_UL_READER_UNLOCK);
+    goto done;
+  }
+  if (operation == NFC_PROTOCOL_OP_PLUS_EMULATE ||
+      operation == NFC_PROTOCOL_OP_PLUS_EMULATE_MUTABLE) {
+    err = emulate_plus(&result, operation == NFC_PROTOCOL_OP_PLUS_EMULATE_MUTABLE);
+    goto done;
+  }
+  if (operation == NFC_PROTOCOL_OP_CLASSIC_EMULATE) {
+    err = emulate_classic(&result);
     goto done;
   }
   if (operation == NFC_PROTOCOL_OP_FELICA_EMULATE) {
@@ -2416,8 +3000,15 @@ static void protocol_task(void *arg) {
     err = emulate_desfire();
     goto done;
   }
-  if (operation == NFC_PROTOCOL_OP_V_EMULATE) {
+  if (operation == NFC_PROTOCOL_OP_V_EMULATE || operation == NFC_PROTOCOL_OP_V_EMULATE_MUTABLE) {
+    if (operation == NFC_PROTOCOL_OP_V_EMULATE_MUTABLE)
+      s_v_card.is_read_only = false;
     err = emulate_v();
+    goto done;
+  }
+  if (operation == NFC_PROTOCOL_OP_CLASSIC_WRITE_DUMP ||
+      operation == NFC_PROTOCOL_OP_CLASSIC_WRITE_TEXT) {
+    err = write_classic(&result, operation == NFC_PROTOCOL_OP_CLASSIC_WRITE_TEXT);
     goto done;
   }
   err = nfc_poller_start();
@@ -2486,6 +3077,8 @@ static void protocol_task(void *arg) {
   }
 
 done:
+  if (operation == NFC_PROTOCOL_OP_CLASSIC_WRITE_TEXT)
+    memset(s_mfc_write_text, 0, sizeof(s_mfc_write_text));
   if (operation == NFC_PROTOCOL_OP_PLUS_WRITE)
     s_plus_write_pending = false;
   if (operation == NFC_PROTOCOL_OP_UL_AES_WRITE)
@@ -2496,7 +3089,7 @@ done:
     s_st25tb_write_pending = false;
   if (field)
     nfc_poller_stop();
-  else if (!is_archive && highboy_nfc_is_initialized())
+  else if (!is_archive && operation != NFC_PROTOCOL_OP_CLASSIC_READ && highboy_nfc_is_initialized())
     (void)highboy_nfc_field_off();
   if (no_sleep)
     (void)power_manager_no_sleep_release();
@@ -2512,10 +3105,18 @@ done:
     }
   }
   const bool cancelled =
-      cancel_requested() && !is_library_mutation && operation != NFC_PROTOCOL_OP_UL_EMULATE &&
-      operation != NFC_PROTOCOL_OP_FELICA_EMULATE && operation != NFC_PROTOCOL_OP_NTAG4XX_EMULATE &&
-      operation != NFC_PROTOCOL_OP_T4T_EMULATE;
+      cancel_requested() && !is_library_mutation && operation != NFC_PROTOCOL_OP_CLASSIC_SAVE &&
+      operation != NFC_PROTOCOL_OP_PLUS_SAVE && operation != NFC_PROTOCOL_OP_V_SAVE &&
+      operation != NFC_PROTOCOL_OP_UL_EMULATE && operation != NFC_PROTOCOL_OP_FELICA_EMULATE &&
+      operation != NFC_PROTOCOL_OP_NTAG4XX_EMULATE && operation != NFC_PROTOCOL_OP_T4T_EMULATE;
+  nfc_protocol_classic_capture_t *retired = NULL;
   portENTER_CRITICAL(&s_mux);
+  clear_read_credentials();
+  if (s_release_pending) {
+    retired = detach_classic_capture();
+    s_owner = NULL;
+    s_release_pending = false;
+  }
   s_status.result = result;
   s_status.error = err;
   s_status.running = false;
@@ -2523,6 +3124,7 @@ done:
                    : err == HB_NFC_OK ? NFC_PROTOCOL_STATE_DONE
                                       : NFC_PROTOCOL_STATE_ERROR;
   portEXIT_CRITICAL(&s_mux);
+  free(retired);
   vTaskDelete(NULL);
 }
 
@@ -2859,20 +3461,226 @@ cleanup:
   return error;
 }
 
-hb_nfc_err_t nfc_protocol_service_start(nfc_protocol_op_t operation) {
-  if ((int)operation < 0 || operation >= NFC_PROTOCOL_OP_COUNT)
+static hb_nfc_err_t start_operation(const void *owner,
+                                    nfc_protocol_op_t operation,
+                                    const nfc_protocol_read_credentials_t *credentials,
+                                    const nfc_protocol_start_options_t *options) {
+  const char *filename = options != NULL ? options->filename : NULL;
+  nfc_protocol_op_t previous_operation =
+      options != NULL ? options->previous_operation : NFC_PROTOCOL_OP_COUNT;
+  if (owner == NULL || (int)operation < 0 || operation >= NFC_PROTOCOL_OP_COUNT)
     return HB_NFC_ERR_PARAM;
+  const nfc_store_info_t *card = options != NULL ? options->card : NULL;
+  const nfc_store_info_t *file_identity = options != NULL ? options->file_identity : NULL;
+  if (file_identity != NULL &&
+      (filename == NULL || file_identity->uid_len == 0 ||
+       file_identity->uid_len > sizeof(file_identity->uid) ||
+       !((operation == NFC_PROTOCOL_OP_CLASSIC_LOAD &&
+          file_identity->protocol == HB_PROTO_MF_CLASSIC) ||
+         (operation == NFC_PROTOCOL_OP_PLUS_LOAD && file_identity->protocol == HB_PROTO_MF_PLUS) ||
+         (operation == NFC_PROTOCOL_OP_UL_LOAD &&
+          file_identity->protocol == HB_PROTO_MF_ULTRALIGHT) ||
+         (operation == NFC_PROTOCOL_OP_V_LOAD && (file_identity->protocol == HB_PROTO_ISO15693 ||
+                                                  file_identity->protocol == HB_PROTO_SLIX)))))
+    return HB_NFC_ERR_PARAM;
+
+  if (operation == NFC_PROTOCOL_OP_TEXKOM_LOAD &&
+      (card == NULL || options->card_index >= NFC_STORE_MAX_ENTRIES ||
+       card->protocol != HB_PROTO_TEXKOM || card->payload_len != TEXKOM_FRAME_SIZE ||
+       card->uid_len == 0 || card->uid_len > sizeof(card->uid) ||
+       memchr(card->name, 0, sizeof(card->name)) == NULL))
+    return HB_NFC_ERR_PARAM;
+  if (operation == NFC_PROTOCOL_OP_V_STORE_LOAD &&
+      (card == NULL || options->card_index >= NFC_STORE_MAX_ENTRIES ||
+       (card->protocol != HB_PROTO_ISO15693 && card->protocol != HB_PROTO_SLIX) ||
+       card->uid_len != sizeof(s_v_card.uid) || card->payload_len < NFC_V_DUMP_HEADER_SIZE ||
+       card->payload_len > NFC_STORE_PAYLOAD_MAX ||
+       memchr(card->name, 0, sizeof(card->name)) == NULL))
+    return HB_NFC_ERR_PARAM;
+  const char *text = options != NULL ? options->text : NULL;
+  if (operation == NFC_PROTOCOL_OP_CLASSIC_WRITE_TEXT &&
+      (text == NULL || text[0] == 0 || strlen(text) > NFC_MFC_NDEF_TEXT_MAX))
+    return HB_NFC_ERR_PARAM;
+  if (operation == NFC_PROTOCOL_OP_CLASSIC_WRITE_DUMP && filename == NULL)
+    return HB_NFC_ERR_PARAM;
+  char path[NFC_ARCHIVE_PATH_SIZE];
+  char *destination = NULL;
+  size_t capacity = 0;
+  bool *has_profile = NULL;
+  if (filename != NULL) {
+    if (!*filename || strchr(filename, '/') || strchr(filename, '\\') || strstr(filename, "..") ||
+        strpbrk(filename, "\r\n"))
+      return HB_NFC_ERR_PARAM;
+    switch (operation) {
+      case NFC_PROTOCOL_OP_CLASSIC_WRITE_DUMP:
+        destination = s_mfc_write_path;
+        capacity = sizeof(s_mfc_write_path);
+        break;
+      case NFC_PROTOCOL_OP_PLUS_LOAD:
+        destination = s_plus_load_path;
+        capacity = sizeof(s_plus_load_path);
+        has_profile = &s_has_plus_profile;
+        break;
+      case NFC_PROTOCOL_OP_CLASSIC_LOAD:
+        destination = s_classic_path;
+        capacity = sizeof(s_classic_path);
+        has_profile = &s_has_classic;
+        break;
+      case NFC_PROTOCOL_OP_V_LOAD:
+        destination = s_v_load_path;
+        capacity = sizeof(s_v_load_path);
+        has_profile = &s_has_v;
+        break;
+      case NFC_PROTOCOL_OP_UL_LOAD:
+        destination = s_ul_load_path;
+        capacity = sizeof(s_ul_load_path);
+        has_profile = &s_has_ul_card;
+        break;
+      case NFC_PROTOCOL_OP_DESFIRE_LOAD:
+        destination = s_desfire_path;
+        capacity = sizeof(s_desfire_path);
+        has_profile = &s_has_desfire;
+        break;
+      case NFC_PROTOCOL_OP_FELICA_LOAD:
+        destination = s_felica_path;
+        capacity = sizeof(s_felica_path);
+        has_profile = &s_has_felica;
+        break;
+      case NFC_PROTOCOL_OP_NTAG4XX_LOAD:
+        destination = s_ntag4xx_path;
+        capacity = sizeof(s_ntag4xx_path);
+        has_profile = &s_has_ntag4xx;
+        break;
+      case NFC_PROTOCOL_OP_T4T_LOAD:
+        destination = s_t4t_path;
+        capacity = sizeof(s_t4t_path);
+        has_profile = &s_has_t4t;
+        break;
+      default:
+        return HB_NFC_ERR_PARAM;
+    }
+    int length = snprintf(path, sizeof(path), NFC_ARCHIVE_DIRECTORY "/%s", filename);
+    if (length < 0 || (size_t)length >= sizeof(path) || (size_t)length >= capacity)
+      return HB_NFC_ERR_PARAM;
+  }
   portENTER_CRITICAL(&s_mux);
   if (s_status.running) {
     portEXIT_CRITICAL(&s_mux);
     return ESP_ERR_INVALID_STATE;
   }
-  s_v_result_valid = false;
+  if (operation == NFC_PROTOCOL_OP_CLASSIC_SAVE &&
+      (s_owner != owner || s_classic_capture == NULL ||
+       (s_status.operation != NFC_PROTOCOL_OP_CLASSIC_READ &&
+        s_status.operation != NFC_PROTOCOL_OP_CLASSIC_SAVE) ||
+       (s_classic_capture->dump.blocks_read == 0 && s_classic_capture->dump.keys_a_found == 0 &&
+        s_classic_capture->dump.keys_b_found == 0))) {
+    portEXIT_CRITICAL(&s_mux);
+    return ESP_ERR_INVALID_STATE;
+  }
+  if (operation == NFC_PROTOCOL_OP_V_SAVE &&
+      (s_owner != owner || !s_v_result_valid ||
+       !((s_status.operation == NFC_PROTOCOL_OP_V_EMULATE_MUTABLE &&
+          s_status.state == NFC_PROTOCOL_STATE_CANCELLED) ||
+         (s_status.operation == NFC_PROTOCOL_OP_V_SAVE &&
+          (s_status.state == NFC_PROTOCOL_STATE_ERROR ||
+           s_status.state == NFC_PROTOCOL_STATE_CANCELLED))))) {
+    portEXIT_CRITICAL(&s_mux);
+    return ESP_ERR_INVALID_STATE;
+  }
+  if (operation == NFC_PROTOCOL_OP_PLUS_SAVE &&
+      (s_owner != owner || !s_plus_result_valid ||
+       !((s_status.operation == NFC_PROTOCOL_OP_PLUS_EMULATE_MUTABLE &&
+          s_status.state == NFC_PROTOCOL_STATE_CANCELLED) ||
+         (s_status.operation == NFC_PROTOCOL_OP_PLUS_SAVE &&
+          (s_status.state == NFC_PROTOCOL_STATE_ERROR ||
+           s_status.state == NFC_PROTOCOL_STATE_CANCELLED))))) {
+    portEXIT_CRITICAL(&s_mux);
+    return ESP_ERR_INVALID_STATE;
+  }
+  if (previous_operation != NFC_PROTOCOL_OP_COUNT &&
+      (s_owner != owner || s_status.operation != previous_operation ||
+       s_status.state != NFC_PROTOCOL_STATE_DONE)) {
+    portEXIT_CRITICAL(&s_mux);
+    return ESP_ERR_INVALID_STATE;
+  }
+  if (operation == NFC_PROTOCOL_OP_UL_AES_WRITE) {
+    bool use_loaded = previous_operation == NFC_PROTOCOL_OP_UL_LOAD;
+    if (use_loaded && !s_has_ul_card) {
+      portEXIT_CRITICAL(&s_mux);
+      return ESP_ERR_INVALID_STATE;
+    }
+    s_aes_write_loaded = use_loaded;
+    if (use_loaded) {
+      s_aes_write_pending = true;
+      s_aes_copy_key = options->copy_key;
+    }
+  }
+  if (operation == NFC_PROTOCOL_OP_SLIX_WRITE) {
+    bool use_loaded = previous_operation == NFC_PROTOCOL_OP_V_LOAD;
+    if (use_loaded && !s_has_v) {
+      portEXIT_CRITICAL(&s_mux);
+      return ESP_ERR_INVALID_STATE;
+    }
+    s_slix_write_loaded = use_loaded;
+    if (use_loaded)
+      s_slix_write_pending = true;
+  }
+  if (operation == NFC_PROTOCOL_OP_ST25TB_WRITE && options != NULL) {
+    if (!s_has_st25tb || options->block_data == NULL || options->block >= s_st25tb_blocks) {
+      portEXIT_CRITICAL(&s_mux);
+      return HB_NFC_ERR_PARAM;
+    }
+    s_st25tb_write_block = options->block;
+    memcpy(s_st25tb_write_data, options->block_data, ST25TB_WRITE_DATA_SIZE);
+    s_st25tb_write_pending = true;
+  }
+  if (operation == NFC_PROTOCOL_OP_PLUS_WRITE) {
+    s_plus_write_loaded = previous_operation == NFC_PROTOCOL_OP_PLUS_LOAD;
+    if (s_plus_write_loaded) {
+      if (!s_has_plus_profile) {
+        portEXIT_CRITICAL(&s_mux);
+        return ESP_ERR_INVALID_STATE;
+      }
+      s_plus_write_encrypted = options->encrypted;
+      s_plus_write_pending = true;
+    }
+  }
+  s_has_file_identity = file_identity != NULL;
+  if (file_identity != NULL)
+    s_file_identity = *file_identity;
+  else
+    memset(&s_file_identity, 0, sizeof(s_file_identity));
+  if (destination != NULL) {
+    memcpy(destination, path, strlen(path) + 1);
+    if (has_profile != NULL)
+      *has_profile = false;
+  }
+  if (operation == NFC_PROTOCOL_OP_V_STORE_LOAD) {
+    s_v_expected = *card;
+    s_v_index = options->card_index;
+    s_has_v = false;
+  }
+  if (operation == NFC_PROTOCOL_OP_TEXKOM_LOAD) {
+    s_texkom_expected = *card;
+    s_texkom_index = options->card_index;
+    s_has_texkom = false;
+  }
+  if (operation == NFC_PROTOCOL_OP_CLASSIC_WRITE_TEXT)
+    memcpy(s_mfc_write_text, text, strlen(text) + 1);
+  clear_read_credentials();
+  if (credentials != NULL) {
+    s_read_credentials = *credentials;
+    s_is_scoped_read = true;
+  }
+  if (operation != NFC_PROTOCOL_OP_V_SAVE)
+    s_v_result_valid = false;
   memset(&s_status, 0, sizeof(s_status));
+  s_owner = owner;
   s_status.operation = operation;
   s_status.state = NFC_PROTOCOL_STATE_RUNNING;
   s_status.running = true;
   s_cancel = false;
+  s_release_pending = false;
   portEXIT_CRITICAL(&s_mux);
   if (xTaskCreatePinnedToCore(protocol_task,
                               "nfc_protocol",
@@ -2882,19 +3690,295 @@ hb_nfc_err_t nfc_protocol_service_start(nfc_protocol_op_t operation) {
                               NULL,
                               SYS_CORE_RADIO) != pdPASS) {
     portENTER_CRITICAL(&s_mux);
+    clear_read_credentials();
     s_status.running = false;
     s_status.state = NFC_PROTOCOL_STATE_ERROR;
     s_status.error = HB_NFC_ERR_INTERNAL;
+    if (operation == NFC_PROTOCOL_OP_CLASSIC_WRITE_TEXT)
+      memset(s_mfc_write_text, 0, sizeof(s_mfc_write_text));
+    s_owner = NULL;
+    s_release_pending = false;
+    nfc_protocol_classic_capture_t *retired = detach_classic_capture();
     portEXIT_CRITICAL(&s_mux);
+    free(retired);
     return HB_NFC_ERR_INTERNAL;
   }
   return HB_NFC_OK;
 }
 
+hb_nfc_err_t nfc_protocol_service_start(nfc_protocol_op_t operation) {
+  return nfc_protocol_service_start_owned(&NATIVE_OWNER, operation);
+}
+
+hb_nfc_err_t nfc_protocol_service_start_owned(const void *owner, nfc_protocol_op_t operation) {
+  return start_operation(owner, operation, NULL, NULL);
+}
+
+hb_nfc_err_t nfc_protocol_service_start_file_owned(const void *owner,
+                                                   nfc_protocol_op_t operation,
+                                                   const char *filename) {
+  if (filename == NULL)
+    return HB_NFC_ERR_PARAM;
+  const nfc_protocol_start_options_t options = {.filename = filename,
+                                                .previous_operation = NFC_PROTOCOL_OP_COUNT};
+  return start_operation(owner, operation, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_start_matching_file_owned(const void *owner,
+                                                            nfc_protocol_op_t operation,
+                                                            const char *filename,
+                                                            const nfc_store_info_t *expected) {
+  if (filename == NULL || expected == NULL)
+    return HB_NFC_ERR_PARAM;
+  const nfc_protocol_start_options_t options = {
+      .filename = filename, .file_identity = expected, .previous_operation = NFC_PROTOCOL_OP_COUNT};
+  return start_operation(owner, operation, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_load_v_owned(const void *owner,
+                                               uint8_t index,
+                                               const nfc_store_info_t *expected) {
+  const nfc_protocol_start_options_t options = {
+      .previous_operation = NFC_PROTOCOL_OP_COUNT, .card = expected, .card_index = index};
+  return start_operation(owner, NFC_PROTOCOL_OP_V_STORE_LOAD, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_emulate_v_file_owned(const void *owner, bool allow_writes) {
+  const nfc_protocol_start_options_t options = {.previous_operation = NFC_PROTOCOL_OP_V_LOAD};
+  return start_operation(owner,
+                         allow_writes ? NFC_PROTOCOL_OP_V_EMULATE_MUTABLE
+                                      : NFC_PROTOCOL_OP_V_EMULATE,
+                         NULL,
+                         &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_emulate_v_saved_owned(const void *owner) {
+  const nfc_protocol_start_options_t options = {.previous_operation = NFC_PROTOCOL_OP_V_STORE_LOAD};
+  return start_operation(owner, NFC_PROTOCOL_OP_V_EMULATE, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_load_texkom_owned(const void *owner,
+                                                    uint8_t index,
+                                                    const nfc_store_info_t *expected) {
+  const nfc_protocol_start_options_t options = {
+      .previous_operation = NFC_PROTOCOL_OP_COUNT, .card = expected, .card_index = index};
+  return start_operation(owner, NFC_PROTOCOL_OP_TEXKOM_LOAD, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_emulate_texkom_owned(const void *owner) {
+  const nfc_protocol_start_options_t options = {.previous_operation = NFC_PROTOCOL_OP_TEXKOM_LOAD};
+  return start_operation(owner, NFC_PROTOCOL_OP_TEXKOM_EMULATE, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_emulate_plus_owned(const void *owner, bool allow_writes) {
+  const nfc_protocol_start_options_t options = {.previous_operation = NFC_PROTOCOL_OP_PLUS_LOAD};
+  return start_operation(owner,
+                         allow_writes ? NFC_PROTOCOL_OP_PLUS_EMULATE_MUTABLE
+                                      : NFC_PROTOCOL_OP_PLUS_EMULATE,
+                         NULL,
+                         &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_write_classic_text_owned(const void *owner, const char *text) {
+  const nfc_protocol_start_options_t options = {.text = text,
+                                                .previous_operation = NFC_PROTOCOL_OP_COUNT};
+  return start_operation(owner, NFC_PROTOCOL_OP_CLASSIC_WRITE_TEXT, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_write_ul_aes_owned(const void *owner, bool copy_key) {
+  const nfc_protocol_start_options_t options = {.previous_operation = NFC_PROTOCOL_OP_UL_LOAD,
+                                                .copy_key = copy_key};
+  const nfc_protocol_read_credentials_t credentials = {0};
+  return start_operation(owner, NFC_PROTOCOL_OP_UL_AES_WRITE, &credentials, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_write_slix_owned(const void *owner) {
+  const nfc_protocol_start_options_t options = {.previous_operation = NFC_PROTOCOL_OP_V_LOAD};
+  return start_operation(owner, NFC_PROTOCOL_OP_SLIX_WRITE, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_write_st25tb_owned(const void *owner,
+                                                     uint8_t block,
+                                                     const uint8_t data[ST25TB_WRITE_DATA_SIZE]) {
+  if (data == NULL)
+    return HB_NFC_ERR_PARAM;
+  const nfc_protocol_start_options_t options = {
+      .previous_operation = NFC_PROTOCOL_OP_ST25TB, .block = block, .block_data = data};
+  return start_operation(owner, NFC_PROTOCOL_OP_ST25TB_WRITE, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_write_plus_owned(const void *owner, bool encrypted) {
+  const nfc_protocol_start_options_t options = {.previous_operation = NFC_PROTOCOL_OP_PLUS_LOAD,
+                                                .encrypted = encrypted};
+  return start_operation(owner, NFC_PROTOCOL_OP_PLUS_WRITE, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_save_v_owned(const void *owner) {
+  return start_operation(owner, NFC_PROTOCOL_OP_V_SAVE, NULL, NULL);
+}
+
+hb_nfc_err_t nfc_protocol_service_save_plus_owned(const void *owner) {
+  return start_operation(owner, NFC_PROTOCOL_OP_PLUS_SAVE, NULL, NULL);
+}
+
+hb_nfc_err_t nfc_protocol_service_write_t4t_owned(const void *owner) {
+  const nfc_protocol_start_options_t options = {.previous_operation = NFC_PROTOCOL_OP_T4T_LOAD};
+  return start_operation(owner, NFC_PROTOCOL_OP_T4T_WRITE, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_emulate_file_owned(const void *owner,
+                                                     nfc_protocol_op_t operation) {
+  nfc_protocol_op_t previous;
+  switch (operation) {
+    case NFC_PROTOCOL_OP_PLUS_EMULATE:
+      previous = NFC_PROTOCOL_OP_PLUS_LOAD;
+      break;
+    case NFC_PROTOCOL_OP_CLASSIC_EMULATE:
+      previous = NFC_PROTOCOL_OP_CLASSIC_LOAD;
+      break;
+    case NFC_PROTOCOL_OP_V_EMULATE:
+      previous = NFC_PROTOCOL_OP_V_LOAD;
+      break;
+    case NFC_PROTOCOL_OP_UL_EMULATE:
+      previous = NFC_PROTOCOL_OP_UL_LOAD;
+      break;
+    case NFC_PROTOCOL_OP_DESFIRE_EMULATE:
+      previous = NFC_PROTOCOL_OP_DESFIRE_LOAD;
+      break;
+    case NFC_PROTOCOL_OP_FELICA_EMULATE:
+      previous = NFC_PROTOCOL_OP_FELICA_LOAD;
+      break;
+    case NFC_PROTOCOL_OP_NTAG4XX_EMULATE:
+      previous = NFC_PROTOCOL_OP_NTAG4XX_LOAD;
+      break;
+    case NFC_PROTOCOL_OP_T4T_EMULATE:
+      previous = NFC_PROTOCOL_OP_T4T_LOAD;
+      break;
+    default:
+      return HB_NFC_ERR_PARAM;
+  }
+  const nfc_protocol_start_options_t options = {.previous_operation = previous};
+  return start_operation(owner, operation, NULL, &options);
+}
+
+hb_nfc_err_t nfc_protocol_service_emulate_read_owned(const void *owner,
+                                                     nfc_protocol_op_t operation) {
+  nfc_protocol_op_t previous;
+  switch (operation) {
+    case NFC_PROTOCOL_OP_UL_EMULATE:
+      previous = NFC_PROTOCOL_OP_ULTRALIGHT;
+      break;
+    case NFC_PROTOCOL_OP_DESFIRE_EMULATE:
+      previous = NFC_PROTOCOL_OP_DESFIRE;
+      break;
+    case NFC_PROTOCOL_OP_FELICA_EMULATE:
+      previous = NFC_PROTOCOL_OP_FELICA;
+      break;
+    case NFC_PROTOCOL_OP_NTAG4XX_EMULATE:
+      previous = NFC_PROTOCOL_OP_NTAG4XX;
+      break;
+    case NFC_PROTOCOL_OP_TEXKOM_EMULATE:
+      previous = NFC_PROTOCOL_OP_TEXKOM;
+      break;
+    case NFC_PROTOCOL_OP_V_EMULATE:
+      previous = NFC_PROTOCOL_OP_SLIX;
+      break;
+    default:
+      return HB_NFC_ERR_PARAM;
+  }
+  const nfc_protocol_start_options_t options = {.previous_operation = previous};
+  return start_operation(owner, operation, NULL, &options);
+}
+
+hb_nfc_err_t
+nfc_protocol_service_start_read_owned(const void *owner,
+                                      nfc_protocol_op_t operation,
+                                      const nfc_protocol_read_credentials_t *credentials) {
+  if (credentials == NULL ||
+      (operation != NFC_PROTOCOL_OP_PLUS && operation != NFC_PROTOCOL_OP_FELICA &&
+       operation != NFC_PROTOCOL_OP_ULTRALIGHT && operation != NFC_PROTOCOL_OP_SLIX) ||
+      (credentials->slix_mask & ~NFC_PROTOCOL_SLIX_PASSWORD_MASK) ||
+      (operation != NFC_PROTOCOL_OP_SLIX && credentials->slix_mask != 0) ||
+      (operation == NFC_PROTOCOL_OP_SLIX && (credentials->has_key || credentials->secure)) ||
+      (credentials->secure && operation != NFC_PROTOCOL_OP_ULTRALIGHT))
+    return HB_NFC_ERR_PARAM;
+  return start_operation(owner, operation, credentials, NULL);
+}
+
 void nfc_protocol_service_cancel(void) {
+  (void)nfc_protocol_service_cancel_owned(&NATIVE_OWNER);
+}
+
+esp_err_t nfc_protocol_service_cancel_owned(const void *owner) {
+  if (owner == NULL)
+    return ESP_ERR_INVALID_ARG;
   portENTER_CRITICAL(&s_mux);
-  s_cancel = true;
+  const bool is_owner = s_owner == owner;
+  if (is_owner)
+    s_cancel = true;
   portEXIT_CRITICAL(&s_mux);
+  return is_owner ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+esp_err_t nfc_protocol_service_release_owned(const void *owner) {
+  if (owner == NULL)
+    return ESP_ERR_INVALID_ARG;
+  nfc_protocol_classic_capture_t *retired = NULL;
+  portENTER_CRITICAL(&s_mux);
+  const bool is_owner = s_owner == owner;
+  if (is_owner) {
+    s_cancel = true;
+    s_release_pending = s_status.running;
+    if (!s_status.running) {
+      clear_read_credentials();
+      s_owner = NULL;
+      retired = detach_classic_capture();
+    }
+  }
+  portEXIT_CRITICAL(&s_mux);
+  free(retired);
+  return is_owner ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+esp_err_t nfc_protocol_service_classic_page_owned(
+    const void *owner, size_t page, char *out, size_t capacity, size_t *out_pages) {
+  if (owner == NULL || out == NULL || capacity == 0 || out_pages == NULL)
+    return ESP_ERR_INVALID_ARG;
+  out[0] = 0;
+  *out_pages = 0;
+  nfc_mfc_dump_result_t *snapshot =
+      heap_caps_malloc(sizeof(*snapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (snapshot == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate Classic page snapshot in PSRAM");
+    return ESP_ERR_NO_MEM;
+  }
+  portENTER_CRITICAL(&s_mux);
+  const bool valid = s_owner == owner && !s_status.running && s_classic_capture != NULL &&
+                     (s_status.operation == NFC_PROTOCOL_OP_CLASSIC_READ ||
+                      s_status.operation == NFC_PROTOCOL_OP_CLASSIC_SAVE);
+  if (valid)
+    *snapshot = s_classic_capture->dump;
+  portEXIT_CRITICAL(&s_mux);
+  esp_err_t error = ESP_ERR_INVALID_STATE;
+  if (valid) {
+    error = nfc_mfc_dump_format_page(snapshot, page, out, capacity);
+    if (error == ESP_OK)
+      *out_pages = ((size_t)snapshot->total_blocks + NFC_MFC_DUMP_PAGE_BLOCKS - 1U) /
+                   NFC_MFC_DUMP_PAGE_BLOCKS;
+  }
+  free(snapshot);
+  return error;
+}
+
+esp_err_t nfc_protocol_service_status_owned(const void *owner, nfc_protocol_status_t *out) {
+  if (owner == NULL || out == NULL)
+    return ESP_ERR_INVALID_ARG;
+  portENTER_CRITICAL(&s_mux);
+  const bool is_owner = s_owner == owner;
+  if (is_owner)
+    *out = s_status;
+  portEXIT_CRITICAL(&s_mux);
+  return is_owner ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
 esp_err_t nfc_protocol_service_get_v_result(iso15693_listener_card_t *out_card) {
@@ -2903,7 +3987,8 @@ esp_err_t nfc_protocol_service_get_v_result(iso15693_listener_card_t *out_card) 
   esp_err_t error = ESP_ERR_INVALID_STATE;
   portENTER_CRITICAL(&s_mux);
   if (!s_status.running && s_has_v && s_v_result_valid &&
-      s_status.operation == NFC_PROTOCOL_OP_V_EMULATE) {
+      (s_status.operation == NFC_PROTOCOL_OP_V_EMULATE ||
+       s_status.operation == NFC_PROTOCOL_OP_V_EMULATE_MUTABLE)) {
     *out_card = s_v_card;
     error = ESP_OK;
   }
@@ -2915,7 +4000,7 @@ void nfc_protocol_service_stop(void) {
   nfc_protocol_service_cancel();
   for (;;) {
     portENTER_CRITICAL(&s_mux);
-    const bool running = s_status.running;
+    const bool running = s_owner == &NATIVE_OWNER && s_status.running;
     portEXIT_CRITICAL(&s_mux);
     if (!running)
       break;
@@ -2977,8 +4062,37 @@ const char *nfc_protocol_operation_name(nfc_protocol_op_t operation) {
       return "NTAG4xx identity";
     case NFC_PROTOCOL_OP_NTAG4XX:
       return "NTAG4xx";
+    case NFC_PROTOCOL_OP_PLUS_LOAD:
+      return "Plus profile load";
+    case NFC_PROTOCOL_OP_V_SAVE:
+      return "NFC-V session save";
+    case NFC_PROTOCOL_OP_PLUS_SAVE:
+      return "Plus session save";
+    case NFC_PROTOCOL_OP_PLUS_EMULATE_MUTABLE:
+      return "Plus mutable emulation";
+    case NFC_PROTOCOL_OP_PLUS_EMULATE:
+      return "Plus emulation";
+    case NFC_PROTOCOL_OP_CLASSIC_READ:
+      return "Classic capture";
+    case NFC_PROTOCOL_OP_CLASSIC_SAVE:
+      return "Classic capture save";
+    case NFC_PROTOCOL_OP_CLASSIC_WRITE_DUMP:
+      return "Classic dump write";
+    case NFC_PROTOCOL_OP_CLASSIC_WRITE_TEXT:
+      return "Classic NDEF write";
+    case NFC_PROTOCOL_OP_CLASSIC_LOAD:
+      return "Classic profile load";
+    case NFC_PROTOCOL_OP_CLASSIC_EMULATE:
+      return "Classic emulation";
+    case NFC_PROTOCOL_OP_TEXKOM_LOAD:
+      return "Texkom profile load";
     case NFC_PROTOCOL_OP_TEXKOM_EMULATE:
       return "Texkom emulation";
+    case NFC_PROTOCOL_OP_V_STORE_LOAD:
+    case NFC_PROTOCOL_OP_V_LOAD:
+      return "NFC-V profile load";
+    case NFC_PROTOCOL_OP_V_EMULATE_MUTABLE:
+      return "NFC-V mutable emulation";
     case NFC_PROTOCOL_OP_V_EMULATE:
       return "NFC-V / SLIX emulation";
     case NFC_PROTOCOL_OP_TEXKOM:

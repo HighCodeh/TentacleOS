@@ -353,22 +353,21 @@ cleanup:
   return NULL;
 }
 
-static cJSON *serialize_wifi(void) {
+static cJSON *serialize_wifi_config(const tos_config_wifi_t *config) {
   cJSON *root = cJSON_CreateObject();
-  if (root == NULL || cJSON_AddBoolToObject(root, "enabled", g_config_wifi.enabled) == NULL)
+  if (root == NULL || cJSON_AddBoolToObject(root, "enabled", config->enabled) == NULL)
     goto cleanup;
   cJSON *ap = cJSON_AddObjectToObject(root, "ap");
-  if (ap == NULL || cJSON_AddStringToObject(ap, "ssid", g_config_wifi.ap.ssid) == NULL ||
-      cJSON_AddStringToObject(ap, "password", g_config_wifi.ap.password) == NULL ||
-      cJSON_AddStringToObject(ap, "ip_addr", g_config_wifi.ap.ip_addr) == NULL ||
-      cJSON_AddNumberToObject(ap, "max_conn", g_config_wifi.ap.max_conn) == NULL ||
-      cJSON_AddBoolToObject(ap, "enabled", g_config_wifi.ap.enabled) == NULL)
+  if (ap == NULL || cJSON_AddStringToObject(ap, "ssid", config->ap.ssid) == NULL ||
+      cJSON_AddStringToObject(ap, "password", config->ap.password) == NULL ||
+      cJSON_AddStringToObject(ap, "ip_addr", config->ap.ip_addr) == NULL ||
+      cJSON_AddNumberToObject(ap, "max_conn", config->ap.max_conn) == NULL ||
+      cJSON_AddBoolToObject(ap, "enabled", config->ap.enabled) == NULL)
     goto cleanup;
   cJSON *client = cJSON_AddObjectToObject(root, "client");
-  if (client == NULL ||
-      cJSON_AddBoolToObject(client, "enabled", g_config_wifi.client.enabled) == NULL ||
-      cJSON_AddStringToObject(client, "ssid", g_config_wifi.client.ssid) == NULL ||
-      cJSON_AddStringToObject(client, "password", g_config_wifi.client.password) == NULL)
+  if (client == NULL || cJSON_AddBoolToObject(client, "enabled", config->client.enabled) == NULL ||
+      cJSON_AddStringToObject(client, "ssid", config->client.ssid) == NULL ||
+      cJSON_AddStringToObject(client, "password", config->client.password) == NULL)
     goto cleanup;
   return root;
 cleanup:
@@ -377,18 +376,26 @@ cleanup:
   return NULL;
 }
 
-static cJSON *serialize_ble(void) {
+static cJSON *serialize_wifi(void) {
+  return serialize_wifi_config(&g_config_wifi);
+}
+
+static cJSON *serialize_ble_config(const tos_config_ble_t *config) {
   cJSON *root = cJSON_CreateObject();
-  if (root == NULL || cJSON_AddStringToObject(root, "name", g_config_ble.name) == NULL ||
-      cJSON_AddNumberToObject(root, "max_conn", g_config_ble.max_conn) == NULL ||
-      cJSON_AddBoolToObject(root, "advertising", g_config_ble.advertising) == NULL ||
-      cJSON_AddBoolToObject(root, "enabled", g_config_ble.enabled) == NULL ||
+  if (root == NULL || cJSON_AddStringToObject(root, "name", config->name) == NULL ||
+      cJSON_AddNumberToObject(root, "max_conn", config->max_conn) == NULL ||
+      cJSON_AddBoolToObject(root, "advertising", config->advertising) == NULL ||
+      cJSON_AddBoolToObject(root, "enabled", config->enabled) == NULL ||
       cJSON_AddBoolToObject(root, "enabled_by_user", true) == NULL) {
     ESP_LOGE(TAG, "Cannot serialize Bluetooth config");
     cJSON_Delete(root);
     return NULL;
   }
   return root;
+}
+
+static cJSON *serialize_ble(void) {
+  return serialize_ble_config(&g_config_ble);
 }
 
 static cJSON *serialize_lora(void) {
@@ -538,6 +545,46 @@ esp_err_t tos_config_save(const char *sd_path, const char *module) {
   if (is_system)
     atomic_flag_clear_explicit(&s_system_write_busy, memory_order_release);
   return result;
+}
+
+esp_err_t tos_config_save_wifi_snapshot(const tos_config_wifi_t *config) {
+  if (config == NULL ||
+      strnlen(config->ap.ssid, sizeof(config->ap.ssid)) == sizeof(config->ap.ssid) ||
+      strnlen(config->ap.password, sizeof(config->ap.password)) == sizeof(config->ap.password) ||
+      strnlen(config->ap.ip_addr, sizeof(config->ap.ip_addr)) == sizeof(config->ap.ip_addr) ||
+      strnlen(config->client.ssid, sizeof(config->client.ssid)) == sizeof(config->client.ssid) ||
+      strnlen(config->client.password, sizeof(config->client.password)) ==
+          sizeof(config->client.password))
+    return ESP_ERR_INVALID_ARG;
+  cJSON *root = serialize_wifi_config(config);
+  if (root == NULL)
+    return ESP_ERR_NO_MEM;
+  char *text = cJSON_Print(root);
+  cJSON_Delete(root);
+  if (text == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate Wi-Fi JSON snapshot");
+    return ESP_ERR_NO_MEM;
+  }
+  esp_err_t error = write_string_to_file(TOS_PATH_CONFIG_WIFI, text);
+  free(text);
+  return error;
+}
+
+esp_err_t tos_config_save_ble_snapshot(const tos_config_ble_t *config) {
+  if (config == NULL || strnlen(config->name, sizeof(config->name)) == sizeof(config->name))
+    return ESP_ERR_INVALID_ARG;
+  cJSON *root = serialize_ble_config(config);
+  if (root == NULL)
+    return ESP_ERR_NO_MEM;
+  char *text = cJSON_Print(root);
+  cJSON_Delete(root);
+  if (text == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate Bluetooth JSON snapshot");
+    return ESP_ERR_NO_MEM;
+  }
+  esp_err_t error = write_string_to_file(TOS_PATH_CONFIG_BLE, text);
+  free(text);
+  return error;
 }
 
 esp_err_t tos_config_set_power_saving(bool enabled) {

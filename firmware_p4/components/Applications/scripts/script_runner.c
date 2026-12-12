@@ -45,6 +45,7 @@ EXT_RAM_BSS_ATTR static script_runner_snapshot_t s_snapshot;
 static bool s_is_stop_requested;
 static bool s_is_resource_lost;
 static bool s_has_display;
+static bool s_is_display_blocked;
 static uint32_t s_generation;
 static int64_t s_started_ms;
 static size_t s_output_length;
@@ -122,10 +123,12 @@ static void run_script(void *ctx) {
   char path[SCRIPT_PATH_MAX];
   char name[SCRIPT_RUNNER_NAME_MAX];
   portENTER_CRITICAL(&s_mux);
+  bool is_display_blocked = s_is_display_blocked;
   memcpy(name, s_snapshot.name, sizeof(name));
   portEXIT_CRITICAL(&s_mux);
   snprintf(path, sizeof(path), "%s/%s", SCRIPT_RUNNER_DIRECTORY, name);
-  script_bindings_t bindings = {.api = tos_api_get(), .display = set_display};
+  script_bindings_t bindings = {
+      .api = tos_api_get(), .display = set_display, .is_display_blocked = is_display_blocked};
   tos_app_ctx_t app_ctx = {.id = name,
                            .poll_stop = stop_requested,
                            .poll_resource_lost = resource_lost,
@@ -205,7 +208,8 @@ cleanup:
   if (is_bound) {
     resource_release_owner_task(xTaskGetCurrentTaskHandle());
     if (bindings.caps & TOS_CAP_UI) {
-      bindings.api->ui->screen_close();
+      if (!bindings.is_display_blocked)
+        bindings.api->ui->screen_close();
       bindings.api->led_set(0, 0, 0);
     }
     tos_app_ctx_unbind(xTaskGetCurrentTaskHandle());
@@ -239,7 +243,7 @@ bool script_runner_name_is_valid(const char *name) {
   return extension != NULL && (strcmp(extension, ".js") == 0 || strcmp(extension, ".lua") == 0);
 }
 
-esp_err_t script_runner_start(const char *name) {
+static esp_err_t start(const char *name, bool is_display_blocked) {
   if (!script_runner_name_is_valid(name))
     return ESP_ERR_INVALID_ARG;
   portENTER_CRITICAL(&s_mux);
@@ -253,6 +257,7 @@ esp_err_t script_runner_start(const char *name) {
   s_is_stop_requested = false;
   s_is_resource_lost = false;
   s_has_display = false;
+  s_is_display_blocked = is_display_blocked;
   if (++s_generation == 0)
     ++s_generation;
   s_snapshot.generation = s_generation;
@@ -275,6 +280,14 @@ esp_err_t script_runner_start(const char *name) {
     return ESP_ERR_NO_MEM;
   }
   return ESP_OK;
+}
+
+esp_err_t script_runner_start(const char *name) {
+  return start(name, false);
+}
+
+esp_err_t script_runner_start_remote(const char *name) {
+  return start(name, true);
 }
 
 esp_err_t script_runner_authorize(uint32_t generation, bool is_allowed) {
@@ -304,6 +317,20 @@ void script_runner_stop(void) {
   portENTER_CRITICAL(&s_mux);
   s_is_stop_requested = true;
   portEXIT_CRITICAL(&s_mux);
+}
+
+void script_runner_stop_generation(uint32_t generation) {
+  portENTER_CRITICAL(&s_mux);
+  if (generation != 0 && s_snapshot.generation == generation)
+    s_is_stop_requested = true;
+  portEXIT_CRITICAL(&s_mux);
+}
+
+bool script_runner_generation_is_running(uint32_t generation) {
+  portENTER_CRITICAL(&s_mux);
+  bool is_running = generation != 0 && s_snapshot.generation == generation && s_snapshot.is_running;
+  portEXIT_CRITICAL(&s_mux);
+  return is_running;
 }
 
 void script_runner_snapshot(script_runner_snapshot_t *out_snapshot) {

@@ -483,6 +483,17 @@ static uint8_t benchmark_byte(size_t offset) {
 }
 
 esp_err_t vfs_sdcard_benchmark(float *out_read_mbs, float *out_write_mbs) {
+  if (!vfs_sdcard_try_acquire())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = vfs_sdcard_benchmark_progress(out_read_mbs, out_write_mbs, NULL, NULL);
+  vfs_sdcard_release();
+  return error;
+}
+
+esp_err_t vfs_sdcard_benchmark_progress(float *out_read_mbs,
+                                        float *out_write_mbs,
+                                        vfs_sdcard_benchmark_cb_t callback,
+                                        void *context) {
   if (out_read_mbs)
     *out_read_mbs = 0.0f;
   if (out_write_mbs)
@@ -495,11 +506,9 @@ esp_err_t vfs_sdcard_benchmark(float *out_read_mbs, float *out_write_mbs) {
   const size_t total = 1024 * 1024;
   const char *path = VFS_MOUNT_POINT "/.hb_bench.tmp";
 
-  uint8_t *buf = heap_caps_malloc(chunk, MALLOC_CAP_SPIRAM);
+  uint8_t *buf = heap_caps_malloc(chunk, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (buf == NULL) {
-    buf = malloc(chunk);
-  }
-  if (buf == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate SD benchmark buffer in PSRAM");
     return ESP_ERR_NO_MEM;
   }
   esp_err_t ret = ESP_FAIL;
@@ -520,7 +529,13 @@ esp_err_t vfs_sdcard_benchmark(float *out_read_mbs, float *out_write_mbs) {
   int64_t t0 = esp_timer_get_time();
   size_t done = 0;
   bool ok = true;
+  bool is_cancelled = false;
   while (done < total) {
+    if (callback != NULL && !callback((uint8_t)(done * 50U / total), context)) {
+      is_cancelled = true;
+      ok = false;
+      break;
+    }
     for (size_t i = 0; i < chunk; ++i)
       buf[i] = benchmark_byte(done + i);
     if (fwrite(buf, 1, chunk, f) != chunk) {
@@ -542,6 +557,11 @@ esp_err_t vfs_sdcard_benchmark(float *out_read_mbs, float *out_write_mbs) {
   if (ok) {
     t2 = esp_timer_get_time();
     while (rd < total) {
+      if (callback != NULL && !callback((uint8_t)(50U + rd * 50U / total), context)) {
+        is_cancelled = true;
+        ok = false;
+        break;
+      }
       if (fread(buf, 1, chunk, f) != chunk) {
         ok = false;
         break;
@@ -562,12 +582,15 @@ esp_err_t vfs_sdcard_benchmark(float *out_read_mbs, float *out_write_mbs) {
     t3 = esp_timer_get_time();
   }
 
-  if (fclose(f) != 0)
-    ok = false;
+  bool is_cleanup_valid = fclose(f) == 0;
   if (unlink(path) != 0)
+    is_cleanup_valid = false;
+  if (!is_cleanup_valid)
     ok = false;
   free(buf);
 
+  if (is_cancelled && is_cleanup_valid)
+    ret = ESP_ERR_INVALID_STATE;
   if (ok && done == total && rd == total) {
     double wsec = (double)(t1 - t0) / 1e6;
     double rsec = (double)(t3 - t2) / 1e6;
@@ -576,6 +599,8 @@ esp_err_t vfs_sdcard_benchmark(float *out_read_mbs, float *out_write_mbs) {
     if (out_read_mbs)
       *out_read_mbs = rsec > 0 ? (float)((double)rd / 1e6 / rsec) : 0.0f;
     ret = ESP_OK;
+    if (callback != NULL)
+      callback(100U, context);
   }
   return ret;
 }
@@ -631,6 +656,21 @@ esp_err_t vfs_sdcard_init(void) {
   if (!vfs_sdcard_try_acquire())
     return ESP_ERR_INVALID_STATE;
   esp_err_t ret = init_card();
+  vfs_sdcard_release();
+  return ret;
+}
+
+esp_err_t vfs_sdcard_remount(void) {
+  if (!vfs_sdcard_try_acquire())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t ret = ESP_OK;
+  if (s_sdcard.mounted) {
+    ret = esp_vfs_fat_suspend(VFS_MOUNT_POINT);
+    if (ret == ESP_OK)
+      ret = deinit_card();
+  }
+  if (ret == ESP_OK)
+    ret = init_card();
   vfs_sdcard_release();
   return ret;
 }

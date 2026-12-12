@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "misc/cache/instance/lv_image_cache.h"
 
 #include "assets_manager.h"
 #include "cJSON.h"
@@ -49,7 +50,14 @@ static protocol_id_t active_protocol = PROTOCOL_NONE;
 
 const char *theme_names[] = {"default", "cyber_blue"};
 
+static void clear_image_cache(void) {
+  // The boot theme is loaded before LVGL creates its caches.
+  if (lv_is_initialized())
+    lv_image_cache_drop(NULL);
+}
+
 static void apply_black_background(void) {
+  clear_image_cache();
   current_theme.screen_base = lv_color_black();
   current_theme.bg_primary = lv_color_black();
   if (lv_color_luminance(current_theme.text_main) < THEME_TEXT_MIN_LUMINANCE)
@@ -99,6 +107,8 @@ void ui_theme_load_settings(void) {
 }
 
 void ui_theme_load_idx(int color_idx) {
+  assets_unload_sd();
+  clear_image_cache();
   if (color_idx < 0 || color_idx > (THEME_COUNT - 1))
     color_idx = 0;
 

@@ -14,7 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 // P4-local device state, settings (toggles), and raw console execution for the
-// companion host link. Device state aggregates battery (BQ25896 gauge), the
+// companion host link. Device state aggregates cached battery state, the
 // firmware versions (P4 local + C5 over SPI), and connection state. Console
 // exec runs a line through esp_console and streams the captured stdout back as
 // console-output LOG frames.
@@ -29,7 +29,7 @@
 #include "esp_log.h"
 #include "nvs.h"
 
-#include "bq25896.h"
+#include "battery_service.h"
 #include "host_link.h"
 #include "ota_version.h"
 #include "spi_bridge.h"
@@ -37,14 +37,19 @@
 
 static const char *TAG = "HOST_LINK_STATE";
 
-#define HL_NVS_NAMESPACE     "hostlink"
-#define HL_NVS_CONSOLE_KEY   "cons_exec"
-#define HL_NVS_LOGBLE_KEY    "log_ble"
-#define STATE_VERSION_MAX    32
-#define STATE_CONSOLE_LINE   256
-#define STATE_CONSOLE_CAPBUF 2048
-#define STATE_CONSOLE_SPI_MS 3000
+#define HL_NVS_NAMESPACE          "hostlink"
+#define HL_NVS_CONSOLE_KEY        "cons_exec"
+#define HL_NVS_LOGBLE_KEY         "log_ble"
+#define STATE_BATTERY_UNKNOWN     UINT8_MAX
+#define STATE_BATTERY_MAX_PERCENT 100
+#define STATE_VERSION_MAX         32
+#define STATE_CONSOLE_LINE        256
+#define STATE_CONSOLE_CAPBUF      8192
+#define STATE_CONSOLE_LOG_CHUNK   200
+#define STATE_CONSOLE_RESULT_TEXT 128
+#define STATE_CONSOLE_SPI_MS      3000
 
+static __thread bool s_console_capturing = false;
 static bool s_console_exec_enabled = true;
 static bool s_log_over_ble_enabled = true;
 
@@ -60,6 +65,10 @@ esp_err_t host_link_state_init(void) {
     s_log_over_ble_enabled = (v != 0);
   nvs_close(h);
   return ESP_OK;
+}
+
+bool host_link_console_is_capturing(void) {
+  return s_console_capturing;
 }
 
 bool host_settings_console_exec_enabled(void) {
@@ -83,9 +92,12 @@ static void persist_settings(void) {
 // DeviceStatus = [battery_pct u8][charging u8][app_connected u8]
 //                [ver_p4_len u8][ver_p4][ver_c5_len u8][ver_c5]
 static uint8_t do_device_state(uint8_t *out, uint16_t cap, uint16_t *out_len) {
-  uint16_t mv = bq25896_get_battery_voltage();
-  uint8_t pct = (uint8_t)bq25896_get_battery_percentage(mv);
-  uint8_t charging = bq25896_is_charging() ? 1 : 0;
+  battery_snapshot_t battery = {0};
+  bool is_valid = battery_service_get(&battery);
+  uint8_t pct = STATE_BATTERY_UNKNOWN;
+  if (is_valid && battery.soc >= 0 && battery.soc <= STATE_BATTERY_MAX_PERCENT)
+    pct = (uint8_t)battery.soc;
+  uint8_t charging = is_valid && battery.charging ? 1 : 0;
 
   const char *ver_p4 = FIRMWARE_VERSION;
   size_t p4_full = strlen(ver_p4);
@@ -120,40 +132,84 @@ static uint8_t do_device_state(uint8_t *out, uint16_t cap, uint16_t *out_len) {
 }
 
 static uint8_t do_console_exec(const uint8_t *payload, uint16_t plen) {
-  if (!s_console_exec_enabled) {
+  if (!s_console_exec_enabled)
     return SPI_STATUS_UNSUPPORTED;
-  }
-  if (payload == NULL || plen == 0 || plen >= STATE_CONSOLE_LINE) {
+  if (payload == NULL || plen == 0 || plen >= STATE_CONSOLE_LINE ||
+      memchr(payload, '\0', plen) != NULL)
     return SPI_STATUS_INVALID_ARG;
-  }
 
   char line[STATE_CONSOLE_LINE];
   memcpy(line, payload, plen);
   line[plen] = '\0';
 
-  // Capture the command's stdout and forward it as console-output LOG frames.
-  EXT_RAM_BSS_ATTR static char capbuf[STATE_CONSOLE_CAPBUF];
-  FILE *mem = fmemopen(capbuf, sizeof(capbuf), "w");
-  int cmd_ret = 0;
-  if (mem != NULL) {
-    FILE *saved = stdout;
-    stdout = mem;
-    esp_console_run(line, &cmd_ret);
-    fflush(mem);
-    stdout = saved;
-    long n = ftell(mem);
-    fclose(mem);
-    for (long off = 0; off < n;) {
-      long slice = n - off;
-      if (slice > 200)
-        slice = 200;
-      host_link_emit_console(capbuf + off, (size_t)slice);
-      off += slice;
-    }
-  } else {
-    esp_console_run(line, &cmd_ret);
+  EXT_RAM_BSS_ATTR static char s_capture[STATE_CONSOLE_CAPBUF];
+  FILE *capture = fmemopen(s_capture, sizeof(s_capture), "w");
+  if (capture == NULL) {
+    const char *message = "Console capture unavailable; command was not executed.\n";
+    host_link_emit_console(message, strlen(message));
+    return SPI_STATUS_ERROR;
   }
-  return SPI_STATUS_OK;
+  if (setvbuf(capture, NULL, _IONBF, 0) != 0) {
+    fclose(capture);
+    const char *message = "Console capture initialization failed; command was not executed.\n";
+    host_link_emit_console(message, strlen(message));
+    return SPI_STATUS_ERROR;
+  }
+
+  FILE *saved_stdout = stdout;
+  stdout = capture;
+  s_console_capturing = true;
+  int command_result = 0;
+  esp_err_t error = esp_console_run(line, &command_result);
+  bool has_capture_error = fflush(capture) != 0 || ferror(capture) != 0;
+  long position = ftell(capture);
+  stdout = saved_stdout;
+  s_console_capturing = false;
+  if (fclose(capture) != 0)
+    has_capture_error = true;
+
+  size_t length = position > 0 ? (size_t)position : 0;
+  if (position < 0)
+    has_capture_error = true;
+  if (length >= sizeof(s_capture)) {
+    length = sizeof(s_capture) - 1;
+    has_capture_error = true;
+  }
+  for (size_t offset = 0; offset < length;) {
+    size_t chunk = length - offset;
+    if (chunk > STATE_CONSOLE_LOG_CHUNK)
+      chunk = STATE_CONSOLE_LOG_CHUNK;
+    host_link_emit_console(s_capture + offset, chunk);
+    offset += chunk;
+  }
+
+  uint8_t status = SPI_STATUS_OK;
+  if (error != ESP_OK) {
+    char message[STATE_CONSOLE_RESULT_TEXT];
+    snprintf(message,
+             sizeof(message),
+             error == ESP_ERR_TIMEOUT ? "Console busy; command was not executed: %s.\n"
+                                      : "Console could not execute command: %s.\n",
+             esp_err_to_name(error));
+    host_link_emit_console(message, strlen(message));
+    status = error == ESP_ERR_NOT_FOUND     ? SPI_STATUS_NOT_FOUND
+             : error == ESP_ERR_INVALID_ARG ? SPI_STATUS_INVALID_ARG
+             : error == ESP_ERR_TIMEOUT     ? SPI_STATUS_BUSY
+                                            : SPI_STATUS_ERROR;
+  } else if (command_result != 0) {
+    char message[STATE_CONSOLE_RESULT_TEXT];
+    snprintf(message, sizeof(message), "Console command exited with status %d.\n", command_result);
+    host_link_emit_console(message, strlen(message));
+    status = SPI_STATUS_ERROR;
+  }
+  if (has_capture_error) {
+    const char *message = "Console output incomplete (capture limit or I/O error); command may "
+                          "have executed. Do not repeat a state-changing command blindly.\n";
+    host_link_emit_console(message, strlen(message));
+    if (status == SPI_STATUS_OK)
+      status = SPI_STATUS_ERROR;
+  }
+  return status;
 }
 
 uint8_t host_state_handle(uint16_t cmd,

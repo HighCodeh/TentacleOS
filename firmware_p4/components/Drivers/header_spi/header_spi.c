@@ -36,6 +36,7 @@ static const char *TAG = "HEADER_SPI";
 static spi_device_handle_t s_device;
 static header_spi_config_t s_config;
 static bool s_has_sleep_hold;
+static bool s_has_pin_state;
 /* Small internal DMA staging buffers; the app's PSRAM pointers never reach DMA. */
 DMA_ATTR static uint8_t s_tx[HEADER_SPI_TRANSFER_MAX];
 DMA_ATTR static uint8_t s_rx[HEADER_SPI_TRANSFER_MAX];
@@ -62,12 +63,27 @@ static esp_err_t configure_pin(int pin, bool output, bool high) {
   return gpio_config(&config);
 }
 
+static esp_err_t restore_pins(void) {
+  if (!s_has_pin_state)
+    return ESP_OK;
+  esp_err_t control_error = configure_pin(pin_gpio(s_config.control_pin), false, false);
+  esp_err_t cs_error = configure_pin(pin_gpio(s_config.cs_pin), false, true);
+  if (control_error != ESP_OK || cs_error != ESP_OK)
+    return control_error != ESP_OK ? control_error : cs_error;
+  s_has_pin_state = false;
+  return ESP_OK;
+}
+
+bool header_spi_is_active(void) {
+  return s_device != NULL || s_has_sleep_hold || s_has_pin_state;
+}
+
 esp_err_t header_spi_open(const header_spi_config_t *config) {
   if (!config || pin_gpio(config->cs_pin) < 0 || pin_gpio(config->control_pin) < 0 ||
       config->cs_pin == config->control_pin || config->mode > HEADER_SPI_MODE_MAX ||
       config->clock_hz < HEADER_SPI_CLOCK_MIN || config->clock_hz > HEADER_SPI_CLOCK_MAX)
     return ESP_ERR_INVALID_ARG;
-  if (s_device || s_has_sleep_hold)
+  if (header_spi_is_active())
     return ESP_ERR_INVALID_STATE;
   if (!spi_bus_lock_take(HEADER_SPI_LOCK_MS))
     return ESP_ERR_TIMEOUT;
@@ -77,6 +93,8 @@ esp_err_t header_spi_open(const header_spi_config_t *config) {
     return error;
   }
   s_has_sleep_hold = true;
+  s_config = *config;
+  s_has_pin_state = true;
   error = configure_pin(pin_gpio(config->cs_pin), true, true);
   if (error != ESP_OK)
     goto cleanup;
@@ -100,9 +118,7 @@ esp_err_t header_spi_open(const header_spi_config_t *config) {
   }
 cleanup:
   if (error != ESP_OK) {
-    configure_pin(pin_gpio(config->control_pin), false, false);
-    configure_pin(pin_gpio(config->cs_pin), false, true);
-    if (power_manager_no_sleep_release() == ESP_OK)
+    if (restore_pins() == ESP_OK && power_manager_no_sleep_release() == ESP_OK)
       s_has_sleep_hold = false;
     ESP_LOGE(TAG, "Header SPI open failed: %s", esp_err_to_name(error));
   }
@@ -149,33 +165,31 @@ esp_err_t header_spi_write(uint8_t pin, bool level) {
 }
 
 esp_err_t header_spi_close(void) {
-  if (!s_device) {
-    if (!s_has_sleep_hold)
-      return ESP_OK;
-    esp_err_t release_error = power_manager_no_sleep_release();
-    if (release_error == ESP_OK)
-      s_has_sleep_hold = false;
-    return release_error;
-  }
-  esp_err_t error = gpio_set_level(pin_gpio(s_config.control_pin), 0);
-  if (error != ESP_OK)
-    return error;
+  if (!header_spi_is_active())
+    return ESP_OK;
   if (!spi_bus_lock_take(HEADER_SPI_LOCK_MS))
     return ESP_ERR_TIMEOUT;
-  error = spi_bus_remove_device(s_device);
-  if (error == ESP_OK) {
+  esp_err_t error = ESP_OK;
+  if (s_device != NULL) {
+    error = gpio_set_level(pin_gpio(s_config.control_pin), 0);
+    if (error != ESP_OK)
+      goto cleanup;
+    error = spi_bus_remove_device(s_device);
+    if (error != ESP_OK)
+      goto cleanup;
     s_device = NULL;
-    esp_err_t control_error = configure_pin(pin_gpio(s_config.control_pin), false, false);
-    esp_err_t cs_error = configure_pin(pin_gpio(s_config.cs_pin), false, true);
-    if (control_error != ESP_OK || cs_error != ESP_OK)
-      ESP_LOGE(TAG, "Header idle pin configuration failed");
-    ESP_LOGI(TAG, "Header SPI released");
   }
-  spi_bus_lock_give();
-  if (error == ESP_OK && s_has_sleep_hold) {
+  error = restore_pins();
+  if (error != ESP_OK)
+    goto cleanup;
+  if (s_has_sleep_hold) {
     error = power_manager_no_sleep_release();
-    if (error == ESP_OK)
-      s_has_sleep_hold = false;
+    if (error != ESP_OK)
+      goto cleanup;
+    s_has_sleep_hold = false;
   }
+  ESP_LOGI(TAG, "Header SPI released");
+cleanup:
+  spi_bus_lock_give();
   return error;
 }

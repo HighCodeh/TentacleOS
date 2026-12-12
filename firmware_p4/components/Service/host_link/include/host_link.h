@@ -93,6 +93,11 @@ esp_err_t host_link_start_worker(void);
  */
 bool host_link_session_acquire(host_link_writer_t writer);
 
+// Exclusive local Companion mode also reserves the waiting/reconnect interval.
+bool host_link_transport_reserve(host_link_writer_t writer);
+// Release only after core retirement; the caller still checks peripheral workers.
+bool host_link_transport_unreserve(host_link_writer_t writer);
+
 /**
  * @brief Callback-safe invalidation if @p writer owns it. Crypto, reassembly
  *        and producer
@@ -106,6 +111,13 @@ void host_link_session_release_generation(host_link_writer_t writer, uint32_t ge
 
 /** @brief True if @p writer currently owns the session. */
 bool host_link_session_owns(host_link_writer_t writer);
+
+// True after the core has invalidated keys and invoked all teardown hooks.
+// Poll from the UI; never block LVGL while producers are being stopped.
+bool host_link_session_is_retired(void);
+bool host_link_operations_are_idle(void);
+// Excludes the route lease itself, for serialized USB route changes.
+bool host_link_peripherals_are_idle(void);
 
 /**
  * @brief Queue received transport bytes without waiting. Only the core worker
@@ -152,6 +164,9 @@ void host_link_reset_rx(void);
  */
 bool host_link_is_emitting(void);
 
+/** @brief True while this task captures console output for a single relay. */
+bool host_link_console_is_capturing(void);
+
 /**
  * @brief Bring up the USB CDC-ACM companion transport: ensures the TinyUSB
  *        composite is installed, initializes the CDC interface, registers the
@@ -191,6 +206,7 @@ void host_link_emit_stream(uint8_t category, uint8_t op, const uint8_t *data, ui
  *        log-over-BLE toggle can gate background logs on BLE only.
  */
 void host_link_mark_ble_writer(host_link_writer_t writer);
+void host_link_mark_web_writer(host_link_writer_t writer);
 /** True while BLE owns the single companion session. */
 bool host_link_is_ble_transport(void);
 

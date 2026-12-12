@@ -375,6 +375,10 @@ static void shutdown_confirm_cb(bool confirm) {
     begin_shutdown("Desligamento manual");
 }
 
+void power_policy_shutdown_confirmed(void) {
+  begin_shutdown("Companion power off");
+}
+
 void power_policy_show_shutdown_dialog(void) {
   if (s_shutdown_started || msgbox_is_open())
     return;

@@ -28,10 +28,12 @@
 #include "ui_semantic.h"
 #include "ui_theme.h"
 
-#define QR_VERSION       5
+#define QR_VERSION       6
+#define QR_KEY_VERSION   5
+#define QR_TEXT_MAX      128
 #define QR_QUIET_MODULES 4
 #define QR_MAX_SCALE     4
-#define QR_MIN_SCALE     3
+#define QR_MIN_SCALE     2
 #define QR_BITS_PER_BYTE 8
 #define VIEW_PADDING     6
 #define LABEL_HEIGHT     14
@@ -55,7 +57,14 @@ static bool create_qr(lv_obj_t *slot, const char *psk, int32_t available);
 static lv_obj_t *make_label(lv_obj_t *parent, const char *text, lv_color_t color);
 
 lv_obj_t *psk_qr_ui_create(lv_obj_t *parent, const char *psk, const char *status) {
+  return psk_qr_ui_create_link(parent, psk, status, NULL);
+}
+
+lv_obj_t *
+psk_qr_ui_create_link(lv_obj_t *parent, const char *psk, const char *status, const char *url) {
   lv_obj_t *view = lv_obj_create(parent);
+  if (view == NULL)
+    goto cleanup;
   lv_obj_set_size(view, lv_pct(100), lv_pct(100));
   lv_obj_remove_flag(view, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_bg_opa(view, LV_OPA_TRANSP, 0);
@@ -64,9 +73,13 @@ lv_obj_t *psk_qr_ui_create(lv_obj_t *parent, const char *psk, const char *status
   lv_obj_update_layout(view);
   int32_t width = lv_obj_get_content_width(view) - VIEW_PADDING * 2;
   int32_t height = lv_obj_get_content_height(view) - (LABEL_HEIGHT + LABEL_GAP) * 2;
-  lv_obj_t *caption = make_label(view, "Scan PSK to connect", current_theme.text_main);
+  lv_obj_t *caption = make_label(view, "Scan to connect", current_theme.text_main);
+  if (caption == NULL)
+    goto cleanup;
   lv_obj_align(caption, LV_ALIGN_TOP_MID, 0, 0);
   lv_obj_t *slot = lv_obj_create(view);
+  if (slot == NULL)
+    goto cleanup;
   lv_obj_remove_flag(slot, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_bg_opa(slot, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(slot, 0, 0);
@@ -82,21 +95,36 @@ lv_obj_t *psk_qr_ui_create(lv_obj_t *parent, const char *psk, const char *status
     }
     key_text[offset] = '\0';
   }
-  lv_obj_t *key = make_label(view, has_psk ? key_text : "PSK unavailable", current_theme.text_main);
+  lv_obj_t *key = make_label(
+      view, has_psk ? key_text : (url != NULL ? url : "PSK unavailable"), current_theme.text_main);
+  if (key == NULL)
+    goto cleanup;
   lv_obj_set_width(key, width);
   lv_obj_center(key);
   lv_obj_t *state = make_label(view, status, current_theme.text_secondary);
+  if (state == NULL)
+    goto cleanup;
   lv_obj_align(state, LV_ALIGN_BOTTOM_MID, 0, 0);
-  if (has_psk && create_qr(slot, psk, LV_MIN(width, height))) {
+  if ((has_psk || url != NULL) && create_qr(slot, url != NULL ? url : psk, LV_MIN(width, height))) {
     lv_obj_add_flag(key, LV_OBJ_FLAG_HIDDEN);
   } else {
     lv_obj_add_flag(slot, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(caption, has_psk ? "QR unavailable - use PSK" : "Connection key unavailable");
-    if (!has_psk)
+    lv_label_set_text(caption,
+                      url != NULL
+                          ? "Open this address to log in"
+                          : (has_psk ? "QR unavailable - use PSK" : "Connection key unavailable"));
+    if (!has_psk && url == NULL)
       ESP_LOGE(TAG, "PSK unavailable for display");
     led_signal_error();
   }
   return view;
+
+cleanup:
+  ESP_LOGE(TAG, "Cannot allocate pairing view");
+  led_signal_error();
+  if (view != NULL)
+    lv_obj_delete(view);
+  return NULL;
 }
 
 void psk_qr_ui_toggle_key(lv_obj_t *view) {
@@ -109,7 +137,12 @@ void psk_qr_ui_toggle_key(lv_obj_t *view) {
   lv_obj_set_flag(slot, LV_OBJ_FLAG_HIDDEN, !is_key_visible);
   lv_obj_set_flag(lv_obj_get_child(view, KEY_INDEX), LV_OBJ_FLAG_HIDDEN, is_key_visible);
   lv_label_set_text(lv_obj_get_child(view, CAPTION_INDEX),
-                    is_key_visible ? "Scan PSK to connect" : "Pairing key (PSK)");
+                    is_key_visible ? "Scan to connect"
+                                   : (strncmp(lv_label_get_text(lv_obj_get_child(view, KEY_INDEX)),
+                                              "http://",
+                                              sizeof("http://") - 1) == 0
+                                          ? "WebUI address"
+                                          : "Pairing key (PSK)"));
 }
 
 void psk_qr_ui_set_status(lv_obj_t *view, const char *status) {
@@ -132,13 +165,19 @@ static bool create_qr(lv_obj_t *slot, const char *psk, int32_t available) {
     ESP_LOGE(TAG, "Cannot allocate QR workspace");
     goto cleanup;
   }
-  memcpy(workspace->scratch, psk, HOST_LINK_PSK_HEX_SIZE - 1);
+  size_t text_length = strnlen(psk, QR_TEXT_MAX);
+  if (text_length == 0 || text_length == QR_TEXT_MAX || text_length > sizeof(workspace->scratch)) {
+    ESP_LOGE(TAG, "QR text exceeds its bound");
+    goto cleanup;
+  }
+  memcpy(workspace->scratch, psk, text_length);
+  int version = text_length == HOST_LINK_PSK_HEX_SIZE - 1 ? QR_KEY_VERSION : QR_VERSION;
   if (!qrcodegen_encodeBinary(workspace->scratch,
-                              HOST_LINK_PSK_HEX_SIZE - 1,
+                              text_length,
                               workspace->symbol,
                               qrcodegen_Ecc_MEDIUM,
-                              QR_VERSION,
-                              QR_VERSION,
+                              version,
+                              version,
                               qrcodegen_Mask_AUTO,
                               true)) {
     ESP_LOGE(TAG, "Cannot encode PSK QR");
@@ -196,6 +235,8 @@ cleanup:
 
 static lv_obj_t *make_label(lv_obj_t *parent, const char *text, lv_color_t color) {
   lv_obj_t *label = lv_label_create(parent);
+  if (label == NULL)
+    return NULL;
   lv_obj_set_width(label, lv_pct(100));
   lv_obj_set_style_text_font(label, &lv_font_montserrat_12, 0);
   lv_obj_set_style_text_color(label, color, 0);

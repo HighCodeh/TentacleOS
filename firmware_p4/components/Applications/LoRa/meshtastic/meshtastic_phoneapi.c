@@ -283,7 +283,8 @@ static uint16_t build_moduleconfig_empty(uint8_t *out, uint32_t rid, uint8_t mc_
 }
 
 static uint16_t build_channel(uint8_t *out, uint32_t rid, uint8_t idx) {
-  const mt_channel_t *ch = mt_channel_get(idx);
+  mt_channel_t snapshot;
+  const mt_channel_t *ch = mt_channel_snapshot(idx, &snapshot) == ESP_OK ? &snapshot : NULL;
 
   uint8_t channel[128];
   uint16_t cl = 0;

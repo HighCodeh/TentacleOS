@@ -18,12 +18,16 @@
 #include "esp_attr.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
 
 #include "audio_i2s.h"
-#include "esp_heap_caps.h"
+#include "mic_recording_codec.h"
+#include "mic_recording_buffer.h"
+#include "mic_recording_capture.h"
+#include "mic_recording_playback.h"
+#include "mic_recording_store.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -41,10 +45,7 @@ static const char *TAG = "MICREC_UI";
 #define STATUS_HEIGHT      20
 #define STATUS_MARGIN      4
 #define STATUS_TICK_MS     50
-#define REC_RATE           16000
-#define REC_MAX_SECONDS    5
-#define BUF_HEADROOM       (24 * 1024)
-#define NORM_MAX_GAIN_Q8   (64 * 256)
+#define REC_RATE           MIC_RECORDING_CODEC_RATE
 #define VU_FULLSCALE_PEAK  7000
 #define SCOPE_W            80
 #define SCOPE_FULL         9000.0f
@@ -58,17 +59,10 @@ static const char *TAG = "MICREC_UI";
 #define OVERLAY_HIDE_MS    700
 #define MIC_TASK_STACK     8192
 #define REC_TARGET_DEFAULT 26000
-#define REC_TARGET_MIN     16000
+#define REC_TARGET_MIN     MIC_RECORDING_CODEC_TARGET_MIN
 #define REC_TARGET_STEP    3400
 
-#define REC_DIR       "/sdcard/recordings"
-#define WAV_HDR_LEN   44
-#define WAV_FMT_CHUNK 16
-#define WAV_FMT_PCM   1
-#define WAV_CH_MONO   1
-#define WAV_BITS      16
-#define SAVE_MAX_IDX  999
-#define SAVE_OV_MS    1500
+#define SAVE_OV_MS 1500
 
 enum { ROW_LEVEL, ROW_REC, ROW_PLAY, ROW_LOOP, ROW_SAVE, ROW_COUNT };
 enum { OV_TIME, OV_VU };
@@ -92,7 +86,7 @@ static lv_timer_t *s_hide_timer = NULL;
 static int s_ov_mode = OV_TIME;
 static uint32_t s_ov_start = 0;
 static uint32_t s_ov_total = 1;
-static volatile bool s_op_done = false;
+static atomic_bool s_op_done;
 static char s_done_text[24] = "";
 static volatile int s_live_peak = 0;
 static volatile int s_live_rms = 0;
@@ -103,58 +97,30 @@ static volatile int s_scope_head = 0;
 static lv_point_precise_t s_scope_pts[SCOPE_W];
 static lv_point_precise_t s_scope_pts2[SCOPE_W];
 
-static int16_t *s_rec_buf = NULL;
-static size_t s_rec_capacity = 0;
-static volatile size_t s_rec_samples = 0;
-static volatile bool s_busy = false;
-static volatile bool s_stop_req = false;
-static volatile int s_state = ST_IDLE;
+static mic_recording_buffer_t *s_recording_buffer;
+static atomic_size_t s_rec_samples;
+static atomic_bool s_busy = false;
+static atomic_bool s_stop_req = false;
+static const uint8_t s_capture_owner;
+static atomic_int s_state = ST_IDLE;
 static bool s_loop = false;
-static uint32_t s_last_ms = 0;
+static atomic_uint_least32_t s_last_ms;
 static int s_rec_target = REC_TARGET_DEFAULT;
 
 static bool ensure_buffer(void) {
-  if (s_rec_buf != NULL)
+  if (s_recording_buffer != NULL)
     return true;
-  size_t want = (size_t)REC_RATE * REC_MAX_SECONDS;
-  size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-  size_t avail = (largest > BUF_HEADROOM) ? (largest - BUF_HEADROOM) : 0;
-  size_t cap_samples = avail / sizeof(int16_t);
-  size_t n = (want < cap_samples) ? want : cap_samples;
-  if (n < REC_RATE) {
-    ESP_LOGE(TAG, "no RAM for mic buffer (largest free %u B)", (unsigned)largest);
-    return false;
-  }
-  s_rec_buf = heap_caps_malloc(n * sizeof(int16_t), MALLOC_CAP_8BIT);
-  if (s_rec_buf == NULL)
-    return false;
-  s_rec_capacity = n;
-  ESP_LOGI(TAG, "mic buffer: %u samples (~%u s)", (unsigned)n, (unsigned)(n / REC_RATE));
-  return true;
+  return mic_recording_buffer_create(&s_recording_buffer) == ESP_OK;
 }
 
-static void normalize_pcm(int16_t *buf, size_t n, int target) {
-  if (n == 0)
-    return;
-  int32_t peak = 1;
-  for (size_t i = 0; i < n; i++) {
-    int32_t a = buf[i] < 0 ? -(int32_t)buf[i] : buf[i];
-    if (a > peak)
-      peak = a;
-  }
-  int32_t gain_q8 = (target * 256) / peak;
-  if (gain_q8 < 256)
-    gain_q8 = 256;
-  if (gain_q8 > NORM_MAX_GAIN_Q8)
-    gain_q8 = NORM_MAX_GAIN_Q8;
-  for (size_t i = 0; i < n; i++) {
-    int32_t v = ((int32_t)buf[i] * gain_q8) >> 8;
-    if (v > 32767)
-      v = 32767;
-    else if (v < -32768)
-      v = -32768;
-    buf[i] = (int16_t)v;
-  }
+static BaseType_t start_operation(TaskFunction_t worker, const char *name, BaseType_t core) {
+  if (mic_recording_buffer_acquire(s_recording_buffer) != ESP_OK)
+    return pdFAIL;
+  BaseType_t result = xTaskCreatePinnedToCore(
+      worker, name, MIC_TASK_STACK, s_recording_buffer, SYS_PRIO_SERVICE_LO, NULL, core);
+  if (result != pdPASS)
+    mic_recording_buffer_release(s_recording_buffer);
+  return result;
 }
 
 static void scope_reset(void) {
@@ -404,111 +370,80 @@ cleanup:
   return false;
 }
 
-static void op_done_cb(void *unused) {
-  (void)unused;
-  s_op_done = true;
-  s_state = ST_IDLE;
-}
-
 static void finish(const char *done_text) {
   strncpy(s_done_text, done_text, sizeof(s_done_text) - 1);
   s_done_text[sizeof(s_done_text) - 1] = '\0';
-  ui_async_call(op_done_cb, NULL);
+  s_state = ST_IDLE;
+  atomic_store(&s_op_done, true);
 }
 
-static void mic_level_cb(int peak, int rms, void *ctx) {
+static void mic_level_cb(int32_t peak, int32_t rms, void *ctx) {
   (void)ctx;
   s_live_peak = peak;
   s_live_rms = rms;
   scope_push(peak);
 }
 
+static bool capture_cancelled(void *context) {
+  (void)context;
+  return atomic_load(&s_stop_req);
+}
+
 static void record_task(void *arg) {
-  (void)arg;
+  mic_recording_buffer_t *buffer = arg;
   size_t got = 0;
-  audio_i2s_mic_record(s_rec_buf, s_rec_capacity, REC_RATE, &got, mic_level_cb, NULL);
-  normalize_pcm(s_rec_buf, got, s_rec_target);
-  s_rec_samples = got;
-  s_last_ms = (uint32_t)((uint64_t)got * 1000 / REC_RATE);
-  finish(got > 0 ? "Recorded!" : "Mic failed");
+  esp_err_t error = mic_recording_capture_run(&s_capture_owner,
+                                              mic_recording_buffer_samples(buffer),
+                                              MIC_RECORDING_CODEC_MAX_SAMPLES,
+                                              s_rec_target,
+                                              capture_cancelled,
+                                              mic_level_cb,
+                                              NULL,
+                                              &got);
+  (void)mic_recording_buffer_set_count(buffer, got);
+  if (!mic_recording_buffer_is_retired(buffer)) {
+    s_rec_samples = got;
+    s_last_ms = (uint32_t)((uint64_t)got * 1000 / REC_RATE);
+    finish(error != ESP_OK ? "Capture incomplete" : got > 0 ? "Recorded!" : "Cancelled");
+  }
+  mic_recording_buffer_release(buffer);
   s_busy = false;
   vTaskDelete(NULL);
 }
 
 static void play_task(void *arg) {
-  (void)arg;
-  do {
-    audio_i2s_play_pcm(s_rec_buf, s_rec_samples, REC_RATE);
-  } while (s_loop && !s_stop_req);
-  finish("Done");
+  mic_recording_buffer_t *buffer = arg;
+  esp_err_t error = mic_recording_playback_run(mic_recording_buffer_samples(buffer),
+                                               mic_recording_buffer_count(buffer),
+                                               s_loop,
+                                               capture_cancelled,
+                                               NULL,
+                                               NULL);
+  if (!mic_recording_buffer_is_retired(buffer))
+    finish(error == ESP_OK ? "Done" : "Playback failed");
+  mic_recording_buffer_release(buffer);
   s_busy = false;
   vTaskDelete(NULL);
 }
 
-static void wav_u16(uint8_t *p, uint16_t v) {
-  p[0] = (uint8_t)v;
-  p[1] = (uint8_t)(v >> 8);
-}
-
-static void wav_u32(uint8_t *p, uint32_t v) {
-  p[0] = (uint8_t)v;
-  p[1] = (uint8_t)(v >> 8);
-  p[2] = (uint8_t)(v >> 16);
-  p[3] = (uint8_t)(v >> 24);
-}
-
-static bool write_wav(const char *path, const int16_t *pcm, size_t n, uint32_t rate) {
-  FILE *f = fopen(path, "wb");
-  if (f == NULL)
-    return false;
-  uint16_t block_align = WAV_CH_MONO * (WAV_BITS / 8);
-  uint32_t data_len = (uint32_t)(n * (WAV_BITS / 8));
-  uint8_t h[WAV_HDR_LEN];
-  memcpy(h, "RIFF", 4);
-  wav_u32(h + 4, (WAV_HDR_LEN - 8) + data_len);
-  memcpy(h + 8, "WAVE", 4);
-  memcpy(h + 12, "fmt ", 4);
-  wav_u32(h + 16, WAV_FMT_CHUNK);
-  wav_u16(h + 20, WAV_FMT_PCM);
-  wav_u16(h + 22, WAV_CH_MONO);
-  wav_u32(h + 24, rate);
-  wav_u32(h + 28, rate * block_align);
-  wav_u16(h + 32, block_align);
-  wav_u16(h + 34, WAV_BITS);
-  memcpy(h + 36, "data", 4);
-  wav_u32(h + 40, data_len);
-  bool ok = fwrite(h, 1, WAV_HDR_LEN, f) == WAV_HDR_LEN;
-  if (ok)
-    ok = fwrite(pcm, 1, data_len, f) == data_len;
-  fclose(f);
-  return ok;
-}
-
-static void next_wav_path(char *out, size_t out_sz) {
-  out[0] = '\0';
-  for (int i = 1; i <= SAVE_MAX_IDX; i++) {
-    snprintf(out, out_sz, "%s/rec_%03d.wav", REC_DIR, i);
-    FILE *t = fopen(out, "rb");
-    if (t == NULL)
-      return;
-    fclose(t);
-  }
-}
-
 static void save_task(void *arg) {
-  (void)arg;
-  mkdir(REC_DIR, 0777);
-  char path[80];
-  next_wav_path(path, sizeof(path));
-  bool ok = path[0] != '\0' && write_wav(path, s_rec_buf, s_rec_samples, REC_RATE);
-  if (ok) {
-    const char *base = strrchr(path, '/');
-    char msg[24];
-    snprintf(msg, sizeof(msg), "Saved %.17s", base ? base + 1 : path);
-    finish(msg);
-  } else {
-    finish("Save failed");
+  mic_recording_buffer_t *buffer = arg;
+  char path[MIC_RECORDING_STORE_PATH_SIZE];
+  bool ok = mic_recording_store_save(mic_recording_buffer_samples(buffer),
+                                     mic_recording_buffer_count(buffer),
+                                     path,
+                                     sizeof(path)) == ESP_OK;
+  if (!mic_recording_buffer_is_retired(buffer)) {
+    if (ok) {
+      const char *base = strrchr(path, '/');
+      char msg[24];
+      snprintf(msg, sizeof(msg), "Saved %.17s", base ? base + 1 : path);
+      finish(msg);
+    } else {
+      finish("Save failed");
+    }
   }
+  mic_recording_buffer_release(buffer);
   s_busy = false;
   vTaskDelete(NULL);
 }
@@ -522,21 +457,20 @@ static void activate(int idx) {
       finish("No memory");
       return;
     }
+    s_stop_req = false;
     s_live_peak = 0;
     s_live_rms = 0;
     scope_reset();
     s_rec_target =
         REC_TARGET_MIN + menu_component_get_intensity(&s_menu, ROW_LEVEL) * REC_TARGET_STEP;
     s_state = ST_RECORDING;
-    uint32_t dur_ms = (uint32_t)(s_rec_capacity / REC_RATE) * 1000 + 250;
+    uint32_t dur_ms = (uint32_t)(MIC_RECORDING_CODEC_MAX_SAMPLES / REC_RATE) * 1000 + 250;
     if (!overlay_show("RECORDING", dur_ms, OV_VU)) {
       s_state = ST_IDLE;
       return;
     }
     s_busy = true;
-    if (xTaskCreatePinnedToCore(
-            record_task, "mic_rec", MIC_TASK_STACK, NULL, SYS_PRIO_SERVICE_LO, NULL, SYS_CORE_UI) !=
-        pdPASS) {
+    if (start_operation(record_task, "mic_rec", SYS_CORE_RADIO) != pdPASS) {
       s_busy = false;
       s_state = ST_IDLE;
       finish("Task error");
@@ -556,9 +490,7 @@ static void activate(int idx) {
       return;
     }
     s_busy = true;
-    if (xTaskCreatePinnedToCore(
-            play_task, "mic_play", MIC_TASK_STACK, NULL, SYS_PRIO_SERVICE_LO, NULL, SYS_CORE_UI) !=
-        pdPASS) {
+    if (start_operation(play_task, "mic_play", SYS_CORE_RADIO) != pdPASS) {
       s_busy = false;
       s_state = ST_IDLE;
       finish("Task error");
@@ -574,13 +506,7 @@ static void activate(int idx) {
     if (!overlay_show("SAVING", SAVE_OV_MS, OV_TIME))
       return;
     s_busy = true;
-    if (xTaskCreatePinnedToCore(save_task,
-                                "mic_save",
-                                MIC_TASK_STACK,
-                                NULL,
-                                SYS_PRIO_SERVICE_LO,
-                                NULL,
-                                SYS_CORE_RADIO) != pdPASS) {
+    if (start_operation(save_task, "mic_save", SYS_CORE_RADIO) != pdPASS) {
       s_busy = false;
       finish("Task error");
     }
@@ -634,7 +560,8 @@ static void micrec_input(const input_event_t *ev, void *ctx) {
   const bool nav = press || (ev->action == INPUT_ACTION_REPEAT);
 
   if (s_ov != NULL) {
-    if (ev->button == INPUT_BTN_BACK && press && s_busy && s_state == ST_PLAYING)
+    if (ev->button == INPUT_BTN_BACK && press && s_busy &&
+        (s_state == ST_PLAYING || s_state == ST_RECORDING))
       s_stop_req = true;
     return;
   }
@@ -676,6 +603,11 @@ static void micrec_input(const input_event_t *ev, void *ctx) {
 
 void ui_micrec_close(void) {
   s_stop_req = true;
+  mic_recording_buffer_t *buffer = s_recording_buffer;
+  s_recording_buffer = NULL;
+  mic_recording_buffer_retire(buffer);
+  s_rec_samples = 0;
+  s_last_ms = 0;
   if (s_status_timer != NULL) {
     lv_timer_delete(s_status_timer);
     s_status_timer = NULL;
@@ -715,6 +647,9 @@ void ui_micrec_open(void) {
     ui_switch_screen(SCREEN_SETTINGS);
     return;
   }
+  s_rec_samples = 0;
+  s_last_ms = 0;
+  s_op_done = false;
   if (s_screen != NULL) {
     lv_obj_del(s_screen);
     s_screen = NULL;

@@ -54,6 +54,7 @@
 
 typedef struct {
   port_scanner_config_t config;
+  res_handle_t wifi_lease;
   uint8_t ports[PORT_SCAN_PROTO_COUNT][PORT_BITMAP_BYTES];
   uint8_t *reachable_hosts;
   uint16_t batch[PORT_BATCH_SIZE];
@@ -99,6 +100,7 @@ static port_scanner_page_t *s_page_data;
 static bool s_is_page_busy;
 static bool s_is_page_cancelled;
 
+static esp_err_t start(const port_scanner_config_t *config, res_handle_t lease);
 static void worker(void *argument);
 static esp_err_t
 target_bounds(const port_scanner_config_t *config, uint32_t *out_first, uint32_t *out_last);
@@ -224,6 +226,13 @@ void port_scanner_get_page(port_scanner_page_t *out_page) {
   portEXIT_CRITICAL(&s_lock);
 }
 
+bool port_scanner_is_browsing(void) {
+  portENTER_CRITICAL(&s_lock);
+  bool is_busy = s_is_page_busy;
+  portEXIT_CRITICAL(&s_lock);
+  return is_busy;
+}
+
 void port_scanner_close_page(void) {
   portENTER_CRITICAL(&s_lock);
   s_is_page_cancelled = true;
@@ -231,6 +240,16 @@ void port_scanner_close_page(void) {
 }
 
 esp_err_t port_scanner_start(const port_scanner_config_t *config) {
+  return start(config, RES_HANDLE_NONE);
+}
+
+esp_err_t port_scanner_start_with_lease(const port_scanner_config_t *config, res_handle_t lease) {
+  if (lease == RES_HANDLE_NONE || !resource_handle_valid(lease))
+    return ESP_ERR_INVALID_STATE;
+  return start(config, lease);
+}
+
+static esp_err_t start(const port_scanner_config_t *config, res_handle_t lease) {
   esp_err_t error = port_scanner_validate(config);
   if (error != ESP_OK)
     return error;
@@ -261,6 +280,7 @@ esp_err_t port_scanner_start(const port_scanner_config_t *config) {
     portEXIT_CRITICAL(&s_lock);
   }
   job->config = *config;
+  job->wifi_lease = lease;
   // Loading common ports from flash requires a stack accessible with caches disabled.
   if (xTaskCreatePinnedToCoreWithCaps(worker,
                                       "port_scan",
@@ -643,7 +663,9 @@ static void worker(void *argument) {
   res_handle_t radio = RES_HANDLE_NONE;
   bool has_power = false;
   res_request_t request = {.id = RES_WIFI, .owner_kind = RES_OWNER_UI, .on_revoke = on_revoke};
-  esp_err_t error = resource_acquire(&request, &radio);
+  esp_err_t error = job->wifi_lease != RES_HANDLE_NONE
+                        ? (resource_handle_valid(job->wifi_lease) ? ESP_OK : ESP_ERR_INVALID_STATE)
+                        : resource_acquire(&request, &radio);
   if (error != ESP_OK)
     goto cleanup;
   error = power_manager_no_sleep_acquire();

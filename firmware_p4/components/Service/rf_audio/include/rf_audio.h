@@ -42,6 +42,9 @@ typedef struct {
   esp_err_t error, cleanup_error;
   char name[33];
 } rf_audio_status_t;
+esp_err_t rf_audio_session_start(const void *owner, bool live);
+esp_err_t rf_audio_session_stop(const void *owner);
+bool rf_audio_session_is_active(const void *owner);
 esp_err_t rf_audio_start(void);
 esp_err_t rf_audio_start_live(void);
 void rf_audio_stop(void);

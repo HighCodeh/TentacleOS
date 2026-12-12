@@ -35,6 +35,7 @@
 #include "waves_ui.h"
 #include "ui_list.h"
 #include "notify_ui.h"
+#include "led_control.h"
 
 static const char *TAG = "LORA_TRACERT";
 
@@ -79,6 +80,7 @@ static uint32_t s_hops[MT_TRACE_MAX_HOPS];
 static int s_hop_count = 0;
 
 void ui_lora_traceroute_close(void) {
+  mt_mod_traceroute_cancel();
   if (s_poll_timer != NULL) {
     lv_timer_delete(s_poll_timer);
     s_poll_timer = NULL;
@@ -317,6 +319,7 @@ static void trace_poll_cb(lv_timer_t *t) {
   }
 
   if (++s_poll_ticks >= TIMEOUT_TICKS) {
+    mt_mod_traceroute_cancel();
     s_view = TR_TIMEOUT;
     build_screen();
   }
@@ -325,8 +328,9 @@ static void trace_poll_cb(lv_timer_t *t) {
 static void build_screen(void) {
   stop_poll_timer();
   if (s_screen != NULL) {
-    lv_obj_del(s_screen);
+    lv_obj_t *old_screen = s_screen;
     s_screen = NULL;
+    lv_obj_del(old_screen);
   }
   s_pick_list = NULL;
   s_result_list = NULL;
@@ -421,7 +425,13 @@ static void lora_traceroute_input(const input_event_t *ev, void *ctx) {
         s_target_num = s_picks[s_pick_sel].num;
         snprintf(s_target_name, sizeof(s_target_name), "%s", s_picks[s_pick_sel].name);
         ui_feedback(UI_FB_SELECT);
-        mt_mod_traceroute_start(s_target_num);
+        esp_err_t error = mt_mod_traceroute_start(s_target_num);
+        if (error != ESP_OK) {
+          ESP_LOGW(TAG, "Cannot start traceroute: %s", esp_err_to_name(error));
+          led_signal_warning();
+          notify(NOTIFY_WARNING, "Could not queue traceroute");
+          break;
+        }
         s_view = TR_TRACING;
         build_screen();
       }

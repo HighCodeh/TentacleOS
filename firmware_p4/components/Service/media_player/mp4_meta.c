@@ -21,6 +21,11 @@
 
 static const char *TAG = "MP4_META";
 
+#define MP4_BOX_HEADER_BYTES      8
+#define MP4_FULL_BOX_BYTES        4
+#define MP4_EXTENDED_HEADER_BYTES 16
+#define MP4_MVHD_V1_BYTES         32
+
 #define MP4_MAX_DEPTH       8
 #define MP4_MAX_BOXES       4096
 #define ILST_STR_MAX        128
@@ -109,16 +114,25 @@ handle_ilst_data(FILE *f, const uint8_t *key, long payload_off, long payload_end
   }
 }
 
-static void handle_stsd(FILE *f, long payload_off, long payload_end, mp4_ctx_t *c) {
+static bool handle_stsd(FILE *f, long payload_off, long payload_end, mp4_ctx_t *c) {
   uint8_t h[8];
   if (payload_end - payload_off < 8 || !read_at(f, payload_off, h, 8))
-    return;
+    return false;
+  if (be32(h + MP4_FULL_BOX_BYTES) == 0)
+    return payload_end - payload_off == MP4_BOX_HEADER_BYTES;
   long entry_off = payload_off + 8;
   uint8_t se[36];
   long avail = payload_end - entry_off;
+  uint8_t entry_header[MP4_BOX_HEADER_BYTES];
+  if (avail < MP4_BOX_HEADER_BYTES || !read_at(f, entry_off, entry_header, sizeof(entry_header)))
+    return false;
+  uint32_t entry_size = be32(entry_header);
+  if (entry_size < MP4_BOX_HEADER_BYTES || entry_size > (uint64_t)avail)
+    return false;
+  avail = entry_size;
   size_t rd = avail < (long)sizeof(se) ? (size_t)avail : sizeof(se);
   if (rd < 8 || !read_at(f, entry_off, se, rd))
-    return;
+    return false;
   const uint8_t *fourcc = se + 4;
 
   if (c->cur_hdlr == 'v' && c->m->vcodec == MP4_VCODEC_NONE) {
@@ -136,34 +150,35 @@ static void handle_stsd(FILE *f, long payload_off, long payload_end, mp4_ctx_t *
       c->m->height = be16(se + 26);
     }
   }
+  return true;
 }
 
-static void walk(FILE *f, long start, long end, int depth, const uint8_t *ilst_key, mp4_ctx_t *c) {
-  if (depth > MP4_MAX_DEPTH)
-    return;
+static bool walk(FILE *f, long start, long end, int depth, const uint8_t *ilst_key, mp4_ctx_t *c) {
+  if (depth > MP4_MAX_DEPTH || start < 0 || end < start)
+    return false;
   long pos = start;
-  while (pos + 8 <= end && c->boxes_seen < MP4_MAX_BOXES) {
+  while (pos < end) {
+    if (end - pos < MP4_BOX_HEADER_BYTES || c->boxes_seen >= MP4_MAX_BOXES)
+      return false;
     uint8_t hdr[8];
     if (!read_at(f, pos, hdr, 8))
-      return;
+      return false;
     c->boxes_seen++;
     uint64_t size = be32(hdr);
     const uint8_t *type = hdr + 4;
     long header = 8;
     if (size == 1) {
       uint8_t big[8];
-      if (!read_at(f, pos + 8, big, 8))
-        return;
+      if (end - pos < MP4_EXTENDED_HEADER_BYTES || !read_at(f, pos + 8, big, 8))
+        return false;
       size = be64(big);
       header = 16;
     } else if (size == 0) {
       size = (uint64_t)(end - pos);
     }
-    if (size < (uint64_t)header)
-      return;
+    if (size < (uint64_t)header || size > (uint64_t)(end - pos))
+      return false;
     long box_end = pos + (long)size;
-    if (box_end > end || box_end <= pos)
-      box_end = end;
     long payload = pos + header;
 
     if (ilst_key != NULL) {
@@ -174,41 +189,56 @@ static void walk(FILE *f, long start, long end, int depth, const uint8_t *ilst_k
                memcmp(type, "stbl", 4) == 0 || memcmp(type, "udta", 4) == 0) {
       if (memcmp(type, "trak", 4) == 0)
         c->cur_hdlr = 0;
-      walk(f, payload, box_end, depth + 1, NULL, c);
+      if (!walk(f, payload, box_end, depth + 1, NULL, c))
+        return false;
     } else if (memcmp(type, "meta", 4) == 0) {
-      walk(f, payload + 4, box_end, depth + 1, NULL, c);
+      if (box_end - payload < MP4_FULL_BOX_BYTES ||
+          !walk(f, payload + MP4_FULL_BOX_BYTES, box_end, depth + 1, NULL, c))
+        return false;
     } else if (memcmp(type, "ilst", 4) == 0) {
       long ip = payload;
-      while (ip + 8 <= box_end && c->boxes_seen < MP4_MAX_BOXES) {
+      while (ip < box_end) {
+        if (box_end - ip < MP4_BOX_HEADER_BYTES || c->boxes_seen >= MP4_MAX_BOXES)
+          return false;
         uint8_t ih[8];
         if (!read_at(f, ip, ih, 8))
-          break;
+          return false;
         c->boxes_seen++;
         uint64_t isz = be32(ih);
-        if (isz < 8)
-          break;
+        if (isz < MP4_BOX_HEADER_BYTES || isz > (uint64_t)(box_end - ip))
+          return false;
         long iend = ip + (long)isz;
         if (iend > box_end || iend <= ip)
-          break;
-        walk(f, ip + 8, iend, depth + 1, ih + 4, c);
+          return false;
+        if (!walk(f, ip + MP4_BOX_HEADER_BYTES, iend, depth + 1, ih + 4, c))
+          return false;
         ip = iend;
       }
     } else if (memcmp(type, "mvhd", 4) == 0) {
       uint8_t mv[24];
-      if (read_at(f, payload, mv, sizeof(mv))) {
+      if (box_end - payload < (long)sizeof(mv) || !read_at(f, payload, mv, sizeof(mv)))
+        return false;
+      {
         if (mv[0] == 0) {
           c->timescale = be32(mv + 12);
           c->duration = be32(mv + 16);
-        } else {
+        } else if (mv[0] == 1) {
+          if (box_end - payload < MP4_MVHD_V1_BYTES)
+            return false;
           c->timescale = be32(mv + 20);
           uint8_t d8[8];
-          if (read_at(f, payload + 24, d8, 8))
-            c->duration = be64(d8);
+          if (!read_at(f, payload + 24, d8, 8))
+            return false;
+          c->duration = be64(d8);
+        } else {
+          return false;
         }
       }
     } else if (memcmp(type, "hdlr", 4) == 0) {
       uint8_t hb[12];
-      if (read_at(f, payload, hb, sizeof(hb))) {
+      if (box_end - payload < (long)sizeof(hb) || !read_at(f, payload, hb, sizeof(hb)))
+        return false;
+      {
         if (memcmp(hb + 8, "vide", 4) == 0)
           c->cur_hdlr = 'v';
         else if (memcmp(hb + 8, "soun", 4) == 0) {
@@ -217,11 +247,13 @@ static void walk(FILE *f, long start, long end, int depth, const uint8_t *ilst_k
         }
       }
     } else if (memcmp(type, "stsd", 4) == 0) {
-      handle_stsd(f, payload, box_end, c);
+      if (!handle_stsd(f, payload, box_end, c))
+        return false;
     }
 
     pos = box_end;
   }
+  return true;
 }
 
 bool mp4_meta_parse(const char *path, mp4_meta_t *out) {
@@ -255,8 +287,13 @@ bool mp4_meta_parse(const char *path, mp4_meta_t *out) {
   }
 
   mp4_ctx_t c = {.m = out};
-  walk(f, 0, fsize, 0, NULL, &c);
-  fclose(f);
+  bool is_valid = walk(f, 0, fsize, 0, NULL, &c);
+  if (fclose(f) != 0)
+    is_valid = false;
+  if (!is_valid || (c.timescale > 0 && c.duration / c.timescale > UINT32_MAX)) {
+    memset(out, 0, sizeof(*out));
+    return false;
+  }
 
   if (c.timescale > 0)
     out->duration_sec = (uint32_t)(c.duration / c.timescale);

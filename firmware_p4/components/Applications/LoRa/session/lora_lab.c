@@ -36,6 +36,9 @@
 #define LORA_LAB_TASK_STACK   8192
 #define LORA_LAB_SAMPLE_MS    50
 #define LORA_LAB_STOP_WAIT_MS 2500
+#define LORA_LAB_STOP_POLL_MS 10
+#define LORA_LAB_MIN_HZ       150000000U
+#define LORA_LAB_MAX_HZ       960000000U
 #define LORA_LAB_TX_POWER_DBM (-9)
 
 static const char *TAG = "LORA_LAB";
@@ -45,6 +48,10 @@ static lora_lab_snapshot_t s_snapshot = {0};
 static sx1262_config_t s_config = {0};
 static atomic_bool s_stop_requested = false;
 static _Atomic(TaskHandle_t) s_task;
+static _Atomic(const void *) s_owner;
+static atomic_flag s_operation = ATOMIC_FLAG_INIT;
+static atomic_bool s_is_reserved;
+static char s_native_owner;
 static bool s_no_sleep_held = false;
 static int64_t s_rssi_sum = 0;
 
@@ -69,7 +76,10 @@ static esp_err_t lab_cleanup(void) {
     s_no_sleep_held = false;
   }
   memset(&s_config, 0, sizeof(s_config));
-  return lora_session_radio_release(&s_config);
+  error = lora_session_radio_release(&s_config);
+  if (error == ESP_OK)
+    atomic_store(&s_is_reserved, false);
+  return error;
 }
 
 static void on_rx_done(const sx1262_packet_t *packet, void *ctx) {
@@ -247,17 +257,23 @@ static void lab_task(void *ctx) {
   vTaskDelete(NULL);
 }
 
-esp_err_t lora_lab_start(uint32_t frequency_hz) {
-  if (frequency_hz < 150000000U || frequency_hz > 960000000U) {
+esp_err_t lora_lab_start_owned(uint32_t frequency_hz, const void *owner, bool *out_owned) {
+  if (out_owned == NULL)
     return ESP_ERR_INVALID_ARG;
-  }
-  if (lora_session_active() != LORA_PROTO_NONE || s_task != NULL || sx1262_is_running()) {
+  *out_owned = false;
+  if (owner == NULL || frequency_hz < LORA_LAB_MIN_HZ || frequency_hz > LORA_LAB_MAX_HZ)
+    return ESP_ERR_INVALID_ARG;
+  if (atomic_flag_test_and_set(&s_operation))
     return ESP_ERR_INVALID_STATE;
-  }
-
-  esp_err_t error = lora_session_radio_reserve(&s_config);
+  esp_err_t error = ESP_ERR_INVALID_STATE;
+  if (atomic_load(&s_owner) != NULL || lora_session_active() != LORA_PROTO_NONE || s_task != NULL ||
+      sx1262_is_running())
+    goto cleanup;
+  error = lora_session_radio_reserve(&s_config);
   if (error != ESP_OK)
-    return error;
+    goto cleanup;
+  atomic_store(&s_is_reserved, true);
+  atomic_store(&s_owner, owner);
   s_stop_requested = false;
   portENTER_CRITICAL(&s_lock);
   memset(&s_snapshot, 0, sizeof(s_snapshot));
@@ -267,7 +283,6 @@ esp_err_t lora_lab_start(uint32_t frequency_hz) {
   s_snapshot.rssi_max_dbm = INT16_MIN;
   s_rssi_sum = 0;
   portEXIT_CRITICAL(&s_lock);
-
   TaskHandle_t task = NULL;
   if (xTaskCreatePinnedToCore(lab_task,
                               "lora_lab",
@@ -276,32 +291,73 @@ esp_err_t lora_lab_start(uint32_t frequency_hz) {
                               SYS_PRIO_BACKGROUND,
                               &task,
                               SYS_CORE_RADIO) != pdPASS) {
-    (void)lora_session_radio_release(&s_config);
-    snapshot_set_failure(ESP_ERR_NO_MEM);
-    return ESP_ERR_NO_MEM;
+    error = ESP_ERR_NO_MEM;
+    snapshot_set_failure(error);
+    if (lora_session_radio_release(&s_config) == ESP_OK) {
+      atomic_store(&s_is_reserved, false);
+      atomic_store(&s_owner, NULL);
+    }
+    goto cleanup;
   }
   s_task = task;
-  return ESP_OK;
+  error = ESP_OK;
+cleanup:
+  *out_owned = atomic_load(&s_owner) == owner;
+  atomic_flag_clear(&s_operation);
+  return error;
+}
+
+esp_err_t lora_lab_stop_owned(const void *owner) {
+  if (owner == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (atomic_flag_test_and_set(&s_operation))
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = ESP_OK;
+  const void *current = atomic_load(&s_owner);
+  if (current == NULL)
+    goto cleanup;
+  if (current != owner) {
+    error = ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  if (s_task != NULL) {
+    s_stop_requested = true;
+    error = ESP_ERR_NOT_FINISHED;
+    goto cleanup;
+  }
+  if (atomic_load(&s_is_reserved)) {
+    error = lora_session_radio_release(&s_config);
+    if (error != ESP_OK)
+      goto cleanup;
+    atomic_store(&s_is_reserved, false);
+  }
+  atomic_store(&s_owner, NULL);
+cleanup:
+  atomic_flag_clear(&s_operation);
+  return error;
+}
+
+esp_err_t lora_lab_start(uint32_t frequency_hz) {
+  bool is_owned;
+  return lora_lab_start_owned(frequency_hz, &s_native_owner, &is_owned);
 }
 
 void lora_lab_stop(void) {
-  TaskHandle_t task = (TaskHandle_t)s_task;
-  if (task == NULL) {
-    return;
-  }
-  s_stop_requested = true;
   uint32_t waited_ms = 0;
-  while (s_task != NULL && waited_ms < LORA_LAB_STOP_WAIT_MS) {
-    vTaskDelay(pdMS_TO_TICKS(10));
-    waited_ms += 10;
-  }
-  if (s_task != NULL) {
-    ESP_LOGE(TAG, "worker did not stop within %u ms", LORA_LAB_STOP_WAIT_MS);
-  }
+  esp_err_t error;
+  do {
+    error = lora_lab_stop_owned(&s_native_owner);
+    if (error != ESP_ERR_NOT_FINISHED)
+      break;
+    vTaskDelay(pdMS_TO_TICKS(LORA_LAB_STOP_POLL_MS));
+    waited_ms += LORA_LAB_STOP_POLL_MS;
+  } while (waited_ms < LORA_LAB_STOP_WAIT_MS);
+  if (error != ESP_OK)
+    ESP_LOGW(TAG, "Native lab stop pending or owned elsewhere: %s", esp_err_to_name(error));
 }
 
 bool lora_lab_active(void) {
-  return s_task != NULL;
+  return atomic_load(&s_owner) != NULL;
 }
 
 void lora_lab_get_snapshot(lora_lab_snapshot_t *out) {
@@ -313,7 +369,7 @@ void lora_lab_get_snapshot(lora_lab_snapshot_t *out) {
   portEXIT_CRITICAL(&s_lock);
 }
 
-void lora_lab_reset_stats(void) {
+static void reset_stats(void) {
   portENTER_CRITICAL(&s_lock);
   s_snapshot.rssi_now_dbm = 0;
   s_snapshot.rssi_min_dbm = INT16_MAX;
@@ -329,4 +385,22 @@ void lora_lab_reset_stats(void) {
   memset(s_snapshot.last_packet_prefix, 0, sizeof(s_snapshot.last_packet_prefix));
   s_rssi_sum = 0;
   portEXIT_CRITICAL(&s_lock);
+}
+
+esp_err_t lora_lab_reset_owned(const void *owner) {
+  if (owner == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (atomic_flag_test_and_set(&s_operation))
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = ESP_ERR_INVALID_STATE;
+  if (atomic_load(&s_owner) == owner && s_task != NULL && !s_stop_requested) {
+    reset_stats();
+    error = ESP_OK;
+  }
+  atomic_flag_clear(&s_operation);
+  return error;
+}
+
+void lora_lab_reset_stats(void) {
+  (void)lora_lab_reset_owned(&s_native_owner);
 }

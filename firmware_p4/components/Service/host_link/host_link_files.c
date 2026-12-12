@@ -20,7 +20,9 @@
 // Wire layouts (host-link CMD payload → here; response written after the RESP
 // status byte by the caller). All multi-byte fields little-endian.
 //   FILE_LIST   req: <path>
+//               optional paged req: [0][u32 skip]<path>
 //               resp: [u16 count][entry...]  entry=[u8 is_dir][u32 size][u8 nlen][name]
+//               page-state req: [1][u32 skip]<path>; resp: [u8 more][u16 count][entry...]
 //   FILE_STAT   req: <path>
 //               resp: [u8 exists][u8 is_dir][u32 size]
 //   FILE_READ   req: [u32 offset][u16 len]<path>
@@ -33,6 +35,7 @@
 #include "host_link_files.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -40,12 +43,18 @@
 
 #include "esp_log.h"
 
+#include "led_control.h"
 #include "spi_protocol.h"
 
 static const char *TAG = "HOST_LINK_FILES";
 
-#define FILE_PATH_MAX       256
-#define FILE_WRITE_TRUNCATE 0x01
+#define FILE_PATH_MAX         256
+#define FILE_WRITE_TRUNCATE   0x01
+#define FILE_PAGE_HEADER_SIZE 5
+#define FILE_LIST_HEADER_SIZE 2
+#define FILE_PAGE_WITH_STATE  1
+#define FILE_PAGE_STATE_SIZE  1
+#define FILE_STAT_SIZE        6
 
 // Filesystem roots the companion may touch. Anything else is rejected.
 static const char *const ALLOWED_ROOTS[] = {"/assets", "/littlefs", "/sdcard"};
@@ -67,7 +76,7 @@ static void wr_u32(uint8_t *p, uint32_t v) {
 
 // Copy a non-NUL-terminated path field into a buffer, validate the sandbox.
 static bool path_ok(const uint8_t *src, uint16_t src_len, char *out, size_t out_cap) {
-  if (src_len == 0 || src_len >= out_cap) {
+  if (src == NULL || src_len == 0 || src_len >= out_cap || memchr(src, 0, src_len) != NULL) {
     return false;
   }
   memcpy(out, src, src_len);
@@ -85,27 +94,46 @@ static bool path_ok(const uint8_t *src, uint16_t src_len, char *out, size_t out_
   return false;
 }
 
-static uint8_t do_list(const char *path, uint8_t *out, uint16_t cap, uint16_t *out_len) {
+static uint8_t do_list(const char *path,
+                       uint32_t skip,
+                       bool has_page_state,
+                       uint8_t *out,
+                       uint16_t cap,
+                       uint16_t *out_len) {
+  uint16_t header_size = FILE_LIST_HEADER_SIZE + (has_page_state ? FILE_PAGE_STATE_SIZE : 0);
+  if (cap < header_size)
+    return SPI_STATUS_INVALID_ARG;
   DIR *dir = opendir(path);
   if (dir == NULL) {
     return SPI_STATUS_ERROR;
   }
 
-  uint16_t off = 2; // reserve [u16 count]
+  uint16_t off = header_size;
   uint16_t count = 0;
+  bool has_more = false;
   struct dirent *e;
   while ((e = readdir(dir)) != NULL) {
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+      continue;
+    if (skip > 0) {
+      skip--;
+      continue;
+    }
     uint8_t nlen = (uint8_t)strnlen(e->d_name, 255);
     char full[FILE_PATH_MAX + 260]; // path + '/' + entry name, no truncation
     struct stat st = {0};
     snprintf(full, sizeof(full), "%s/%s", path, e->d_name);
-    stat(full, &st);
+    if (stat(full, &st) != 0) {
+      closedir(dir);
+      return SPI_STATUS_ERROR;
+    }
 
     uint16_t entry_len = (uint16_t)(1 + 4 + 1 + nlen);
     if ((uint32_t)off + entry_len > cap) {
+      has_more = true;
       break; // remaining entries don't fit this chunk
     }
-    out[off++] = (e->d_type == DT_DIR) ? 1 : 0;
+    out[off++] = S_ISDIR(st.st_mode) ? 1 : 0;
     wr_u32(out + off, (uint32_t)st.st_size);
     off += 4;
     out[off++] = nlen;
@@ -115,8 +143,15 @@ static uint8_t do_list(const char *path, uint8_t *out, uint16_t cap, uint16_t *o
   }
   closedir(dir);
 
-  out[0] = (uint8_t)(count & 0xFF);
-  out[1] = (uint8_t)((count >> 8) & 0xFF);
+  if (has_page_state && has_more && count == 0)
+    return SPI_STATUS_INVALID_ARG;
+  uint8_t *count_out = out;
+  if (has_page_state) {
+    out[0] = has_more ? 1 : 0;
+    count_out += FILE_PAGE_STATE_SIZE;
+  }
+  count_out[0] = (uint8_t)(count & 0xFF);
+  count_out[1] = (uint8_t)((count >> 8) & 0xFF);
   *out_len = off;
   return SPI_STATUS_OK;
 }
@@ -124,6 +159,12 @@ static uint8_t do_list(const char *path, uint8_t *out, uint16_t cap, uint16_t *o
 static uint8_t do_stat(const char *path, uint8_t *out, uint16_t *out_len) {
   struct stat st = {0};
   bool exists = (stat(path, &st) == 0);
+  if (!exists && errno != ENOENT) {
+    *out_len = 0;
+    ESP_LOGW(TAG, "File status failed (errno=%d)", errno);
+    led_signal_warning();
+    return SPI_STATUS_ERROR;
+  }
   out[0] = exists ? 1 : 0;
   out[1] = (exists && S_ISDIR(st.st_mode)) ? 1 : 0;
   wr_u32(out + 2, exists ? (uint32_t)st.st_size : 0);
@@ -155,7 +196,9 @@ do_read(const uint8_t *payload, uint16_t plen, uint8_t *out, uint16_t cap, uint1
     return SPI_STATUS_ERROR;
   }
   size_t got = fread(out, 1, want, f);
-  fclose(f);
+  bool failed = ferror(f) != 0;
+  if (fclose(f) != 0 || failed)
+    return SPI_STATUS_ERROR;
   *out_len = (uint16_t)got;
   return SPI_STATUS_OK;
 }
@@ -196,7 +239,8 @@ static uint8_t do_write(const uint8_t *payload, uint16_t plen, uint8_t *out, uin
     return SPI_STATUS_ERROR;
   }
   size_t written = (data_len > 0) ? fwrite(data, 1, data_len, f) : 0;
-  fclose(f);
+  if (fclose(f) != 0)
+    return SPI_STATUS_ERROR;
 
   wr_u32(out, (uint32_t)written);
   *out_len = 4;
@@ -209,6 +253,8 @@ uint8_t host_files_handle(uint16_t cmd,
                           uint8_t *out_data,
                           uint16_t out_cap,
                           uint16_t *out_len) {
+  if (out_len == NULL || out_data == NULL || out_cap < FILE_STAT_SIZE)
+    return SPI_STATUS_INVALID_ARG;
   *out_len = 0;
   if (payload == NULL && plen > 0) {
     return SPI_STATUS_INVALID_ARG;
@@ -217,10 +263,21 @@ uint8_t host_files_handle(uint16_t cmd,
   char path[FILE_PATH_MAX];
 
   switch (cmd) {
-    case SPI_ID_FILE_LIST:
+    case SPI_ID_FILE_LIST: {
+      uint32_t skip = 0;
+      bool has_page_state = false;
+      if (plen > 0 && (payload[0] == 0 || payload[0] == FILE_PAGE_WITH_STATE)) {
+        if (plen <= FILE_PAGE_HEADER_SIZE)
+          return SPI_STATUS_INVALID_ARG;
+        has_page_state = payload[0] == FILE_PAGE_WITH_STATE;
+        skip = rd_u32(payload + 1);
+        payload += FILE_PAGE_HEADER_SIZE;
+        plen -= FILE_PAGE_HEADER_SIZE;
+      }
       if (!path_ok(payload, plen, path, sizeof(path)))
         return SPI_STATUS_INVALID_ARG;
-      return do_list(path, out_data, out_cap, out_len);
+      return do_list(path, skip, has_page_state, out_data, out_cap, out_len);
+    }
 
     case SPI_ID_FILE_STAT:
       if (!path_ok(payload, plen, path, sizeof(path)))
