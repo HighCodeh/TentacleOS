@@ -22,6 +22,11 @@ UART settings are 9600 baud, 8N1, no flow control, matching the
 [u-blox NEO-6 default configuration](https://content.u-blox.com/sites/default/files/products/documents/NEO-6_DataSheet_%28GPS.G6-HW-09005%29.pdf).
 Previously configured modules may require a different `--baud`.
 
+GPIO12 is exclusively reserved before the diagnostic configures UART. The native
+GPIO screen and wardrive use the same token-based lease. A busy pin fails without
+changing its mode. Normal completion and initialization failures release the
+lease after cleanup; a UART/pad cleanup failure retains it until reboot.
+
 ## Wiring
 
 Use [schematic header numbering](../pins/README.md#v203-external-module-header),

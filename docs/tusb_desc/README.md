@@ -17,6 +17,10 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # TinyUSB Descriptors (runtime USB profiles)
 
+The atomic `busb_hid_is_exposed()` query lets the Companion route owner reject
+mux changes while HID is exposed, alongside MSC, voice and USB Host ownership.
+This query observes descriptor ownership; it does not acquire a USB session.
+
 The native USB connection defaults to CDC-ACM only. Explicit BadUSB sessions
 advertise keyboard/mouse HID + CDC; USB Storage advertises CDC + MSC without
 HID. The product string remains Highboy in each profile. Advertising a keyboard,

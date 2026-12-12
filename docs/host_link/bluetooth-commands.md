@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 # Bluetooth command reference (host link)
 
 Byte-level request/response contract for **every Bluetooth (BLE) command** the
@@ -39,6 +56,16 @@ WiFi scans, so only one scan runs at a time.
 
 ## 2. Service & radio control
 
+The embedded WebUI Bluetooth page displays GET_INFO state from the C5: running,
+initialized, address and connected-peer count. Enable/disable uses the same
+START/STOP operations as firmware settings; advertisement controls use START_ADV
+and STOP_ADV. No optimistic browser-only radio state is stored. The page queries
+GET_INFO again after a successful action or discovery pass (discovery can start
+the service itself). Radio changes are refused by the page while discovery is
+pending, and the C5 still enforces its own scan/session admission guards.
+Disabling BLE drops its peers but does not stop the Wi-Fi WebUI transport.
+
+
 | op | name | request | response |
 |----|------|---------|----------|
 | `0x54` | `BT_INIT` | none | none |
@@ -53,7 +80,19 @@ WiFi scans, so only one scan runs at a time.
 | `0x5A` | `BT_STOP_ADV` | none | none |
 | `0x5B` | `BT_SET_MAX_POWER` | none | none |
 | `0x5E` | `BT_GET_ADDR_TYPE` | none | `[addr_type u8]` (own address type) |
-| `0x5F` | `BT_SAVE_ANNOUNCE_CFG` | `spi_bt_announce_config_t` (§7) | none |
+| `0x5F` | `BT_SAVE_ANNOUNCE_CFG` | exact `spi_bt_announce_config_t` (§7) | none |
+| `0x7A` | `BT_GET_ANNOUNCE_CFG` | none | config (33 bytes), name limit u8, peer limit u8 |
+
+The WebUI advertising preferences read saved C5 settings without starting BLE.
+The 35-byte response contains `name[32]`, `max_conn`, maximum name UTF-8 bytes
+and the compiled maximum peer count. A missing file returns the same defaults as
+native initialization; unreadable, malformed, empty or oversized files return an
+error and are not silently overwritten. Parsing is bounded to a 512-byte PSRAM
+buffer and a flat JSON object. Save validates an exact 33-byte request, a terminated
+name, 1–29 name bytes and the compiled peer limit, and reports checked flash-write
+completion. These saved settings apply on the next generic BLE initialization;
+WebUI does not disconnect current peers automatically to apply them. Discovery
+must finish before saving from this page.
 
 `addr_type` is the NimBLE own/peer address type (`0` public, `1` random, ...).
 
@@ -67,9 +106,22 @@ WiFi scans, so only one scan runs at a time.
 | `0x7F` | `BT_SCAN_STATUS` | none | `[busy u8]` | immediate |
 | `0x5C` | `BT_TRACKER_START` | `addr[6]` | none | starts RSSI follow of one device |
 | `0x5D` | `BT_TRACKER_STOP` | none | none | |
+| `0x7B` | `BT_TRACKER_STATUS` | none | version=1, active u8, valid u8, RSSI i8, address[6], age_ms LE32 (14 bytes) | synchronized C5 snapshot |
 
 `BT_TRACKER_START` (`0x5C`) follows the RSSI of a **specific** address. It is
 distinct from `BT_APP_TRACKER` (`0x65`), which is the AirTag/tracker-**detector**.
+The snapshot is collected even without a local RSSI callback. Age saturates at
+UINT32_MAX, also used when there is no valid sample. Consumers must check active,
+valid and age; a stored RSSI alone is not evidence that a target is still nearby.
+Stop, host reset, teardown and discovery completion invalidate the sample.
+The P4 service getter validates framing and clears outputs on failed reads.
+Tracker STOP reports cancellation failures and retains active state for retry;
+it does not cancel an unrelated discovery when the tracker is inactive. Late
+advertisements/completion events from a previous tracking generation cannot
+update/invalidate the new target. P4 Companion retains ownership after a lost
+start acknowledgement and retries tracker STOP during session retirement.
+Native UI and WebUI polling integration remains pending; never call the
+blocking SPI getter directly from an LVGL timer.
 
 ---
 
@@ -83,18 +135,14 @@ distinct from `BT_APP_TRACKER` (`0x65`), which is the AirTag/tracker-**detector*
 | `0x63` | `BT_APP_FLOOD` | `addr[6]` + `[addr_type u8]` | `[session_id u32]` | session (connect flood) |
 | `0x64` | `BT_APP_SKIMMER` | none | `[session_id u32]` | session (skimmer detector) |
 | `0x65` | `BT_APP_TRACKER` | none | `[session_id u32]` | session (AirTag/tracker detector) |
-| `0x66` | `BT_APP_GATT_EXP` | `addr[6]` + `[addr_type u8]` | none | connects and discovers services/characteristics; progress appears as C5 `LOG` frames and the full tree is written to **C5 flash** (`/storage/ble/gatt_results.json`) |
+| `0x66` | `BT_APP_GATT_EXP` | `addr[6]` + `[addr_type u8]` | none | connects and discovers bounded services/characteristics; retrieve status/records with `0x76` / `0x77`, read with `0x78`, stop with `0x79` |
 
-All of these bring the base BLE service up first (tearing down mesh/host GATT if
-needed), so a single `RESP` `BUSY` means another owner holds the radio.
+The GATT explorer refuses to replace active mesh or Companion BLE servers.
+Its result cache is temporary; it does not write a GATT JSON file. See the remote
+GATT contract below for the packed status and record formats.
 
-> **Result-retrieval gap (`0x60`, `0x66`).** `BT_APP_SCANNER` and `BT_APP_GATT_EXP`
-> persist their results as JSON on the **C5's** flash. The host-link `FILE_*` ops
-> are P4-local (they reach only the P4's `/assets`, `/littlefs`, `/sdcard`), so the
-> companion app cannot read those C5 files today, and neither result is exposed via
-> the data pipe or a stream. For app use: `BT_SCAN` (`0x50`) covers scanning with
-> data-pipe results; structured GATT results over the link are future work (would
-> need a data-pipe or stream exposure on the C5, or a C5->P4 file relay).
+`BT_APP_SCANNER` still saves its results on the C5. Use `BT_SCAN` (`0x50`) and
+the data pipe for browser discovery; P4 file operations do not read C5 flash.
 
 ---
 
@@ -155,6 +203,25 @@ return `ERROR`. Do not use them from the app.
 ---
 
 ## 7. Struct layouts
+
+Bluetooth addresses retain NimBLE byte order on every transport: byte 0 is the
+least significant octet. Display them as bytes 5 through 0, as the native UI does.
+This applies to identity, scan, monitor and detector records. Keep the original
+six bytes for connect and tracker requests; do not send the displayed order back
+to the service. Wi-Fi MAC addresses use their existing network order and must
+not receive this reversal. The WebUI reverses a copy for display only.
+
+WebUI radio enable/disable, advertising start/stop and manual identity refresh
+share the command gate. If another request owns it, the click reports busy and
+does not change radio state; retry after that request completes. Background
+identity polling remains silent. A completed state-changing command refreshes
+the identity from C5 before reporting success.
+
+Advertising preferences enter the saving/disabled state only after command-gate
+admission. A busy Save or Reload reports the conflict without latching the form;
+an accepted save prevents duplicate submission/reload until checked persistence
+or failure. Failure restores both controls and retains the visible error so the
+user can retry. These preferences do not change the current radio session.
 
 ```c
 // BT_GET_INFO response
@@ -263,3 +330,22 @@ Poll status for discovery/read completion, fetch indexed records and explicitly
 stop the session. An active host-link BLE server owns NimBLE, so a remote GATT
 START is refused on that transport; use the USB companion path with the C5 radio
 available. The explorer does not stop an active host-link server to connect.
+
+### Companion GATT lifecycle
+
+The browser correlates completed values with the requested characteristic handle
+as well as its local read generation. A mismatched handle stops polling and asks
+for disconnect/reopen rather than labeling stale bytes as a fresh result. Errors
+from pending reads or disconnect cleanup cannot update or revive a removed dialog.
+The dialog tests exercise stale status, mismatched handles, late read failure and
+late cleanup failure after transport loss with mocked transport/DOM.
+
+
+The browser exposes services and readable characteristics from discovery results.
+The P4 command worker tracks GATT starts accepted by the C5 and transport timeouts
+that could conceal acceptance. Session retirement requests disconnect; ownership
+remains pending until a full native status confirms IDLE or ERROR. Explicit stop
+also schedules cleanup retries. A new start cannot replace an owned connection.
+The C5 absolute 60-second lease is retained as a fallback if the bridge disappears.
+The WebUI displays UUIDs in conventional byte order and labels partial/error ATT
+reads; it does not implement pairing, writes or subscriptions.

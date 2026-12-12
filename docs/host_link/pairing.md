@@ -134,3 +134,37 @@ These host tests do not prove physical USB/BLE interoperability or RNG entropy
 quality. Device acceptance must cover both transports, reconnect, wrong PSK,
 and navigation during connection. Only P4 owns this authentication policy; no
 C5 protocol or firmware change is required for removing the PIN.
+
+## Embedded WebUI account
+
+The Web transport uses its own login account, initially `octobit` / `octobit`,
+without accepting or displaying the BLE/USB PSK. Its P4-reserved writer selects
+the Web credential before HELLO verification; clients cannot opt another transport
+into this authentication mode. The v2 transcript, X25519 exchange, FINISH/READY,
+MAC and replay rules remain unchanged. The Web key is PBKDF2-HMAC-SHA256(password,
+UTF8(`highboy-web-login-v1:` + username), 100000, 32). Username and derived key are
+stored atomically in the P4 NVS `hostlink/web_account` record. Neither is loaded
+from the SD card. Corruption or storage failures never restore default credentials.
+
+Authenticated commands shared by Web/BLE/USB:
+
+| Command | Input | Result after normal status byte |
+| --- | --- | --- |
+| SYSTEM `0x89` WEB_ACCOUNT_GET | Empty | 33 bytes: username, NUL and zero padding |
+| SYSTEM `0x8A` WEB_ACCOUNT_SET | 97 bytes described below | Empty on committed success |
+
+SET contains a 33-byte username (1–32 ASCII letters/digits/`_.-`, NUL/zero padded),
+a fresh random 32-byte nonce, and a 32-byte wrapped new credential. Derive a
+32-byte mask using HKDF-SHA256 with current `K_a2d` as secret, nonce as salt and
+ASCII `highboy-web-account-v1` as info. XOR that mask with the new PBKDF2 output.
+The existing authenticated command MAC covers username, nonce and wrapped bytes;
+its monotonic counter rejects replay before dispatch. Never reuse a nonce for
+another update. This protects the credential from passive packet capture without
+claiming encryption for other Host Link messages or authenticity for the HTTP page.
+The existing session retains its ephemeral keys after commit; new sessions use the
+new account. An authenticated BLE/USB client can reset the Web account through the
+same command without changing its own PSK.
+
+Host validation covers default login, incorrect credentials, Web/PSK separation,
+malformed updates, failed persistence, reload from fake NVS and retry throttling.
+This is not physical flash-persistence or full security-audit evidence.

@@ -96,6 +96,7 @@ esp_err_t    lora_session_app_connect(void);
 - `lora_session_send_text` queues a broadcast/public-channel text on the active stack (Meshtastic `0xFFFFFFFF`, MeshCore public channel `0`) and appends it to the ring as outgoing ("me") only when the native worker successfully submits it to the backend.
 - `lora_session_msg_since` copies messages newer than a caller-held cursor under a single lock; passing `*io_seq == 0` snaps to the oldest retained message.
 - `lora_session_on_rx_radio` records packet RSSI/SNR from native mesh RX taps. Non-radio sources such as MQTT use `lora_session_on_rx_text` and have no RF measurement.
+- `lora_session_peer_key` looks up a full Meshtastic node ID or MeshCore public-key identity using copied database snapshots. It returns the stored public key and a presence flag; unknown contacts and failed reads are errors, while a known Meshtastic node without a key returns an empty key and false. It does not authenticate the peer or promise the encryption mode of a later send.
 - `lora_session_tx_status` copies pending/processing state, completion count and the latest backend error. It is not a peer delivery receipt. Native message metadata does not change the signed-app wire ABI.
 - `lora_session_app_connected` maps to the active stack's **`_is_subscribed()`** predicate (linked, not merely connected). `lora_session_app_connect` maps to `_phone_bridge_ble_start()`.
 
@@ -157,6 +158,54 @@ bool      mt_parse_data(const uint8_t *data, uint16_t len, uint32_t *out_portnum
 
 Per-packet metadata (`mt_packet_meta_t`) carries `from`, `to`, `id`, `channel`, `hop_limit`, `hop_start`, `rssi_dbm`, `snr_db`, `want_ack`, `want_response`, `request_id`.
 
+Region and preset preferences have checked save APIs (`mt_region_save` and
+`mt_preset_save`). Both propagate initialization, write and NVS commit errors;
+writing the value alone is not reported as a completed save. They apply at the
+next mesh start and do not retune an active session. The native region selector
+updates its displayed selection only after a successful save, matching the preset
+selector. A failed commit does not promise rollback of NVS's in-memory cache.
+
+`mt_role_save` validates the native role ID and checks both role and matching
+rebroadcast-policy writes/commits. They are separate commits, so a failure may
+leave a partially applied pair; no rollback is promised. The native Router toggle
+rebuilds from the actual saved state and reports the failure rather than toggling
+optimistically. Roles are consulted live by the mesh, unlike region/preset tuning.
+The compatibility `mt_role_set` wrapper logs errors for legacy callers.
+
+The WebUI exposes these native catalogs and checked saves only during an owned
+Meshtastic session; see [Host Link LoRa](../host_link/lora-commands.md).
+`tools/host_link/test_meshtastic_preferences.py` exercises the production save
+functions with ASan/UBSan and a simulated NVS backend: invalid IDs, uninitialized
+storage, write failures, each commit failure, role-to-policy mapping and retry.
+These checks do not establish physical RF behavior.
+
+Channel setters (`mt_channel_set`, `mt_channel_disable`, `mt_channel_set_id`)
+serialize writers with nonblocking admission; concurrent writes return
+`ESP_ERR_INVALID_STATE` for retry. They prepare the complete candidate table in
+explicit PSRAM, check crypto and NVS write/commit results, then publish under a
+short critical section. Failed updates leave the active table unchanged. NVS
+commit failure is not a guarantee of on-flash rollback after a power loss.
+Initialization uses the same admission and rejects failed/malformed reads instead
+of replacing them with defaults; only an absent blob creates the default channel.
+The mesh startup propagates initialization errors.
+
+`mt_channel_snapshot` copies a slot into caller-owned storage. Hash lookup and
+primary-key access copy the key; no pointer to mutable channel storage escapes.
+Native UI, admin replies, PhoneAPI, MQTT configuration and mesh crypto use these
+copies. Flash I/O and crypto run outside the snapshot critical section, so readers
+can continue using the old table during persistence. The temporary PSRAM table is
+freed on every outcome, and no internal-RAM fallback is used.
+
+The native channel screen reports failed rename/disable saves instead of a success
+toast. The host channel fixture covers invalid slots/roles, primary demotion,
+allocation/crypto/persistence failures, unchanged state after failure, reads during
+commit and rejected reentrant writes. Locks/PSRAM/NVS are host doubles, not a
+multicore hardware stress test. The WebUI channel list and Create/Rename/Disable
+actions use this service through the owner-gated [Host Link adapter](../host_link/lora-commands.md).
+`mt_channel_rename` preserves active credentials inside the serialized update;
+unused slots receive a random key and secondary role. The native rename action
+also uses it, avoiding a read-then-write race on the old key/role.
+
 Supporting modules: `meshtastic_nodedb` (node database, favorites/ignore/mute, next-hop learning), `meshtastic_channels` (channel PSKs and hashes), `meshtastic_pki` / `meshtastic_crypto_pki` (Curve25519 encrypt/decrypt), `meshtastic_pkt_history` (dedup / relayer tracking), `meshtastic_mqtt`, `meshtastic_wifi`, `meshtastic_regions`, `meshtastic_presets`, `meshtastic_roles`, plus vendored `unishox2` text compression.
 
 ### Traceroute (`mt_mod_traceroute`)
@@ -167,14 +216,25 @@ A traceroute request is a zero-payload Data packet on the TraceRoute port with `
 #define MT_TRACE_MAX_HOPS 8
 void mt_mod_traceroute_init(uint32_t node_num);
 void mt_mod_traceroute_on_received(const mt_packet_meta_t *meta, const uint8_t *payload, uint16_t len);
-void mt_mod_traceroute_start(uint32_t to);
+esp_err_t mt_mod_traceroute_start(uint32_t to);
+void mt_mod_traceroute_cancel(void);
 bool mt_mod_traceroute_is_pending(void);
 bool mt_mod_traceroute_get_result(uint32_t *out_hops, int *out_count, uint32_t *out_target);
 ```
 
-- `mt_mod_traceroute_start(to)` marks a pending request, clears any prior result, and sends the request via `meshtastic_mesh_send_data(...)`.
-- `mt_mod_traceroute_on_received` decodes the `RouteDiscovery` protobuf hop list. If it matches the pending request (reply addressed to us, from the target), the hops are captured into module-static state and `_get_result` reports them. If this node is itself the request destination, it appends its own node number to the route and sends the reply. Non-terminal hop forwarding relies on the mesh core's flood rebroadcast.
-- There is no dedicated result struct; results are returned through the out-parameters of `mt_mod_traceroute_get_result` and held internally until the next request. The traceroute screen is `lora_traceroute_ui`.
+- `mt_mod_traceroute_start(to)` returns the queueing result, rejects concurrent or foreign-owned requests, and clears pending state when enqueueing fails. Native Back/timeout cancels its own wait; already queued RF packets cannot be recalled. Owned start/cancel and synchronized snapshots expose the same service to Companion without sharing its results with the physical screen.
+- `mt_mod_traceroute_on_received` validates the complete `RouteDiscovery` payload before publishing a result or sending a reply. Truncated/overflowing varints, out-of-range lengths, invalid fields and misaligned packed fixed32 lists are rejected; unknown supported scalar fields are skipped within bounds. If the decoded hop list matches the pending request (reply addressed to us, from the target), the hops are captured into module-static state and `_get_result` reports them. If this node is itself the request destination, it appends its own node number to the route and sends the reply. Non-terminal hop forwarding relies on the mesh core's flood rebroadcast.
+- `mt_mod_traceroute_snapshot_t` copies pending/ready, target and up to eight hops under the service lock. The legacy native getter wraps the snapshot using the native owner. Initialization and cancellation clear stale results. The traceroute screen is `lora_traceroute_ui`. Responses must match source, destination and the nonzero request ID registered before enqueueing. Missing or stale request IDs are ignored. The mesh allocator produces nonzero unique IDs across concurrent callers (until 32-bit wrap). The tracked-send callback runs synchronously before queue admission and may reject a canceled generation.
+
+The production parser fixture (`tools/host_link/test_meshtastic_traceroute.py`)
+passes under ASan/UBSan with truncated inputs, malformed lengths, overflow and
+bounded randomized payloads. Envelope dispatch also preserves `want_response` and
+`request_id` from Data; malformed envelopes never reach a module. The envelope
+fixture checks metadata propagation and concurrent packet ID allocation. The
+tracked-send fixture compiles the production sender with mocked queue/crypto
+dependencies and checks pre-enqueue registration, canceled admission and queue
+failure propagation. These
+are host validations, not RF interoperability.
 
 ### PhoneAPI (`meshtastic_phoneapi`)
 
@@ -231,12 +291,24 @@ Constants include `MESHCORE_MAX_CONTACTS 32`, `MESHCORE_MAX_CHANNELS 8`, `MESHCO
 
 - `meshcore_init`, `meshcore_start` / `_stop` / `_poll`
 - `meshcore_set_node_name`, `meshcore_set_advert_latlon`, `meshcore_send_advert` / `_throttled` (10 s cooldown)
-- `meshcore_channel_get` / `_set`, `meshcore_send_grp_txt(channel_idx, text)`
+- `meshcore_channel_snapshot` / `_save` / `_rename`, `meshcore_send_grp_txt(channel_idx, text)`
 - Contacts: `meshcore_contacts_array`, `meshcore_contacts_count`, `meshcore_contact_find` / `_find_by_hash` / `_upsert` / `_remove` / `_reset_path`
 - `meshcore_send_direct_msg(peer_pub_key, text, timestamp, attempt, out_expected_ack)` - X25519 ECDH + AES-128 + HMAC-SHA256
 - `meshcore_set_radio_params` / `_get_radio_prefs`, `meshcore_set_unix_time` / `_get_unix_time`, `meshcore_set_relay` / `_get_relay`
 
 Identity/contact/channel structs (`meshcore_identity_t`, `meshcore_contact_t`, `meshcore_channel_t`) are defined in `meshcore.h`.
+
+MeshCore channel readers copy synchronized snapshots, including PhoneAPI and the
+RX/TX router. Writers use nonblocking serialized admission and a temporary PSRAM
+candidate table, publish only after checked NVS commit, and leave the active table
+unchanged on allocation, crypto or persistence failure. Rename preserves an active
+key; creating an unused slot generates a random key. Only an absent NVS blob creates
+defaults; other read errors fail initialization. This guarantee is for the channel
+table, not all contact/dedup storage, and does not promise power-loss atomicity for NVS.
+The native UI and authenticated Companion use the same checked services.
+`tools/lora_nodes/test_nodes.py` exercises concurrent snapshots, failed commit,
+reentrant writers and failed allocation with actual database code and host fakes.
+
 
 ### Companion PhoneAPI (`meshcore_phoneapi`)
 
@@ -492,3 +564,34 @@ real libsodium.
 The bounded P4 Meshtastic packet-history and phone-log rings and MeshCore
 deduplication table use external BSS (PSRAM). Existing locks, capacities and
 packet ordering are unchanged; no ISR or SPI DMA storage is relocated.
+
+## Shared fixed-position settings
+
+Meshtastic fixed position exposes a synchronized `mt_mod_position_snapshot()` and
+checked `mt_mod_position_set_fixed()` / `mt_mod_position_remove_fixed()` results.
+The native screen and Companion use this same runtime state. Writers serialize;
+failed NVS writes or erase/commit keep the previous runtime position. Startup
+clears stale coordinates before publishing a validated stored position. Invalid
+or unreadable storage does not silently become a new default. See the
+[Companion position contract](../host_link/lora-commands.md#meshtastic-fixed-position)
+for wire format, validation and current test limitations.
+
+MeshCore advertisement coordinates also use checked persistence and a synchronized
+latitude/longitude/enabled snapshot. `meshcore_set_advert_latlon()` returns
+`esp_err_t`; native UI and PhoneAPI do not report a successful save on failure.
+The `adv_position` blob replaces separate coordinate writes, with read-only legacy
+fallback only when that blob is absent. See the
+[MeshCore coordinate contract](../host_link/lora-commands.md#meshcore-advertisement-coordinates)
+for migration and downgrade behavior. Host fixtures verify failed writes preserve
+runtime coordinates and do not request an advertisement.
+
+## Radio Lab ownership
+
+The receive-only diagnostic exposes `lora_lab_start_owned()`, nonblocking
+`lora_lab_stop_owned()` and owner-scoped counter reset. The existing native entry
+points use a separate native owner. A worker that finishes retains its session
+reservation until the owner acknowledges stop; foreign sessions cannot adopt it.
+Failed task creation retains ownership if releasing the radio reservation fails,
+so the owner can retry cleanup. Companion retirement polls this cleanup without
+blocking its command worker for the native stop timeout. See the
+[Radio Lab wire contract](../host_link/lora-commands.md#receive-only-radio-lab).

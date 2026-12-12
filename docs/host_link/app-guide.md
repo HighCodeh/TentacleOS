@@ -221,9 +221,24 @@ The device pushes `LOG` frames: `BODY = [0x04][cat=0][op=0][source u8][level u8]
   gated by the `log_over_ble` toggle (§10).
 
 **Run a console line:** `CMD category=0x00 op=0x47` (`SYSTEM_CONSOLE_EXEC`) with
-the raw command line as the payload. The command's stdout comes back as `LOG`
-frames (`source=P4`); the `RESP` just confirms acceptance. Gated by the
-`console_exec` toggle.
+the raw command line as the payload (1–255 bytes, no embedded NUL). The command's
+stdout comes back as `LOG` frames (`source=P4`), followed by `RESP`. The shared P4
+handler is used over embedded WebUI, BLE and USB and is gated by `console_exec`.
+Console-result frames are delivered even when background BLE logging is disabled.
+
+A successful response means `esp_console_run()` succeeded, the command returned
+zero and capture completed without I/O errors. Unknown commands return `NOT_FOUND`,
+invalid input returns `INVALID_ARG`, a disabled console returns `UNSUPPORTED`,
+and dispatch/capture failures or a nonzero command exit return `ERROR`. Details
+are sent as console `LOG` text before the response. No response payload was added.
+
+Capture is bounded to 8192 bytes in P4 PSRAM (8191 text bytes plus terminator).
+The handler does not execute a command if its capture stream cannot be created.
+Overflow or a capture I/O failure reports incomplete output explicitly; the
+command may already have executed, so clients must not automatically retry a
+state-changing command on `ERROR`. Host C tests exercise real bounded stdio,
+SDK/exit statuses, allocation and stream failures, cleanup and reentry. This is
+not proof of UART/Companion concurrent execution or real-device output delivery.
 
 ---
 
@@ -235,7 +250,7 @@ is 1024 bytes.
 
 | op | id | request payload | response data |
 |----|----|-----------------|---------------|
-| `FILE_LIST` | `0x40` | `<path>` | `[count u16]` then entries `[is_dir u8][size u32][nlen u8][name]` |
+| `FILE_LIST` | `0x40` | `<path>` or `[0][skip u32]<path>`; state-aware `[1][skip u32]<path>` | Legacy: `[count u16]` then entries `[is_dir u8][size u32][nlen u8][name]`; state-aware prepends `[has_more u8]` (0/1) |
 | `FILE_STAT` | `0x41` | `<path>` | `[exists u8][is_dir u8][size u32]` |
 | `FILE_READ` | `0x42` | `[offset u32][len u16]<path>` | file bytes (0 bytes = EOF) |
 | `FILE_WRITE` | `0x43` | `[offset u32][flags u8][path_len u16]<path><data>` | `[written u32]` |

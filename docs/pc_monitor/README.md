@@ -23,6 +23,42 @@ the Highboy itself. The Python CLI supports macOS, Linux and Windows via psutil;
 both ESP-IDF v6.1 firmware builds and the complete Clang host regression suite
 passed on macOS. Hardware acceptance is pending.
 
+## Local collector for WebUI integration
+
+The optional `tools/host_link/pc_monitor_web.py` collector serves the same 180-byte
+sample at `http://127.0.0.1:8768/sample`. It binds only to loopback, checks the
+exact Highboy browser Origin and loopback Host header, and requires a random
+per-run bearer token printed to the terminal. Responses are not cached. The
+public IP is left empty; this collector does not contact an external IP service.
+It does not open a serial/BLE session or serve the Highboy website.
+
+After installing the existing PC Monitor requirements, start it with:
+
+```sh
+python tools/host_link/pc_monitor_web.py --origin http://192.168.4.1
+```
+
+Use the actual Highboy origin if its AP address differs. `--port`, `--disk` and
+`--interface` select the local listening port, measured filesystem and reported
+network interface. Ctrl-C stops the collector; restarting generates a new token.
+The browser must run on the same computer. In the Highboy WebUI on that same computer, open **Dev → PC Monitor**, enter
+its port and session token, then press **Start monitor**. The browser fetches one
+bounded 180-byte sample at a time, forwards it through authenticated SYSTEM
+`0x4E`, and displays the CPU/RAM/disk and identity fields only after Highboy
+acknowledges it. The physical Highboy screen stays locked on Companion.
+
+Stop clears displayed values and cancels collection; Close/disconnect additionally
+clears the token and drains any in-flight Highboy acknowledgement. A failed fetch
+or rejected sample stops the loop and requires an explicit retry. Tokens are not
+stored in browser storage. The C5 content policy permits connections to loopback
+`http://127.0.0.1:*` specifically for this collector; the user must grant local-network
+access if the browser requests it. Browser local-network permission, rendered UI
+and live sampling acceptance remain unverified.
+
+`test_pc_monitor_web.py` exercises the production HTTP handler over loopback with
+deterministic samples: authorization, Origin/Host checks, CORS preflight, sample
+failure and binary output. It does not measure a physical device or PC load.
+
 ## Start with USB
 
 1. Install Python 3.10+ and create a virtual environment on the computer:

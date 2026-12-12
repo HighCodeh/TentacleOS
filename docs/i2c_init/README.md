@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 # I2C Master Bus Init
 
 This component brings up the shared I2C master bus used by every on-board I2C
@@ -27,6 +44,27 @@ The bus runs at 100 kHz standard mode because the V2 board pulls SDA/SCL up with
 fast-mode (rise time can't reach VIH in a bit period), which is why the BQ25896
 NACKs at 400 kHz. Bus config uses `I2C_CLK_SRC_DEFAULT`, `glitch_ignore_cnt = 7`,
 and internal pull-ups enabled.
+
+## Companion board scan
+
+The WebUI Power diagnostic probes the same 0x08–0x77 address range as the native
+Power screen through SYSTEM `0x84`. Each request contains at most four addresses,
+with the native 20 ms probe timeout, and uses the existing shared bus. It does not
+reset the bus, change bus speed or write device registers. Individual native errors
+are preserved: `ESP_ERR_NOT_FOUND` is an absent response, while timeout and other
+failures appear as errors rather than silently indicating an empty bus.
+
+Scanning begins only on Start. The browser sends one batch at a time and updates
+progress/results after each response. Stop retains partial results and prevents
+further requests; closing or disconnecting drains the current request without
+starting another. There is no retained device-side scan worker or buffer. This is
+an on-board bus diagnostic, not an external header I2C terminal. Responding
+addresses do not establish a device model.
+
+Host tests (`tools/host_link/test_i2c_scan.py` and browser `i2c_scan.test.mjs`)
+cover range/output bounds, driver failures, full-range sequencing, partial stop
+and disconnect retirement with mocks. Physical bus and rendered UI validation
+remain pending.
 
 ## Recovery Mechanisms
 

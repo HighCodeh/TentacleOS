@@ -21,6 +21,36 @@ The Console Service provides an interactive command-line interface (CLI) for the
 
 It is built on top of the ESP-IDF `esp_console` component and uses `linenoise` for line editing and `argtable3` for argument parsing.
 
+## Shared command execution
+
+On P4, SDK REPL and Host Link console calls are linked through
+`console_dispatch.c` using `--wrap=esp_console_run`. The SDK parser and argtable
+handlers use shared mutable arguments, so one internal atomic guard admits only
+one executing command. A concurrent or recursive call returns `ESP_ERR_TIMEOUT`
+without parsing or executing it. There is no queue or automatic retry. Host Link
+maps this admission failure to BUSY for Web, BLE and USB; UART reports the SDK
+execution error. Normal handler return codes and output capture remain intact.
+
+The guard needs no heap allocation and releases after both successful and failed
+SDK calls. It covers execution, not concurrent console registration/deinit; the
+existing startup/shutdown ownership rules still apply. The wrapper names are
+required linker ABI symbols. The SDK parser translation unit (`commands.c`) is compiled without LTO so the
+optimizer cannot bypass linker interposition; the SDK sources are not modified.
+`python3 tools/console/test_dispatch.py` compiles the production guard with
+ASan/UBSan and a competing pthread, verifies argument integrity across 1000 rejected
+calls, recursive rejection, error release and reentry. After building, run
+`python3 tools/console/verify_dispatch.py firmware_p4/build/TentacleOS_P4.elf`
+with the IDF environment active. It checks both actual caller paths, rejects
+unguarded direct SDK calls and verifies internal placement of the guard.
+Hardware acceptance (2026-12-11): installed P4 image
+`1b851808f409756a6c73eb345fa643a0f97a36363d4a1f5d03654d64e08af4bf`
+rejected a Web `battery` command while UART executed `c5 linktest 100`.
+The Web reply was BUSY with the not-executed diagnostic, no battery profile was
+produced, and UART completed its 300 requests successfully. A subsequent Web
+`battery` produced 25 lines and device-state querying remained connected.
+This is one real UART/Web overlap and recovery check; physical BLE/USB overlap,
+concurrent console teardown and arbitrary long-running handlers remain untested.
+
 ## Interactive presentation
 
 The P4 prints the Octobit after kernel boot and the OTA post-boot check, before

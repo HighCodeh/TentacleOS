@@ -32,6 +32,21 @@ perform SPI calls. Bluetooth is considered on while its host/controller remains
 initialized, even when not ready for operations. Progress, apply failures and save failures appear as notifications.
 BACK saves edits automatically and waits for completion; failures leave the draft open for retry. Programmatic navigation can detach the panel while a queued request finishes.
 
+## Deferred hotspot preferences
+
+`connection_settings_store_wifi()` queues a persistence-only Wi-Fi request for
+Companion editing. It shares the single-request gate with live Wi-Fi/BLE changes,
+but does not call the C5, stop the AP, change channels or invalidate measured
+radio state. The worker writes a caller-owned snapshot through the storage API;
+only a successful write publishes the new master configuration. Failure retains
+the previous preferences. Completion has `has_result=true`, `is_applied=false`
+and the persistence error; acceptance alone is not a saved result.
+
+The configuration is intended for the next restart/configuration sync, not a
+live AP change while the browser uses that AP. The Companion editor uses the authenticated request/status contract documented
+in [Wi-Fi commands](../host_link/wifi-commands.md#deferred-hotspot-preferences-0x770x79). Host fault-injection tests
+cover overlap, unchanged radio calls/state, failed writes and later publication.
+
 ## Controls
 
 | Menu | Settings |
@@ -116,6 +131,18 @@ pushes serialize the current P4 radio preferences. C5 config writes check write,
 flush and close before replacing the previous file.
 
 ## Validation and deployment
+
+`connection_settings_store_ble()` stores a validated master preset without
+stopping, starting or querying the radio. Like deferred Wi-Fi storage, it shares
+the service's pending-request exclusion and reports persistence through status.
+The global preset changes only after checked snapshot persistence succeeds;
+failed writes retain the prior name, visibility and radio preference. This is
+the service path used by the Companion BLE preset adapter and browser form.
+The browser polls a save ticket before reporting success; visibility is saved
+separately from live advertising start/stop. The active radio is not restarted.
+`tools/host_link/test_ble_preset.py` checks payload bounds, preserved enabled
+state, failed persistence and rejection of stale operation tickets using the
+production adapter with service doubles.
 
 Host regressions (not hardware qualification):
 

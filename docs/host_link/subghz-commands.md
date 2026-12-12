@@ -31,19 +31,25 @@ back inline in the `RESP`, and captures/spectrum are pushed as `STREAM` frames.
 
 | op | name | request | response |
 |----|------|---------|----------|
-| `0x01` | `SUBGHZ_RX_START` | `[mode u8][preset u8][freq u32]` | none (starts streaming) |
+| `0x01` | `SUBGHZ_RX_START` | `[mode u8]` shared settings, or legacy `[mode u8][preset u8][freq u32]` | none (starts streaming) |
 | `0x03` | `SUBGHZ_RX_STOP` | none | none |
 | `0x04` | `SUBGHZ_TX_RAW` | `[count u16]` + `count` × `int32 timing` (us, sign = level) | none |
 | `0x05` | `SUBGHZ_REPLAY` | `name` (saved capture, no `.sub`) | none |
-| `0x06` | `SUBGHZ_SPECTRUM_START` | `[center_freq u32][span_hz u32]` | none (starts streaming) |
+| `0x06` | `SUBGHZ_SPECTRUM_START` | `[center_freq u32][span_hz u32][preset u8 optional]` | none (starts streaming) |
 | `0x08` | `SUBGHZ_SPECTRUM_STOP` | none | none |
 | `0x09` | `SUBGHZ_LIST` | none | `[count u8]` + rows (§3) |
 | `0x0A` | `SUBGHZ_DELETE` | `name` | none |
+| `0x0F` | `SUBGHZ_TX_STOP` | none | none (requests native stop) |
+| `0x10` | `SUBGHZ_TX_STATUS` | none | `[busy u8][error i32]` |
+| `0x11` | `SUBGHZ_REPLAY_CONTINUOUS` | `name` (saved capture, no `.sub`) | none (queued) |
+| `0x12` | `SUBGHZ_SPECTRUM_STATUS` | none | `[polling u8][error i32]` |
+| `0x18` | `SUBGHZ_DESCRIBE` | decoded file text, 1–2048 bytes, no NUL | native protocol description, fewer than 1024 UTF-8 bytes |
 
 `0x02` (`SUBGHZ_RX_FRAME`) and `0x07` (`SUBGHZ_SPECTRUM_LINE`) are the op tags on
 the pushed `STREAM` frames, not commands.
 
-`mode`: `0` SCAN (decode known protocols), `1` RAW (capture raw). `preset` is
+`mode`: `0` SCAN (decode known protocols), `1` RAW (capture raw),
+`2` CONTINUOUS (retain multiple captures). `preset` is
 `cc1101_preset_t`: `0` IDLE, `1` OOK_270K, `2` OOK_650K, `3` 2FSK_2K, `4` 2FSK_47K,
 `5` 2FSK_95K, `6` OOK_800K. `freq` in Hz (e.g. 433920000). `TX_RAW` is capped at
 512 nonzero timings with at most 2 seconds of total absolute duration. Invalid
@@ -61,6 +67,33 @@ native radio worker, including retained resources on hardware cleanup failure.
 The host response confirms local transmission completion, not reception by a peer.
 The synchronous command can wait up to 4 seconds before the native stop deadline
 (up to another 2.5 seconds); clients must allow that response interval.
+
+`0x18` reuses the same guarded RogueMaster description formatter as the native
+send screen. It does not generate TX pulses or access the radio. The temporary
+NUL-terminated input is explicitly allocated in PSRAM and freed on all outcomes.
+Active Companion capture, replay, spectrum or RF Audio returns BUSY. Invalid,
+unsupported or oversized descriptions return an error rather than truncated text.
+The browser exposes this read explicitly for complete decoded files up to 2 KiB;
+RAW/partial/larger previews keep their original header fields. Close/disconnect
+drains a pending description before releasing navigation. Descriptions are shown
+as literal text, including protocol-specific Yek/serial/button/TE fields where
+provided by the formatter, without browser guesses or a reception guarantee.
+Host admission and browser lifecycle fixtures cover this contract; physical
+comparison with the native send screen remains pending.
+
+The WebUI saved-signal picker also exposes confirmed deletion through `0x0A`.
+It queries transmitter status first and refuses deletion while TX is busy.
+A failed or missing acknowledgement retains the selected filename and reports
+an error; only acknowledged deletion clears the selection and send controls.
+This uses the native library basename contract, not a free-form filesystem path.
+
+The browser binds capture-detail replies and save-status polling to the originating
+connected page. Leaving or replacing that page discards late replies and stops
+polling; it does not resubmit the save or claim success after disconnection.
+The native save already submitted may still complete on microSD. Reopen the
+library to check its result after reconnecting. Host browser tests cover retired
+detail replies, stale save buttons, lost-session acknowledgements and checked
+success.
 
 RX and spectrum are mutually exclusive (a second start returns `BUSY`) and
 auto-stop if the companion session drops.
@@ -106,4 +139,114 @@ hardware fakes. This verifies completion/cleanup semantics without transmitting 
 
 Source of truth: `spi_protocol.h`, P4 `Service/host_link/host_link_subghz.c`
 (driving `Applications/SubGhz`).
-</content>
+
+
+The WebUI analyzer sends preset zero to use the current shared modem configuration.
+Explicit presets 1–6 continue to select their defaults for older clients. Its command
+and stream identifiers are checked against both firmware protocol headers:
+start is `0x06`, sweep stream is `0x07`, and stop is `0x08`. After stopping or
+switching to another radio operation, late spectrum frames are ignored. Browser
+regressions execute the actual start/stop handlers and stream dispatcher; these
+checks do not measure live RF reception.
+
+## Saved transmission lifecycle
+
+`REPLAY` queues a single native transmission; `REPLAY_CONTINUOUS` loads the same
+saved capture and sets the native `repeat_until_stopped` option. Both reject
+active host capture, spectrum or transmission with `BUSY`, retain the native
+frequency/preset/protocol timing, and release preparation buffers after queueing.
+The native worker copies pulses or retains the RAW file independently. A successful
+reply means queued, not received by another device. No browser timer determines
+repetition gaps or controls the LED.
+
+The WebUI offers Send signal and Hold to transmit. Pointer/keyboard release,
+pointer cancellation, focus loss and hidden tabs request stop. If release arrives
+during start, stop waits for that request to finish rather than racing it. Other
+browser commands are held until this start/hold/stop sequence completes. The stop
+button also releases the hold. Closing/disconnecting retires the authenticated
+session and invokes native TX cleanup; connection expiry handles network loss.
+`TX_STATUS` checks completion/error after stop; failed cleanup remains retryable.
+
+`tools/host_link/test_subghz_replay.py` exercises the production replay case with
+ASan/UBSan and fake hardware, including busy rejection, invalid names, load/send
+failure, retained ownership and preparation cleanup. Browser tests cover early
+release, repeated key events, cancellation and actual button command ordering.
+
+## Analyzer failure reporting
+
+`SPECTRUM_STATUS` reports whether the Host Link spectrum polling session is enabled
+and the native spectrum service's retained error. Polling alone does not establish
+RF health: a nonzero error means acquisition failed, even if polling remains enabled.
+The error is retained until the next accepted native start. WebUI telemetry queries
+this status while the analyzer owns the radio, displays failures alongside the last
+sweep, and requests stop. A failed stop retains ownership for retry. The browser does
+not clear the captured graph or silently restart the radio after a failure.
+
+## Shared radio settings
+
+Authenticated `0x09/0x13` GET (empty request) and `0x09/0x14` SET return a
+30-byte snapshot: `[version=1][preset][flags][field_count=5][frequency u32 LE]`
+`[RAW threshold i16 LE][five field values u32 LE]`. Flags bit 0 means custom,
+bit 1 means FSK. Values are bandwidth Hz, data rate bps, deviation Hz, LNA index
+0–7 and DVGA index 0–3, calculated by the native CC1101 configuration helpers.
+
+SET actions are `[0][frequency u32 LE]`, `[1][preset]`, `[2][field][direction]`,
+`[3]` reset preset, or `[4][threshold i16 LE]`. Direction is 0 decrease or
+1 increase, using native stepping/wrapping. Frequency zero selects hopping;
+RAW requires a fixed carrier. Threshold is −120 to −20 dBm or −127 for off.
+Malformed requests and inadequate response capacity never mutate settings.
+Capture/analyzer workers block changes; no peripheral is powered by a settings request.
+
+These are the same RAM settings used by Radio Config, not persistent NVS settings.
+Preset selection resets modem overrides; frequency changes preserve them. A
+one-byte RX_START uses the complete snapshot. RAW starts with its RSSI gate and
+arms recording; other modes use the configured receiver. The legacy six-byte
+start retains its explicit preset/frequency behavior. A nine-byte spectrum start
+with preset zero uses the shared modem settings and its explicit center/span.
+Saved-file replay continues to use the file's own profile, not these preferences.
+
+The browser's shared signal picker reflects the native root-only storage contract:
+`.sub` files directly in `/sdcard/subghz`, with a 1–39-byte UTF-8 basename.
+Directories and incompatible names remain visible but disabled with an explanation.
+Leading dots, traversal markers and path separators are rejected before submission.
+Single and held transmission share the same basename encoder; the `.sub` suffix
+is omitted on the wire. Other tools retain normal nested-folder navigation.
+
+
+The WebUI reads settings before enabling capture/configuration and refreshes the
+authoritative state after a failed mutation. Replies are applied only to the same
+mounted Sub-GHz page while connected; retirement cancels any follow-up refresh
+and prevents stale values from enabling controls. Native-host tests cover bounds,
+stepping, gating and response fields; browser tests cover parsing, failed saves,
+and late responses. Physical RF and rendered-layout validation remain pending.
+
+## RF Audio remote sessions
+
+P4-local operations `0x15` START, `0x16` STATUS and `0x17` STOP reuse the
+native RF Audio service and speaker. START accepts one byte (0 VERIFIED,
+1 FAST) and returns a nonzero little-endian u32 ticket. STATUS and STOP accept
+that ticket; empty STOP requests cleanup after a lost START acknowledgement.
+A successful START means the supervisor was queued, not that radio acquisition
+has completed. Check status for startup errors. Player, speaker tests and Sub-GHz
+activity block START; remote audio output/radio starts are blocked while RF Audio
+is pending. The native radio lease and audio driver remain the final arbiters.
+
+STATUS/STOP returns 96 bytes: pending/cancel/phase/live/integrity flags at 0–4;
+reserved byte 5; RSSI in half-dBm i16 at 6; operation and cleanup errors i32 at
+8 and 12. Eleven u32 counters at 16 are received bytes, total bytes, packets,
+bad CRC packets, duplicates, rejected packets, file CRC32, sender session,
+played samples, missing samples and startup latency ms. A 33-byte NUL-terminated
+name starts at 60; bytes 93–95 are reserved zero. Phase uses the native enum
+(IDLE, LISTENING, RECEIVING, PLAYING, DONE, ERROR, STOPPING).
+
+The PSRAM supervisor has a 4 KiB stack. Valid status polls refresh a 10-second
+lease; expiry requests owned cleanup and reports timeout. Companion disconnect
+also requests stop. Pending stays set until the service releases its radio/audio
+resources; a failed service start cannot stop another owner. The WebUI Sub-GHz
+category opens an RF Audio dialog with FAST/VERIFIED mode, separate receive/play
+progress, CRC, signal and packet diagnostics. Listening requires an explicit click.
+Closing waits for acknowledged cleanup; a lost START reply keeps Stop available
+without restarting automatically. Disconnect drains the current browser request
+and discards late results. Browser tests cover both modes, bounds, close during
+start, lost replies, disconnect and cleanup errors. Host sanitizer tests use
+task/service fakes and do not establish physical RF playback performance.

@@ -89,6 +89,44 @@ Failed cleanup retains handles and storage and is retried by the worker; no
 new operation can reuse them. The P4 similarly retains its resource/lease
 until CLOSED or a safely closed replacement epoch is observed.
 
+## Optical capture alignment
+
+The receiver can include idle space before the first optical mark. After fetching
+all symbols, the shared P4 service removes only this leading level-0 prefix,
+repackages the remaining pulses, then publishes the raw cache and runs decoding.
+It never flips polarity or changes the duration/order/level of retained pulses.
+An odd retained pulse count ends with an explicit zero second duration. Captures
+containing only idle produce no raw result. Zero first durations or interior zero
+second durations are rejected as malformed, leaving the public raw count empty.
+The WebUI still validates that a published RAW frame starts with a mark.
+
+`tools/ir_remote/test_rx_normalize.py` exercises the production normalizer with
+mark-first, leading idle (including a half-symbol shift), all-idle, zero/malformed
+and maximum-length captures under address/undefined-behavior sanitizers. Physical
+captured-frame and decoder comparisons remain necessary after deployment.
+
+## P4 receive memory
+
+The Companion IR receive worker uses a 6144-byte internal stack. A physical
+4096-byte worker reached 140 bytes and then 44 bytes free during an AP session,
+triggering the unchanged low-stack safeguard. Its nested call path includes
+`ir_receive`, SPI exchange/recovery and logging, not only decoding.
+
+RPC request/reply scratch (248 + 249 bytes) and the 224-byte FETCH chunk live in
+PSRAM BSS alongside the already-external raw capture buffers. `enter()`/`s_busy`
+serialize every use and reject ISR/reentrant calls; scratch is copied through the
+SPI bridge, not passed directly to a DMA/ISR consumer. This avoids bulk internal
+heap allocation and adds no per-capture allocation failure. RC5/RC6 decoder local
+arrays remain bounded at 256/512 bytes; their decode runs after the RPC returns.
+The stack itself stays internal for nested calls that may access flash.
+
+`tools/ir_remote/test_remote.py` exercises production client/backend exchange,
+fragmented capture, timeout/overflow and rejected reentry without corrupting shared
+RPC scratch. `tools/host_link/test_ir_raw.py` checks the actual Companion RAW
+worker encoding/cleanup. Host tests do not establish target high-water marks;
+repeat receive/stop/reentry under real traffic after flashing and inspect `ir_rx`
+stack headroom. No low-stack threshold or restart policy was weakened.
+
 ## Bounds
 
 - TX: up to 4096 symbols (8192 pulses), total duration at most 900000 us.
@@ -106,6 +144,18 @@ until CLOSED or a safely closed replacement epoch is observed.
 Deadlines are task-scheduled, not independent hardware watchdogs. A stalled CPU
 cannot be made safe by a software timer; boot GPIO initialization and the gate
 pull-down supply the reset/off defaults.
+
+## Air-conditioner request validation
+
+`Service/ir/include/ir_ac_request.h` owns the shared request limits used by the
+native control screen, saved-signal helper and authenticated Host Link adapter.
+The header moved out of the UI tree so service code does not depend on screen
+headers. Existing `ir/include` registration exports it; include names are unchanged.
+
+Host Link AC transmission encodes into its existing bounded PSRAM TX buffer,
+then uses the same carrier selection and C5 backend as native AC transmission.
+All Host Link TX paths share checked closure. A failed close retains a cleanup-pending flag, blocks new TX/RX work and keeps
+the Companion session from reporting idle. STOP/session retirement retries close.
 
 ## Public API
 
@@ -298,6 +348,12 @@ ir flash <on|off>                         bounded DC torch (1000 ms maximum) / o
 
 ## Captured signals and names
 
+`Service/ir/ir_store.c` owns shared capture-file storage, rename, transmission
+helpers and background capture. Its public header is in `Service/ir/include`;
+both native screens and Host Link consume it without a service dependency on
+UI/LVGL. The WebUI saved-signal rename uses the same storage implementation and
+name/collision rules as the native screen.
+
 Learn → Save opens the filename editor. The chosen name becomes both the `.ir`
 file stem and the captured signal's `name:` field; the result card shows that name
 only after the write succeeds. Browse Signals opens a flat, alphabetically sorted
@@ -321,7 +377,9 @@ The IR menu opens a native browser with two sources: `/sdcard/ir/library` for
 user remotes and `/assets/ir` for the bundled `tv.ir`, `audio.ir` and `ac.ir`
 collections. If the SD library is missing or empty, it opens the built-in source.
 A source selector at the root switches between them without copying or writing
-files. The built-in source requires the runtime assets to be installed; an
+files. The embedded Companion WebUI offers the same two storage sources through
+its shared file picker (`/sdcard/ir` includes user library subdirectories); see
+[the IR Host Link contract](../host_link/ir-commands.md). The built-in source requires the runtime assets to be installed; an
 app-only build does not restore them. It lists up
 to 48 short names per directory, uses pages of 16 entries and bounds directory
 depth to eight levels. Selecting an `.ir` file loads supported signals; selecting

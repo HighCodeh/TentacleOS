@@ -36,7 +36,27 @@ pin and release the sleep hold. No automatic RF transmission occurs on open.
 ## V2.03 wiring
 
 Use the documented schematic header numbering in [Pins](../pins/README.md).
-This is not the legacy GPIO-header table.
+The native GPIO metadata table now uses the same V2.03 numbering. Shared SPI,
+I2C, debug USB, console, charger and LF pins cannot be changed through the raw
+GPIO driver; SPI CS/control access goes through this driver. GPIO12 remains the
+raw GPIO candidate and is also used by the optional GPS diagnostic. GPIO12 now has a token-based lease shared by the native GPIO screen, GPS console
+diagnostic and wardrive. An occupied lease rejects entry before changing the
+pad; stale tokens cannot release a new owner. GPS UART teardown failure retains
+the lease until reboot. Raw GPIO configuration now checks pad, output and PWM return codes. After an I/O
+failure it rejects further mutations until checked cleanup succeeds. Hi-Z disables
+the pad; closing stops the channel and pauses its timer before releasing the lease.
+A cleanup failure retains ownership for a subsequent close attempt. The native UI
+reports these failures instead of claiming a successful operation. The Companion adapter exposes checked operations through the WebUI GPIO pin map.
+
+`python3 tools/highboy/tests/test_header_pin_lease.py` compiles the production
+lease and checks contention across four threads, failed acquisition and stale
+release. This is a host concurrency test, not electrical validation.
+`python3 tools/highboy/tests/test_gpio_header_io.py` compiles the actual driver
+with GPIO/LEDC mocks and sanitizers, injecting mode/write/timer/channel/duty/cleanup
+failures and verifying that a failed cleanup does not release the lease.
+
+`python3 tools/highboy/tests/test_gpio_header_map.py` compiles the production
+table and access predicate, checking all 18 positions and shared-pin exclusions.
 
 | nRF24L01+ | Highboy header | GPIO / supply |
 | --- | --- | --- |
@@ -86,9 +106,91 @@ cc -std=c11 -Wall -Wextra -Werror -I firmware_p4/components/Service/app_runtime/
 `python3 tools/highboy/tests/test_header_spi.py` compiles the production header
 driver with host mocks and sanitizers. It covers occupied hardware CS slots,
 100 open/transfer/close cycles, bus-acquisition and transfer failures, and retry
-of failed removal. After installing the software-CS change, the user reported
+of failed removal, pad restoration and power-hold release. Incomplete opening
+or closing remains active until a checked close succeeds; it cannot be mistaken
+for an available bus. After installing the software-CS change, the user reported
 that the NRF24 worked after correcting a loose connection. This is a user
 observation, not a measured over-the-air or long-duration validation.
 
 These tests do not prove over-the-air reception; a second configured radio is
 required to verify delivery.
+
+## Companion raw GPIO contract
+
+Authenticated P4-local System operations `0x67`–`0x6A` use schematic header numbers,
+not ESP GPIO numbers or enclosure orientation. The C5 mirrors these reserved IDs.
+Only the native GPIO12 position (header 13) is writable through this adapter;
+shared SPI, I2C, console, charger, debug USB and LF pins require their own drivers.
+
+- `0x67 INFO`: one-byte pin 1–18. Returns 98 bytes: version=1, pin,
+  signed GPIO (`0xFF` for rails/ground), class, actionable, mode, commanded level,
+  live input level, PWM duty, owned flag; then label[16], function[24], owner[48].
+  All strings are zero-padded. State bytes use `0xFF` when unavailable or not owned.
+  Reading metadata never reserves or reconfigures a pin.
+- `0x68 OPEN`: empty payload. Reserves GPIO12 without changing its pad mode.
+  Repeating OPEN for the same Companion owner is idempotent; a native/GPS owner
+  returns busy without taking over.
+- `0x69 SET`: pin, action, value (one byte each). Action 0 selects native mode
+  input=0/output=1/Hi-Z=2/PWM=3; action 1 sets output 0/1; action 2 sets PWM 0–100%.
+  The native driver validates mode and ownership and reports hardware errors.
+- `0x6A CLOSE`: empty payload; returns owned=1 while cleanup still needs retry,
+  owned=0 once released. Closing without ownership does not touch another user.
+
+Transport teardown invokes the same cleanup; Companion retirement stays pending
+until release succeeds. Responses have a fixed bound and allocate no bulk heap.
+`python3 tools/host_link/test_gpio.py` compiles the actual adapter with host mocks,
+checking passive metadata, malformed requests, idempotent open, foreign pin
+rejection, zero padding and retained ownership after cleanup failure. Browser
+visual and hardware validation remain pending. `src/gpio.mjs` supplies bounded
+metadata parsing and serialized open/set/close commands. Browser transport tests
+cover malformed snapshots, closing during open and retry after a lost cleanup
+acknowledgement; they do not prove physical GPIO behavior.
+
+The WebUI GPIO category opens a passive 18-position schematic map. Selecting a
+position shows its function and owner. Reserve GPIO is explicit; the user then
+applies Input, Output, Hi-Z or 1 kHz PWM. LOW/HIGH and duty controls are enabled
+only for their matching modes. Input is unavailable until explicitly configured;
+opening a session does not pretend that an untouched pad has a measured level.
+Release and Close wait for cleanup, and failed operations require release before
+retrying. Disconnect removes browser polling; firmware transport teardown releases
+the owned pin. `tests/gpio_dialog.test.mjs` checks these flows with a simulated DOM
+and transport; it is not browser rendering or board validation.
+
+## Companion SPI contract
+
+Authenticated P4-local System operations `0x6B`–`0x6F` expose the existing shared
+SPI driver. They execute on the same firmware worker used for local app header
+calls. The adapter checks driver occupancy before opening, owns partial opens
+that need cleanup, and never closes an app-owned device. Only debug header pins
+7 and 9 can be CS/control; shared MOSI/MISO/SCLK retain their driver functions.
+
+- `0x6B OPEN`: clock u32 LE, CS pin u8, control pin u8, mode u8. Clock is
+  100 kHz–4 MHz, mode 0–3. CS/control must be distinct 7/9. Repeated successful
+  opening with identical configuration is idempotent; changing configuration or
+  retrying an incompletely initialized session requires Close first.
+- `0x6C TRANSFER`: 1–64 TX bytes; successful response has the same number of RX
+  bytes. This is an explicit full-duplex transaction; no automatic resend occurs.
+- `0x6D CONTROL`: one byte 0/1, applied only to the configured control pin.
+  CS cannot be written through this command.
+- `0x6E CLOSE`: empty request; one-byte response is 1 while cleanup remains
+  pending, 0 after release. Partial closing disables subsequent transfers.
+- `0x6F STATUS`: empty request; 9 bytes: version=1, flags (owned=1, ready=2),
+  CS, control, mode, clock u32 LE. Configuration bytes are zero when unowned.
+
+Driver state includes device registration, changed pins and the no-sleep hold.
+Pin or power-release failures retain ownership for retry. Companion teardown
+uses the same close path and keeps its retirement barrier active until cleanup
+succeeds. `tools/host_link/test_header_spi.py` compiles the production adapter
+with mocked driver calls to verify foreign ownership, partial opens, transfer
+bounds, control-pin restrictions and failed-close retry. A failed local app open
+also retains its cleanup owner when pins or the power hold could not be restored;
+app exit retries release without touching another owner's SPI device.
+
+The embedded WebUI GPIO category includes an SPI workbench. Opening the dialog
+is passive. Reserve explicitly selects clock, mode and the 7/9 CS/control pair;
+Transfer once sends 1–64 space-separated hexadecimal bytes and displays the RX
+bytes. Control LOW/HIGH changes only the auxiliary pin. Closing drains pending
+commands and waits for release; failed cleanup leaves Close available for retry.
+A failed transfer is never resent automatically. Browser protocol and simulated
+DOM tests cover bounds, pending-open cleanup, disconnect and single-shot transfer.
+Visual and electrical validation are still pending.

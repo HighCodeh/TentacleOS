@@ -20,6 +20,13 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 Wi-Fi → Port Scan opens a configuration screen; entry never starts network traffic.
 An established C5 station connection with a valid IPv4 address is required.
 
+The embedded WebUI starts the coordinator with its existing Wi-Fi lease rather
+than acquiring the exclusive radio a second time. The coordinator validates the
+borrowed lease before scheduling and again when its worker starts; it never
+releases that lease. Companion teardown cancels the scan and waits for confirmed
+idle before releasing the parent reservation. BLE/USB and native screens retain
+the normal exclusive acquisition path.
+
 ## Targets and ports
 
 | Target | Address field |
@@ -70,7 +77,10 @@ addresses are probed together. Each address retains two attempts with its own
 the entire selected interval before any port scan starts. P4 retains responding
 addresses in a temporary PSRAM bitmap, then scans those hosts in ascending IP
 order, completing all selected ports on one host before moving to the next.
-No reply increments Skipped. When disabled, every selected address receives the selected scan
+No reply increments Skipped. Companion progress retains discovery counts after
+a failed/cancelled ping pass; port-phase progress includes skipped hosts in both
+the completed count and selected-range total. UDP failures log their setup or
+receive phase, port and captured errno after closing sockets. When disabled, every selected address receives the selected scan
 directly, without a discovery phase or host bitmap.
 A host blocking ICMP can still be online, so enabling the filter trades coverage
 for speed. Socket/transport failures stop with an error instead of classifying a
@@ -168,6 +178,21 @@ This skips a host with 65,535 ports without loading its rows or building a growi
 RAM index. Port pages seek within the selected host's checked record range and
 validate its IP. A malformed record encountered during lookup/read reports an error.
 
+## Companion adapter
+
+Authenticated Companion commands reuse this service through P4, rather than the
+legacy C5 bounded scanner. The adapter cancels its own job on transport loss and
+keeps the Companion retirement barrier active until the native worker stops.
+Status and live results use bounded copies; the full archive stays on SD. The
+WebUI scanner opens configuration first, then a dedicated progress/results view.
+Stop retains results; Close waits for native cleanup or exposes a retryable error.
+Wi-Fi → Saved scans browses network/interval → hosts → ports with eight-row native
+pages, banners rendered as text, partial-record warnings and confirmed deletion.
+It reuses the archive worker without starting a scan or loading the whole file.
+Back restores the parent page, and transport loss cancels owned reads. The
+wire contract and current browser integration limits are documented in
+[Host Link Wi-Fi commands](../host_link/wifi-commands.md#native-p4-scanner-adapter-0x700x73).
+
 ## Service and transport
 
 `Service/port_scanner` owns a pinned core-0 worker, Wi-Fi resource lease and no-sleep
@@ -209,7 +234,13 @@ the existing HTTP fallback use checked, bounded send/receive timeouts; no banner
 does not change an established connection's OPEN result.
 UDP runs in `Service/wifi/wifi_udp_scan` on the same C5 scan runner. Each
 32-port request is divided into groups of at most four connected UDP sockets,
-plus one raw ICMP socket for the request. A checked PSRAM workspace holds the
+shrinking a group when the socket pool is exhausted after admitting at least
+one probe. Admitted probes complete their full retry/reply windows before the
+remaining ports are retried; no port is skipped or classified from a failed
+allocation. If no UDP socket can be admitted, the operation reports an error
+and releases its resources. This lets the same native/Companion scanner share
+the C5 socket budget with the embedded HTTP server without increasing the pool.
+One raw ICMP socket is also held for the request. A checked PSRAM workspace holds the
 bounded scratch/result state; no task is created per port. Each port has its own
 deadline; only unanswered probes are retried. `select()` waits in at most 50 ms
 slices and all sockets/workspace close on success, cancellation or failure.
@@ -281,6 +312,17 @@ sockets close, so serial writes cannot consume active UDP reply windows.
 Cancelled/failed requests log only the results already collected; unfinished
 probes do not generate synthetic hits. Scan lifecycle and results remain
 available through service/UI feedback.
+UDP send pressure (`ENOMEM`, `ENOBUFS`, `EAGAIN`/`EWOULDBLOCK`, `EINTR`) is
+retried in the existing receive loop at 50 ms intervals, up to 16 retries per
+probe. An unsuccessful send never consumes a probe attempt or its 500 ms reply
+window. Other sockets continue receiving and cancellation remains responsive;
+persistent pressure fails explicitly, preserving earlier results instead of
+classifying an unsent probe as OPEN|FILTERED. This addresses a real WebUI scan
+failure (`UDP send`, port 69, errno 12). Revalidation on C5 ELF `e670a6bd4`
+completed all 254 addresses with ping enabled and all 19 common UDP ports on the
+four responding hosts: one OPEN and 21 OPEN|FILTERED, saved without scanner or
+storage errors. These are observed classifications, not proof that silent UDP
+ports are open.
 
 ## Validation
 
@@ -288,7 +330,9 @@ available through service/UI feedback.
   SPI dispatcher with fake sockets under ASan/UBSan: actual/zero-length replies,
   selective retries, silence, ICMP closed/filtered, malformed/unrelated packets,
   bounded parser, DNS/NTP request shapes, cancellation, PSRAM/socket/setup/send/
-  receive/wait failures and cleanup. Maximum four UDP sockets plus ICMP per run.
+  receive/wait failures and cleanup. Maximum four UDP sockets plus ICMP per run;
+  constrained-pool cases verify all 32 ports exactly once with one to three UDP
+  sockets, unchanged reply windows, cancellation and total-pool failure.
   Dispatcher tests check payload validation, exclusive ownership, STOP and errors,
   plus exact UDP log states/contents with a slow fake UART after socket cleanup.
 

@@ -186,3 +186,11 @@ NUL). Entries or subdirectories exceeding that limit are skipped with a warning;
 no shortened path is opened or executed. Display labels may be shortened, but
 the full stored path remains the execution target. Console asset paths are
 validated before transport initialization; see [console limits](../console/README.md#file-path-limits).
+
+### Companion worker cancellation
+
+The Host Link script worker installs a thread-local abort callback. Cancellation
+is checked before parsing, between lines, every 25 ms of a DELAY, and between
+characters in both keyboard layouts. Cleanup removes the callback and waits for
+USB/BLE teardown before marking the worker idle. This prevents BACK/disconnect
+from returning local control while a remote script is still typing.

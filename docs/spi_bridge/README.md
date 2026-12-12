@@ -32,6 +32,61 @@ USB routing. A lock timeout is distinguishable from a sent command whose respons
 was lost. Host tests exercise record retention; hardware reproduction is still
 needed to identify the Ethernet failure.
 
+Receive failures also emit one `rx_wire` summary alongside `rx_fail`. The older
+`rx_fail zero` counts the decoded output buffer, which is deliberately zeroed when
+an outer envelope is rejected; it is **not** evidence that MISO was electrically
+zero. `rx_wire` separately counts raw all-zero/all-one buffers, invalid envelopes,
+valid replies for another session/sequence, other envelope kinds, oversized replies
+and accepted envelopes. Counts include the short FETCH used between long stream
+reads and reset for each receive operation, so they need not equal `rx_fail polls`.
+No raw bytes, session IDs, credentials or payloads are retained or printed.
+
+C5's rate-limited `RX drop reasons` line shares the existing rejection-log gate
+and reports cumulative classification counts: invalid envelope, expected long
+non-request read, request length mismatch, invalid whole-packet inner frame,
+FETCH without cache, session mismatch, sequence mismatch and unexpected kind.
+Valid long non-request frames reach the diagnostic classifier even before the
+Ethernet packet cache exists. They count as `long_read`, not malformed `length`;
+large requests still require the cache. This does not repair missed requests
+or relax session/sequence validation.
+
+A long FETCH reaching the next RX is deliberately dropped before a short FETCH
+arms the cache; that counter alone does not indicate corruption. `last` in the
+existing rejection summary remains the last accepted opcode, not the rejected
+packet's identity. The `crc` counter now requires an actual failed inner CRC,
+rather than merely recognizing an inner sync/type. Counter classification does
+not change admission, recovery, clock speed, timeouts or retry eligibility.
+Production host tests cover each reason, saturation, and actual `transport_read`
+handling of corrupted versus valid stale responses. Hardware timing/ISR loss
+still requires correlation with these summaries; neither rejection totals nor
+raw-zero reads alone establish an electrical root cause.
+
+`RX sequence reasons` further separates rejected FETCH packets behind or ahead
+of the last accepted sequence, older REQUEST packets, same-sequence REQUESTs
+without an exact cached match, and other envelope kinds. Counters saturate and
+share the existing rejection log rate limit; no sequence values, sessions or
+payloads are printed. An exact cached retry remains accepted and is not counted.
+FETCH-ahead can occur when request delivery was missed; it does not by itself
+establish why delivery failed. This diagnostic subdivision does not change wire
+format, admission or retry policy. Production-classifier tests cover each class
+and reset of the classification after an accepted cached request/session error.
+
+The read-only `SPI_ID_WIFI_SCAN_STATUS` busy snapshot also permits bounded exact
+request retransmission under the existing locked session/sequence. A lost status
+request must not unnecessarily abort a local-network ping/port scan. This does
+not retry scan starts, extend command deadlines, or replay commands across a
+peer reboot. Host transport tests include lost delivery, delayed response and
+peer reboot for this status operation; hardware acceptance remains separate.
+
+The read-only `SPI_ID_SYSTEM_PING` liveness probe uses the same bounded exact
+request retry as status queries: retransmissions at 20 ms intervals, within the
+original receive deadline and locked session/sequence. This recovers a dropped
+request without declaring a responsive peer unavailable solely for that loss.
+Cached replies do not redispatch the request, and a rebooted peer cannot accept
+a retry under the previous session. Host fault-injection tests cover lost
+requests, delayed replies, expired cache and peer reboot. This does not establish
+the cause of intermittent hardware delivery failures or replace hardware testing.
+
 ## V2.03 pin ownership
 
 Bridge pins are unchanged. There is no IRQ connection: C5 defaults to POLL,
@@ -121,17 +176,61 @@ traffic before attributing an application-start failure to it.
   STREAM inner headers also echo `SPI_ID_SYSTEM_STREAM` (`0x0006`), including
   empty batches; a zero command ID is invalid and cannot satisfy that request.
 
-Ethernet commands (`0x15xx`), Companion HOST_TX/HOST_STATUS and board
+Ethernet commands (`0x15xx`), Companion HOST_TX/HOST_STATUS, embedded WebUI
+HOST_WEB_STATUS/TX/RX (`0x06A7`–`0x06A9`), SYSTEM_STATUS/PING/STREAM,
+WIFI_SCAN_STATUS (`0x0150`) and board
 NEGOTIATE/STATE/SET have bounded
 transport recovery: while holding
 that same bridge transaction lock and before its original deadline, the master
-can retransmit the byte-identical REQUEST at 20 ms intervals, at most three times.
+can retransmit the byte-identical REQUEST at 20 ms intervals until the original
+command deadline. Retries never extend that deadline or allocate a new sequence;
+peer/session changes still stop the operation. Failed-receive diagnostics include
+the retry count. The host model covers an 85 ms admission gap (longer than the
+former three-retry window) with exactly one dispatch, and an unavailable peer
+that still expires at the original deadline. This model is not proof of the
+physical cause of a runtime SPI failure.
 The retained 296-byte request lives in PSRAM. Sessions and transaction number never
 change during this recovery. A request lost before admission can execute once;
 a duplicate admitted request returns the existing C5 cache without executing a
 second operation. The C5 classifier already supports this exact-request cache hit.
 A restarted peer rejects the old session; recovery never negotiates a new session
 or resubmits the command after timeout. Other commands retain FETCH-only polling.
+WebUI TX/RX use the same duplicate-safe request recovery; this does not
+retry input consumption or output enqueue operations. If the matching C5 cache
+is unavailable, only a still-new request in the same peer session may execute;
+an older transaction or a changed peer session is rejected. No replay occurs
+after the deadline or after a new HELLO session.
+
+STREAM (`0x0006`) uses the same automatic cached-request recovery. The host
+fixture executes the production stream encoder, classifier and master receive
+loop with a lost initial request, delayed reply and peer restart. It verifies
+one queue drain, unchanged sequence, bounded timeout, recovery after a short
+transfer consumes a pending long response, and no redispatch after cache expiry
+or session replacement. Physical regression acceptance is tracked separately in
+[WebUI acceptance](../host_link/webui-acceptance.md).
+
+IR_REMOTE (`0x0011`) remains FETCH-only. Its harness injects duplicate wire
+requests through the production classifier/cache publication and IR dispatcher
+with simulated RMT. These checks establish cache semantics, not automatic IR
+retry scheduling or physical DMA/ISR timing.
+
+The PHY fixture additionally models a one-time 1000 µs delay before a queued RX
+becomes available after response TX. It drops the next request's clocks before
+classifier admission, then lets subsequent FETCHs reach the production classifier.
+The test confirms valid future-sequence FETCH rejections against the previous
+cache. Existing protected Web TX recovers through its real byte-identical retry
+loop with one execution and unchanged sequence; STREAM and IR_REMOTE retain their
+current no-retry policy, reach the original 100/250 ms deadline and execute nothing.
+No production allowlist or retry flag is overridden. This is a reproducible model
+of a possible queue-to-hardware transition, **not** proof of the measured ISR delay,
+electrical behavior, or the cause of current hardware rejection counts. IR side
+effects are separately tested through the actual backend as described above.
+
+The status extension addresses a host-tested delivery-loss path: a missing
+REQUEST cannot be recovered by FETCH alone because there is no corresponding
+cache entry. Hardware logs with all-zero response polls and rejected FETCHs
+are consistent with this path, but do not establish why delivery was lost.
+This does not diagnose electrical integrity or HTTP/task scheduling.
 `tools/spi_transport/test_transport.py` tests lost delivery, delayed responses,
 no duplicate execution and peer restart with the production master/classifier.
 The host suite also runs 5000 mixed Ethernet/control transactions with injected
@@ -142,9 +241,18 @@ still requires validation.
 The master uses one absolute deadline for command lock acquisition, session
 negotiation and response polling. A synchronous hardware transaction already
 started may finish after that deadline; this is not a hard peripheral watchdog.
-After timeout the next request first resynchronizes with HELLO. The timed-out
+After a response timeout the next request first resynchronizes with HELLO. The timed-out
 command is **not** replayed: its effects may already have happened, so callers
 must reconcile application state rather than assuming timeout means no effect.
+`spi_bridge_send_command_with_phase` additionally returns the final phase to the
+caller in caller-owned storage. Only `ESP_ERR_TIMEOUT` with `SPI_BRIDGE_PHASE_LOCK`
+proves that this call never acquired the mutex or submitted a request. A caller
+may retry those unsent bytes within its own bounded operation deadline and after
+checking cancellation. SEND/RECEIVE/VALIDATE failures do not grant that permission;
+they can have uncertain effects. The original command API is unchanged. Production
+host tests distinguish local contention, send failure, lost response and validation
+failure; no shared last-error snapshot is used to decide whether to retry.
+
 Counter exhaustion negotiates a new P4 session before reusing transaction IDs.
 A C5 restart requires negotiation of its new boot session before more commands.
 
@@ -901,6 +1009,40 @@ commands; `FRAME` is a device→app STREAM.
   frame.
 
 ### Session (`0xFF`)
+
+The Web Companion retains its exclusive Wi-Fi AP resource while its current-channel
+packet monitor runs. Host Link passes that exact live resource handle to the scoped
+`spi_session_start_ap_monitor` entry point: only SNIFFER with the five-byte
+preserve-channel request (channel zero, dual-band selector, preserve flag one)
+is accepted. The handle is checked before and after START; a lost grant causes a
+STOP of the just-created C5 session. This borrowed session never releases the AP
+grant on stop, failure or loss. Web teardown retires Host Link operations before
+releasing its grant, and the getter stops publishing it during teardown. Normal
+BLE/USB/native sessions and every other Wi-Fi operation still acquire their own
+exclusive resource; channel-changing scans/attack sessions cannot use this path.
+The native SD capture service uses the same scoped loan through
+`wifi_sniffer_start_current_channel_with_lease`; the Wi-Fi application layer
+accepts an explicit handle and does not depend on Host Link. BLE/USB/native
+callers without an AP loan retain the ordinary exclusive acquisition path.
+Host tests cover ownership-preserving STOP, invalid parameters/old handles,
+failed START, lease invalidation during START and dispatch isolation.
+
+The passive BLE monitor opts into checked cleanup. Failed controller cancellation
+keeps its C5 session reserved, suppresses new stream packets and is retried by
+the watchdog. Its cleanup callback executes outside the session mutex. P4 STOP
+retains the local lease until an acknowledged stop or explicit NOT_FOUND; it
+returns busy on pending cleanup and rejects new starts. Other session types
+retain their existing legacy kill callbacks. Those callbacks also run outside
+the session mutex, with the stopping session reserved until cleanup returns.
+This lets a Wi-Fi receive callback finish its session emission while radio
+shutdown waits for it; holding the mutex across shutdown can deadlock both
+tasks and prevent every subsequent SPI command. Concurrent starts/stops cannot
+replace or clear the reserved session. The checked/legacy teardown host test
+exercises unlocked callbacks, reentrant queries, rejected replacement and
+final ownership release. A pthread fixture also runs the production close and
+emission functions through 100 concurrent shutdown/RX rounds with ASan/UBSan.
+Legacy callbacks still cannot report cleanup errors;
+this change does not give them the checked callback's retry contract.
 
 | Command | Op | `spi_id_t` |
 |---------|----|------------|

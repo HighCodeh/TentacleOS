@@ -157,6 +157,18 @@ after taking the lock and `_end()` before releasing it; outside this window the
 ISR signals the LVGL completion semaphore consumed by its flush wait callback.
 
 ### Screenshot capture
+
+Companion screen sharing renders snapshots on the UI core with a bounded 16 KiB
+internal stack, matching the main LVGL renderer. The render path enters image
+decoders and filesystem reads; the JPEG metadata decoder alone reserves 4,288
+bytes in the pinned P4 build, so the former 8 KiB capture stack was insufficient.
+The framebuffer is allocated explicitly in PSRAM without internal fallback and
+is released on stop, allocation/init failure and disconnect. A stopped task must
+finish cleanup before reentry; both portrait and landscape are bounded to 320
+pixels per dimension. `tools/host_link/test_screen_share.py` exercises these
+lifecycles with the production source and injected failures. The stop log reports
+minimum free stack for hardware validation; static frame analysis does not prove
+every possible user image/object tree fits.
 ```c
 typedef void (*lvgl_glue_strip_cb_t)(
     int32_t x1, int32_t y1, int32_t x2, int32_t y2, const uint8_t *data, int32_t stride);

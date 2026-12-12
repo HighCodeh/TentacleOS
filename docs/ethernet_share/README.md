@@ -49,6 +49,59 @@ The adapter's upstream network must differ from the configured hotspot subnet.
 IPv4 Internet access depends on that network providing a working gateway and DNS;
 “Sharing Ethernet” means forwarding is configured, not a WAN reachability test.
 
+## Companion AP adoption (backend preparation)
+
+C5 additionally accepts `SPI_ID_ETHERNET_START_COMPANION` (Ethernet op `0x08`)
+with the same token/MAC payload as native start. It exclusively borrows a ready
+Companion AP before creating the uplink. It preserves the AP mode, SSID and
+credentials, snapshots DHCP/DNS, and restores them before returning the AP.
+DHCP must stop successfully before changing AP DNS. NAT disable failures retain
+the worker and retry before any AP restoration or ownership release.
+Cleanup retains the borrow and retries if network restoration fails, so the
+Companion cannot tear down its AP prematurely. Native start still rejects active
+Wi-Fi and keeps its existing preset behavior. C5 advertises `SPI_ETHERNET_CAP_COMPANION_AP`. The P4 entry point
+`ethernet_share_start_companion()` skips preset writes and the local Wi-Fi-off
+check, requires that capability before claiming USB, and chooses the new opcode.
+C5 still validates the actual AP lease. Native `ethernet_share_start()` is
+unchanged. The authenticated HostLink adapter is registered. WebUI Wi-Fi → Share USB
+Ethernet opens an explicit-start dialog with stage, hotspot, DHCP address,
+received/transmitted bytes and the power diagnostic. Close/Escape requests stop
+and waits for ownership release; disconnect retires the browser controller and
+firmware session teardown stops sharing. No request is replayed after reconnect.
+
+Host `tools/usb_ethernet/test_router_ap.py` executes the restoration helper with
+failures at each DHCP/DNS step and retry, DHCP stop rejection, and NAT disable
+retries before cleanup can proceed. This is not a hardware acceptance test
+or proof of HTTP continuity under traffic. `test_forwarding.py` also executes
+P4 preset admission (adoption does not write settings), native busy/failure
+paths, and single-attempt behavior for both start commands.
+
+`tools/usb_ethernet/test_router_worker.py` executes the complete production
+worker with mocked network/RTOS services under ASan/UBSan. It injects one failure
+at each network call along the successful adopted-AP lifecycle, checks cleanup
+ordering and reservation retention, and covers missing AP/DNS, subnet overlap,
+DHCP timeout and successful native AP start/stop. It verifies neither scheduling
+races nor hardware HTTP continuity; those remain device acceptance checks.
+
+### Authenticated Companion control
+
+P4 handles Ethernet category operations `0x80` start, `0x81` status and `0x82`
+stop. Start has no payload and returns a little-endian 32-bit nonzero ticket.
+It requires an exclusive connected Web Companion session and idle remote
+peripherals. Status/stop take that ticket; a later start invalidates old tickets.
+Start rejection does not acquire ownership or stop another native session.
+Disconnect requests stop, and the HostLink idle predicate remains false until
+the worker finishes cleanup. Existing USB power and memory guards still apply.
+
+Status is a packed 185-byte response: version/running/state/stage (four bytes),
+ticket, signed ESP error, IPv4 address, received and transmitted counters (five
+32-bit fields), SSID (33 bytes), then power detail (128 bytes). Integer fields
+use the existing little-endian HostLink contract; IPv4 retains esp-netif address
+byte representation. `running` means ownership is retained, including error and
+cleanup states; it is not a claim of Internet reachability. STOP is idempotent
+for the current ticket. `tools/host_link/test_ethernet.py` covers admission,
+capacity validation, ownership, stale tickets, status and delayed cleanup.
+
 ## Ownership and teardown
 
 P4 owns USB host and transfers Ethernet frames to the C5 router over SPI.

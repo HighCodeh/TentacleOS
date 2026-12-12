@@ -56,3 +56,29 @@ the actual worker with threaded RTOS, sensor and power fakes, including startup,
 read/no-data recovery, cancellation, repeated stop and failed cleanup ownership.
 `test_imu_motion_ui.py` checks UI lifecycle with simulated service snapshots.
 These host checks do not validate physical SPI timing or sensor accuracy.
+
+## Companion Motion monitor
+
+WebUI Settings → Sound & haptics → Motion / IMU uses the same service snapshots,
+orientation and calibration. Start is explicit. The browser shows a relative
+orientation model alongside angles, acceleration (g), gyro/bias (degrees/s),
+sensor die temperature, sampling rate, errors and gaps. Temperature is not the
+battery temperature. Recenter and Calibrate are serialized between status
+requests; the native 160-sample calibration and movement rejection are unchanged.
+The Highboy's physical Companion screen remains locked.
+
+The host session owns a checked 4 KiB PSRAM supervisor task. The sensor service
+retains its existing sampling task and no-sleep lease. A failed service start
+never stops an already-running service. Close, disconnect or a ten-second
+poll lease expiry requests shutdown; the supervisor remains active and retries
+until `imu_motion_stop()` confirms resource release. Its latest copied snapshot
+is synchronized independently of the browser, and stale-data/recovery/cleanup
+states are displayed. A rejected or lost START is not automatically replayed.
+
+See the [Motion wire contract](../host_link/system-commands.md#motion-monitor).
+`tools/host_link/test_motion.py` exercises the production adapter with task/sensor
+fakes, including failed startup, tickets, controls, lease expiry and retained
+cleanup. Browser tests cover validation, explicit start, values/orientation,
+calibration serialization, pending-start cancellation and disconnect. These are
+host checks; physical orientation axes, sensor calibration and rendered visual
+acceptance remain pending.

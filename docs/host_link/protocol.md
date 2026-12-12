@@ -91,6 +91,28 @@ crypto/auth is on the P4.** The app never sees this internal hop.
 - **TBD:** service/characteristic UUIDs, advertised name / scan-match, target
   MTU, bonding requirement (LE Secure Connections recommended on top of the PSK).
 
+### WebUI relay on the C5
+
+The local browser uses HTTP polling with the same authenticated frame envelope.
+The HTTP API, expiry and bounded memory policy are described in the
+[Host Link overview](README.md#browser-client-implementation-in-progress).
+P4/C5 share these additional `SPI_CAT_HOST` operations:
+
+| Op | Request | Response |
+|---|---|---|
+| `0xA5` WEB_START | empty | status |
+| `0xA6` WEB_STOP | empty | status |
+| `0xA7` WEB_STATUS | session u32, authenticated u8 | session u32, running u8, connected u8, authenticated u8, reserved u8, address char[16] |
+| `0xA8` WEB_TX | session u32, offset u16, total u16, frame bytes | status |
+| `0xA9` WEB_RX | session u32 | empty or session u32, offset u16, total u16, ingress bytes |
+
+All fields are packed and little-endian. Session IDs change on browser open;
+stale TX/RX requests cannot move bytes into another connection. TX reassembly
+accepts contiguous offsets only and is bounded to 4096 bytes. RX splits each
+HTTP input (maximum 512 bytes) into SPI payloads. P4 keeps the existing Host Link
+stream parser, so an HTTP input need not align with a complete frame. The C5
+never parses or authenticates the Host Link payload.
+
 ### 3.3 Single companion session
 Only **one** companion connection is active at a time. While one app is
 connected (and authenticated), the device **rejects** a second connection on
@@ -180,6 +202,15 @@ app can render **two consoles** (P4 / C5):
 LOG payload = [source u8: 0=P4, 1=C5][level u8: E=0,W=1,I=2,D=3,V=4][utf-8 text]
 ```
 
+LOG text is a UTF-8 stream per source, not one displayed line per frame. Console
+output may split a word or UTF-8 sequence at a frame boundary. The P4 relay adds
+an explicit LF after a complete background log event when its tee stripped the
+terminator, but never adds one to console chunks. The existing 240-byte text cap
+is preserved: a full event frame sends its LF in a separate LOG frame. Clients
+must assemble until newline and must not infer boundaries from text resembling
+an ESP log prefix. This applies equally to WebUI, BLE and USB clients.
+
+
 - **P4 logs:** teed locally on the P4.
 - **C5 logs:** teed on the C5 → pushed to the P4 over SPI via `SPI_ID_SYSTEM_LOG`
   (same mechanism as the existing `SPI_ID_MESH_LOG_PUSH`) → relayed out as `LOG`
@@ -190,6 +221,9 @@ LOG payload = [source u8: 0=P4, 1=C5][level u8: E=0,W=1,I=2,D=3,V=4][utf-8 text]
 
 **Console command execution:** the app may send a raw console line; the P4 runs it
 through `esp_console` and the output flows back through the `LOG` channel.
+The final response reports actual dispatch, exit and capture status, rather than
+acceptance alone. The bounded capture and retry rules are specified in
+[the app guide](./app-guide.md#8-logs-and-the-two-consoles).
 
 ### Toggles (device settings)
 | Setting | Default | Effect when off |
@@ -375,3 +409,154 @@ Muse RPC retains category `0x11`. NFC `0x12` and LF RFID `0x13` expose bounded
 READ, STATUS and RECOVER operations, intercepted by the P4 after normal
 authentication and generation validation. See [rf-commands.md](./rf-commands.md).
 No host envelope version or existing command identity changes.
+
+### Browser file transfers
+
+Directory filenames are decoded as strict UTF-8 and preserve an initial U+FEFF
+character as part of the filename. Invalid byte sequences reject the listing
+instead of silently replacing bytes and selecting a different path. Valid accents,
+non-Latin names and literal replacement characters round-trip unchanged.
+
+`FILE_LIST` retains path-only and legacy paged requests
+`[0][skip:u32 LE][path bytes]`, returning `[count:u16 LE][entries...]`.
+The state-aware form `[1][skip:u32 LE][path bytes]` returns
+`[has_more:u8][count:u16 LE][entries...]`, with `has_more` strictly 0 or 1.
+Entry encoding is unchanged. `skip` counts non-dot directory entries; advance by
+the returned count, not the number visible after extension filtering. The flag
+is set only when another entry could not fit the bounded response. A response
+buffer too small for even one remaining entry is INVALID_ARG in the state-aware
+form, never an empty page with `has_more=1`. Legacy clients remain compatible.
+WebUI Files and the shared picker use the state-aware form so Next is disabled
+on the final nonempty page without making an extra empty-page request. Older
+firmware that does not implement this form returns an explicit listing error;
+updating only C5 assets is insufficient. BLE and USB clients can use the same
+shared handler/contract. Directory changes between requests can change ordering,
+so refresh restarts enumeration; this is not an immutable directory snapshot.
+
+Web transfers use 3072-byte data chunks. Download buffering is on the browser,
+limited to 64 MiB; larger files should use USB Storage. Uploads acknowledge only
+checked writes and closes. Cancelling an upload leaves the partial file visible
+for deletion or replacement. Existing files require a browser confirmation before
+truncation. Filesystem I/O failures are errors, not successful short reads.
+`FILE_STAT` returns `exists=0` only for POSIX `ENOENT`. Other failures, including
+I/O, access, memory and invalid parent-directory errors, return ERROR with no
+payload. A client must not treat that error as permission to create or overwrite
+a file. This behavior is shared by the P4 handler across WebUI, BLE and USB;
+the six-byte successful reply and paired wire definitions are unchanged.
+
+During an exclusive Companion session, remote screen-key injection returns BUSY.
+Screen capture remains available; physical BACK ends the session. Navigation to
+any local screen is withheld until the session worker confirms resource release.
+
+### Remote online updater (P4-local)
+
+The SYSTEM operations `0x5A` START, `0x5B` STATUS and `0x5C` CANCEL use the same
+`ota_online` workflow as the local OTA screen. START is
+`[action:u8][ethernet:u8][server UTF-8 bytes]`, where actions 0/1/2 mean check,
+download and install. The route is 0 for Wi-Fi or 1 for USB Ethernet. Embedded
+NUL, unsupported actions and overlong hosts are rejected. Existing manifest,
+version, SHA-256, power and partition migration gates still apply. An invalid
+workflow transition or busy updater returns BUSY.
+
+STATUS takes no payload and returns `[state:u8][flags:u8][percent:u8]`
+`[received:u32][total:u32][version_len:u8][message_len:u8][version][message]`.
+Flags are busy=1, local HTTP=2, migration=4; integers are little-endian and state
+values are `ota_online_state_t`. CANCEL takes no payload and requests cancellation
+through the updater; it does not bypass stages that cannot safely be interrupted.
+Installing C5 may disconnect the browser before P4 installation finishes. The
+updater continues independently; wait for reboot and reconnect instead of
+resubmitting the install command.
+
+### Web transport flow control and live display
+
+The Web status byte previously reserved after `authenticated` is `tx_credits`:
+free complete-frame slots in the C5 HTTP output queue. Before sending a frame,
+the P4 waits for a credit, polling every 10 ms with a three-second deadline.
+The writer remains serialized by the HostLink core; HTTP reads return credits.
+Generation changes or session closure abort the wait. This prevents a screen
+stream from overflowing the bounded eight-frame queue when a browser is slower
+than the producer. Protocol and asset updates must be installed on both chips.
+
+Screen strips keep the existing RGB565 little-endian layout. Capture reads the
+active geometry, supports both 240×320 and 320×240, and bounds every strip to
+3840 pixel bytes. The browser only presents complete, sequential frames and
+drops an interrupted frame. Leaving Live display stops capture and releases the
+snapshot PSRAM buffer; disconnect also invokes the firmware cleanup hook.
+
+### NFC APDU workbench (category `0x12`)
+
+Commands `0x30`–`0x35` are start, status, stop, submit, history and clear.
+Start has an empty payload and returns a nonzero little-endian uint32 session
+identifier. Subsequent requests start with that identifier. Stop also accepts
+an empty payload to recover a lost start acknowledgement. A disconnected
+Companion invalidates the identifier and requests native cancellation; antenna
+ownership remains active until native cleanup finishes. Ten seconds without an
+APDU request also requests cancellation. Browser polling is 700 ms while active.
+
+Status and stop return 68 bytes: ticket u32 at 0, active at 4, native state at 5,
+protocol at 6, flags at 7 (trace/manual regulator/current limit), error i32 at 8,
+latest sequence u32 at 12, history count at 16, identifier length at 17, ATS length
+at 18, FWI at 19, frame size u16 at 20, regulator mV u16 at 22, amplitude at 24,
+identifier capacity 10 at 25, ATS capacity 32 at 35, reserved zero at 67. Native
+states are stopped, starting, searching, activating, ready, exchanging, error,
+and stopping. Active and state are separate snapshots during cleanup.
+
+Submit appends one boolean confirmation byte and 1–256 command bytes to the
+ticket. The native APDU parser validates command structure and risk; browser
+input requires at least four bytes. Authentication, mutation and unknown commands
+retain the native explicit-confirmation requirement. Success is an empty reply.
+History appends a newest-first index (0–11). Its reply has ticket u32, sequence
+u32, error i32, elapsed microseconds u32, TX length u16, RX length u16, SW u16,
+risk byte, flags byte (Le corrected/truncated/session recovered), exchanges byte,
+reserved zero byte, then TX and RX. Limits are 256 TX and 768 RX bytes; total
+reply length must match exactly. Clear takes only the ticket and returns empty;
+it clears in-memory history, not `/sdcard/nfc/apdu_trace.log`.
+
+The WebUI workbench is embedded in the C5 bundle. It uses the P4 native APDU
+service through the authenticated Companion transport, not a browser USB driver.
+The browser prepares a SELECT-by-name command from a 1–16 byte custom AID;
+preparation never transmits. Reconnect waits for native cleanup before starting
+a new session, and a failed stop leaves the session available for retry.
+Host tests validate protocol bounds, ownership, session retirement, lost-start
+recovery and command-buffer cleanup. These tests do not establish physical card
+compatibility or visual acceptance of the dialog.
+
+APDU and EMV browser controllers permanently retire on transport disconnect.
+They reject late replies and queued commands even if the link reconnects before
+the request finishes; cleanup never targets that replacement connection. Dialogs
+dispose old connection listeners when replacing sessions or closing. Temporary
+APDU command buffers still clear on rejected requests.
+
+### EMV inspector (NFC `0x38`–`0x3B`)
+
+Start (`0x38`) accepts either no payload for a card scan or 1–109 UTF-8 basename
+bytes for a saved profile under `/sdcard/nfc/dumps`. It returns a nonzero u32
+session ticket. Status (`0x39`) and Stop (`0x3A`) take that ticket; Stop also
+accepts an empty payload for recovery after a lost start reply. Disconnect requests
+cancellation and invalidates old tickets while retaining the active marker until
+RF/power cleanup finishes. Other NFC/LF requests are rejected while it runs.
+
+Status is 32 bytes: ticket u32 at 0; active/cancelled/stage/failed-stage bytes at
+4–7; error i32 at 8; PPSE SW u16 at 12; application count at 14; UID length at 15;
+UID capacity 10 at 16; remaining bytes zero. Stages follow the native service:
+idle, initializing, searching, activating, PPSE, reading applications, done.
+
+Application (`0x3B`) takes ticket plus a zero-based application index. It is
+available only after completion, including partial results. Its 84-byte header
+contains ticket u32 at 0, index/complete/AID-length/log-count at 4–7, error i32 at 8,
+SW u16 at 12, record count u16 at 14, priority at 16, NUL-terminated label[17] at 17,
+AID[16] at 34, NUL-terminated saved filename/status[32] at 50, PDOL size u16 at 82.
+All integers are little-endian. The header is followed by 14 native metadata
+fields in `emv_field_t` order, each encoded as length u8 then 0–27 value bytes.
+Then each log contains six fields, each length u8 plus 0–6 value bytes. There are
+at most 16 logs, making the full reply at most 1148 bytes. Fields may contain
+binary or textual data; missing values have length zero. No raw C struct is sent.
+The browser must check the exact payload length after decoding all fields/logs.
+Snapshots are temporary PSRAM allocations and wiped before release. Card metadata
+is not printed to serial logs. No payment or emulation operations are introduced.
+
+The embedded browser inspector groups fields by application, preserves partial
+results and save-status text, and shows transaction logs separately. Saved profiles
+use the shared file picker; raw filenames are not entered in the inspector.
+The browser does not cache card metadata in local storage and removes its rendered
+results on close. Host DOM tests do not replace responsive visual acceptance.

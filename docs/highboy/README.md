@@ -312,7 +312,10 @@ verified full-flash or hardware-tested release.
 Each target's build requires its generated `sdkconfig` after configuration and
 again after compilation. The C5 check enforces all eight pinned target/memory
 settings, rather than accepting the source defaults as build evidence. Offline
-source-only jobs may run without build outputs; build jobs may not.
+source-only jobs may run without build outputs; build jobs may not. The source
+gate also rejects duplicate SPI category/op assignments, including collisions
+between P4-local Companion handlers and relayed C5 commands, even when both
+header copies match.
 
 Commit validation runs on both pull requests and pushes to `dev`. It checks the
 PR base-to-head range or the previous-to-current push range. A first push with a
@@ -811,3 +814,14 @@ and must not be committed or uploaded. Inside this checkout, output is restricte
 to ignored `integration/recovery_candidates/`. Asset presence does not establish
 filesystem health, and physical identity/security/paired boot/full-restore review
 remain explicit false gates. See [the recovery procedure](RECOVERY.md).
+
+### OTA history on microSD
+
+Cable updates now attempt to append `prepare` and verified/failed outcomes through
+the running P4 console to `/sdcard/update/ota-history.jsonl`. Both target chips
+use this same SD history; C5 uses the paired P4 control port. Network updates
+and subsequent P4 boot confirmation also record there, with actual partition
+addresses and ELF SHA. See [persistent update history](../ota/README.md#persistent-update-history)
+for event semantics, rotation and limitations. If ROM mode, older firmware or an
+unavailable SD prevents writing, retain the normal PC flash log. A verified host
+write is distinct from a confirmed firmware boot.

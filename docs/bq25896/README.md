@@ -17,6 +17,36 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # BQ25896 charger and battery service
 
+The Companion WebUI charge-ceiling selector uses the same
+`battery_service_charge_limit_option()` catalog and
+`battery_service_set_charge_limit()` persistence path as the native Power screen.
+Its checked configuration ticket confirms the NVS result before reporting saved.
+It does not expose supervised lab mode or override source/charger protections.
+See the [configuration wire contract](../host_link/system-commands.md).
+
+The WebUI's **Charger registers** diagnostic uses the checked
+`bq25896_dump_registers()` operation under the driver's lock. It displays all 21
+registers only after a complete successful read; a failed refresh clears the old
+values and reports the actual driver error. It does not write charger settings or
+start an ADC conversion. Register 0x0C contains the driver's second, live fault
+read, not the latched first read. The TS ratio is labeled as the board sensor input,
+never as cell temperature. Refresh is explicit rather than periodic.
+
+`tools/host_link/test_power_registers.py` exercises the production adapter's bounds
+and partial-read suppression with driver mocks. The browser register tests cover
+rendering, failed refresh and disconnection during a query; these are host tests,
+not physical charger validation.
+
+The WebUI **Supply details** view reads the existing synchronized battery charge
+snapshot. It shows the native source code, external power status, programmed and
+effective input current limits, VBUS/system voltages, input regulation threshold,
+DPM flags, charger thermal regulation, HIZ and configured boost limits. Stale
+snapshots suppress all electrical values; invalid ADC data suppresses voltages
+without hiding valid digital limits. Querying does not start another I2C read.
+Host tests in `tools/host_link/test_supply.py` and browser `supply.test.mjs` cover
+validity, stale/future timestamps, bounded replies and late response retirement.
+These do not establish physical measurement accuracy.
+
 ## Integrated telemetry and USB ownership
 
 The lab integration retains this branch's charge ceiling choices and automatic

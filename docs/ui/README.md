@@ -615,7 +615,8 @@ close hook and an idempotent screen-deletion callback. No binary font is loaded 
 Home date. Home leaves the breadcrumb title empty; the redundant HIGH BOY caption is not shown below the status bar.
 
 The shared footer has a bounded hint label. Long hints scroll inside its margins;
-normal menu hints stay short. Menu row labels use their remaining flex width;
+normal menu hints stay short. Companion uses the compact `BACK Stop` hint;
+the main connection text explains that BACK ends the session. Menu row labels use their remaining flex width;
 toggles, selectors and intensity controls occupy layout space instead of covering
 the name. Selected long names scroll; unselected names use an ellipsis.
 
@@ -658,6 +659,10 @@ palettes/orientations plus feedback timer failure without sending IR signals.
 Navigation cancels the visual and universal-code timers and frees the loaded
 IR file; deletion is an idempotent fallback. An AC transmission already in flight
 finishes independently, with generation checks suppressing obsolete UI feedback.
+IR file storage and rename are shared through `Service/ir/ir_store.c`; screens
+retain presentation and input ownership, while Host Link uses the same storage
+semantics.
+
 IR Burst also uses the shared card surface and chrome bounds, with a bounded
 single-line filename. Its close hook cancels the sequence before navigation;
 allocation failure returns to the IR menu without starting transmission. The
@@ -849,19 +854,26 @@ height bounds, PSRAM allocation failure, registration failure and deletion owner
 
 ## Companion connection screens
 
-Companion and the PC Monitor waiting screen display a centered QR containing
-only the complete 64-character hexadecimal PSK, without a URI, prefix or newline.
-OK toggles between QR and four readable text rows. PC Monitor replaces the QR
-with telemetry after authentication and restores it after disconnection. Both use
-[automatic PSK authentication](../host_link/pairing.md),
-without a comparison PIN or OK approval. Screen close hooks release timers and
-an unlinked BLE relay started by that screen, while authenticated connections
-survive navigation. When BLE startup fails, PC Monitor's OK retries that relay.
-USB authentication does not require either screen to remain open.
+Companion opens a Bluetooth/WebUI selector. Starting either transport reserves a
+single authenticated controller and holds local navigation on a dedicated status
+screen. BACK requests asynchronous cleanup and returns only after the transport
+and its remote peripheral workers are stopped. A failed startup keeps BACK
+available. The browser cannot inject buttons into this exclusive screen.
 
-The shared `components/psk_qr` view uses the parent's content bounds between
-chrome bars. It renders version-5 QR modules at an integer scale, with four white
-modules of quiet space on every side: 180 px in 240x320 and 135 px in 320x240.
+Bluetooth and PC Monitor show the 64-character PSK QR; WebUI shows a local URL
+with the PSK in its fragment, which the browser removes immediately. OK toggles
+the QR and readable key. PC Monitor keeps its existing telemetry/navigation
+behavior; it is separate from the exclusive Companion lifecycle. See
+[authentication and browser deployment](../host_link/README.md#browser-companion).
+A confirmed WebUI deep-sleep request closes Companion first. After transport and
+resource cleanup, the Companion timer consumes the one-shot service request and
+opens the existing deep-sleep screen. Its countdown, USB/radio checks and BACK
+cancellation remain unchanged; the service never navigates LVGL directly.
+
+The shared `components/psk_qr` view fits chrome/content bounds. PSK QR uses
+version 5 and URL QR version 6, integer scaling and a four-module quiet zone.
+URL QR permits a two-pixel module in landscape; a failed encoding/allocation
+leaves the complete text key and address available.
 The QR is static, with black/white scanner colors centralized in `ui_semantic.h`;
 labels and screen surfaces follow the selected theme, including SD themes.
 Theme/orientation rebuilds release the old view and generate a fresh one.
@@ -957,6 +969,20 @@ This permits cache eviction without letting an old root release a new preload. A
 and retains on-demand loading. Rapid navigation to a not-yet-preloaded image can
 still require a synchronous load. Display DMA buffers and the separate coverflow
 preview are unchanged.
+
+Built-in Coverflow frames (icons and shared bases, including side views and
+previews) follow the theme's `border_accent`. The theme palette adapter changes
+chromatic ARGB8888 pixels once when decoded, preserving neutral highlights,
+shadows and alpha; it uses the existing PSRAM draw buffer, without another
+persistent image copy or work on each animation tick. Theme changes invalidate
+the decoded cache only after `lv_init()` has created it (boot loads the theme
+before LVGL initialization), and switching back to a built-in theme clears SD overrides.
+Custom frames resolved from `/sdcard/themes/<theme>/frames/` retain their original
+colors. Use the packaged BIN filenames (`wifi_frame_0.bin`, side frames
+`wifi_frame_1.bin` and `wifi_frame_2.bin`, etc.); missing overrides fall back
+individually to themed built-in frames. This existing theme asset override is
+not an arbitrary-format icon picker: images must use the supported LVGL BIN
+format and suitable dimensions.
 
 Larger packaged frames use lossless LZ4 BIN encoding. The asset manager decodes
 these with LVGL's bundled LZ4 library into the same ARGB8888 cache buffers; raw
@@ -1479,6 +1505,10 @@ The shared empty-state caption supports two lines for paths and instructions.
 
 ## Capture workflows
 
+The bank-card screen consumes owner-scoped snapshots from the [EMV inspection
+service](../nfc_emv/README.md). It checks its refresh timer before acquisition
+and its stop hook waits for native RF/power cleanup.
+
 NFC Read uses the approach/return loop derived from the supplied video while the actual NFC manager
 searches. The native GIF is 160x148, 12 fps, 48 palette entries, 171,553 bytes; only empty
 source margins were cropped. The first 1.5 seconds play forward/backward in a
@@ -1504,6 +1534,8 @@ SD file until an explicit successful Save.
 Name conflicts are reported without replacing an existing destination. Missing
 Sub-GHz capture files no longer produce a false Saved confirmation. RFID read and
 manual-entry saves also request a name; this library still lasts only until reboot.
+Its records now belong to [rfid_store](../rfid_store/README.md); the screen uses
+a copied PSRAM snapshot and stable IDs for confirmed deletion.
 NFC identification uses the contextual name editor. Successful NFC/IR saves update
 the result card's title to the chosen name. Saved NFC cards open explicit actions
 without a timed transition; the emulation picker retains their identity and name.
@@ -1673,3 +1705,29 @@ Firmware update also distinguishes explicit application/data-layout migrations i
 confirmation screen, shows full-backup and verification progress, and reports
 restoration after an interrupted attempt. The power and recovery contract is
 documented in [OTA migration](../ota_migration/README.md).
+
+### Meshtastic fixed-position feedback
+
+The LoRa position screen initializes from the shared Meshtastic position snapshot.
+Enabling/disabling position checks the native persistence result before changing
+its broadcast indicator or reporting success. Coordinate-edit failures remain
+visible as a save warning. The service contract and Companion editor are described
+in [LoRa fixed-position settings](../LoRa/README.md#shared-fixed-position-settings).
+
+### Companion power-off handoff
+
+After a confirmed browser power-off request, the Companion supervisor releases
+transport and power ownership before the screen consumes its one-shot request.
+`power_policy_shutdown_confirmed()` runs only on the UI task after that handoff,
+using the same guarded shutdown as the native Power screen. A failed charger or
+bridge request leaves the Power screen usable and shows the native error. USB
+power can keep the final shutdown screen alive until the cable is removed.
+
+### NFC configuration ownership
+
+NFC Config uses the shared [configuration service](../nfc_config/README.md).
+Field, regulator, diagnostics and poll timing run on its radio worker; the UI
+polls snapshots and displays confirmed results. Required menu/timer allocation
+precedes hardware acquisition. `SCREEN_NFC_CONFIG` registers `ui_nfc_config_close`
+with a deletion fallback, requesting cancellation without blocking LVGL. The
+service retains radio ownership until field-off and cleanup are confirmed.

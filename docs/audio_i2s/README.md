@@ -278,3 +278,33 @@ The host operation tests (`python3 tools/boot_report/test_operations.py`) exerci
 100 TX allocate/release cycles, allocation/start failures, idle grace, active
 stream retention and failed disable/delete retry in addition to playback/drain
 checks. Actual idle heap recovery and first-sound latency need device validation.
+
+The headless media service uses `audio_i2s_stream_stop_checked()` to retain
+its worker and power lease until stream teardown succeeds. The existing void
+stop wrapper remains for native callers.
+
+## Streaming microphone cleanup
+
+`audio_i2s_mic_stream_stop_checked()` reports RX disable/delete failures and keeps
+the channel handle for a later retry. A successful disable followed by failed
+delete retries only deletion. Startup also retains failed partial cleanup and
+retries it before allocating another channel. An already-running stream accepts
+an idempotent start only at the same sample rate.
+
+An atomic operation guard serializes start/read/stop without allocating a lock.
+Contending start/stop calls return timeout; contending reads return zero. The
+300 ms SDK read timeout is passed in milliseconds, not FreeRTOS ticks. Invalid
+or oversized read counts are rejected. The legacy void stop wrapper reports a
+failed cleanup but retains the resource; it does not provide completion proof.
+New capture owners must use checked stop and retain their lifecycle ownership
+until it succeeds. The owned `audio_i2s_mic_session_start/read/stop` API requires a stable non-NULL
+token. Other owners cannot read, stop or reuse the channel, including after
+failed cleanup. Legacy calls share a distinct reserved token and cannot steal
+a Companion capture. Legacy clients still share their token with each other. Owned stop reports
+`ESP_ERR_NOT_FOUND` for another owner; a hardware `ESP_ERR_INVALID_STATE`
+remains a cleanup failure and must be retried.
+
+`tools/host_link/test_mic_lifecycle.py` compiles the production functions with
+ASan/UBSan and explicit I2S fakes. It covers 100 cycles, creation/init/enable
+failures, failed disable/delete retries, sample-rate mismatches, malformed read
+lengths and reentrant stop/start during a read. This is not a hardware/DMA test.

@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 # System Time - P4
 
 Central wall-clock owner for `firmware_p4`. The HighBoy V2 has no battery-backed RTC, so wall-clock time is volatile across power cycles: the P4's internal RTC timer runs while powered but resets on power-off. Time must be injected from an external source every power cycle (console, companion app over `host_link`, or SNTP via the C5) and is maintained by the internal timer until the next power loss. The whole system runs in UTC.
@@ -56,7 +73,7 @@ Fixes the timezone to UTC and seeds the clock to the later of the firmware build
 ```c
 esp_err_t sys_time_set(time_t epoch, sys_time_source_t source);
 ```
-Apply a wall-clock time from a real source. Sets the clock, marks it `SYNCED`, records `source`, and persists the value to NVS. Returns `ESP_ERR_INVALID_ARG` if `epoch` is below `SYS_TIME_EPOCH_MIN`, `ESP_FAIL` if `settimeofday` fails, `ESP_OK` on success.
+Apply a wall-clock time from a real source. Sets the clock, marks it `SYNCED`, records `source`, and persists the value to NVS. Returns `ESP_ERR_INVALID_ARG` if `epoch` is below `SYS_TIME_EPOCH_MIN`, `ESP_FAIL` if `settimeofday` fails, or the NVS error if persistence fails. The running clock may already have changed when persistence fails; callers must not report a successful save. Each NVS write and commit is checked and the handle is closed on failure.
 
 ### `sys_time_state`
 ```c
@@ -90,3 +107,16 @@ Format the current time with `strftime` (UTC fields) into `out`. Sets `out` to `
 | `SYS_TIME_NVS_NS` | `"systime"` | NVS namespace for last-known time. |
 | `SYS_TIME_NVS_KEY_EPOCH` | `"last_epoch"` | NVS key: last synced epoch (`u64`). |
 | `SYS_TIME_NVS_KEY_SRC` | `"last_src"` | NVS key: last sync source (`u8`). |
+
+## Companion clock editor
+
+Configuration section 8 reads/writes an eight-byte little-endian Unix timestamp.
+Writes accept 2025-01-01 through 2099-12-31 UTC and use the existing deferred
+configuration ticket/status path on the internal UI task stack; the Host Link
+worker does not write NVS from its PSRAM stack. The browser date field is
+explicitly UTC, validates calendar dates without normalization, and can copy the
+browser clock before the user applies it. Closing waits for a pending operation;
+disconnect discards late presentation updates. This does not promise a
+battery-backed RTC or change the boot estimate policy.
+
+Host validation: `tools/host_link/test_clock_persistence.py` injects failures at NVS open, both writes and commit, and checks handle cleanup. `tools/host_link/test_config.py` verifies epoch bounds, exact wire size and deferred save status. Browser tests cover UTC conversion, date validation and late replies after disconnect. Device/visual acceptance remains pending.

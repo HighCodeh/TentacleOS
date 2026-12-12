@@ -19,6 +19,23 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 The **Storage API** provides a unified, backend-agnostic interface for file system operations in the Highboy project. It abstracts the underlying storage mechanism (LittleFS, SD Card, etc.), allowing developers to perform file and directory operations using a consistent set of functions without worrying about low-level details or mount points.
 
+## Radio snapshot persistence
+
+`tos_config_save_wifi_snapshot()` serializes a bounded, caller-owned Wi-Fi
+configuration to the normal SD configuration path through the existing checked
+writer. It does not modify `g_config_wifi`; the connection-settings worker
+publishes its snapshot only after successful persistence. Strings are checked
+for termination before JSON serialization, and allocation/write errors propagate
+to the caller. Host tests exercise separate candidate/global values, allocation
+failure and a failed write. Hardware SD failure recovery remains separate.
+
+`tos_config_save_ble_snapshot()` provides the same checked persistence for a
+caller-owned Bluetooth preset, including name, connection limit, visibility and
+the explicit radio preference. It never changes `g_config_ble`. The connection
+service validates semantic limits and publishes the saved copy only after the
+write succeeds. Host tests cover failed writes, unterminated names and each
+serializer allocation failure without changing the active configuration.
+
 ## Features
 
 - **Unified Interface**: Same API for internal flash (LittleFS) and external SD cards.

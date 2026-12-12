@@ -52,7 +52,10 @@ Read copies the configuration into the native receiver, which applies the full
 profile and overrides through `cc1101_set_radio_config()` before starting RMT.
 The receiver's RAW mode accepts the same configuration. The configuration screen
 does not acquire or power the radio. Settings survive navigation in RAM, not a
-reboot; the default remains AM270 at 433.92 MHz. Frequency/hopping is selected
+reboot; the default remains AM270 at 433.92 MHz. The Companion WebUI reads and edits
+this same RAM snapshot through authenticated Host Link commands, including modem
+steps and RAW RSSI gating; configured capture/analyzer requests use the complete
+profile. Settings changes are rejected while its capture/analyzer worker is active. Frequency/hopping is selected
 separately and preserves overrides. Saved files retain the capture's preset,
 frequency and customized radio values; replay uses those instead of current
 menu settings. See the [driver contract](../cc1101/README.md#preset-management)
@@ -458,6 +461,10 @@ bool subghz_spectrum_get_line(subghz_spectrum_line_t *out_line);
 ```
 - Task stack: 4096 bytes, `SYS_CORE_RADIO`. Priority comes from `sys_prio.h`: the `SYS_PRIO_BACKGROUND_LO` band (lowest non-idle background work), so the sweep never contends with the renderer or latency-sensitive services.
 - Thread-safe reads via `subghz_spectrum_get_line`.
+- A new run returns no line until its first complete sweep is published. Startup,
+  cancellation before completion and radio initialization errors must not expose
+  a zero-filled frequency range. The same snapshot contract applies to native
+  consumers and Host Link streaming over Web, BLE and USB.
 - Start rejects zero steps, unsigned overflow and unsupported frequencies at any
   sampled bin before acquiring the radio. Busy/allocation/task failures are returned.
 - Failed tuning, RX entry or RSSI reads stop the sweep without publishing partial

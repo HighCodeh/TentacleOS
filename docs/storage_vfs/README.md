@@ -1271,6 +1271,13 @@ of releasing a card or FatFS context still in use. Health probes hold the same
 guard across their complete write/read/remove sequence. A busy probe is skipped,
 not reported as a media failure requiring remount.
 
+`vfs_sdcard_remount()` retains the same lifecycle guard across unmount and mount.
+It rejects open files/directories before teardown, stops after any failed step,
+and also supports mounting an already-unmounted card. It never formats the card.
+The Companion remount command uses this service instead of separate deinit/init
+calls, avoiding an ownership gap between them. Host regression coverage is
+`python3 tools/host_link/test_storage_remount.py` (production function with fakes).
+
 Formatting first suspends FatFS, rejecting open files/directories and preventing
 new opens while the volume is being rewritten. Allocation failure restores the
 original mount; a failed remount releases the retained context exactly once.
@@ -1301,3 +1308,15 @@ C5 open-file descriptors retain the backend, native descriptor, flags and use
 state. They do not duplicate the pathname: operations on an open file never read
 that copy. This removes 32 unused 256-byte path buffers from internal RAM without
 changing the descriptor count or filesystem API. Directory paths are unchanged.
+
+
+## Device read/write benchmark lifecycle
+
+`vfs_sdcard_benchmark()` takes the non-blocking SD lifecycle lease for the native
+screen's synchronous one-MiB test. `vfs_sdcard_benchmark_progress()` is the worker
+variant: its caller must hold that lease through completion. A callback reports
+weighted write/read progress and may cancel between 64-KiB chunks; 100% is
+reported only after verification, close and removal succeed. Disk calls are not
+forcibly interrupted. The buffer is explicit PSRAM with no internal fallback.
+The Companion worker uses this API; its wire lifecycle is documented in
+[System commands](../host_link/system-commands.md#asynchronous-microsd-readwrite-test).

@@ -48,7 +48,17 @@ FAST sends one bounded pass; VERIFIED sends two. The Flipper's “Sent; check Hi
 Boy” means local transmission completed, not that a receiver acknowledged it.
 Existing firmware TX restrictions are preserved. Use the shielded test setup.
 
-The current checkout starts and stops RF audio through the native UI. The
+The current checkout starts and stops RF audio through the native UI.
+The service also provides owner-scoped start/stop/active calls for the upcoming
+Companion adapter. An owner token must remain valid until cleanup finishes.
+The native wrappers use a private owner; their stop call cannot cancel a session
+started by another owner. Failed task creation releases ownership, while a stop
+request retains it until the worker publishes inactive after hardware cleanup.
+The [Companion contract](../host_link/subghz-commands.md#rf-audio-remote-sessions)
+now exposes owned start/status/stop with a poll lease and disconnect cleanup.
+The WebUI Sub-GHz page includes a FAST/VERIFIED dialog with separate reception
+and playback progress and packet/CRC diagnostics. Closing stops and waits for
+cleanup. Visual and physical acceptance remain pending. The
 historical bench used external console integration with `audio rf live/start/status/stop`;
 those RF subcommands are not present in this checkout's `cmd_audio.c`.
 The service snapshot includes bytes,

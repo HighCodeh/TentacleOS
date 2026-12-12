@@ -27,9 +27,94 @@ contains Handshake capture and raw/beacon/EAPOL PCAP modes, with separate sectio
 for live monitoring and capture to SD. BACK returns to the owning group, preserving its selection.
 SSID notebook stores editable names, not saved connection credentials. Previously
 called Known networks, it lives in Scan & Recon. Saved passwords remain managed
-by Connect to network. Radio initialization and operations are unchanged by these groups.
+by Connect to network. The Companion hotspot status command reads the C5 AP
+configuration (SSID, configured channel, authentication, client limit and hidden
+flag) without exposing the password or changing radio state. AP mutation remains
+blocked while the browser depends on that AP; see the
+[wire contract](../host_link/wifi-commands.md#hotspot-status).
+
+The Companion WebUI can list credential names through the
+C5's bounded pagination API without retrieving passwords. Forget operations use the
+same FIFO writer as successful connection saves and report completion separately;
+they do not disconnect an active station. See [the wire contract](../host_link/wifi-commands.md#saved-credential-names). Radio initialization and operations are unchanged by these groups.
 Connection preferences remain under Settings → Connections; that editor saves
 on BACK and contains no external-network connection shortcut.
+
+## Capture while Companion owns the AP
+
+The P4 `wifi_sniffer_start_current_channel(type)` entry point uses the existing
+native SD capture writer and its normal stop/flush lifecycle, but sends the explicit
+preserve-channel flag to C5. It does not request channel hopping or a band change.
+RAW/beacon capture uses the normal PCAP file path; EAPOL/PMKID keeps the existing
+per-AP storage behavior. Invalid types are rejected before touching storage, and a
+failed session start closes the opened capture. The status snapshot retains the final bytes after close, including
+per-AP captures, and propagates writer-queue errors during shutdown.
+Existing local capture entry points
+retain their original channel-selection payload.
+
+The Companion native SD adapter now exposes this entry point for RAW, beacon, probe, EAPOL and PMKID capture
+through Wi-Fi operations 0xB0–0xB3 (including cached per-AP details), with a worker and ticketed status/stop. The WebUI browser PCAP export is a separate bounded,
+best-effort stream and does not run this native writer. Host fault-injection tests
+cover the payload, SD open failure and session-start cleanup; device throughput and visual validation remain pending.
+
+The Web capture dialog acknowledges Stop immediately as waiting for file close,
+including while START or a status request is in flight. A delayed Recording
+snapshot cannot overwrite that stopping feedback. Browse/start remain disabled
+until firmware confirms a terminal state; failed cleanup retains the retry
+control. This presentation change uses the existing shared capture contract.
+
+## Network survey while Companion owns the AP
+
+The C5 exposes `wifi_service_companion_ap_is_reserved()` as an atomic lease
+snapshot for cross-radio coexistence. It stays true during temporary AP borrowing
+and unsuccessful cleanup; BLE scanning uses it to retain Wi-Fi airtime while
+the embedded Companion controls the device.
+
+While the embedded WebUI holds its AP lease, the normal survey service scans one
+channel at a time, with at most 120 ms scan dwell, a separate 120 ms SDK
+home-channel dwell and a 500 ms task delay after each completed channel.
+The latter deliberately leaves more time before requesting another scan; it
+does not guarantee radio airtime. It explicitly requests the SDK's coexistence
+background-scan/home-channel behavior. It does not change the selected band,
+Wi-Fi mode, AP configuration or channel configuration; the caller's band filter
+is intersected with the current driver's band mode. The existing 42-channel
+catalog is shared with progressive native scans, and the SDK continues to reject
+channels disallowed by its regulatory policy. Five-GHz passes are passive.
+
+Each Companion pass logs one timing summary, including errors: total microseconds,
+SDK scan call count and the longest `esp_wifi_scan_start` duration/channel.
+It records no SSIDs/BSSIDs. The maximum measures the blocking SDK call, while
+the total also includes pacing and result collection; neither proves actual AP
+airtime. Host tests inject a slow channel and failures to verify the measurements.
+
+One bounded temporary result batch is allocated in PSRAM and freed at completion
+or failure. BSSIDs are merged into the existing PSRAM result cache; when full,
+stronger observations replace the weakest entries. Failures clear the result
+count so old results are not presented as a fresh scan. Outside the Companion AP
+lease the existing scan behavior remains unchanged. The existing asynchronous
+runner keeps SPI command handling independent from the scan worker. Compact and
+detailed AP scans, and the generic network scan, reject an active radio session
+with `BUSY` before starting; they must not stop promiscuous capture owned by that
+session. Allocation and worker startup are skipped for busy AP-scan requests.
+
+The 500 ms inter-call delay is a strategy awaiting physical validation, not a
+confirmed fix. A prior 120 ms-delay run disconnected on a five-second HTTP
+request deadline even though the longest SDK scan call was 402 ms and no
+HTTP send reached the 250 ms warning threshold (pass total 13.938 s, 42 calls).
+Separating the delays keeps the SDK home dwell within its supported 30–150 ms
+range while increasing the opportunity for AP/HTTP service between scans.
+Forty-one successful-channel delays add 20.5 seconds to a pass; expected full
+scan time is around 30 seconds, still subject to the 60-second acceptance limit.
+HTTP, bridge and credit timeouts are unchanged. The previous all-channel 100–300 ms scan could overlap
+browser disconnection, but timing alone did not establish the failure's cause:
+the SDK already documents a 30 ms default home-channel dwell. See the
+[Espressif scan scenarios](https://docs.espressif.com/projects/esp-idf/en/latest/esp32c5/api-guides/wifi-driver/station-scenarios.html):
+the driver determines foreground/background scanning. Physical validation
+must confirm that the C5 actually services AP clients between these passes,
+including dual-band and repeated survey use. `test_companion_wifi_scan.py`
+executes the production pacing/merge code with driver fakes and ASAN/UBSAN; it
+checks bounds, band preservation, regulatory rejection and allocation/error
+cleanup, not actual RF airtime or an uninterrupted browser connection.
 
 ## TCP and UDP port scanning
 
@@ -1135,3 +1220,21 @@ Disconnect logs include the SDK reason code without logging passwords.
 `python3 tools/highboy/tests/test_wifi_wpa3.py` executes the connection function
 with driver fixtures for fresh/saved credentials, PMF/SAE and open networks.
 The Samsung S25 hotspot handshake still needs physical confirmation.
+
+### Companion capture preparation
+
+The C5 sniffer provides `wifi_sniffer_start_current_channel()` for the
+WebUI packet monitor. It reads the current channel, leaves channel/band and
+hopping configuration untouched, and preserves them on stop. This is not
+all-channel capture and the browser explicitly labels it as current-channel monitoring. The SPI sniffer adapter accepts an
+explicit preserve-channel flag and rejects ordinary retuning while WebUI owns
+its AP. The ordinary
+sniffer entry point retains its channel selection behavior.
+
+Capture startup uses `wifi_service_promiscuous_start_checked()`: filter, callback
+and enable errors propagate instead of reporting an active capture. Existing
+promiscuous ownership is rejected without replacing its callback. Failure clears
+the new callback; a failed hopping start unwinds its hopper. Host fault-injection
+tests cover the checked driver sequence; AP coexistence still requires device
+validation. The browser counter monitor is wired through the existing session
+adapter; PCAP recording and export remain separate pending work.

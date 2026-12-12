@@ -26,6 +26,24 @@ This component manages the Bluetooth Low Energy (BLE) functionality of the devic
 - **Stack:** Apache NimBLE (via `nimble_port`)
 - **Dependencies:** `nvs_flash`, `storage_assets`, `cJSON`, `esp_random`
 
+## Saved advertising preferences
+
+Companion WebUI reads the C5's saved generic advertisement name and peer limit,
+using the same service that persists native preferences. It does not start the radio
+just to read settings. Save completion is distinct from applying the values to an
+already initialized NimBLE stack: disable/enable BLE to use the new preferences.
+The wire getter returns the compiled limits so the browser does not assume them.
+See [the Companion contract](../host_link/bluetooth-commands.md#2-service--radio-control).
+
+## Device-follow samples
+
+The C5 retains a synchronized bounded RSSI snapshot for the selected address,
+independently of an optional local callback. Stop, host reset, teardown and scan
+completion invalidate it. The P4 can read it using the checked service getter;
+see [the wire contract](../host_link/bluetooth-commands.md#3-scan--device-tracker).
+UI polling and Companion ownership integration are still pending. No hardware
+tracking acceptance is claimed by the host snapshot tests.
+
 ## Boot and user preference
 
 The C5 INIT, START, STOP and DEINIT commands use the same ownership handoff:
@@ -135,13 +153,36 @@ typedef void (*bluetooth_service_sniffer_cb_t)(
 
 esp_err_t bluetooth_service_start_sniffer(bluetooth_service_sniffer_cb_t cb);
 ```
+While the embedded Companion holds its AP lease, BLE discovery, passive monitoring
+and RSSI tracking use a 20 ms scan window in a 100 ms interval (32/160 in
+NimBLE 0.625 ms units), leaving airtime for the controlling Wi-Fi connection.
+Without that lease, the existing NimBLE default scan parameters are retained.
+This reduces advertisement sampling duty during Web control; it does not alter
+packet decoding, session IDs or heartbeat deadlines. The lease is queried
+atomically and cannot block the radio worker. Host coverage is in
+`tools/host_link/test_ble_web_coexistence.py`; RF coexistence still requires
+validation on the paired device.
+
 Starts a passive BLE sniffer (raw advertisement capture). `cb` is invoked for each received advertisement with the advertiser address, address type, RSSI, and the raw advertisement bytes.
 
 #### `bluetooth_service_stop_sniffer`
 ```c
 void bluetooth_service_stop_sniffer(void);
 ```
-Stops the BLE sniffer.
+Stops the BLE sniffer. The passive-monitor session uses
+`bluetooth_service_stop_sniffer_checked()` and `ble_sniffer_stop_checked()`:
+a controller cancellation failure retains the callback, buffers and C5 session.
+The session watchdog retries cleanup, and P4/Companion STOP reports busy until
+confirmed; a failed stop cannot admit another session. Discovery timeout similarly
+retains its scan/lifecycle guard while retrying controller cancellation every
+100 ms, instead of announcing an idle radio while scanning continues.
+Legacy void stop callers detach their callback and mark the service faulty on
+cancellation error, so released caller buffers cannot receive new callbacks and
+the next initialization requires controller recovery. Checked callbacks run
+outside the session-manager mutex. Fault-injection tests cover cancel failure,
+retry, successful final acknowledgement and rejected reentry in
+`test_ble_web_coexistence.py`, `test_checked_session_stop.py`,
+`test_session_ack.py` and `test_stream_session.py` under `tools/`.
 
 On the integrated P4 build, the service proxies stream callbacks from the C5
 through the SPI polling task. C5 receives advertisements through the NimBLE host
@@ -374,3 +415,77 @@ These are host regressions, not device qualification. Build and update both C5
 and P4 for the paired lifecycle change. Validate cold boot off, explicit on/off
 across reboot, repeated entry/exit, HID/GATT handover and recovery after a real
 controller or SPI error on hardware.
+
+## Companion advertisement monitor
+
+The WebUI opens the existing C5 BLE sniffer (`BT/0x61`) through the P4 owned
+Host Link stream adapter. START returns a session ID; the browser sends periodic
+session heartbeats and queues STOP after pending commands. Closing or losing the
+transport drains outstanding work; the existing P4/C5 watchdogs retire abandoned
+sessions. Failed STOP remains retryable. This observes advertisements, not BLE
+connection traffic, with the native 31-byte payload limit.
+
+The browser retains the latest 128 records and renders at one-second intervals.
+It shows address, address type, signed RSSI and hexadecimal advertisement bytes.
+Counts describe received transport records, not every over-the-air packet; native
+queues can drop frames. The parser rejects malformed lengths and address types.
+Host/browser fixtures cover bounds, pending START, lost acknowledgement, retryable
+STOP and disconnect without offline requests. Physical radio and visual acceptance
+remain pending.
+
+### Exposure beacon view
+
+The Companion exposure view filters that owned advertisement stream for service
+UUID `0xFD6F`, in Service Data or complete/incomplete 16-bit service UUID lists,
+matching the native `exposure_notification.c` parsing criteria. Classification
+happens in the browser using the actual C5 advertisement bytes; it does not start
+a second scanner or allocate a second C5 device list. Up to 100 addresses are
+retained, refreshed on a match and expired after more than 60 seconds without a
+received match while the view polls. Repeated addresses update their RSSI.
+The view reports matching frames, retained addresses and capacity drops. A match
+is a protocol signature, not a medical diagnosis or proof of exposure. The shared
+monitor cancellation/heartbeat lifecycle applies. Parser, deduplication, TTL and
+capacity checks have host tests; physical beacon acceptance remains pending.
+
+### Detector start contract
+
+Tracker/skimmer detector starts return `bool`, unlike the ESP error-returning
+sniffer. The C5 dispatcher admits a detector session only after `true`; `false`
+returns an error without opening a session. If session creation fails after start,
+the existing rollback stops that detector. `tools/bluetooth/test_detector_dispatch.py`
+executes both production dispatcher cases and the session helper with sanitizer
+checks for service failure, detector failure, success and rollback. This does not
+validate the detector heuristics or complete their WebUI integration.
+
+### Synchronized detector snapshots
+
+`tracker_detector_snapshot` and `skimmer_detector_snapshot` copy the result list
+while holding the detector's list mutex. Callers supply bounded storage; no
+scanner-owned array pointer escapes. An insufficient capacity returns
+`ESP_ERR_INVALID_SIZE` and the required count without a partial copy. A lock
+timeout returns zero count/inactive outputs and `ESP_ERR_TIMEOUT`, so callers must
+check the error instead of interpreting it as an empty successful scan. Before
+initialization, the snapshot is empty and inactive. These accessors are a basis
+for the explicit result transport; their addition alone does not expose a WebUI
+detector. `tools/bluetooth/test_detector_snapshot.py` executes the production
+functions under sanitizers with lock failure, capacity, copy-isolation and empty
+cases. It does not emulate the radio or prove task scheduling on hardware.
+
+### Companion detector results
+
+Bluetooth command `0x7c` reads one tracker (kind 0) or suspicious-module (kind 1)
+record using a six-byte request: kind, little-endian session ID, index. The
+10-byte reply header contains version 1, kind, active flag, count, index, valid
+flag and session ID. A valid reply is 97 bytes, adding address/type, signed RSSI,
+age in milliseconds, tracker type, 32-byte name, 32-byte reason and ten sample
+bytes. Session identity and detector operation are checked around the synchronized
+snapshot. The temporary native record array uses checked PSRAM allocation and is
+freed on every exit. New detector starts reset the result count under the mutex.
+
+The Companion views show up to 50 records and label matches as heuristics.
+They serialize start/read/stop, reject stale replies, retain the last successful
+refresh on errors and stop on close or session expiry. A traversal is a sequence
+of consistent records, not an atomic full-list snapshot. Validate the native wire
+with `python3 tools/bluetooth/test_detector_wire.py`; browser parsing and
+cancellation are covered by `tests/ble_detector.test.mjs` in Companion Web.
+These host tests do not establish RF detection accuracy or hardware acceptance.

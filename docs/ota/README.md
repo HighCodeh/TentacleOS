@@ -174,6 +174,43 @@ kernel_init();
 ota_post_boot_check();
 ```
 
+## Persistent update history
+
+P4 appends diagnostic events to `/sdcard/update/ota-history.jsonl` when the
+microSD is mounted. At 64 KiB the file rotates to
+`ota-history.previous.jsonl`, replacing the previous rotation. Each event is
+flushed, synchronized and closed; this is bounded history, not a flash journal
+or a replacement for the independent recovery mechanism.
+
+Network updates record step completion, errors (including the failing stage),
+cancellation, image finalization, boot-partition selection, C5 confirmation and
+migration staging. Every successful system startup records the actual P4
+running/selected addresses, OTA state and running ELF SHA-256. Pending images
+record `boot_confirmed` only after local health checks, SDK confirmation and
+migration confirmation succeed. Retained invalid/aborted slot states and restored
+layout states are reported as observations: they can refer to an earlier attempt.
+A completed download or verified write alone does **not** mean a confirmed boot.
+
+`tools/flash.sh` uses the P4 console's `ota-log` command before and after cable
+updates (P4 or C5, application-only or full). Host events include the expected
+ELF SHA and update mode. `host_write_verified` records the host's successful
+write/verification/reset workflow, separately from firmware boot validation.
+C5 host success also requires the existing link-health check; network C5
+confirmation additionally verifies its expected ELF hash and VALID state.
+
+The history is best effort: it cannot be written while P4 is in ROM, before SD
+mount, with USB Storage owning the card, or if the card fails. A flash failure
+that leaves P4 unable to boot therefore remains in the **PC flash log**, and an
+unmatched start/staged event is inconclusive rather than success. Older firmware
+without `ota-log` is supported with an explicit host warning. `--check` and
+`--validate-build` do not send audit commands. No passwords or server URLs are
+recorded. `time` depends on the device clock; `uptime_ms` is monotonic per boot.
+
+Host validation: `python3 tools/ota/test_audit.py` exercises production JSON
+writing, escaping, running SHA, retained rollback state, rotation and SD failure
+recovery, plus cable console routing. Hardware power-cut persistence and real
+rollback still require device validation.
+
 ## sdkconfig
 
 Required:

@@ -109,6 +109,10 @@ NFC cues do not request vibration. Vibration settings only edit enable and
 intensity; there is no test pulse, driver probe or refresh timer in that screen.
 Intensity defaults to 80% and is adjustable from 20–100%. Both settings persist
 in system.conf when leaving with BACK; save failures are reported.
+Companion WebUI exposes the same enable flag and intensity in Sound & haptics.
+Intensity uses checked CONFIG section 9 (20–100%), updates the feedback service
+and saves system.conf; it does not start a pulse. Browser edits are serialized
+and report persistence failures.
 
 The shared board-service status polling still serves amplifier, USB and haptic
 reset/interrupt ownership. Restricting motor requests reduces their extra board

@@ -156,6 +156,29 @@ project `CMakeLists.txt`. Existing examples: `Applications/gameboy`,
   tests and documentation links together. Reconfigure and build affected targets;
   do not rely on an old build's source glob or a successful compile alone.
 
+## Companion feature parity — mandatory
+
+Whenever a user-facing firmware feature is added or changed, maintain parity in
+the same change across the native interface, the WebUI served by the Highboy's
+embedded HTTP server, and the normal Companion over BLE and USB. This includes
+actions, settings, results, progress, errors and cancellation where applicable.
+Every feature must have a documented protocol contract and firmware handlers
+usable by all supported Companion transports; a native-only implementation or
+a browser-only endpoint is not sufficient.
+
+Reuse the shared services and Host Link contracts rather than duplicating feature
+logic per transport. Keep P4/C5 protocol definitions synchronized, update client
+adapters and subsystem documentation, and validate ownership, disconnect cleanup
+and reentry. An operation or transport that cannot be supported must expose an
+explicit unsupported/busy result with its reason, not a success placeholder.
+Do not claim parity based only on menu entries, mocks or a successful build.
+
+At the end of each task, explicitly list what could not be implemented, accessed
+or verified, why, and what remains necessary to complete it. Distinguish missing
+implementation from untested hardware behavior and unavailable client code.
+If nothing remains, state that there are no outstanding limitations for the
+requested scope. Do not silently omit unfinished items or redefine them as done.
+
 ## Memory placement
 
 Prefer PSRAM for buffers, tables and other bulk data whenever the access context

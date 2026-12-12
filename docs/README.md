@@ -39,6 +39,7 @@ below; in-tree READMEs point to it.
 | `subghz_capture` | [README.md](subghz_capture/README.md) - copied RMT acquisition queue |
 | `rf_audio` | [README.md](rf_audio/README.md) - native RF audio receiver |
 | `header_spi` | [README.md](header_spi/README.md) - app-owned external SPI/GPIO |
+| `media_player` | [README.md](media_player/README.md) - headless microSD audio playback |
 | `audio_i2s` | [README.md](audio_i2s/README.md) - I2S audio output driver |
 | `aw8623` | [README.md](aw8623/README.md) - haptic playback and diagnostics |
 | `bad_usb` | [README.md](bad_usb/README.md)  |
@@ -83,6 +84,10 @@ below; in-tree READMEs point to it.
 | `lvgl` | [README.md](lvgl/README.md)  |
 | `mqtt` | [README.md](mqtt/README.md) - C5 MQTT transport and Meshtastic UI integration |
 | `muse` | [README.md](muse/README.md) - P4 PTT and C5 pairing/runtime integration |
+| `nfc_emv` | [README.md](nfc_emv/README.md) - owner-scoped EMV inspection service |
+| `nfc_config` | [README.md](nfc_config/README.md) - owned field, regulator and checked diagnostics service |
+| `nfc_profile` | [README.md](nfc_profile/README.md) - native dump validation and bounded identity snapshots |
+| `nfc_p2p` | [README.md](nfc_p2p/README.md) - shared NFC-DEP/LLCP/SNEP transfer and cleanup |
 | `nfc` | [README.md](nfc/README.md) - NFC read/write application |
 | `ota` | [README.md](ota/README.md)  |
 | `ota_migration` / `ota_recovery_boot` | [README.md](ota_migration/README.md) — fixed-journal layout migration |
@@ -92,6 +97,7 @@ below; in-tree READMEs point to it.
 | `power_manager` | [README.md](power_manager/README.md) - battery, USB input budget and power-state management service |
 | `qmi8658a` | [README.md](qmi8658a/README.md) - synchronized six-axis SPI driver |
 | `recovery` | [README.md](recovery/README.md)  |
+| `rfid_store` | [README.md](rfid_store/README.md) - shared in-memory RFID session tags |
 | `rf_frontend` | [README.md](rf_frontend/README.md) - shared NFC/LF antenna and native RFID ownership |
 | `sd_card` | [README.md](sd_card/README.md)  |
 | `security` | [README.md](security/README.md) - isolated paired security configuration and provisioning boundary |
@@ -104,6 +110,7 @@ below; in-tree READMEs point to it.
 | `SubGhz` | [README.md](SubGhz/README.md)  |
 | `flipper_subghz` | [README.md](flipper_subghz/README.md) |
 | `sx1262` | [README.md](sx1262/README.md) - Semtech SX1262 LoRa radio transceiver driver |
+| `sys_metrics` | [README.md](sys_metrics/README.md) - shared P4 die-temperature sensor |
 | `sys_monitor` | [README.md](sys_monitor/README.md)  |
 | `sys_prio` | [README.md](sys_prio/README.md)  |
 | `sys_time` | [README.md](sys_time/README.md) - system clock / RTC time service |

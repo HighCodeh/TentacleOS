@@ -34,7 +34,33 @@ the display through its ABI. Navigating away from that display revokes its lease
 and requests stop. Closing the script display returns to Scripts. A second script cannot start until
 the previous worker has released its interpreter and source buffer.
 
-The browser lists up to 16 files in that directory. Names are limited to 63
+Companion starts a remote run with display access blocked for that run's lifetime.
+Consent still grants the declared capabilities, including `0x20` for LED control.
+The binding dispatcher rejects `ui.*` operations except read-only `ui.metrics`;
+an attempted screen operation reports a script error without hiding or closing
+Companion. Remote cleanup resets the script LED but never closes the physical
+screen. Locally launched scripts retain their normal display lifecycle.
+
+The WebUI Scripts page shows the executing filename, named permissions and the
+latest 2,800 output bytes. Navigation requests stop before leaving. Responses
+from a previous page instance are discarded; connection loss hides consent and
+disables execution controls until reconnect. The browser reports an unknown
+interpreter state after disconnection rather than claiming stop completion.
+Choosing a script refreshes the interpreter state before enabling Run; it does
+not override a running interpreter or an unavailable status. Late picker results
+are discarded after navigation or disconnect. An explicit status refresh hides previous consent and disables Run/Stop/Allow/Deny
+until a valid current-session snapshot arrives. Automatic polling preserves the
+last acknowledged presentation until its reply arrives, so consent buttons do not
+disappear on every poll. User actions report command-gate contention instead of
+silently dropping the click; they are never deferred for later execution. Failed refreshes show an unavailable
+state and keep those controls disabled; Refresh remains available for recovery.
+An acknowledged snapshot restores only the actions valid for that interpreter
+state. Late responses from a retired page cannot restore controls.
+
+The native list shows up to 16 files; the WebUI uses the shared paginated file
+picker. Both accept only files directly in that directory. The WebUI validates
+the selected name before execution, preserving the previous selection on an
+invalid name. Names are limited to 63
 characters using letters, numbers, `_`, `-` and `.`, with a lower-case `.js` or
 `.lua` extension; names beginning with `.` and subdirectory paths are rejected.
 An empty or unavailable directory displays instructions rather than sample runs.

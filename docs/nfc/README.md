@@ -39,6 +39,26 @@ acceptance testing. See [High Boy integration](../highboy/README.md).
 - **Target IC:** ST25R3916B (validated IC type `0x06`; SPI mode 1, default clock 5 MHz)
 - **Card/library model:** `ui/screens/nfc/nfc_sim.c` (saved library persisted in NVS)
 
+## P2P transfer
+
+The native Share screen and Companion consume the same
+[P2P service](../nfc_p2p/README.md), with checked field/antenna/power cleanup.
+
+## Profile inspection
+
+The reusable [profile inspection service](../nfc_profile/README.md) uses native
+loaders to identify compatible SD dumps without starting RF hardware. Companion
+catalog integration is in progress.
+
+## Shared poll timing
+
+`nfc_poller_get_timing()` returns a synchronized guard/FDT/validation snapshot.
+Each exchange takes one snapshot so a configuration change cannot mix old and
+new timing fields midway through that exchange. Measured FDT reads also use the
+same short critical section; no radio waits run while holding it. The initial
+guard remains 0 µs. Configuration consumers must show the actual snapshot rather
+than assume the native selector's historical Normal default was already applied.
+
 ## Architecture
 
 ```text
@@ -99,7 +119,95 @@ screen rather than animating a simulated card. Read, write, scan, bank-card and
 emulation screens each register their own stop handler with the screen manager,
 so navigation or resource preemption stops the owning worker.
 Native operations run in background services and publish results to the UI.
+The protocol service also exposes owner-scoped start, status and nonblocking
+cancel entry points for remote adapters. A non-null owner identity must remain
+alive for the operation. Concurrent starts are rejected; only the matching owner
+can cancel or read that session's snapshot. Completed results remain readable
+until another start replaces the owner or the owner explicitly releases its session.
+`nfc_protocol_service_release_owned` requests cancellation without waiting and retires
+the owner when the worker finishes; an idle owner is retired immediately. Companion
+disconnect uses release, whereas user Stop uses cancel to retain inspectable results.
+A draining worker still blocks new operations and remains active for resource checks.
+Native start/cancel/stop wrappers use a
+private owner, so closing a native screen cannot cancel or wait on a remote
+session. Task-creation failure clears ownership and permits a later start.
+`nfc_protocol_service_start_read_owned` copies optional Plus, FeliCa Lite or
+Ultralight AES credentials into the owned operation. Native candidates remain
+unchanged. A scoped read without a supplied key does not inherit a native
+candidate. The copy is erased before publishing worker completion (including
+cancellation/error), or on task-creation failure. The remote Ultralight AES writer requires a successful file load by the same owner.
+It copies that snapshot into checked PSRAM buffers, consumes the request once and
+never reopens the source file. Target authentication uses the scoped workflow rather
+than a previously entered native key. Ordinary user pages are written by default;
+DataProtKey copying is separate and requires a known saved key. The browser resets
+confirmation when that option changes. Native UID/lock/configuration exclusions,
+cancellation and stop-on-error behavior remain. Completion means acknowledged
+writes, not read-back verification; the screen asks the user to read the tag afterward.
+Host admission, deterministic AES transport and browser tests cover this path;
+physical and visual acceptance remain pending. Other staged configuration
+setters remain local; remote adapters must retain exclusive workflow ownership
+and complete retirement before issuing new work.
 The `nfc_sim` model carries card metadata and saved-library entries.
+
+The raw Classic dump reader holds an SD lease through open/read/close and rejects
+read or close failures even when the byte count matches. Host fixtures cover
+unavailable storage, truncated/oversized dumps and I/O errors; workflow fixtures
+also cover cancellation before writing, progress snapshots and partial results.
+
+Companion file-loaded NFC-V profiles also have owner-scoped mutable-listener
+admission. It requires the same owner's completed file load and enables writes
+only in the in-memory listener copy. Starting a listener clears stale result
+validity before acquiring RF resources. A stopped mutable session can be saved by the same owner through
+`nfc_protocol_service_save_v_owned()`. The shared Plus/NFC-V copy worker reserves
+a collision-free `.session-N.nfc` path while holding the SD access lease through
+reservation, serialization and cleanup, preserves the source and retains the
+snapshot after failed persistence so the owner can retry. Success invalidates the
+snapshot only after the save succeeds. HostLink START selector 40 starts mutable file emulation using the completed
+load ticket; selector 41 saves its stopped session or retries a failed save. Each
+accepted action returns a fresh ticket, rejects stale requests and preserves the
+owner boundary. The WebUI exposes the same session-change checkbox for loaded Plus and NFC-V
+files, then offers Save session copy after stopping. Saved NVS library profiles
+remain read-only. Browser session and dialog tests cover load, stop, save and
+retry after failed persistence. Ownership, persistence and native listener tests cover admission,
+source preservation, failed close/write retries and memory behavior;
+physical acceptance remains pending.
+
+Saved NFC-V/SLIX library loading now has an owner-scoped service operation separate
+from file loading. It copies selection metadata, validates the current NVS identity
+and payload geometry in a checked PSRAM allocation, and publishes a read-only
+listener profile only after successful validation. Cancellation and failures clear
+the previous profile. Emulation requires the same owner's completed load. Host
+fixtures cover ownership, changed entries, allocation failures and cancellation;
+HostLink selector 39 accepts the selected 50-byte metadata record after the selector
+byte. A fresh ticket identifies the load; explicit emulation changes to selector 21
+using the same-owner completed load. The WebUI library exposes this action for
+ISO15693/SLIX alongside Texkom, with progress and cancellation. Dispatcher, session
+and dialog tests pass; visual and physical acceptance remain pending.
+
+The Companion Classic 1K inspector can write an ordinary block after explicit
+confirmation, using the existing authenticated block command and immediate read-back
+verification. Manufacturer block 0 and sector trailers remain protected. Changing
+the block, data or key clears confirmation; close waits for the request and antenna
+cleanup, and copied credentials/data are erased even after failed requests. This
+editor is distinct from the native whole-dump and NDEF text writer. The protocol
+service now has owner-scoped dump/text operations with copied inputs, live progress
+and cancellation forwarded to those native writers. HostLink START selectors 37
+(raw dump filename, up to 109 UTF-8 bytes) and 38 (NDEF text, up to 512 UTF-8
+bytes) return fresh operation tickets; embedded NULs and empty input are rejected.
+The browser session API copies and wipes these requests, and never automatically
+retries a lost write acknowledgement. The Classic write dialog selects a raw 1,024-byte .bin file through the shared
+device picker or accepts NDEF text with a UTF-8 byte count. Both require fresh
+confirmation after an input change, show native verification progress/results,
+and drain cancellation before closing. Browser fixtures cover validation, confirmation and failed-reply
+cleanup; physical/visual acceptance remains pending.
+
+Companion archive copying uses the native validated archive exporter with exclusive
+numbered-file creation and checked atomic storage. Command 0x16 shares the library
+mutation ticket/status/stop flow and holds the SD lease until cleanup. Cancellation
+before export prevents a write; once atomic export begins it finishes before release.
+The original and saved-card links remain unchanged. A lost acknowledgement requires
+refreshing the library rather than automatically repeating the copy. Host adapter and
+browser lifecycle tests do not substitute for device acceptance.
 
 Saved cards open their named action panel directly. Emulate copies that selection
 before navigation and filters SD dumps by the complete UID and protocol family;
@@ -163,6 +271,341 @@ panel that renders a card (`nfc_ui_card_panel`), an expanding concentric-ring
 fire-and-forget speaker cues (`nfc_ui_play_sound`: a rising blip on tag found, a
 tick on save). The Identify screen animates a per-technology checklist
 (NFC-A / NFC-B / NFC-F / NFC-V).
+
+Owner-isolation validation: `python3 tools/nfc_api/test_protocol_ownership.py`
+runs the production entry points under ASan/UBSan with a stubbed task creator.
+It covers invalid owners, concurrent starts, foreign cancellation, native stop
+isolation, completed snapshots, replaced sessions and allocation failure. It also
+executes the production worker's terminal critical section for success, error
+and cancellation to verify credential erasure and result publication. Acquisition
+and physical cards are not exercised by this host fixture.
+
+### Companion archive preview
+
+The shared file picker opens text `.nfc` captures up to 64 KiB. Identity fields
+and original text are displayed without claiming that a capture is complete.
+**Download original** exports the already-read Blob byte-for-byte; it does not
+reconstruct the file from preview fields or read the microSD a second time.
+The button remains disabled until the complete file transfer succeeds and while
+a mutation is pending. An invalid archive header reports a preview error but still
+permits downloading the original or opening a confirmed deletion. A failed or
+cancelled transfer never enables mutation controls.
+**Delete capture** opens a confirmation explaining native linked deletion. For
+recognized files, `nfc_library_delete_file` removes aliases and matching dumps
+for the UID/protocol family; otherwise supported malformed/unrecognized files
+are removed individually according to the native library rules. The original
+preview closes only after the mutation dialog drains pending storage requests.
+Companion command `0x1215` accepts filename length u8 followed by filename bytes
+(maximum 127, `.nfc` only, no path separators or traversal), relative to the NFC
+dump directory. It shares ticket/status/stop with rename and card deletion;
+a mounted microSD lease is held until the internal-stack worker retires. No RF
+operation can overlap this mutation. Host adapter tests exercise rejected paths,
+resource contention, task failure, cancellation, deletion errors and stale tickets.
+Closing/disconnecting releases the retained Blob; temporary download object URLs
+are revoked after dispatch. Larger captures remain downloadable through Files.
+Host test: `node --test firmware_c5/components/Applications/companion_web/tests/nfc_archive.test.mjs`.
+
+### APDU session ownership
+
+The APDU laboratory now reserves its owner and running marker before creating the
+worker. `nfc_apdu_lab_start_owned()` rejects overlapping admission;
+`nfc_apdu_lab_request_stop_owned()` requests cancellation without queue insertion
+or a blocking wait. `nfc_apdu_lab_is_active_owned()` stays true until RF and
+no-sleep cleanup completes. Task/queue allocation failure releases admission.
+The existing native wrappers use a private owner, so a native screen close cannot
+stop a future Companion-owned session. Cancellation is checked between activation
+attempts and before queued APDU exchanges; an exchange already in the driver
+still follows its native timeout.
+
+`tools/nfc_api/test_apdu_ownership.py` exercises production admission/stop entry
+points with mocked task/queue creation, including allocation failure, overlap,
+wrong-owner stop, cleanup retention and a worker finishing before task creation
+returns. It does not exercise the RF worker. Submission, status, history reads and history clearing also have owner-scoped
+entry points. Command admission checks owner/running/cancellation and queues with
+zero wait under the same critical section, preventing a stop/restart from inserting
+an old command into a new session. Existing APDU risk classification and explicit
+confirmation requirements are unchanged. Host tests cover wrong-owner access,
+queue-full errors and submission after stop. Transport and the browser workbench
+are still pending; these APIs alone do not expose a remote APDU feature.
+
+### Classic dump page formatting
+
+`nfc_mfc_dump_format_page` formats four blocks per page from a stable
+`nfc_mfc_dump_result_t`, with block/sector numbers and trailer identification.
+Unread bytes are `??`. Trailer Key A/Key B use the recovered-key flags and bytes;
+masked zeros returned by a card are not presented as known keys. Access bytes
+remain unknown when the trailer itself was not read. The function performs no
+allocation, RF operation or storage access. Its caller owns synchronization and
+must not pass a result while a worker is mutating it. Invalid bounds/geometry
+return an error; insufficient output capacity clears the output instead of
+returning a truncated page. The dump host fixture tests the last 4K sector,
+unknown/known keys and all undersized output capacities with UBSan.
+This formatter is a prerequisite for full-dump Companion inspection; the remote
+session and browser adapter are not connected to it yet.
+
+### Shared Classic dump loading
+
+`nfc_flipper_file_load_classic_dump` is the shared loader used by the native
+emulation screen. It dispatches `.nfc` to the existing complete Mini/1K/4K parser
+and accepts exact 1024-byte raw dumps with the native 1K UID/ATQA/SAK and trailer
+key mapping. Read errors, close errors and incorrect sizes clear the destination;
+no card buffers are allocated by this function. Callers own their buffer placement
+and lifetime. `tools/nfc_api/test_flipper_file.py` compiles production code with
+address/undefined-behavior sanitizers and checks both formats, malformed `.nfc`,
+raw truncation/trailing data and key extraction. Companion start selector 25 loads the selected dump through the same parser;
+status selector 26 identifies emulation. The completed load must belong to the
+same owner before emulation can start with a fresh ticket. The profile buffer is
+in PSRAM; the listener takes a session copy and does not overwrite the file.
+The protocol worker waits for listener cleanup on cancellation and reports an
+unexpected listener exit as an error. `test_classic_profile_load.py` covers load
+failure, cancellation, admission failure and delayed cleanup; protocol ownership,
+HostLink dispatcher and browser tests cover the new selectors, binary file selection, load-before-emulate and closing the new listener ticket. The shared saved-capture host suite also passes with native LVGL in both orientations. Physical Classic
+interoperability and the saved-profile dialog still need acceptance testing.
+
+### Companion protocol reads and saved profiles
+
+Saved MIFARE Plus SL3 profiles use start selector 27 and emulation status
+selector 28. The existing Plus profile buffer remains in PSRAM and is shared
+only within the serialized protocol service. The native loader retains unknown
+blocks/keys as unavailable. Emulation uses the native read-only listener callbacks;
+the worker retains the profile until listener cleanup finishes. A successful load
+by the same owner is required, and listener failure is not reported as success.
+`test_plus_profile_load.py`, the ownership/dispatcher fixtures and browser session
+tests cover admission, publication, cancellation and new-ticket handling. The service also has `emulate_plus_owned(owner, allow_writes)`: the mutable
+variant uses the native write callback against the in-memory profile, requires
+a completed load by the same owner and retains ownership through listener cleanup.
+The callback selection and owner rejection are covered by host fixtures. HostLink start selector 29 plus the four-byte completed-load ticket starts
+mutable replay. Selector 30 plus its stopped-session ticket saves a new
+`<source>.session-N.nfc` copy, shortening long source names at a UTF-8
+boundary so the result stays within the Companion file-picker/load limit,
+reserving a free name exclusively and checking
+close/atomic serialization before reporting success. Failed saves retain the
+snapshot for a same-owner retry; a running listener, foreign owner, stale ticket
+or already-saved snapshot is rejected. `test_plus_session_save.py` covers
+collisions, original-file preservation, write/close errors and success signaling.
+The WebUI offers an explicit session-changes checkbox after loading Plus, then a
+Save session copy action after stopping. Failed saves remain retryable; success
+removes the action. Browser session tests cover fresh tickets, rejected active
+saves and retries. If an acknowledgement is lost, Stop recovers the actual
+owned-session ticket before permitting a retry; it never reuses the previous
+load ticket. Visual and physical acceptance of these controls remain pending;
+physical interoperability is not established by these host tests.
+
+The service also exposes `write_plus_owned(owner, encrypted)` for a completed
+Plus file load belonging to that owner. It consumes the loaded PSRAM snapshot
+rather than reopening the source, uses the native ordinary-block writer and
+preserves its UID/trailer/key exclusions. Admission rejects running work and
+other owners; cancellation and native errors remain visible. Ownership and
+loaded-write host fixtures cover this path. HostLink START selectors 31 (encrypted) and 32 (plain authenticated) consume
+the completed-load ticket and return a new one. The WebUI exposes the transport
+choice and requires explicit physical-write confirmation after loading. Close
+and Stop drain the operation; results instruct the user to read back for
+verification and distinguish cancellation from success. Dispatcher/session/dialog
+fixtures cover admission, confirmation and cleanup; this is not physical write validation.
+
+ST25TB ordinary-block writing is also available to Companion after a successful
+read in the same owner session. START selector 33 carries the read ticket (four
+little-endian bytes), block index and four data bytes. Admission copies the bytes
+before starting the worker, rejects out-of-range blocks and consumes the read
+state with a new ticket. The native writer compares the physical UID with the
+last read and verifies written bytes by reading the block back. The WebUI requires
+explicit confirmation and exact hexadecimal input; Stop/Close use the shared
+cleanup path. Ownership, dispatcher, native writer and browser session tests cover
+the contract; rendered controls and physical interoperability remain unverified.
+
+The owner-scoped SLIX restore entry point `write_slix_owned(owner)` requires a
+completed NFC-V file load by the same owner and consumes the loaded snapshot.
+It does not reopen the source file. Native UID/geometry checks, locked-block
+rejection, counter exclusion, cancellation and per-block read-back remain in
+place. Remote restore uses only credentials carried by its loaded profile; it
+never inherits passwords configured through the physical screen. Remote reads
+without supplied credentials use no native candidates. Authenticated SLIX reads
+accept five optional four-byte passwords (read, write, privacy, destroy and
+EAS/AFI) as a copied, owner-scoped credential set. The mask accepts only bits
+0–4; AES flags/keys cannot be combined with SLIX. Working credentials are wiped
+by the existing completion/failure/release lifecycle. The native SLIX reader
+automatically saves the resulting `.nfc` profile, including supplied passwords;
+this capture is separate from global configuration. Browser inputs are cleared
+after submission, technology changes, Close and disconnect. Clearing fields
+before a read sends no password; it never changes card passwords. Native operations retain
+the native password configuration. The selector rejects unowned sessions and
+invalid password types. Ownership, credential-isolation and SLIX workflow
+fixtures cover admission, credential origin and snapshot reuse.
+HostLink START selector 34 consumes the completed-load ticket and returns a
+new ticket. The browser offers a separate confirmed restore action after loading
+NFC-V/SLIX, with status and shared Stop/Close cleanup. Non-SLIX files are rejected
+by the native writer. Rendered controls and hardware validation remain pending.
+
+Saved Texkom entries have dedicated `load_texkom_owned` and
+`emulate_texkom_owned` service entry points. Loading copies the requested NVS
+index and identity before worker creation, compares the loaded identity and frame
+size, and validates the frame with the native encoder. The temporary full NVS
+entry is explicitly allocated in PSRAM, wiped and freed; errors/cancellation do
+not leave a usable previous profile. Emulation requires a completed successful
+load by the same owner. Companion start selector 24 accepts exactly the selector
+followed by the 50-byte saved-library metadata record. It returns a fresh ticket;
+emulate (`0x24`) consumes the completed load ticket and returns a new ticket with
+status selector 22. The library offers “Load for emulation” only for Texkom cards,
+then requires a separate explicit Emulate action. Close uses the shared pending
+operation cancellation/drain lifecycle. Browser and dispatcher fixtures cover
+record snapshots, malformed input, busy operations and stale tickets; visual and
+physical acceptance of the saved-card flow remain pending.
+`tools/nfc_api/test_texkom_profile_load.py` covers production load publication,
+identity mismatches and allocation/encoding/cancellation failures; the ownership
+fixture covers copied input, concurrent requests and foreign-owner rejection.
+These are host tests, not physical Texkom acceptance.
+
+Authenticated NFC operations `0x20` (start), `0x21` (status) and `0x22`
+(stop) use the owner-scoped protocol service. Start accepts one selector:
+0 = Ultralight/NTAG, 1 = NDEF, 2 = ISO15693, 3 = FeliCa, 4 = DESFire,
+5 = ST25TB, 6 = SLIX, 7 = NTAG4xx, 8 = Texkom, 9 = MIFARE Plus.
+These selectors invoke native read operations; write and emulation operations are not
+accepted by this endpoint.
+Selectors 10–14 load saved Ultralight/NTAG, DESFire, FeliCa, NTAG4xx and Type 4
+NDEF profiles respectively. Their payload is selector plus 1–109 UTF-8 filename
+bytes without a NUL. The service additionally checks the full native path capacity
+and confines selection to `/sdcard/nfc/dumps`; separators, traversal and line breaks
+are rejected. File selection and worker admission are atomic under the service
+lock. The selected profile's previous-valid flag is cleared before launching, so
+failed loading cannot silently select the previous card. Task-creation failure
+releases ownership. The native loaders retain their existing behavior, including
+archive copies where applicable; this is stated in the WebUI. File reads run in
+the existing worker, not the transport task. DESFire/FeliCa/NTAG4xx loaded results
+support the same paged detail query as physical reads.
+
+Selector 23 loads an NFC-V/SLIX `.nfc` file from the same confined directory.
+The worker uses the native NFC-V parser directly into its existing PSRAM card
+buffer; it does not allocate another internal-RAM card. Admission invalidates the
+previous profile. Failure or cancellation wipes the partially loaded card and
+keeps it unavailable for emulation. A successful load reports UID, block geometry,
+AFI and DSFID. Operation `0x24` accepts this load ticket and returns a fresh ticket
+with emulation status selector 21. File-backed NFC-V emulation is read-only and
+does not overwrite the selected file. The browser exposes this as the sixth saved
+profile type. Host tests cover load failure/cancellation, owner isolation and the
+selector/ticket transition; physical NFC-V acceptance is pending.
+
+Operation `0x24` starts emulation from a completed file-load ticket (u32). The
+service atomically requires the same owner and a successful matching load; an
+old profile cannot be selected after a failed load or a change of owner. A new
+ticket is returned, with status selectors 15–19 matching the five loader types.
+Stop and disconnect use the existing worker cancellation/cleanup path. Disconnect
+invalidates the remote ticket and profile admission while retaining the active
+worker marker until cleanup completes; a new connection must load its own profile. DESFire
+and NTAG4xx retain their native identity-only emulation scope. This does not write
+to a physical tag. A new load is required before another emulation attempt.
+
+Operation `0x24` also accepts a successfully completed Ultralight (selector 0),
+FeliCa (3), DESFire (4), SLIX (6), NTAG4xx (7) or Texkom (8) read from the same
+owner. The new emulation ticket reports selectors 15, 17, 16, 21, 18 and 22
+respectively. The service checks the previous operation and DONE state under its
+lock; cancelled, failed, running and unrelated reads cannot reuse cached card
+data. Generic ISO15693 reads do not create a SLIX emulation profile. The read
+dialog exposes the action only after an eligible successful result and labels
+DESFire/NTAG4xx as identity-only emulation. Another emulation requires another
+successful read. Host ownership/dispatcher tests and browser session/dialog tests
+cover these transitions; physical card acceptance remains pending.
+
+Operation `0x25` separately writes a loaded Type 4 NDEF profile. It accepts its
+completed load ticket, returns a new ticket and uses status selector 20. The
+browser requires explicit confirmation to replace the target tag's NDEF message.
+Admission checks the same owner and successful Type 4 load under the service
+lock. The existing native writer checks tag capabilities and reads back the
+message before reporting success. Cancel or transport loss stops through the
+normal worker cleanup; a partially written tag is possible, so the UI does not
+claim rollback. Other loaded technologies cannot use this operation.
+The browser clears the previous ticket before admission so a lost reply can be
+recovered using owner-scoped Stop without accidentally targeting the old load.
+
+The Saved captures panel opens a shared microSD picker and an explicit profile
+technology selector; it never asks for a typed path. Start is unavailable until a
+file is selected. Status and cancellation reuse the ticketed read lifecycle. Host
+fixtures cover every loader selector, copied filenames, malformed paths, lock
+admission, task failure, UTF-8 encoding and close while load acknowledgement is
+pending. Physical SD/profile acceptance remains pending.
+
+For selectors 0, 3 and 9, Start also accepts an 18-byte payload: selector u8,
+flags u8, then a 16-byte key. Flags must be 1 (key present), or 3 (key present
+and secure read) for selector 0 only. The one-byte form uses no scoped key.
+The browser provides an optional password field, clears it on submission,
+technology change, close and disconnect, and wipes the encoded payload when the
+transport request settles. JavaScript does not guarantee erasure of immutable
+strings. Firmware request copies are wiped after dispatch; the service retains
+its own copy until the worker ends. Keys are not added to result/status messages.
+These reuse native read workflows, including their existing dump persistence;
+they are not emulation or write commands. Start returns a nonzero little-endian
+u32 ticket. Status and Stop accept that ticket; Stop also accepts an empty
+payload for session cleanup. A stale ticket is rejected.
+
+The 492-byte status response contains ticket u32 at offset 0, running u8 at 4,
+native state u8 at 5 (idle/running/done/error/cancelled = 0–4), selector u8 at 6,
+line count u8 at 7, error i32 at 8, a 32-byte NUL-terminated heading at 12,
+then seven 64-byte NUL-terminated result lines at 44. All integers are
+little-endian. Unused text bytes are zeroed. Results are copied from the
+service's synchronized snapshot and remain available until replaced by a new
+operation.
+
+Start rejects active RF capture or NFC library mutation. While a protocol worker
+is active, other NFC/RFID Host Link commands return busy. Disconnect requests
+nonblocking cancellation and keeps Companion retirement pending while that
+worker is running. Cancel acknowledgement does not mean cleanup is complete;
+poll until running is false.
+Completed DESFire, FeliCa and NTAG4xx reads also expose native detail pages through
+`SPI_ID_NFC_PROTOCOL_PAGE` (`0x1223`). Request: capture ticket u32 and page u16,
+little-endian. Response: ticket u32, page u16, page count u16, then a terminated
+UTF-8 string (maximum 768 bytes including NUL). Out-of-range pages, replaced
+captures and incomplete reads are rejected; active RF/storage operations return
+busy. The WebUI shows Previous/Next controls after loading details and serializes
+page queries with Close/disconnect. This endpoint uses the native formatters;
+it does not load unrelated saved profiles or initiate RF operations.
+ The WebUI NFC page exposes these readers through the Protocol readers panel.
+Choose a technology and explicitly start Read tag; the dialog displays the native
+heading/result lines as literal text. Refresh retries a failed status query.
+Stop and Close poll until the worker finishes, retaining retry controls when
+cleanup takes too long. A lost start acknowledgement uses the session Stop
+operation to recover without starting a second read. Disconnect drains the
+outstanding request before returning to navigation. Opening the panel alone does
+not start RF. The browser has no protocol-specific write or emulation controls
+through this adapter.
+
+`python3 tools/host_link/test_nfc_protocol.py` checks the production dispatcher
+with ASan/UBSan, including busy conflicts, malformed requests, tickets, bounded
+result serialization, failed starts and asynchronous cancellation.
+
+### Companion Classic block inspector
+
+The WebUI Classic 1K inspector reads one authenticated block through the existing
+Host Link RF adapter. Closing waits for pending work and antenna cleanup; cleanup
+failure keeps the dialog retryable. Disconnect immediately clears the entered
+Key A, disables controls, ignores late block data and waits for the outstanding
+request before releasing the dialog. The copied request key is wiped on success
+and failure. Device-side Companion retirement remains responsible for RF cleanup
+after transport loss; browser closure is not evidence that the antenna is idle.
+
+### Companion library deletion
+
+The WebUI saved-card inspector offers a confirmed deletion using the same
+`nfc_library_delete_card()` workflow. It submits the selected 50-byte library
+record; the P4 rechecks its index, full UID, protocol and name before scheduling
+storage work. Listing/other NFC commands are busy while this mutation runs;
+RF work already active rejects admission. The SD lease is retained through the
+whole operation, including failure cleanup. This transient worker has a 6 KiB
+internal stack because NVS writes may disable caches; bulk deletion planning
+remains in the native library's checked PSRAM allocation.
+
+NFC category operations: `0x11` starts deletion (50-byte record, nonzero u32
+little-endian ticket); `0x12` queries a four-byte ticket; `0x13` requests cleanup
+with that ticket or an empty payload for the current session if the start reply
+was lost. Status is six bytes: pending u8, cancellation-requested u8, signed
+little-endian error i32. Cancellation can prevent a not-yet-started mutation;
+changes already made are not rolled back. Disconnect keeps Companion retirement
+waiting for the worker instead of freeing ownership early. The browser drains
+pending requests, retains cleanup retries on failure and refreshes the library
+before another deletion. Partial failure is never shown as successful deletion.
+
+The native worker fixture covers stale identities/tickets, RF/SD contention,
+worker allocation failure, cancellation, failed deletion and lease release with
+ASan/UBSan. Browser tests cover confirmation, lost replies, cleanup retries and
+disconnect. These are host tests, not card/device acceptance.
 
 ### Card/library model (`nfc_sim`)
 
@@ -1386,6 +1829,14 @@ attempts to restore the previous filenames and reports failure. Reopening after
 reboot reads the SD file; there is no volatile-only archive index. Copies use new
 numbered filenames and never overwrite the source.
 
+Authenticated Companion archive rename now delegates to this same library
+operation through the shared internal-stack NFC mutation worker. The SD lease
+and session retirement barrier remain held until it completes; deletion and
+rename cannot overlap. See the [remote wire contract](../host_link/rf-commands.md)
+for ticket polling and stop semantics. The browser archive inspector exposes an explicit rename editor, validates the
+31-byte UTF-8 stem and keeps the storage session until completion or cleanup.
+After a mutation it closes the inspector so the next picker reloads the directory.
+
 `nfc_archive` provides a bounded, lossless document archive for Flipper NFC v4
 and Highboy capture v1 **for documents accepted by its envelope validator**.
 Import/export preserves their original bytes, including unknown protocol fields,
@@ -1642,6 +2093,8 @@ again, and **BACK** exits. Each application is automatically saved as
 Opening a file performs no card communication. Imported and exported files use
 the fork's EMV format, with Highboy extensions for availability and log records.
 
+Acquisition now lives in the [EMV inspection service](../nfc_emv/README.md);
+the native screen only owns presentation and copied results.
 The worker releases the RF field and the no-sleep lock on success, cancellation
 and failure. It sends SELECT, GPO, READ RECORD and GET DATA, without payment
 completion, PIN verification or emulation. Metadata is not printed to serial logs.
@@ -1748,9 +2201,32 @@ create another dump. Complete and partial results save a Flipper v4 `.nfc` under
 `/nfc/dumps`. Unknown bytes and unknown trailer keys are `??`; incomplete data is
 never exported as a complete binary. Complete blocks plus both keys also produce
 an image of 320, 1024 or 4096 bytes. Names are selected without replacing older
-profiles. The strict emulator loader still rejects incomplete profiles. Known
+profiles. The shared dump saver holds the microSD access lease from directory/path
+selection through all writes, closes and failure cleanup. USB Storage ownership
+or an unavailable card rejects saving without opening files; the RAM result stays
+available for retry. Host fault injection checks lease refusal, binary-open failure
+and close failure, with lease release and preservation of older captures.
+The strict emulator loader still rejects incomplete profiles. Known
 keys persist for a subsequent read; merging prior partial block data is not yet
 implemented.
+
+The protocol service also has owner-scoped Classic capture and explicit-save
+operations. A capture reserves the NFC frontend across selection and reading,
+retains its identity and block/key validity in PSRAM, and publishes progress.
+Stop preserves partial data; owner release discards it after the worker drains.
+Idle page queries format a temporary PSRAM snapshot outside the state lock.
+Save requires a matching owner's retained data and can be retried after failure.
+HostLink START selector 42 starts the capture; selector 43 plus its current
+little-endian ticket saves it. Both return a new ticket. Detail pages accept idle
+Classic DONE/ERROR/CANCELLED results while other technologies retain the DONE gate.
+The browser adds Classic full capture to Read NFC tag and exposes pages plus
+explicit save/retry after completion or Stop. Close releases the idle capture with
+START selector 44 and the current ticket; the server echoes that ticket and
+accepts repeated release requests until a newer operation invalidates it. A lost
+or malformed acknowledgement leaves Close retryable rather than silently
+abandoning the retained allocation. Active captures must stop first.
+Host tests cover ownership, partial-save retry, release retries and acquisition failure cleanup;
+physical capture via Companion remains unvalidated.
 
 After identifying a Classic card, **Extract reader keys** starts a capture-only
 listener using its identity. Remove the card and present High Boy to the reader
@@ -1889,3 +2365,12 @@ overlap. The original display settings were restored after these checks.
 
 The central NFC listener sets a periodic info LED while RUNNING and clears its
 activity source only after RF cleanup. Radio callbacks never perform LED I2C.
+
+### Legacy key dictionary migration
+
+MIFARE Classic initialization migrates legacy `nfc_dict` NVS keys into the user
+dictionary. It retains the legacy namespace if any recorded key cannot be read
+or appended to microSD; a partially successful migration is retried on the next
+initialization. Namespace cleanup is attempted only after every recorded key is
+persisted, and erase/commit failures are reported. This avoids destroying the
+only stored copy when SD is absent or a write fails.

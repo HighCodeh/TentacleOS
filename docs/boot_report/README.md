@@ -173,8 +173,10 @@ void boot_report_mark_stable(void);    // explicit counter clear
 
 ## Follow-ups
 
-- Exposing the map and crash summary over `host_link` for the companion app is
-  not wired yet; the on-device viewers are the current surface.
+- The authenticated Companion now exposes the map and crash summary through
+  read-only Host Link operations. See [diagnostics commands](../host_link/diagnostics-commands.md).
+  The WebUI Dev page renders these alongside P4 heap and bridge health. Reading
+  a report does not clear its flash image.
 
 
 ## Offline fault-injection coverage
