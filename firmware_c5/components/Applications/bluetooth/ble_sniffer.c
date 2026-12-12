@@ -121,14 +121,15 @@ void ble_sniffer_bind_session(uint32_t session_id) {
 
 void ble_sniffer_session_killed(spi_id_t op_id) {
   (void)op_id;
-  s_session_id = SPI_SESSION_INVALID_ID;
   ble_sniffer_stop();
 }
 
-void ble_sniffer_stop(void) {
+esp_err_t ble_sniffer_stop_checked(void) {
+  esp_err_t error = bluetooth_service_stop_sniffer_checked();
+  if (error != ESP_OK)
+    return error;
   s_session_id = SPI_SESSION_INVALID_ID;
   spi_bridge_stream_enable(SPI_ID_BT_APP_SNIFFER, false);
-  bluetooth_service_stop_sniffer();
 
   if (s_sniffer_task_handle != NULL) {
     vTaskDeleteWithCaps(s_sniffer_task_handle);
@@ -147,6 +148,18 @@ void ble_sniffer_stop(void) {
   s_sniffer_queue_storage = NULL;
 
   ESP_LOGI(TAG, "BLE Packet Sniffer Stopped.");
+  return ESP_OK;
+}
+
+void ble_sniffer_stop(void) {
+  esp_err_t error = ble_sniffer_stop_checked();
+  if (error != ESP_OK)
+    ESP_LOGW(TAG, "Sniffer cleanup pending: %s", esp_err_to_name(error));
+}
+
+esp_err_t ble_sniffer_session_stop_checked(spi_id_t op_id) {
+  (void)op_id;
+  return ble_sniffer_stop_checked();
 }
 
 static void sniffer_task(void *pvParameters) {

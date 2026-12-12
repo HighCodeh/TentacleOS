@@ -34,6 +34,8 @@
 #define ATTEMPTS                  2
 #define REPLY_WINDOW_US           500000
 #define POLL_US                   50000
+#define SEND_RETRY_US             50000
+#define SEND_RETRY_LIMIT          16
 #define REQUEST_BYTES             48
 #define DNS_PORT                  53
 #define NTP_PORT                  123
@@ -79,6 +81,7 @@ typedef struct {
   uint32_t local_ip;
   int64_t deadline;
   uint8_t attempts;
+  uint8_t send_retries;
   bool is_done;
   uint8_t payload[REQUEST_BYTES];
   size_t payload_size;
@@ -128,6 +131,9 @@ esp_err_t wifi_udp_scan_run(const wifi_udp_scan_request_t *request) {
       return ESP_ERR_INVALID_ARG;
   if (atomic_load(&s_is_cancelled))
     return ESP_ERR_INVALID_STATE;
+  const char *failure_stage = "workspace";
+  uint16_t active_port = 0;
+  int failure_errno = 0;
   esp_err_t error = ESP_ERR_NO_MEM;
   wifi_udp_scan_batch_t *batch =
       heap_caps_calloc(1, sizeof(*batch), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -140,10 +146,14 @@ esp_err_t wifi_udp_scan_run(const wifi_udp_scan_request_t *request) {
     batch->ports[i].socket_fd = -1;
   batch->target_ip = address.s_addr;
   error = ESP_FAIL;
+  failure_stage = "ICMP socket";
   batch->icmp_fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
-  if (batch->icmp_fd < 0 || !nonblocking(batch->icmp_fd))
+  if (batch->icmp_fd < 0)
     goto cleanup;
-  for (uint16_t first = 0; first < request->count; first += BATCH_PORTS) {
+  failure_stage = "ICMP nonblocking";
+  if (!nonblocking(batch->icmp_fd))
+    goto cleanup;
+  for (uint16_t first = 0; first < request->count;) {
     if (atomic_load(&s_is_cancelled)) {
       error = ESP_ERR_INVALID_STATE;
       goto cleanup;
@@ -159,31 +169,54 @@ esp_err_t wifi_udp_scan_run(const wifi_udp_scan_request_t *request) {
       struct sockaddr_in target = {.sin_family = AF_INET, .sin_port = htons(port->port)};
       target.sin_addr = address;
       error = ESP_FAIL;
+      active_port = port->port;
+      failure_stage = "UDP socket";
       port->socket_fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-      if (port->socket_fd < 0 || !nonblocking(port->socket_fd) ||
-          connect(port->socket_fd, (struct sockaddr *)&target, sizeof(target)) != 0)
+      if (port->socket_fd < 0) {
+        // Drain admitted probes before retrying the remaining ports under socket pressure.
+        if (i > 0 && (errno == ENFILE || errno == EMFILE || errno == ENOMEM || errno == ENOBUFS)) {
+          batch->count = i;
+          break;
+        }
+        goto cleanup;
+      }
+      failure_stage = "UDP nonblocking";
+      if (!nonblocking(port->socket_fd))
+        goto cleanup;
+      failure_stage = "UDP connect";
+      if (connect(port->socket_fd, (struct sockaddr *)&target, sizeof(target)) != 0)
         goto cleanup;
       struct sockaddr_in local = {0};
       socklen_t local_size = sizeof(local);
-      if (getsockname(port->socket_fd, (struct sockaddr *)&local, &local_size) != 0 ||
-          local_size < sizeof(local) || local.sin_port == 0)
+      failure_stage = "UDP local endpoint";
+      if (getsockname(port->socket_fd, (struct sockaddr *)&local, &local_size) != 0)
+        goto cleanup;
+      errno = 0;
+      if (local_size < sizeof(local) || local.sin_port == 0)
         goto cleanup;
       port->local_port = ntohs(local.sin_port);
       port->local_ip = local.sin_addr.s_addr;
       prepare_payload(port);
+      failure_stage = "UDP send";
       error = send_probe(port);
       if (error != ESP_OK)
         goto cleanup;
     }
+    failure_stage = "UDP receive batch";
+    active_port = 0;
     error = scan_batch(batch, request);
+    failure_errno = error == ESP_FAIL ? errno : 0;
     for (uint8_t i = 0; i < batch->count; ++i) {
       close(batch->ports[i].socket_fd);
       batch->ports[i].socket_fd = -1;
     }
     if (error != ESP_OK)
       goto cleanup;
+    first += batch->count;
   }
 cleanup:
+  if (error == ESP_FAIL && failure_errno == 0)
+    failure_errno = errno;
   if (batch != NULL) {
     if (batch->icmp_fd >= 0)
       close(batch->icmp_fd);
@@ -193,7 +226,12 @@ cleanup:
     free(batch);
   }
   if (error != ESP_OK && error != ESP_ERR_INVALID_STATE)
-    ESP_LOGE(TAG, "UDP scan failed: %s", esp_err_to_name(error));
+    ESP_LOGE(TAG,
+             "UDP scan failed: %s; stage=%s port=%u errno=%d",
+             esp_err_to_name(error),
+             failure_stage,
+             (unsigned)active_port,
+             failure_errno);
   return error;
 }
 
@@ -235,8 +273,15 @@ static esp_err_t send_probe(wifi_udp_scan_port_t *port) {
       port->is_done = true;
       return ESP_OK;
     }
+    if (sent < 0 && (transient_error() || errno == ENOMEM || errno == ENOBUFS) &&
+        port->send_retries < SEND_RETRY_LIMIT) {
+      ++port->send_retries;
+      port->deadline = esp_timer_get_time() + SEND_RETRY_US;
+      return ESP_OK;
+    }
     return ESP_FAIL;
   }
+  port->send_retries = 0;
   ++port->attempts;
   port->deadline = esp_timer_get_time() + REPLY_WINDOW_US;
   return ESP_OK;

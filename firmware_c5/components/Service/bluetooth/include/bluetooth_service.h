@@ -21,6 +21,7 @@ extern "C" {
 #endif
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -58,6 +59,17 @@ typedef void (*bluetooth_service_sniffer_cb_t)(
  * @param rssi  Received signal strength of tracked device.
  */
 typedef void (*bluetooth_service_tracker_cb_t)(int rssi);
+
+typedef struct {
+  bool is_active;
+  bool has_sample;
+  uint8_t address[6];
+  int8_t rssi;
+  uint32_t age_ms;
+} bluetooth_service_tracker_snapshot_t;
+
+esp_err_t
+bluetooth_service_get_tracker_snapshot(bluetooth_service_tracker_snapshot_t *out_snapshot);
 
 /**
  * @brief Initialize the BLE subsystem. Does not start the host task.
@@ -151,6 +163,8 @@ esp_err_t bluetooth_service_start_sniffer(bluetooth_service_sniffer_cb_t cb);
  * @brief Stop the BLE sniffer.
  */
 void bluetooth_service_stop_sniffer(void);
+/** Retains callback ownership when controller cancellation fails. */
+esp_err_t bluetooth_service_stop_sniffer_checked(void);
 
 /**
  * @brief Start RSSI tracking for a specific BLE device.
@@ -165,6 +179,7 @@ esp_err_t bluetooth_service_start_tracker(const uint8_t *addr, bluetooth_service
  * @brief Stop the RSSI tracker.
  */
 void bluetooth_service_stop_tracker(void);
+esp_err_t bluetooth_service_stop_tracker_checked(void);
 
 /**
  * @brief Start BLE advertising with the configured device name.
@@ -201,6 +216,11 @@ esp_err_t bluetooth_service_set_max_power(void);
  * @param max_conn  Maximum simultaneous connections.
  * @return ESP_OK on success, or an error code.
  */
+#define BLUETOOTH_SERVICE_ANNOUNCE_NAME_MAX 29
+/* Saved settings, applied on the next generic BLE stack initialization. */
+esp_err_t
+bluetooth_service_get_announce_config(char *out_name, size_t capacity, uint8_t *out_max_conn);
+
 esp_err_t bluetooth_service_save_announce_config(const char *name, uint8_t max_conn);
 
 /**

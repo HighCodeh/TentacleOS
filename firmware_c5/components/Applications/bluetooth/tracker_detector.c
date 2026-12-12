@@ -90,6 +90,12 @@ bool tracker_detector_start(void) {
       goto cleanup;
     }
   }
+  if (xSemaphoreTake(s_list_mutex, pdMS_TO_TICKS(TRACKER_MUTEX_CLEAR_MS)) != pdTRUE) {
+    ESP_LOGE(TAG, "Cannot reset detector results");
+    goto cleanup;
+  }
+  s_tracker_count = 0;
+  xSemaphoreGive(s_list_mutex);
   xSemaphoreTake(s_exit_sem, 0);
   s_is_running = true;
   if (xTaskCreatePinnedToCoreWithCaps(monitor_task,
@@ -124,6 +130,32 @@ void tracker_detector_stop(void) {
 tracker_detector_record_t *tracker_detector_get_results(uint16_t *out_count) {
   *out_count = s_tracker_count;
   return s_found_trackers;
+}
+
+esp_err_t tracker_detector_snapshot(tracker_detector_record_t *out_records,
+                                    uint16_t capacity,
+                                    uint16_t *out_count,
+                                    bool *out_is_running) {
+  if (out_count == NULL || out_is_running == NULL || (capacity != 0 && out_records == NULL))
+    return ESP_ERR_INVALID_ARG;
+  *out_count = 0;
+  *out_is_running = false;
+  if (s_list_mutex == NULL)
+    return ESP_OK;
+  if (xSemaphoreTake(s_list_mutex, pdMS_TO_TICKS(TRACKER_MUTEX_TIMEOUT_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  esp_err_t error = ESP_OK;
+  *out_count = s_tracker_count;
+  *out_is_running = atomic_load(&s_is_running);
+  if (s_tracker_count > capacity) {
+    error = ESP_ERR_INVALID_SIZE;
+    goto cleanup;
+  }
+  if (s_tracker_count != 0)
+    memcpy(out_records, s_found_trackers, s_tracker_count * sizeof(*out_records));
+cleanup:
+  xSemaphoreGive(s_list_mutex);
+  return error;
 }
 
 void tracker_detector_clear_results(void) {

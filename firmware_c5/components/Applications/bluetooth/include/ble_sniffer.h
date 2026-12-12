@@ -39,6 +39,8 @@ esp_err_t ble_sniffer_start(void);
  * @brief Stop the BLE packet sniffer and free resources.
  */
 void ble_sniffer_stop(void);
+esp_err_t ble_sniffer_stop_checked(void);
+esp_err_t ble_sniffer_session_stop_checked(spi_id_t op_id);
 
 /** Bind a session ID to the running sniffer (called by dispatcher). */
 void ble_sniffer_bind_session(uint32_t session_id);

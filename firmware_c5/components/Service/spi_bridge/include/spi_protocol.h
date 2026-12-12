@@ -243,6 +243,10 @@ typedef enum {
   SPI_ID_ETHERNET_TX = SPI_CMD(SPI_CAT_ETHERNET, 0x05),
   SPI_ID_ETHERNET_CAPABILITIES = SPI_CMD(SPI_CAT_ETHERNET, 0x06),
   SPI_ID_ETHERNET_EXCHANGE = SPI_CMD(SPI_CAT_ETHERNET, 0x07),
+  SPI_ID_ETHERNET_START_COMPANION = SPI_CMD(SPI_CAT_ETHERNET, 0x08),
+  SPI_ID_HOST_ETHERNET_START = SPI_CMD(SPI_CAT_ETHERNET, 0x80),
+  SPI_ID_HOST_ETHERNET_STATUS = SPI_CMD(SPI_CAT_ETHERNET, 0x81),
+  SPI_ID_HOST_ETHERNET_STOP = SPI_CMD(SPI_CAT_ETHERNET, 0x82),
   SPI_ID_MQTT_CONFIG = SPI_CMD(SPI_CAT_MQTT, 0x01),
   SPI_ID_MQTT_START = SPI_CMD(SPI_CAT_MQTT, 0x02),
   SPI_ID_MQTT_STOP = SPI_CMD(SPI_CAT_MQTT, 0x03),
@@ -332,6 +336,68 @@ typedef enum {
   SPI_ID_APP_REMOVE = SPI_CMD(SPI_CAT_SYSTEM, 0x58),  // delete <name>.hb + clear grant
   SPI_ID_APP_GRANT = SPI_CMD(SPI_CAT_SYSTEM, 0x59),   // approve <name>'s requested caps
 
+  // P4-local online updater, shared with the on-device OTA screen.
+  SPI_ID_HOST_UPDATE_START = SPI_CMD(SPI_CAT_SYSTEM, 0x5A),
+  SPI_ID_HOST_UPDATE_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x5B),
+  SPI_ID_HOST_UPDATE_CANCEL = SPI_CMD(SPI_CAT_SYSTEM, 0x5C),
+
+  // P4-local Lua/JavaScript runner; authenticated Companion only.
+  SPI_ID_HOST_SCRIPT_START = SPI_CMD(SPI_CAT_SYSTEM, 0x5D),
+  SPI_ID_HOST_SCRIPT_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x5E),
+  SPI_ID_HOST_SCRIPT_STOP = SPI_CMD(SPI_CAT_SYSTEM, 0x5F),
+  SPI_ID_HOST_SCRIPT_AUTHORIZE = SPI_CMD(SPI_CAT_SYSTEM, 0x60),
+  // Empty: v1 metrics; byte 2: v2 metrics with valid P4 die temperature.
+  SPI_ID_HOST_DIAGNOSTICS = SPI_CMD(SPI_CAT_SYSTEM, 0x61),
+  SPI_ID_HOST_BOOT_MAP = SPI_CMD(SPI_CAT_SYSTEM, 0x62),
+  SPI_ID_HOST_LAST_CRASH = SPI_CMD(SPI_CAT_SYSTEM, 0x63),
+  // P4-local: ticket u32 -> pending u8, result i32 (LE).
+  SPI_ID_SYSTEM_THEME_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x64),
+  SPI_ID_HOST_BATTERY_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x65),
+  SPI_ID_SYSTEM_CONFIG_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x66),
+  // P4-local external header; schematic V2.03 pin numbering.
+  SPI_ID_HOST_GPIO_INFO = SPI_CMD(SPI_CAT_SYSTEM, 0x67),
+  SPI_ID_HOST_GPIO_OPEN = SPI_CMD(SPI_CAT_SYSTEM, 0x68),
+  SPI_ID_HOST_GPIO_SET = SPI_CMD(SPI_CAT_SYSTEM, 0x69),
+  SPI_ID_HOST_GPIO_CLOSE = SPI_CMD(SPI_CAT_SYSTEM, 0x6A),
+  SPI_ID_HOST_HEADER_SPI_OPEN = SPI_CMD(SPI_CAT_SYSTEM, 0x6B),
+  SPI_ID_HOST_HEADER_SPI_TRANSFER = SPI_CMD(SPI_CAT_SYSTEM, 0x6C),
+  SPI_ID_HOST_HEADER_SPI_CONTROL = SPI_CMD(SPI_CAT_SYSTEM, 0x6D),
+  SPI_ID_HOST_HEADER_SPI_CLOSE = SPI_CMD(SPI_CAT_SYSTEM, 0x6E),
+  SPI_ID_HOST_HEADER_SPI_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x6F),
+
+  SPI_ID_HOST_WALLPAPER_GET = SPI_CMD(SPI_CAT_SYSTEM, 0x70),
+  SPI_ID_HOST_WALLPAPER_SET = SPI_CMD(SPI_CAT_SYSTEM, 0x71),
+  SPI_ID_HOST_WALLPAPER_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x72),
+  SPI_ID_HOST_WALLPAPER_CANCEL = SPI_CMD(SPI_CAT_SYSTEM, 0x73),
+
+  SPI_ID_HOST_STORAGE_INFO = SPI_CMD(SPI_CAT_SYSTEM, 0x74),
+  SPI_ID_HOST_STORAGE_TEST_START = SPI_CMD(SPI_CAT_SYSTEM, 0x75),
+  SPI_ID_HOST_STORAGE_TEST_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x76),
+  SPI_ID_HOST_STORAGE_TEST_STOP = SPI_CMD(SPI_CAT_SYSTEM, 0x77),
+  SPI_ID_HOST_CHARGE_REQUEST = SPI_CMD(SPI_CAT_SYSTEM, 0x78),
+  SPI_ID_HOST_IDENTITY = SPI_CMD(SPI_CAT_SYSTEM, 0x79),
+  SPI_ID_HOST_STORAGE_EJECT = SPI_CMD(SPI_CAT_SYSTEM, 0x7A),
+  SPI_ID_HOST_STORAGE_REMOUNT = SPI_CMD(SPI_CAT_SYSTEM, 0x7B),
+  SPI_ID_HOST_STORAGE_FORMAT_START = SPI_CMD(SPI_CAT_SYSTEM, 0x7C),
+  SPI_ID_HOST_STORAGE_FORMAT_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x7D),
+  SPI_ID_HOST_STORAGE_FORMAT_STOP = SPI_CMD(SPI_CAT_SYSTEM, 0x7E),
+  SPI_ID_HOST_MOTION_START = SPI_CMD(SPI_CAT_SYSTEM, 0x7F),
+  SPI_ID_HOST_MOTION_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x80),
+  SPI_ID_HOST_MOTION_STOP = SPI_CMD(SPI_CAT_SYSTEM, 0x81),
+  SPI_ID_HOST_MOTION_CONTROL = SPI_CMD(SPI_CAT_SYSTEM, 0x82),
+  SPI_ID_HOST_POWER_REGISTERS = SPI_CMD(SPI_CAT_SYSTEM, 0x83),
+  SPI_ID_HOST_I2C_SCAN = SPI_CMD(SPI_CAT_SYSTEM, 0x84),
+  SPI_ID_HOST_SUPPLY_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x85),
+  // One byte after cleanup: 0 cancel, 1 P4 restart, 2 sleep, 3 power off,
+  // 4 C5 sync, 5 C5 restart, 6 C5 ROM boot, 7 native C5 log console, 8 C5 SD update.
+  SPI_ID_HOST_SESSION_RESTART = SPI_CMD(SPI_CAT_SYSTEM, 0x86),
+  SPI_ID_HOST_USB_ROUTE_SET = SPI_CMD(SPI_CAT_SYSTEM, 0x87),
+  SPI_ID_HOST_USB_ROUTE_STATUS = SPI_CMD(SPI_CAT_SYSTEM, 0x88),
+
+  // P4-local account in NVS, available to authenticated BLE/USB/Web clients.
+  SPI_ID_HOST_WEB_ACCOUNT_GET = SPI_CMD(SPI_CAT_SYSTEM, 0x89),
+  SPI_ID_HOST_WEB_ACCOUNT_SET = SPI_CMD(SPI_CAT_SYSTEM, 0x8A),
+
   // WiFi Basic
   SPI_ID_WIFI_SCAN = SPI_CMD(SPI_CAT_WIFI, 0x10),
   SPI_ID_WIFI_SCAN_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x50), // P4 polls this: 1 = scan running
@@ -388,6 +454,13 @@ typedef enum {
   SPI_ID_WIFI_EVIL_TWIN_TEMPLATE = SPI_CMD(SPI_CAT_WIFI, 0x41),
   SPI_ID_WIFI_EVIL_TWIN_HAS_PASSWORD = SPI_CMD(SPI_CAT_WIFI, 0x42),
   SPI_ID_WIFI_EVIL_TWIN_GET_PASSWORD = SPI_CMD(SPI_CAT_WIFI, 0x43),
+  // P4-local SD capture, current AP/STA channel. START [filter u8] -> ticket u32.
+  // Filters: 0 RAW (default), 1 beacon, 2 probe, 3 EAPOL, 4 PMKID.
+  // STATUS/STOP: ticket u32 (empty STOP recovers lost START). 273-byte status.
+  SPI_ID_HOST_WIFI_CAPTURE_START = SPI_CMD(SPI_CAT_WIFI, 0xB0),
+  SPI_ID_HOST_WIFI_CAPTURE_STATUS = SPI_CMD(SPI_CAT_WIFI, 0xB1),
+  SPI_ID_HOST_WIFI_CAPTURE_STOP = SPI_CMD(SPI_CAT_WIFI, 0xB2),
+  SPI_ID_HOST_WIFI_CAPTURE_DETAILS = SPI_CMD(SPI_CAT_WIFI, 0xB3), // ticket -> per-AP counters/files
   SPI_ID_WIFI_EVIL_TWIN_RESET_CAPTURE = SPI_CMD(SPI_CAT_WIFI, 0x44),
   SPI_ID_WIFI_CLIENT_SAVE_FLASH = SPI_CMD(SPI_CAT_WIFI, 0x45),
   SPI_ID_WIFI_CLIENT_SAVE_SD = SPI_CMD(SPI_CAT_WIFI, 0x46),
@@ -414,6 +487,21 @@ typedef enum {
   SPI_ID_WIFI_HOST_PROBE_BATCH_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x5F),
   SPI_ID_WIFI_UDP_SCAN_START = SPI_CMD(SPI_CAT_WIFI, 0x60), // TCP list layout; max 32 ports.
   SPI_ID_WIFI_UDP_SCAN_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x61),
+  SPI_ID_WIFI_AP_STATUS =
+      SPI_CMD(SPI_CAT_WIFI, 0x65), // version,len,channel,auth,max,hidden + SSID[32]
+  SPI_ID_WIFI_SAVED_LIST = SPI_CMD(SPI_CAT_WIFI, 0x62),   // offset u16 -> more,count,SSID[33]*count
+  SPI_ID_WIFI_SAVED_FORGET = SPI_CMD(SPI_CAT_WIFI, 0x63), // SSID bytes -> ticket u32
+  SPI_ID_WIFI_SAVED_FORGET_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x64), // ticket u32 -> pending,error
+  SPI_ID_HOST_HOTSPOT_GET = SPI_CMD(SPI_CAT_WIFI, 0x77),
+  SPI_ID_HOST_HOTSPOT_SAVE = SPI_CMD(SPI_CAT_WIFI, 0x78),
+  SPI_ID_HOST_HOTSPOT_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x79),
+  SPI_ID_HOST_PORT_SCAN_START = SPI_CMD(SPI_CAT_WIFI, 0x70),
+  SPI_ID_HOST_PORT_SCAN_STOP = SPI_CMD(SPI_CAT_WIFI, 0x71),
+  SPI_ID_HOST_PORT_SCAN_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x72),
+  SPI_ID_HOST_PORT_SCAN_RESULTS = SPI_CMD(SPI_CAT_WIFI, 0x73),
+  SPI_ID_HOST_PORT_ARCHIVE_BROWSE = SPI_CMD(SPI_CAT_WIFI, 0x74),
+  SPI_ID_HOST_PORT_ARCHIVE_PAGE = SPI_CMD(SPI_CAT_WIFI, 0x75),
+  SPI_ID_HOST_PORT_ARCHIVE_CLOSE = SPI_CMD(SPI_CAT_WIFI, 0x76),
   SPI_ID_WIFI_SCAN_STEP = SPI_CMD(SPI_CAT_WIFI, 0x56), // [bitmap slot u8], async
   SPI_ID_WIFI_SCAN_STEP_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x57),
   SPI_ID_WIFI_SCAN_STEP_RECORD =
@@ -468,6 +556,17 @@ typedef enum {
   SPI_ID_BT_GATT_RECORD = SPI_CMD(SPI_CAT_BT, 0x77),
   SPI_ID_BT_GATT_READ = SPI_CMD(SPI_CAT_BT, 0x78),
   SPI_ID_BT_GATT_STOP = SPI_CMD(SPI_CAT_BT, 0x79),
+  SPI_ID_BT_GET_ANNOUNCE_CFG = SPI_CMD(SPI_CAT_BT, 0x7A), // config[33], name_limit, peer_limit
+  SPI_ID_BT_TRACKER_STATUS =
+      SPI_CMD(SPI_CAT_BT, 0x7B), // version,active,valid,rssi,address[6],age_ms LE32
+  // Request: kind (0 tracker, 1 skimmer), session LE32, index. Response:
+  // v1,kind,active,count,index,valid,session LE32; if valid: address[6],addr_type,
+  // rssi,age_ms LE32,type,name[32],reason[32],sample[10]. Header 10, record 97 bytes.
+  SPI_ID_BT_DETECTOR_RECORD = SPI_CMD(SPI_CAT_BT, 0x7C),
+  // P4 master preset: deferred persistence without changing live BLE.
+  SPI_ID_HOST_BLE_PRESET_GET = SPI_CMD(SPI_CAT_BT, 0x7D),
+  SPI_ID_HOST_BLE_PRESET_SAVE = SPI_CMD(SPI_CAT_BT, 0x7E),
+  SPI_ID_HOST_BLE_PRESET_STATUS = SPI_CMD(SPI_CAT_BT, 0x80),
 
   // LoRa. The SX1262 is P4-local; real LoRa runs via the Meshtastic/MeshCore/
   // RNode stacks + the mesh phone bridges below. These two ids are RESERVED for a
@@ -501,6 +600,11 @@ typedef enum {
   SPI_ID_HOST_TX = SPI_CMD(SPI_CAT_HOST, 0xA2),       // P4→C5 push: device→app (BLE notify)
   SPI_ID_HOST_RX = SPI_CMD(SPI_CAT_HOST, 0xA3),       // C5→P4 stream: app→device (BLE write)
   SPI_ID_HOST_STATUS = SPI_CMD(SPI_CAT_HOST, 0xA4),   // poll BLE connection state
+  SPI_ID_HOST_WEB_START = SPI_CMD(SPI_CAT_HOST, 0xA5),
+  SPI_ID_HOST_WEB_STOP = SPI_CMD(SPI_CAT_HOST, 0xA6),
+  SPI_ID_HOST_WEB_STATUS = SPI_CMD(SPI_CAT_HOST, 0xA7),
+  SPI_ID_HOST_WEB_TX = SPI_CMD(SPI_CAT_HOST, 0xA8),
+  SPI_ID_HOST_WEB_RX = SPI_CMD(SPI_CAT_HOST, 0xA9),
 
   // Session lifecycle (long-running operations)
   // Screen sharing (P4-native, over the USB host link — handled locally, never
@@ -514,13 +618,20 @@ typedef enum {
   // IR (P4-native: RMT transmit/receive + DC torch). P4-local host-link
   // commands, handled on the P4 and never relayed to the C5; listed here so the
   // app, P4 and C5 share one id space and never collide.
-  SPI_ID_IR_TX = SPI_CMD(SPI_CAT_IR, 0x01),        // app→device: send a decoded signal
-  SPI_ID_IR_TX_RAW = SPI_CMD(SPI_CAT_IR, 0x02),    // app→device: send raw RMT symbols
-  SPI_ID_IR_RX_START = SPI_CMD(SPI_CAT_IR, 0x03),  // app→device: start streaming capture
-  SPI_ID_IR_RX_STOP = SPI_CMD(SPI_CAT_IR, 0x04),   // app→device: stop capture
-  SPI_ID_IR_RX_FRAME = SPI_CMD(SPI_CAT_IR, 0x05),  // device→app STREAM: one decoded signal
-  SPI_ID_IR_TORCH_ON = SPI_CMD(SPI_CAT_IR, 0x06),  // app→device: IR LED DC torch on
-  SPI_ID_IR_TORCH_OFF = SPI_CMD(SPI_CAT_IR, 0x07), // app→device: IR LED DC torch off
+  SPI_ID_IR_TX = SPI_CMD(SPI_CAT_IR, 0x01),           // app→device: send a decoded signal
+  SPI_ID_IR_TX_RAW = SPI_CMD(SPI_CAT_IR, 0x02),       // app→device: send raw RMT symbols
+  SPI_ID_IR_RX_START = SPI_CMD(SPI_CAT_IR, 0x03),     // app→device: start streaming capture
+  SPI_ID_IR_RX_STOP = SPI_CMD(SPI_CAT_IR, 0x04),      // app→device: stop capture
+  SPI_ID_IR_RX_FRAME = SPI_CMD(SPI_CAT_IR, 0x05),     // device→app STREAM: one decoded signal
+  SPI_ID_IR_TORCH_ON = SPI_CMD(SPI_CAT_IR, 0x06),     // app→device: IR LED DC torch on
+  SPI_ID_IR_TORCH_OFF = SPI_CMD(SPI_CAT_IR, 0x07),    // app→device: IR LED DC torch off
+  SPI_ID_IR_RX_RAW_FRAME = SPI_CMD(SPI_CAT_IR, 0x08), // device→app STREAM: carrier/count/symbols
+  SPI_ID_IR_FILE_OPEN = SPI_CMD(SPI_CAT_IR, 0x20),    // [path] -> count u16
+  SPI_ID_IR_FILE_LIST = SPI_CMD(SPI_CAT_IR, 0x21),    // [offset u16] -> bounded rows
+  SPI_ID_IR_FILE_SEND = SPI_CMD(SPI_CAT_IR, 0x22),    // [index u16]
+  SPI_ID_IR_FILE_CLOSE = SPI_CMD(SPI_CAT_IR, 0x23),
+  SPI_ID_IR_FILE_RENAME = SPI_CMD(SPI_CAT_IR, 0x25), // old/new stem lengths and bytes
+  SPI_ID_IR_AC_SEND = SPI_CMD(SPI_CAT_IR, 0x24),     // protocol, power, mode, temperature, fan
 
   // Sub-GHz (P4-native, CC1101). P4-local host-link commands, never relayed.
   SPI_ID_SUBGHZ_RX_START = SPI_CMD(SPI_CAT_SUBGHZ, 0x01),       // [mode u8][preset u8][freq u32]
@@ -533,12 +644,47 @@ typedef enum {
   SPI_ID_SUBGHZ_SPECTRUM_STOP = SPI_CMD(SPI_CAT_SUBGHZ, 0x08),  // stop spectrum sweep
   SPI_ID_SUBGHZ_LIST = SPI_CMD(SPI_CAT_SUBGHZ, 0x09),           // list saved captures via data pipe
   SPI_ID_SUBGHZ_DELETE = SPI_CMD(SPI_CAT_SUBGHZ, 0x0A),         // [name] delete a saved capture
+  SPI_ID_SUBGHZ_CAPTURE_INFO = SPI_CMD(SPI_CAT_SUBGHZ, 0x0B),   // [sequence u32] -> UTF-8 fields
+  SPI_ID_SUBGHZ_CAPTURE_SAVE = SPI_CMD(SPI_CAT_SUBGHZ, 0x0C),   // [sequence u32][name]
+  SPI_ID_SUBGHZ_SAVE_STATUS = SPI_CMD(SPI_CAT_SUBGHZ, 0x0D),    // [sequence u32] -> done,error
+  SPI_ID_SUBGHZ_RX_FINISH = SPI_CMD(SPI_CAT_SUBGHZ, 0x0E),      // finalize RAW without saving
+  SPI_ID_SUBGHZ_TX_STOP = SPI_CMD(SPI_CAT_SUBGHZ, 0x0F),
+  SPI_ID_SUBGHZ_TX_STATUS = SPI_CMD(SPI_CAT_SUBGHZ, 0x10),         // busy,error
+  SPI_ID_SUBGHZ_REPLAY_CONTINUOUS = SPI_CMD(SPI_CAT_SUBGHZ, 0x11), // [name], until TX_STOP
+  SPI_ID_SUBGHZ_SPECTRUM_STATUS = SPI_CMD(SPI_CAT_SUBGHZ, 0x12),   // polling,error
+  SPI_ID_SUBGHZ_CONFIG_GET = SPI_CMD(SPI_CAT_SUBGHZ, 0x13),
+  SPI_ID_SUBGHZ_CONFIG_SET = SPI_CMD(SPI_CAT_SUBGHZ, 0x14),
+  SPI_ID_SUBGHZ_AUDIO_START = SPI_CMD(SPI_CAT_SUBGHZ, 0x15),
+  SPI_ID_SUBGHZ_AUDIO_STATUS = SPI_CMD(SPI_CAT_SUBGHZ, 0x16),
+  SPI_ID_SUBGHZ_AUDIO_STOP = SPI_CMD(SPI_CAT_SUBGHZ, 0x17),
+  SPI_ID_SUBGHZ_DESCRIBE = SPI_CMD(SPI_CAT_SUBGHZ, 0x18), // bounded text fields -> native details
 
   // Audio (P4-native, speaker). P4-local host-link commands, never relayed.
   SPI_ID_AUDIO_SET_VOLUME = SPI_CMD(SPI_CAT_AUDIO, 0x01), // [pct u8]
-  SPI_ID_AUDIO_TONE = SPI_CMD(SPI_CAT_AUDIO, 0x02),       // [freq u16][dur_ms u16][amp_pct u8]
-  SPI_ID_AUDIO_CHIME = SPI_CMD(SPI_CAT_AUDIO, 0x03),      // play the UI chime
-  SPI_ID_AUDIO_CLICK = SPI_CMD(SPI_CAT_AUDIO, 0x04),      // play the UI click
+  SPI_ID_AUDIO_SPEAKER_CATALOG = SPI_CMD(SPI_CAT_AUDIO, 0x20),
+  SPI_ID_AUDIO_SPEAKER_START = SPI_CMD(SPI_CAT_AUDIO, 0x21),
+  SPI_ID_AUDIO_SPEAKER_STATUS = SPI_CMD(SPI_CAT_AUDIO, 0x22),
+  SPI_ID_AUDIO_SPEAKER_STOP = SPI_CMD(SPI_CAT_AUDIO, 0x23),
+  SPI_ID_AUDIO_SPECTRUM_START = SPI_CMD(SPI_CAT_AUDIO, 0x24),
+  SPI_ID_AUDIO_SPECTRUM_STATUS = SPI_CMD(SPI_CAT_AUDIO, 0x25),
+  SPI_ID_AUDIO_SPECTRUM_STOP = SPI_CMD(SPI_CAT_AUDIO, 0x26),
+  SPI_ID_AUDIO_RECORDER_OPEN = SPI_CMD(SPI_CAT_AUDIO, 0x28),
+  SPI_ID_AUDIO_RECORDER_RECORD = SPI_CMD(SPI_CAT_AUDIO, 0x29),
+  SPI_ID_AUDIO_RECORDER_PLAY = SPI_CMD(SPI_CAT_AUDIO, 0x2A),
+  SPI_ID_AUDIO_RECORDER_SAVE = SPI_CMD(SPI_CAT_AUDIO, 0x2B),
+  SPI_ID_AUDIO_RECORDER_STOP = SPI_CMD(SPI_CAT_AUDIO, 0x2C),
+  SPI_ID_AUDIO_RECORDER_STATUS = SPI_CMD(SPI_CAT_AUDIO, 0x2D),
+  SPI_ID_AUDIO_RECORDER_CLOSE = SPI_CMD(SPI_CAT_AUDIO, 0x2E),
+  SPI_ID_AUDIO_TONE = SPI_CMD(SPI_CAT_AUDIO, 0x02),  // [freq u16][dur_ms u16][amp_pct u8]
+  SPI_ID_AUDIO_CHIME = SPI_CMD(SPI_CAT_AUDIO, 0x03), // play the UI chime
+  SPI_ID_AUDIO_CLICK = SPI_CMD(SPI_CAT_AUDIO, 0x04), // play the UI click
+  SPI_ID_AUDIO_PLAYER_START = SPI_CMD(SPI_CAT_AUDIO, 0x10),
+  SPI_ID_AUDIO_PLAYER_STOP = SPI_CMD(SPI_CAT_AUDIO, 0x11),
+  SPI_ID_AUDIO_PLAYER_PAUSE = SPI_CMD(SPI_CAT_AUDIO, 0x12),
+  SPI_ID_AUDIO_PLAYER_STATUS = SPI_CMD(SPI_CAT_AUDIO, 0x13),
+  SPI_ID_AUDIO_PLAYER_SEEK = SPI_CMD(SPI_CAT_AUDIO, 0x14),
+  SPI_ID_AUDIO_VIDEO_INFO = SPI_CMD(SPI_CAT_AUDIO, 0x15),
+  SPI_ID_AUDIO_VIDEO_COVER = SPI_CMD(SPI_CAT_AUDIO, 0x16),
 
   // RGB status LED (P4-native). P4-local host-link commands, never relayed.
   SPI_ID_LED_SET_COLOR = SPI_CMD(SPI_CAT_LED, 0x01), // [r u8][g u8][b u8]
@@ -550,6 +696,12 @@ typedef enum {
   SPI_ID_BADUSB_RUN = SPI_CMD(SPI_CAT_BADUSB, 0x10),
   SPI_ID_BADUSB_ABORT = SPI_CMD(SPI_CAT_BADUSB, 0x11),
   SPI_ID_BADUSB_STATUS = SPI_CMD(SPI_CAT_BADUSB, 0x12),
+  SPI_ID_BADUSB_RUN_CONFIGURED = SPI_CMD(SPI_CAT_BADUSB, 0x13),
+  SPI_ID_BADUSB_MOUSE_START = SPI_CMD(SPI_CAT_BADUSB, 0x14),
+  SPI_ID_BADUSB_MOUSE_INPUT = SPI_CMD(SPI_CAT_BADUSB, 0x15),
+  SPI_ID_BADUSB_MOUSE_STATUS = SPI_CMD(SPI_CAT_BADUSB, 0x16),
+  SPI_ID_BADUSB_KEY_INPUT =
+      SPI_CMD(SPI_CAT_BADUSB, 0x17), // keycode, modifiers; owned interactive HID
 
   // Companion LoRa config + chat (P4-native; categories 0x0D/0x0E). Handled on
   // the P4, never relayed.
@@ -558,6 +710,35 @@ typedef enum {
   SPI_ID_LORACHAT_START = SPI_CMD(SPI_CAT_LORACHAT, 0x10),
   SPI_ID_LORACHAT_STOP = SPI_CMD(SPI_CAT_LORACHAT, 0x11),
   SPI_ID_LORACHAT_SEND = SPI_CMD(SPI_CAT_LORACHAT, 0x12),
+  SPI_ID_LORACHAT_JOIN = SPI_CMD(SPI_CAT_LORACHAT, 0x13),
+  SPI_ID_LORACHAT_NODES = SPI_CMD(SPI_CAT_LORACHAT, 0x14),
+  SPI_ID_LORACHAT_STATUS = SPI_CMD(SPI_CAT_LORACHAT, 0x15),
+  SPI_ID_LORACHAT_DIRECT = SPI_CMD(SPI_CAT_LORACHAT, 0x16),
+  SPI_ID_LORACHAT_ADVERTISE = SPI_CMD(SPI_CAT_LORACHAT, 0x17),
+  SPI_ID_LORACFG_ALERTS_GET = SPI_CMD(SPI_CAT_LORACFG, 0x2C),
+  SPI_ID_LORACFG_ALERTS_SET = SPI_CMD(SPI_CAT_LORACFG, 0x2D),
+  SPI_ID_LORACFG_MC_POSITION_GET = SPI_CMD(SPI_CAT_LORACFG, 0x2A),
+  SPI_ID_LORACFG_MC_POSITION_SET = SPI_CMD(SPI_CAT_LORACFG, 0x2B),
+  SPI_ID_LORACFG_POSITION_GET = SPI_CMD(SPI_CAT_LORACFG, 0x28),
+  SPI_ID_LORACFG_POSITION_SET = SPI_CMD(SPI_CAT_LORACFG, 0x29),
+  SPI_ID_LORACHAT_LAB_START = SPI_CMD(SPI_CAT_LORACHAT, 0x19),
+  SPI_ID_LORACHAT_LAB_STOP = SPI_CMD(SPI_CAT_LORACHAT, 0x1A),
+  SPI_ID_LORACHAT_LAB_STATUS = SPI_CMD(SPI_CAT_LORACHAT, 0x1B),
+  SPI_ID_LORACHAT_LAB_RESET = SPI_CMD(SPI_CAT_LORACHAT, 0x1C),
+  SPI_ID_LORACHAT_TRACE_START = SPI_CMD(SPI_CAT_LORACHAT, 0x1D),
+  SPI_ID_LORACHAT_TRACE_STATUS = SPI_CMD(SPI_CAT_LORACHAT, 0x1E),
+  SPI_ID_LORACHAT_TRACE_CANCEL = SPI_CMD(SPI_CAT_LORACHAT, 0x1F),
+  SPI_ID_LORACHAT_PEER_KEY = SPI_CMD(SPI_CAT_LORACHAT, 0x20),
+  SPI_ID_LORACHAT_TELEMETRY = SPI_CMD(SPI_CAT_LORACHAT, 0x18),
+  SPI_ID_LORACFG_MESHCORE_GET = SPI_CMD(SPI_CAT_LORACFG, 0x20),
+  SPI_ID_LORACFG_MESHCORE_SET = SPI_CMD(SPI_CAT_LORACFG, 0x21),
+  // Meshtastic preference kind: 0 region, 1 preset, 2 role.
+  SPI_ID_LORACFG_MESHTASTIC_GET = SPI_CMD(SPI_CAT_LORACFG, 0x22),
+  SPI_ID_LORACFG_MESHTASTIC_SET = SPI_CMD(SPI_CAT_LORACFG, 0x23),
+  SPI_ID_LORACFG_CHANNEL_GET = SPI_CMD(SPI_CAT_LORACFG, 0x24),
+  SPI_ID_LORACFG_CHANNEL_SET = SPI_CMD(SPI_CAT_LORACFG, 0x25),
+  SPI_ID_LORACFG_MC_CHANNEL_GET = SPI_CMD(SPI_CAT_LORACFG, 0x26),
+  SPI_ID_LORACFG_MC_CHANNEL_SET = SPI_CMD(SPI_CAT_LORACFG, 0x27),
   SPI_ID_LORACHAT_RX = SPI_CMD(SPI_CAT_LORACHAT, 0x60),
 
   SPI_ID_GROK_START = SPI_CMD(SPI_CAT_GROK, 0x01),
@@ -566,14 +747,76 @@ typedef enum {
   SPI_ID_GROK_TX = SPI_CMD(SPI_CAT_GROK, 0x04),
   SPI_ID_GROK_PULL = SPI_CMD(SPI_CAT_GROK, 0x05),
 
+  // START: reader u8, optionally flags u8 + key[16] for UL AES/FeliCa Lite/Plus.
+  // flags: 1 key present, 3 UL AES secure; credentials are scoped to this read.
+  // START selectors 10..14 load UL/DESFire/FeliCa/NTAG4xx/Type4 saved profiles.
+  // Payload: selector + 1..109 filename bytes (no NUL), under /sdcard/nfc/dumps.
+  // START selector 42: Classic capture (one byte); 43: save retained capture + ticket u32.
+  // Both return a new ticket. PAGE permits idle partial/cancelled Classic captures.
+  // START 44 + ticket u32 releases an idle Classic result; echoes ticket, retry-safe.
+  // START selector 45: loader selector u8, protocol u8, UID length u8, UID[10], filename bytes.
+  // START selector 6: optional 22 bytes [6, mask, 5 x 4-byte SLIX passwords].
+  // Mask bits: read, write, privacy, destroy, EAS/AFI; credentials are session-scoped.
+  // START selector 46: Type 4 application creation, followed by confirmation byte 1.
+  SPI_ID_NFC_PROTOCOL_START = SPI_CMD(SPI_CAT_NFC, 0x20),
+  SPI_ID_NFC_PROTOCOL_STATUS = SPI_CMD(SPI_CAT_NFC, 0x21),
+  SPI_ID_NFC_PROTOCOL_STOP = SPI_CMD(SPI_CAT_NFC, 0x22),
+  SPI_ID_NFC_PROTOCOL_PAGE = SPI_CMD(SPI_CAT_NFC, 0x23),
+  // EMULATE: completed file-load ticket u32; returns a new ticket. Status selectors 15..19.
+  SPI_ID_NFC_PROTOCOL_EMULATE = SPI_CMD(SPI_CAT_NFC, 0x24),
+  // WRITE_T4T: completed Type 4 load ticket u32; new ticket, status selector 20.
+  SPI_ID_NFC_PROTOCOL_WRITE_T4T = SPI_CMD(SPI_CAT_NFC, 0x25),
+  // APDU: session tickets, bounded status/history, explicitly confirmed submission.
+  SPI_ID_NFC_APDU_START = SPI_CMD(SPI_CAT_NFC, 0x30),
+  SPI_ID_NFC_APDU_STATUS = SPI_CMD(SPI_CAT_NFC, 0x31),
+  SPI_ID_NFC_APDU_STOP = SPI_CMD(SPI_CAT_NFC, 0x32),
+  SPI_ID_NFC_APDU_SUBMIT = SPI_CMD(SPI_CAT_NFC, 0x33),
+  SPI_ID_NFC_APDU_HISTORY = SPI_CMD(SPI_CAT_NFC, 0x34),
+  SPI_ID_NFC_APDU_CLEAR = SPI_CMD(SPI_CAT_NFC, 0x35),
+  // EMV inspector: owned scan/file-load, status, cancellation, bounded application data.
+  SPI_ID_NFC_EMV_START = SPI_CMD(SPI_CAT_NFC, 0x38),
+  SPI_ID_NFC_EMV_STATUS = SPI_CMD(SPI_CAT_NFC, 0x39),
+  SPI_ID_NFC_EMV_STOP = SPI_CMD(SPI_CAT_NFC, 0x3A),
+  SPI_ID_NFC_EMV_CARD = SPI_CMD(SPI_CAT_NFC, 0x3B),
+  SPI_ID_NFC_CONFIG_START = SPI_CMD(SPI_CAT_NFC, 0x40),
+  SPI_ID_NFC_CONFIG_STATUS = SPI_CMD(SPI_CAT_NFC, 0x41),
+  SPI_ID_NFC_CONFIG_STOP = SPI_CMD(SPI_CAT_NFC, 0x42),
+  SPI_ID_NFC_CONFIG_SUBMIT = SPI_CMD(SPI_CAT_NFC, 0x43),
+  SPI_ID_NFC_DICT_START = SPI_CMD(SPI_CAT_NFC, 0x48),
+  SPI_ID_NFC_DICT_STATUS = SPI_CMD(SPI_CAT_NFC, 0x49),
+  SPI_ID_NFC_DICT_STOP = SPI_CMD(SPI_CAT_NFC, 0x4A),
+  SPI_ID_NFC_DICT_PAGE = SPI_CMD(SPI_CAT_NFC, 0x4B),
+  SPI_ID_NFC_DICT_ADD = SPI_CMD(SPI_CAT_NFC, 0x4C),
+  SPI_ID_NFC_P2P_START = SPI_CMD(SPI_CAT_NFC, 0x50),
+  SPI_ID_NFC_P2P_STATUS = SPI_CMD(SPI_CAT_NFC, 0x51),
+  SPI_ID_NFC_P2P_STOP = SPI_CMD(SPI_CAT_NFC, 0x52),
+  // Compatible SD dump catalog: asynchronous batch, ticketed status and cancellation.
+  SPI_ID_NFC_CATALOG_START = SPI_CMD(SPI_CAT_NFC, 0x58),
+  SPI_ID_NFC_CATALOG_STATUS = SPI_CMD(SPI_CAT_NFC, 0x59),
+  SPI_ID_NFC_CATALOG_STOP = SPI_CMD(SPI_CAT_NFC, 0x5A),
   SPI_ID_NFC_READ = SPI_CMD(SPI_CAT_NFC, 0x01),
   SPI_ID_NFC_RECOVER = SPI_CMD(SPI_CAT_NFC, 0x02),
   SPI_ID_NFC_STATUS = SPI_CMD(SPI_CAT_NFC, 0x03),
   SPI_ID_NFC_READ_BLOCK = SPI_CMD(SPI_CAT_NFC, 0x04),
   SPI_ID_NFC_WRITE_BLOCK = SPI_CMD(SPI_CAT_NFC, 0x05),
+  SPI_ID_NFC_READ_IDENTIFIED = SPI_CMD(SPI_CAT_NFC, 0x06), // Read + session capture ticket
+  SPI_ID_NFC_STORE_LIST = SPI_CMD(SPI_CAT_NFC, 0x10),
+  SPI_ID_NFC_STORE_DELETE = SPI_CMD(SPI_CAT_NFC, 0x11),
+  SPI_ID_NFC_STORE_DELETE_STATUS = SPI_CMD(SPI_CAT_NFC, 0x12),
+  SPI_ID_NFC_STORE_DELETE_STOP = SPI_CMD(SPI_CAT_NFC, 0x13),
+  SPI_ID_NFC_ARCHIVE_RENAME = SPI_CMD(SPI_CAT_NFC, 0x14), // shares mutation status/stop
+  SPI_ID_NFC_ARCHIVE_DELETE =
+      SPI_CMD(SPI_CAT_NFC, 0x15), // filename length u8 + bytes; mutation status/stop
+  SPI_ID_NFC_ARCHIVE_COPY =
+      SPI_CMD(SPI_CAT_NFC, 0x16), // filename length u8 + bytes; mutation status/stop
+  SPI_ID_NFC_IDENTIFIED_SAVE =
+      SPI_CMD(SPI_CAT_NFC, 0x17), // capture ticket + name; mutation status/stop
   SPI_ID_RFID_READ = SPI_CMD(SPI_CAT_RFID, 0x01),
   SPI_ID_RFID_RECOVER = SPI_CMD(SPI_CAT_RFID, 0x02),
   SPI_ID_RFID_STATUS = SPI_CMD(SPI_CAT_RFID, 0x03),
+  SPI_ID_RFID_STORE_LIST = SPI_CMD(SPI_CAT_RFID, 0x10),
+  SPI_ID_RFID_STORE_ADD = SPI_CMD(SPI_CAT_RFID, 0x11),
+  SPI_ID_RFID_STORE_DELETE = SPI_CMD(SPI_CAT_RFID, 0x12),
 
   SPI_ID_SESSION_HEARTBEAT = SPI_CMD(SPI_CAT_SESSION, 0xF0),
   SPI_ID_SESSION_LOST = SPI_CMD(SPI_CAT_SESSION, 0xF1),
@@ -626,6 +869,13 @@ typedef enum {
   SPI_CFG_SECTION_SOUND = 1,
   SPI_CFG_SECTION_CONNECTIVITY = 2,
   SPI_CFG_SECTION_LED = 3,
+  SPI_CFG_SECTION_POWER = 4,
+  SPI_CFG_SECTION_LED_COLORS = 5,
+  SPI_CFG_SECTION_CHARGE_LIMIT = 6,
+  SPI_CFG_SECTION_UI_SOUND = 7,
+  SPI_CFG_SECTION_CLOCK = 8,
+  SPI_CFG_SECTION_HAPTIC_INTENSITY = 9,
+  SPI_CFG_SECTION_COUNT,
 } spi_config_section_t;
 
 /** @brief Display section (g_config_screen). */
@@ -647,6 +897,18 @@ typedef struct __attribute__((packed)) {
   uint8_t wifi_enabled; // bool
   uint8_t ble_enabled;  // bool
 } spi_cfg_connectivity_t;
+
+/** @brief Power preference (native checked persistence). */
+typedef struct __attribute__((packed)) {
+  uint8_t battery_saver; // bool
+} spi_cfg_power_t;
+
+/** @brief Notification RGB colors, each 0x00RRGGBB. */
+typedef struct __attribute__((packed)) {
+  uint32_t info;
+  uint32_t warning;
+  uint32_t error;
+} spi_cfg_led_colors_t;
 
 /** @brief LED section (g_config_led.brightness). */
 typedef struct __attribute__((packed)) {
@@ -884,6 +1146,7 @@ static inline void spi_header_set_cmd(spi_header_t *h, uint16_t cmd) {
 #define SPI_ETHERNET_MTU               1514
 #define SPI_ETHERNET_HEADER_SIZE       14
 #define SPI_ETHERNET_CAP_PACKET        UINT32_C(1)
+#define SPI_ETHERNET_CAP_COMPANION_AP  UINT32_C(2)
 #define SPI_ETHERNET_REQUEST_META_SIZE 4
 #define SPI_ETHERNET_REPLY_META_SIZE   5
 #define SPI_ETHERNET_CHUNK             240
@@ -1533,6 +1796,32 @@ typedef struct {
   uint8_t ble_subscribed;
   uint8_t reserved[2];
 } __attribute__((packed)) spi_host_status_t;
+
+#define SPI_HOST_WEB_FRAME_MAX 4096
+#define SPI_HOST_WEB_PORT      80
+#define SPI_HOST_WEB_IP_LEN    16
+#define SPI_HOST_WEB_CHUNK_MAX (SPI_MAX_PAYLOAD - sizeof(spi_host_web_chunk_t))
+
+typedef struct {
+  uint32_t session;
+  uint16_t offset;
+  uint16_t total;
+} __attribute__((packed)) spi_host_web_chunk_t;
+
+typedef struct {
+  uint32_t session;
+  uint8_t running;
+  uint8_t connected;
+  uint8_t authenticated;
+  uint8_t tx_credits; // Complete frames available in the HTTP output queue.
+  char address[SPI_HOST_WEB_IP_LEN];
+} __attribute__((packed)) spi_host_web_status_t;
+
+// P4 reports the authentication state only for the matching HTTP session.
+typedef struct {
+  uint32_t session;
+  uint8_t authenticated;
+} __attribute__((packed)) spi_host_web_poll_t;
 
 #ifdef __cplusplus
 }

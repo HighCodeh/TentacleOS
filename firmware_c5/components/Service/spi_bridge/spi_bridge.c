@@ -385,6 +385,46 @@ typedef enum {
   SPI_TRANSPORT_CACHED,
 } spi_transport_action_t;
 
+typedef enum {
+  SPI_DROP_NONE,
+  SPI_DROP_ENVELOPE,
+  SPI_DROP_LONG_FETCH,
+  SPI_DROP_LENGTH,
+  SPI_DROP_INNER,
+  SPI_DROP_FETCH_EMPTY,
+  SPI_DROP_SESSION,
+  SPI_DROP_SEQUENCE,
+  SPI_DROP_KIND,
+  SPI_DROP_COUNT
+} spi_drop_reason_t;
+
+typedef enum {
+  SPI_SEQUENCE_DROP_NONE,
+  SPI_SEQUENCE_DROP_FETCH_BEHIND,
+  SPI_SEQUENCE_DROP_FETCH_AHEAD,
+  SPI_SEQUENCE_DROP_REQUEST_BEHIND,
+  SPI_SEQUENCE_DROP_REQUEST_SAME,
+  SPI_SEQUENCE_DROP_OTHER,
+  SPI_SEQUENCE_DROP_COUNT
+} spi_sequence_drop_reason_t;
+
+// Classifier and caller run only in the bridge task; no wire/session IDs are logged.
+static spi_drop_reason_t s_drop_reason;
+static spi_sequence_drop_reason_t s_sequence_drop_reason;
+
+static spi_transport_action_t transport_drop(spi_drop_reason_t reason) {
+  s_drop_reason = reason;
+  return SPI_TRANSPORT_DROP;
+}
+
+static bool transport_can_classify(const uint8_t *packet, size_t available, bool has_packet_cache) {
+  if (available == SPI_TRANSPORT_FRAME_SIZE || has_packet_cache)
+    return true;
+  spi_transport_header_t header;
+  return available == SPI_TRANSPORT_STREAM_SIZE &&
+         spi_transport_valid(packet, available, &header) && header.kind != SPI_TRANSPORT_REQUEST;
+}
+
 static spi_transport_action_t transport_classify(const uint8_t *packet,
                                                  size_t available,
                                                  uint64_t master,
@@ -393,14 +433,16 @@ static spi_transport_action_t transport_classify(const uint8_t *packet,
                                                  const uint8_t *cached_request,
                                                  size_t cached_size,
                                                  spi_transport_header_t *out_request) {
+  s_drop_reason = SPI_DROP_NONE;
+  s_sequence_drop_reason = SPI_SEQUENCE_DROP_NONE;
   if (!spi_transport_valid(packet, available, out_request))
-    return SPI_TRANSPORT_DROP;
+    return transport_drop(SPI_DROP_ENVELOPE);
   // Long reads may land on RX. Only short FETCH packets arm the cached response.
   if (available == SPI_TRANSPORT_STREAM_SIZE && out_request->kind != SPI_TRANSPORT_REQUEST)
-    return SPI_TRANSPORT_DROP;
+    return transport_drop(SPI_DROP_LONG_FETCH);
   if (out_request->kind == SPI_TRANSPORT_REQUEST &&
       available != out_request->frame_size + SPI_TRANSPORT_HEADER_SIZE)
-    return SPI_TRANSPORT_DROP;
+    return transport_drop(SPI_DROP_LENGTH);
   if (out_request->frame_size == SPI_STREAM_FRAME_SIZE) {
     const spi_header_t *inner = (const spi_header_t *)(packet + SPI_TRANSPORT_HEADER_SIZE);
     uint16_t length = 0;
@@ -411,7 +453,7 @@ static spi_transport_action_t transport_classify(const uint8_t *packet,
         length < SPI_ETHERNET_REQUEST_META_SIZE ||
         length > SPI_ETHERNET_REQUEST_META_SIZE + SPI_ETHERNET_MTU ||
         !spi_frame_valid(inner, sizeof(length) + length))
-      return SPI_TRANSPORT_DROP;
+      return transport_drop(SPI_DROP_INNER);
   }
   if (cached_size && out_request->kind == SPI_TRANSPORT_FETCH &&
       out_request->master_session == master && out_request->slave_session == slave &&
@@ -429,7 +471,22 @@ static spi_transport_action_t transport_classify(const uint8_t *packet,
   if (out_request->kind == SPI_TRANSPORT_REQUEST && out_request->master_session == master &&
       out_request->slave_session == slave && out_request->sequence > sequence)
     return SPI_TRANSPORT_EXECUTE;
-  return SPI_TRANSPORT_DROP;
+  if (out_request->kind == SPI_TRANSPORT_FETCH && !cached_size)
+    return transport_drop(SPI_DROP_FETCH_EMPTY);
+  if (out_request->master_session != master || out_request->slave_session != slave)
+    return transport_drop(SPI_DROP_SESSION);
+  if (out_request->sequence != sequence || out_request->kind == SPI_TRANSPORT_REQUEST) {
+    if (out_request->kind == SPI_TRANSPORT_FETCH)
+      s_sequence_drop_reason = out_request->sequence < sequence ? SPI_SEQUENCE_DROP_FETCH_BEHIND
+                                                                : SPI_SEQUENCE_DROP_FETCH_AHEAD;
+    else if (out_request->kind == SPI_TRANSPORT_REQUEST)
+      s_sequence_drop_reason = out_request->sequence < sequence ? SPI_SEQUENCE_DROP_REQUEST_BEHIND
+                                                                : SPI_SEQUENCE_DROP_REQUEST_SAME;
+    else
+      s_sequence_drop_reason = SPI_SEQUENCE_DROP_OTHER;
+    return transport_drop(SPI_DROP_SEQUENCE);
+  }
+  return transport_drop(SPI_DROP_KIND);
 }
 
 static void bridge_task(void *pvParameters) {
@@ -455,6 +512,8 @@ static void bridge_task(void *pvParameters) {
   static spi_slave_transaction_t tx_trans;
   uint32_t idle_polls = 0, bad_frames = 0, bad_crc = 0, short_rx = 0;
   uint32_t replies = 0;
+  uint32_t drop_counts[SPI_DROP_COUNT] = {0};
+  uint32_t sequence_drop_counts[SPI_SEQUENCE_DROP_COUNT] = {0};
   unsigned trace_budget = 0;
   int64_t next_bad_log_us = 0;
   int64_t next_setup_log_us = 0;
@@ -511,7 +570,8 @@ static void bridge_task(void *pvParameters) {
     spi_transport_header_t request;
     size_t received = rx_trans.trans_len / CHAR_BIT;
     spi_transport_action_t action = SPI_TRANSPORT_DROP;
-    if (received == SPI_TRANSPORT_FRAME_SIZE || packet_cache != NULL)
+    s_drop_reason = SPI_DROP_LENGTH;
+    if (transport_can_classify(rx_wire, received, packet_cache != NULL))
       action = transport_classify(rx_wire,
                                   received,
                                   master_session,
@@ -555,7 +615,13 @@ static void bridge_task(void *pvParameters) {
         idle_polls++;
       } else {
         bad_frames++;
-        if (header->sync == SPI_SYNC_BYTE && header->type == SPI_TYPE_CMD)
+        if (action == SPI_TRANSPORT_DROP && drop_counts[s_drop_reason] != UINT32_MAX)
+          ++drop_counts[s_drop_reason];
+        if (action == SPI_TRANSPORT_DROP && s_drop_reason == SPI_DROP_SEQUENCE &&
+            sequence_drop_counts[s_sequence_drop_reason] != UINT32_MAX)
+          ++sequence_drop_counts[s_sequence_drop_reason];
+        if (header->sync == SPI_SYNC_BYTE && header->type == SPI_TYPE_CMD &&
+            !spi_frame_valid(header, header->length))
           bad_crc++;
         int64_t now = esp_timer_get_time();
         if (now >= next_bad_log_us) {
@@ -566,6 +632,26 @@ static void bridge_task(void *pvParameters) {
                    (unsigned long)short_rx,
                    (unsigned long)idle_polls,
                    (unsigned)last_cmd);
+          ESP_LOGW(TAG,
+                   "RX drop reasons envelope=%lu long_read=%lu length=%lu inner=%lu "
+                   "fetch_empty=%lu session=%lu sequence=%lu kind=%lu",
+                   (unsigned long)drop_counts[SPI_DROP_ENVELOPE],
+                   (unsigned long)drop_counts[SPI_DROP_LONG_FETCH],
+                   (unsigned long)drop_counts[SPI_DROP_LENGTH],
+                   (unsigned long)drop_counts[SPI_DROP_INNER],
+                   (unsigned long)drop_counts[SPI_DROP_FETCH_EMPTY],
+                   (unsigned long)drop_counts[SPI_DROP_SESSION],
+                   (unsigned long)drop_counts[SPI_DROP_SEQUENCE],
+                   (unsigned long)drop_counts[SPI_DROP_KIND]);
+          if (drop_counts[SPI_DROP_SEQUENCE] != 0)
+            ESP_LOGW(TAG,
+                     "RX sequence reasons fetch_behind=%lu fetch_ahead=%lu "
+                     "request_behind=%lu request_same=%lu other=%lu",
+                     (unsigned long)sequence_drop_counts[SPI_SEQUENCE_DROP_FETCH_BEHIND],
+                     (unsigned long)sequence_drop_counts[SPI_SEQUENCE_DROP_FETCH_AHEAD],
+                     (unsigned long)sequence_drop_counts[SPI_SEQUENCE_DROP_REQUEST_BEHIND],
+                     (unsigned long)sequence_drop_counts[SPI_SEQUENCE_DROP_REQUEST_SAME],
+                     (unsigned long)sequence_drop_counts[SPI_SEQUENCE_DROP_OTHER]);
           next_bad_log_us = now + 1000000;
         }
       }
@@ -813,7 +899,9 @@ static void bridge_task(void *pvParameters) {
             }
             memcpy(&req, cmd_payload, sizeof(req));
             esp_err_t r = session_manager_stop(req.session_id);
-            status = (r == ESP_OK) ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+            status = r == ESP_OK              ? SPI_STATUS_OK
+                     : r == ESP_ERR_NOT_FOUND ? SPI_STATUS_NOT_FOUND
+                                              : SPI_STATUS_BUSY;
           } else {
             status = SPI_STATUS_UNSUPPORTED;
           }
@@ -835,7 +923,7 @@ static void bridge_task(void *pvParameters) {
               ESP_LOGE(TAG, "Ethernet request cache allocation failed");
               status = SPI_STATUS_ERROR;
             } else {
-              uint32_t capabilities = SPI_ETHERNET_CAP_PACKET;
+              uint32_t capabilities = SPI_ETHERNET_CAP_PACKET | SPI_ETHERNET_CAP_COMPANION_AP;
               memcpy(resp_payload, &capabilities, sizeof(capabilities));
               resp_len = sizeof(capabilities);
             }

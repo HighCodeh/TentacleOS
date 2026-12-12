@@ -41,6 +41,21 @@ typedef struct {
 esp_err_t wifi_service_capture_passive(const wifi_service_capture_config_t *config,
                                        wifi_promiscuous_cb_t rx_cb);
 
+#define WIFI_SERVICE_SAVED_PAGE_SIZE  6
+#define WIFI_SERVICE_SAVED_SSID_BYTES 33
+
+/* Read-only credential names; passwords never leave the service through this API. */
+esp_err_t wifi_service_list_known_networks(
+    uint16_t offset,
+    char out_ssids[WIFI_SERVICE_SAVED_PAGE_SIZE][WIFI_SERVICE_SAVED_SSID_BYTES],
+    uint8_t *out_count,
+    bool *out_more);
+
+/* FIFO deletion; poll the returned ticket until pending becomes false. */
+esp_err_t wifi_service_forget_known_network(const char *ssid, uint32_t *out_ticket);
+esp_err_t
+wifi_service_known_forget_status(uint32_t ticket, bool *out_pending, esp_err_t *out_error);
+
 #define WIFI_SCAN_LIST_SIZE      64
 #define WIFI_AP_CONFIG_FILE      "config/wifi/wifi_ap.conf"
 #define WIFI_KNOWN_NETWORKS_FILE "storage/wifi/know_networks.json"
@@ -70,6 +85,18 @@ void wifi_service_set_power_save(bool deep);
  * @brief Start the Wi-Fi radio.
  */
 void wifi_service_start(void);
+
+/** True while the Companion owns its AP, including temporary radio operations. */
+bool wifi_service_companion_ap_is_reserved(void);
+
+/** Temporary Companion AP lease; uses the configured hotspot without saving changes. */
+esp_err_t wifi_service_companion_ap_start(void);
+/** Restore the pre-Companion radio mode/state; retains the lease on failure. */
+esp_err_t wifi_service_companion_ap_stop(void);
+/** Borrow the ready Companion AP exclusively; prevents its owner from stopping it. */
+esp_err_t wifi_service_companion_ap_borrow(void);
+/** Release the borrow after restoring network state; idempotent, retry on failure. */
+esp_err_t wifi_service_companion_ap_return(void);
 
 /**
  * @brief Switch Wi-Fi to hotspot mode with the given SSID.
@@ -197,6 +224,8 @@ esp_err_t wifi_service_set_ap_ip(const char *ip_addr);
  * @param cb      Callback for received frames.
  * @param filter  Promiscuous filter, or NULL for no filter.
  */
+esp_err_t wifi_service_promiscuous_start_checked(wifi_promiscuous_cb_t cb,
+                                                 const wifi_promiscuous_filter_t *filter);
 void wifi_service_promiscuous_start(wifi_promiscuous_cb_t cb, wifi_promiscuous_filter_t *filter);
 
 /**

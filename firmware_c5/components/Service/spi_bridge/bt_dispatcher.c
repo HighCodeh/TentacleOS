@@ -15,9 +15,12 @@
 
 #include "bt_dispatcher.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
 
 #include "ble_connect_flood.h"
 #include "ble_hid_keyboard.h"
@@ -30,6 +33,7 @@
 #include "bluetooth_service.h"
 #include "host_link_gatt.h"
 #include "host_transport.h"
+#include "host_web.h"
 #include "meshcore_gatt.h"
 #include "meshcore_transport.h"
 #include "meshtastic_gatt.h"
@@ -40,10 +44,29 @@
 
 static const char *TAG = "BT_DISPATCHER";
 
-#define BT_SCAN_DEFAULT_DURATION_MS 5000
-#define BT_CONNECT_MIN_PAYLOAD      7
-#define BT_MAC_LEN                  6
-#define BT_SPAM_ITEM_STAGE_MIN      2 // [index u16] prefix on a spam-list item
+#define BT_SCAN_DEFAULT_DURATION_MS  5000
+#define BT_DETECTOR_REQUEST_BYTES    6
+#define BT_DETECTOR_HEADER_BYTES     10
+#define BT_DETECTOR_RECORD_BYTES     97
+#define BT_DETECTOR_ADDRESS_OFFSET   10
+#define BT_DETECTOR_ADDR_TYPE_OFFSET 16
+#define BT_DETECTOR_RSSI_OFFSET      17
+#define BT_DETECTOR_AGE_OFFSET       18
+#define BT_DETECTOR_TYPE_OFFSET      22
+#define BT_DETECTOR_NAME_OFFSET      23
+#define BT_DETECTOR_REASON_OFFSET    55
+#define BT_DETECTOR_SAMPLE_OFFSET    87
+#define BT_DETECTOR_TEXT_BYTES       32
+#define BT_DETECTOR_BYTE_BITS        8
+#define BT_DETECTOR_USEC_PER_MS      1000
+
+#define BT_CONNECT_MIN_PAYLOAD       7
+#define BT_MAC_LEN                   6
+#define BT_TRACKER_STATUS_VERSION    1
+#define BT_TRACKER_STATUS_LEN        14
+#define BT_TRACKER_STATUS_AGE_OFFSET 10
+#define BT_BYTE_BITS                 8
+#define BT_SPAM_ITEM_STAGE_MIN       2 // [index u16] prefix on a spam-list item
 
 // Staging buffer for the spam name list: reused for LOAD (served through the
 // data pipe) and for BEGIN/ITEM/COMMIT (accumulate then persist). Only one of
@@ -183,6 +206,81 @@ static spi_status_t bt_open_session(spi_id_t op_id,
 // by the SPI handler before it kicks the runner (one scan at a time).
 static uint32_t s_bt_scan_duration = 0;
 
+static spi_status_t
+read_detector_record(const uint8_t *payload, uint8_t len, uint8_t *out_data, uint8_t *out_len) {
+  if (payload == NULL || len != BT_DETECTOR_REQUEST_BYTES || payload[0] > 1)
+    return SPI_STATUS_INVALID_ARG;
+  uint32_t session_id = 0;
+  memcpy(&session_id, payload + 1, sizeof(session_id));
+  bool is_skimmer = payload[0] != 0;
+  spi_id_t operation = is_skimmer ? SPI_ID_BT_APP_SKIMMER : SPI_ID_BT_APP_TRACKER;
+  if (!session_manager_matches(session_id, operation))
+    return SPI_STATUS_INVALID_ARG;
+  uint16_t capacity = is_skimmer ? SKIMMER_DETECTOR_MAX_RESULTS : TRACKER_DETECTOR_MAX_RESULTS;
+  size_t record_size =
+      is_skimmer ? sizeof(skimmer_detector_record_t) : sizeof(tracker_detector_record_t);
+  void *records = heap_caps_calloc(capacity, record_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  spi_status_t status = SPI_STATUS_ERROR;
+  if (records == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate detector snapshot in PSRAM");
+    goto cleanup;
+  }
+  uint16_t count = 0;
+  bool is_running = false;
+  esp_err_t error = is_skimmer ? skimmer_detector_snapshot(records, capacity, &count, &is_running)
+                               : tracker_detector_snapshot(records, capacity, &count, &is_running);
+  if (error != ESP_OK || !session_manager_matches(session_id, operation))
+    goto cleanup;
+  memset(out_data, 0, BT_DETECTOR_RECORD_BYTES);
+  uint8_t index = payload[BT_DETECTOR_REQUEST_BYTES - 1];
+  out_data[0] = 1;
+  out_data[1] = payload[0];
+  out_data[2] = is_running;
+  out_data[3] = (uint8_t)count;
+  out_data[4] = index;
+  out_data[5] = index < count;
+  memcpy(out_data + BT_DETECTOR_REQUEST_BYTES, &session_id, sizeof(session_id));
+  *out_len = BT_DETECTOR_HEADER_BYTES;
+  if (index < count) {
+    const ble_addr_t *address;
+    int8_t rssi;
+    uint32_t seen;
+    if (is_skimmer) {
+      const skimmer_detector_record_t *record = &((skimmer_detector_record_t *)records)[index];
+      address = &record->addr;
+      rssi = record->rssi;
+      seen = record->last_seen;
+      memcpy(out_data + BT_DETECTOR_NAME_OFFSET, record->name, sizeof(record->name));
+      memcpy(out_data + BT_DETECTOR_REASON_OFFSET,
+             record->detection_reason,
+             sizeof(record->detection_reason));
+    } else {
+      const tracker_detector_record_t *record = &((tracker_detector_record_t *)records)[index];
+      address = &record->addr;
+      rssi = record->rssi;
+      seen = record->last_seen;
+      out_data[BT_DETECTOR_TYPE_OFFSET] = (uint8_t)record->type;
+      memcpy(out_data + BT_DETECTOR_NAME_OFFSET, record->type_str, sizeof(record->type_str));
+      memcpy(out_data + BT_DETECTOR_SAMPLE_OFFSET,
+             record->payload_sample,
+             sizeof(record->payload_sample));
+    }
+    memcpy(out_data + BT_DETECTOR_ADDRESS_OFFSET, address->val, sizeof(address->val));
+    out_data[BT_DETECTOR_ADDR_TYPE_OFFSET] = address->type;
+    out_data[BT_DETECTOR_RSSI_OFFSET] = (uint8_t)rssi;
+    uint32_t age_ms = (uint32_t)(esp_timer_get_time() / BT_DETECTOR_USEC_PER_MS) - seen;
+    for (size_t byte = 0; byte < sizeof(age_ms); byte++)
+      out_data[BT_DETECTOR_AGE_OFFSET + byte] = age_ms >> (byte * BT_DETECTOR_BYTE_BITS);
+    out_data[BT_DETECTOR_NAME_OFFSET + BT_DETECTOR_TEXT_BYTES - 1] = 0;
+    out_data[BT_DETECTOR_REASON_OFFSET + BT_DETECTOR_TEXT_BYTES - 1] = 0;
+    *out_len = BT_DETECTOR_RECORD_BYTES;
+  }
+  status = SPI_STATUS_OK;
+cleanup:
+  free(records);
+  return status;
+}
+
 static void scan_fn_bt(void) {
   bluetooth_service_scan(s_bt_scan_duration);
   spi_bridge_provide_results(bluetooth_service_get_scan_result(0),
@@ -202,6 +300,8 @@ spi_status_t bt_dispatcher_execute(spi_id_t id,
     return SPI_STATUS_BUSY;
 
   switch (id) {
+    case SPI_ID_BT_DETECTOR_RECORD:
+      return read_detector_record(payload, len, out_resp_payload, out_resp_len);
     case SPI_ID_BT_INIT:
     case SPI_ID_BT_DEINIT:
     case SPI_ID_BT_STOP:
@@ -271,12 +371,45 @@ spi_status_t bt_dispatcher_execute(spi_id_t id,
       return (bluetooth_service_start_tracker(payload, NULL) == ESP_OK) ? SPI_STATUS_OK
                                                                         : SPI_STATUS_ERROR;
 
-    case SPI_ID_BT_TRACKER_STOP:
-      bluetooth_service_stop_tracker();
+    case SPI_ID_BT_TRACKER_STATUS: {
+      if (len != 0)
+        return SPI_STATUS_INVALID_ARG;
+      bluetooth_service_tracker_snapshot_t snapshot;
+      if (bluetooth_service_get_tracker_snapshot(&snapshot) != ESP_OK)
+        return SPI_STATUS_ERROR;
+      out_resp_payload[0] = BT_TRACKER_STATUS_VERSION;
+      out_resp_payload[1] = snapshot.is_active;
+      out_resp_payload[2] = snapshot.has_sample;
+      out_resp_payload[3] = (uint8_t)snapshot.rssi;
+      memcpy(out_resp_payload + 4, snapshot.address, BT_MAC_LEN);
+      for (size_t index = 0; index < sizeof(snapshot.age_ms); index++)
+        out_resp_payload[BT_TRACKER_STATUS_AGE_OFFSET + index] =
+            (uint8_t)(snapshot.age_ms >> (index * BT_BYTE_BITS));
+      *out_resp_len = BT_TRACKER_STATUS_LEN;
       return SPI_STATUS_OK;
+    }
 
+    case SPI_ID_BT_TRACKER_STOP:
+      if (len != 0)
+        return SPI_STATUS_INVALID_ARG;
+      return bluetooth_service_stop_tracker_checked() == ESP_OK ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+
+    case SPI_ID_BT_GET_ANNOUNCE_CFG: {
+      if (len != 0)
+        return SPI_STATUS_INVALID_ARG;
+      spi_bt_announce_config_t cfg = {0};
+      if (bluetooth_service_get_announce_config(cfg.name, sizeof(cfg.name), &cfg.max_conn) !=
+          ESP_OK)
+        return SPI_STATUS_ERROR;
+      memcpy(out_resp_payload, &cfg, sizeof(cfg));
+      out_resp_payload[sizeof(cfg)] = BLUETOOTH_SERVICE_ANNOUNCE_NAME_MAX;
+      out_resp_payload[sizeof(cfg) + 1] = CONFIG_BT_NIMBLE_MAX_CONNECTIONS;
+      *out_resp_len = sizeof(cfg) + 2;
+      return SPI_STATUS_OK;
+    }
     case SPI_ID_BT_SAVE_ANNOUNCE_CFG: {
-      if (len < sizeof(spi_bt_announce_config_t))
+      if (payload == NULL || len != sizeof(spi_bt_announce_config_t) ||
+          memchr(payload, 0, sizeof(((spi_bt_announce_config_t *)0)->name)) == NULL)
         return SPI_STATUS_INVALID_ARG;
       spi_bt_announce_config_t cfg;
       memcpy(&cfg, payload, sizeof(cfg));
@@ -424,7 +557,8 @@ spi_status_t bt_dispatcher_execute(spi_id_t id,
         return SPI_STATUS_ERROR;
       if (ble_sniffer_start() != ESP_OK)
         return SPI_STATUS_ERROR;
-      uint32_t sid = session_manager_start(SPI_ID_BT_APP_SNIFFER, ble_sniffer_session_killed);
+      uint32_t sid =
+          session_manager_start_checked(SPI_ID_BT_APP_SNIFFER, ble_sniffer_session_stop_checked);
       if (sid == SPI_SESSION_INVALID_ID) {
         ble_sniffer_stop();
         return SPI_STATUS_ERROR;
@@ -475,7 +609,7 @@ spi_status_t bt_dispatcher_execute(spi_id_t id,
     case SPI_ID_BT_APP_SKIMMER:
       if (!bt_ensure_service_ready())
         return SPI_STATUS_ERROR;
-      if (skimmer_detector_start() != ESP_OK)
+      if (!skimmer_detector_start())
         return SPI_STATUS_ERROR;
       return bt_open_session(SPI_ID_BT_APP_SKIMMER,
                              killed_skimmer,
@@ -486,7 +620,7 @@ spi_status_t bt_dispatcher_execute(spi_id_t id,
     case SPI_ID_BT_APP_TRACKER:
       if (!bt_ensure_service_ready())
         return SPI_STATUS_ERROR;
-      if (tracker_detector_start() != ESP_OK)
+      if (!tracker_detector_start())
         return SPI_STATUS_ERROR;
       return bt_open_session(SPI_ID_BT_APP_TRACKER,
                              killed_tracker,
@@ -580,6 +714,8 @@ spi_status_t bt_dispatcher_execute(spi_id_t id,
     }
 
     case SPI_ID_HOST_BLE_INIT: {
+      if (host_web_is_running())
+        return SPI_STATUS_BUSY;
       if (len < sizeof(spi_host_init_t)) {
         return SPI_STATUS_INVALID_ARG;
       }
@@ -607,6 +743,39 @@ spi_status_t bt_dispatcher_execute(spi_id_t id,
     case SPI_ID_HOST_BLE_STOP:
       host_link_gatt_stop();
       return SPI_STATUS_OK;
+
+    case SPI_ID_HOST_WEB_START:
+      return host_web_start() == ESP_OK ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+
+    case SPI_ID_HOST_WEB_STOP:
+      return host_web_stop() == ESP_OK ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+
+    case SPI_ID_HOST_WEB_STATUS: {
+      if (len != sizeof(spi_host_web_poll_t))
+        return SPI_STATUS_INVALID_ARG;
+      spi_host_web_poll_t poll;
+      spi_host_web_status_t status;
+      memcpy(&poll, payload, sizeof(poll));
+      *out_resp_len = 0;
+      esp_err_t error = host_web_status(&poll, &status);
+      if (error != ESP_OK)
+        return error == ESP_ERR_TIMEOUT ? SPI_STATUS_BUSY : SPI_STATUS_ERROR;
+      memcpy(out_resp_payload, &status, sizeof(status));
+      *out_resp_len = sizeof(status);
+      return SPI_STATUS_OK;
+    }
+
+    case SPI_ID_HOST_WEB_TX:
+      return host_web_push(payload, len) == ESP_OK ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+
+    case SPI_ID_HOST_WEB_RX: {
+      if (len != sizeof(uint32_t))
+        return SPI_STATUS_INVALID_ARG;
+      uint32_t session;
+      memcpy(&session, payload, sizeof(session));
+      return host_web_pull(session, out_resp_payload, out_resp_len) == ESP_OK ? SPI_STATUS_OK
+                                                                              : SPI_STATUS_ERROR;
+    }
 
     case SPI_ID_HOST_TX:
       host_transport_inject_tx_chunk(payload, len);

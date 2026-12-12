@@ -37,6 +37,7 @@
 #include "nvs_flash.h"
 
 #include "cJSON.h"
+#include "hb_muse_wifi_json_bound.h"
 #include "led_control.h"
 #include "storage_assets.h"
 #include "spi_protocol.h"
@@ -89,6 +90,9 @@ static const char *TAG = "WIFI_SERVICE";
 #define CAPTURE_HOP_AGE_MAX               20
 #define MAX_WIFI_CHANNEL                  13
 #define SCAN_STEP_DWELL_MS                120
+#define SCAN_COMPANION_DWELL_MS           120
+#define SCAN_COMPANION_HOME_MS            120
+#define SCAN_COMPANION_YIELD_MS           500
 #define SCAN_MUTEX_TIMEOUT_MS             1000
 #define SCAN_ACTIVE_MIN_MS                100
 #define SCAN_ACTIVE_MAX_MS                300
@@ -106,16 +110,22 @@ static const char *TAG = "WIFI_SERVICE";
 #define CAPTURE_CHANNEL_2G_MAX            14
 #define CAPTURE_US_PER_MS                 1000
 #define KNOWN_NETWORK_QUEUE_LENGTH        4
+#define KNOWN_NETWORK_LIST_MAX_BYTES      32768
+#define KNOWN_NETWORK_LIST_ENTRY_BYTES    1024
 #define KNOWN_NETWORK_STACK_SIZE          8192
 
 typedef struct {
   char ssid[SSID_MAX_LEN + 1];
   char password[PASSWORD_MAX_LEN + 1];
+  bool is_forget;
 } wifi_service_known_network_t;
 
 static StaticQueue_t s_known_network_queue_storage;
 static _Atomic(QueueHandle_t) s_known_network_queue;
 static atomic_bool s_is_known_network_starting;
+static atomic_bool s_is_known_forget_pending;
+static atomic_uint s_known_forget_ticket;
+static atomic_int s_known_forget_error;
 
 static wifi_ap_record_t *s_stored_aps;
 static uint16_t s_stored_ap_count = 0;
@@ -174,6 +184,7 @@ static void
 event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data);
 static void channel_hopper_task(void *pvParameters);
 static void save_known_network(const char *ssid, const char *password);
+static esp_err_t forget_known_network(const char *ssid);
 static esp_err_t init_known_network_writer(void);
 static void known_network_writer_task(void *arg);
 static void queue_known_network(void);
@@ -187,6 +198,18 @@ static void get_config_defaults(char *out_ssid,
                                 bool *out_enabled);
 static esp_err_t configure_radio(void);
 static esp_err_t start_radio(void);
+static atomic_bool s_companion_ap_lease;
+static bool s_companion_ap_ready;
+static bool s_companion_ap_borrowed;
+static bool s_companion_was_active;
+static wifi_mode_t s_companion_previous_mode;
+
+static const uint8_t s_scan_channels[] = {
+    1,   2,   3,   4,   5,   6,   7,   8,   9,   10,  11,  12,  13,  14,
+    36,  40,  44,  48,  52,  56,  60,  64,  100, 104, 108, 112, 116, 120,
+    124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165, 169, 173, 177,
+};
+_Static_assert(sizeof(s_scan_channels) == SPI_WIFI_SCAN_SLOT_COUNT, "Scan slot/channel mismatch");
 
 void wifi_service_init(void) {
   esp_err_t err;
@@ -354,6 +377,100 @@ void wifi_service_start(void) {
   }
 }
 
+bool wifi_service_companion_ap_is_reserved(void) {
+  return atomic_load(&s_companion_ap_lease);
+}
+
+esp_err_t wifi_service_companion_ap_start(void) {
+  if (s_mutex == NULL || s_promiscuous_active)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(AP_CONFIG_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  esp_err_t error = ESP_OK;
+  if (s_companion_ap_lease) {
+    error = s_companion_ap_ready ? ESP_OK : ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  error = esp_wifi_get_mode(&s_companion_previous_mode);
+  if (error != ESP_OK)
+    goto cleanup;
+  s_companion_was_active = s_is_active;
+  s_companion_ap_lease = true;
+  s_companion_ap_ready = false;
+  wifi_mode_t requested = s_companion_previous_mode;
+  if (requested == WIFI_MODE_STA)
+    requested = WIFI_MODE_APSTA;
+  else if (requested == WIFI_MODE_NULL)
+    requested = WIFI_MODE_AP;
+  if (requested != s_companion_previous_mode) {
+    error = esp_wifi_set_mode(requested);
+    if (error != ESP_OK)
+      goto cleanup;
+  }
+  if (!s_is_active) {
+    error = start_radio();
+    if (error == ESP_OK)
+      s_is_active = true;
+  }
+  s_companion_ap_ready = error == ESP_OK;
+cleanup:
+  xSemaphoreGive(s_mutex);
+  return error;
+}
+
+esp_err_t wifi_service_companion_ap_borrow(void) {
+  if (s_mutex == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(AP_CONFIG_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  esp_err_t error = ESP_ERR_INVALID_STATE;
+  if (s_companion_ap_lease && s_companion_ap_ready && s_is_active && !s_companion_ap_borrowed &&
+      !s_promiscuous_active) {
+    s_companion_ap_borrowed = true;
+    error = ESP_OK;
+  }
+  xSemaphoreGive(s_mutex);
+  return error;
+}
+
+esp_err_t wifi_service_companion_ap_return(void) {
+  if (s_mutex == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(AP_CONFIG_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  s_companion_ap_borrowed = false;
+  xSemaphoreGive(s_mutex);
+  return ESP_OK;
+}
+
+esp_err_t wifi_service_companion_ap_stop(void) {
+  if (s_mutex == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(AP_CONFIG_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  esp_err_t error = ESP_OK;
+  if (!s_companion_ap_lease)
+    goto cleanup;
+  if (s_companion_ap_borrowed) {
+    error = ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  s_companion_ap_ready = false;
+  if (!s_companion_was_active && s_is_active) {
+    error = esp_wifi_stop();
+    if (error != ESP_OK)
+      goto cleanup;
+    s_is_active = false;
+    s_is_connected = false;
+  }
+  error = esp_wifi_set_mode(s_companion_previous_mode);
+  if (error == ESP_OK)
+    s_companion_ap_lease = false;
+cleanup:
+  xSemaphoreGive(s_mutex);
+  return error;
+}
+
 void wifi_service_change_to_hotspot(const char *new_ssid) {
   ESP_LOGI(TAG, "Changing AP SSID to: %s (open)", new_ssid);
 
@@ -502,6 +619,116 @@ void wifi_service_scan(void) {
   wifi_service_scan_ex(0, false, SCAN_ACTIVE_MIN_MS, SCAN_ACTIVE_MAX_MS);
 }
 
+static esp_err_t
+scan_with_companion_ap(uint8_t band, bool passive, uint16_t dwell_min_ms, uint16_t dwell_max_ms) {
+  const int64_t started_us = esp_timer_get_time();
+  int64_t max_scan_us = 0;
+  uint8_t slowest_channel = 0;
+  uint16_t scan_calls = 0;
+  esp_err_t error = ESP_OK;
+  wifi_ap_record_t *records = NULL;
+  s_stored_ap_count = 0;
+  if (!s_companion_ap_ready || !s_is_active || s_stored_aps == NULL) {
+    error = ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  records =
+      heap_caps_calloc(WIFI_SCAN_LIST_SIZE, sizeof(*records), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (records == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate Companion scan results in PSRAM");
+    error = ESP_ERR_NO_MEM;
+    goto cleanup;
+  }
+  wifi_band_mode_t current_band;
+  error = esp_wifi_get_band_mode(&current_band);
+  if (error != ESP_OK)
+    goto cleanup;
+  if (dwell_max_ms > SCAN_COMPANION_DWELL_MS)
+    dwell_max_ms = SCAN_COMPANION_DWELL_MS;
+  if (dwell_min_ms > dwell_max_ms)
+    dwell_min_ms = dwell_max_ms;
+  for (size_t slot = 0; slot < sizeof(s_scan_channels); ++slot) {
+    bool is_2g = slot < SPI_WIFI_SCAN_2G_SLOTS;
+    if ((is_2g && (band == SPI_WIFI_BAND_5G || current_band == WIFI_BAND_MODE_5G_ONLY)) ||
+        (!is_2g && (band == SPI_WIFI_BAND_2G || current_band == WIFI_BAND_MODE_2G_ONLY)))
+      continue;
+    wifi_scan_config_t config = {
+        .channel = s_scan_channels[slot],
+        .show_hidden = true,
+        .scan_type = passive || !is_2g ? WIFI_SCAN_TYPE_PASSIVE : WIFI_SCAN_TYPE_ACTIVE,
+        .home_chan_dwell_time = SCAN_COMPANION_HOME_MS,
+        .coex_background_scan = true,
+    };
+    if (config.scan_type == WIFI_SCAN_TYPE_PASSIVE)
+      config.scan_time.passive = dwell_max_ms;
+    else {
+      config.scan_time.active.min = dwell_min_ms;
+      config.scan_time.active.max = dwell_max_ms;
+    }
+    const int64_t scan_started_us = esp_timer_get_time();
+    error = esp_wifi_scan_start(&config, true);
+    const int64_t scan_us = esp_timer_get_time() - scan_started_us;
+    ++scan_calls;
+    if (scan_us > max_scan_us) {
+      max_scan_us = scan_us;
+      slowest_channel = config.channel;
+    }
+    if (error == ESP_ERR_INVALID_ARG) {
+      // The SDK rejects channels outside the active regulatory domain.
+      esp_wifi_clear_ap_list();
+      error = ESP_OK;
+      continue;
+    }
+    if (error != ESP_OK)
+      goto cleanup;
+    uint16_t count = WIFI_SCAN_LIST_SIZE;
+    error = esp_wifi_scan_get_ap_records(&count, records);
+    esp_wifi_clear_ap_list();
+    if (error != ESP_OK)
+      goto cleanup;
+    for (uint16_t index = 0; index < count; ++index) {
+      uint16_t match = 0;
+      for (; match < s_stored_ap_count; ++match) {
+        if (memcmp(s_stored_aps[match].bssid, records[index].bssid, sizeof(records[index].bssid)) ==
+            0)
+          break;
+      }
+      if (match == s_stored_ap_count) {
+        if (s_stored_ap_count < WIFI_SCAN_LIST_SIZE)
+          ++s_stored_ap_count;
+        else {
+          match = 0;
+          for (uint16_t candidate = 1; candidate < s_stored_ap_count; ++candidate) {
+            if (s_stored_aps[candidate].rssi < s_stored_aps[match].rssi)
+              match = candidate;
+          }
+          if (records[index].rssi <= s_stored_aps[match].rssi)
+            continue;
+        }
+      }
+      s_stored_aps[match] = records[index];
+    }
+    // Allow more time between SDK scans; actual AP airtime remains driver-controlled.
+    vTaskDelay(pdMS_TO_TICKS(SCAN_COMPANION_YIELD_MS));
+  }
+cleanup:
+  if (error != ESP_OK) {
+    if (records != NULL)
+      esp_wifi_clear_ap_list();
+    s_stored_ap_count = 0;
+  }
+  if (records != NULL)
+    free(records);
+  ESP_LOGI(TAG,
+           "Companion scan timing: total_us=%lld calls=%u max_us=%lld channel=%u result=0x%x",
+           (long long)(esp_timer_get_time() - started_us),
+           (unsigned)scan_calls,
+           (long long)max_scan_us,
+           (unsigned)slowest_channel,
+           (unsigned)error);
+  return error;
+}
+
 void wifi_service_scan_ex(uint8_t band,
                           bool passive,
                           uint16_t dwell_min_ms,
@@ -534,6 +761,16 @@ void wifi_service_scan_ex(uint8_t band,
     dwell_max_ms = SCAN_DWELL_MAX_MS;
   if (dwell_max_ms < dwell_min_ms)
     dwell_max_ms = dwell_min_ms;
+
+  if (s_companion_ap_lease) {
+    esp_err_t error = scan_with_companion_ap(band, passive, dwell_min_ms, dwell_max_ms);
+    if (error != ESP_OK)
+      ESP_LOGE(TAG, "Companion network scan failed: %s", esp_err_to_name(error));
+    else
+      ESP_LOGI(TAG, "Companion network scan found %u access points", s_stored_ap_count);
+    xSemaphoreGive(s_mutex);
+    return;
+  }
 
   esp_err_t band_err = esp_wifi_set_band_mode(band_mode_from_selector(band));
   if (band_err != ESP_OK) {
@@ -594,12 +831,6 @@ void wifi_service_scan_ex(uint8_t band,
 }
 
 esp_err_t wifi_service_scan_step(uint8_t slot) {
-  static const uint8_t SCAN_CHANNELS[] = {
-      1,   2,   3,   4,   5,   6,   7,   8,   9,   10,  11,  12,  13,  14,
-      36,  40,  44,  48,  52,  56,  60,  64,  100, 104, 108, 112, 116, 120,
-      124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165, 169, 173, 177,
-  };
-  _Static_assert(sizeof(SCAN_CHANNELS) == SPI_WIFI_SCAN_SLOT_COUNT, "Scan slot/channel mismatch");
   if (slot >= SPI_WIFI_SCAN_SLOT_COUNT)
     return ESP_ERR_INVALID_ARG;
   if (s_mutex == NULL)
@@ -629,7 +860,7 @@ esp_err_t wifi_service_scan_step(uint8_t slot) {
     goto cleanup;
   // A specific channel avoids AUTO bitmap bypass warnings; IDF validates the country policy.
   wifi_scan_config_t config = {
-      .channel = SCAN_CHANNELS[slot],
+      .channel = s_scan_channels[slot],
       .show_hidden = true,
       .scan_type = slot < SPI_WIFI_SCAN_2G_SLOTS ? WIFI_SCAN_TYPE_ACTIVE : WIFI_SCAN_TYPE_PASSIVE,
       .scan_time = {.active = {.min = SCAN_STEP_DWELL_MS, .max = SCAN_STEP_DWELL_MS},
@@ -852,30 +1083,35 @@ esp_err_t wifi_service_set_ap_ip(const char *ip_addr) {
   return wifi_service_save_ap_config(ssid, password, max_conn, ip_addr, is_enabled);
 }
 
-void wifi_service_promiscuous_start(wifi_promiscuous_cb_t cb, wifi_promiscuous_filter_t *filter) {
-  esp_err_t err;
-
+esp_err_t wifi_service_promiscuous_start_checked(wifi_promiscuous_cb_t cb,
+                                                 const wifi_promiscuous_filter_t *filter) {
+  esp_err_t error = ESP_OK;
+  if (s_promiscuous_active)
+    return ESP_ERR_INVALID_STATE;
   if (filter != NULL) {
-    err = esp_wifi_set_promiscuous_filter(filter);
-    if (err != ESP_OK) {
-      ESP_LOGE(TAG, "Failed to set promiscuous filter: %s", esp_err_to_name(err));
-    }
+    error = esp_wifi_set_promiscuous_filter(filter);
+    if (error != ESP_OK)
+      goto cleanup;
   }
-
   if (cb != NULL) {
-    err = esp_wifi_set_promiscuous_rx_cb(cb);
-    if (err != ESP_OK) {
-      ESP_LOGE(TAG, "Failed to set promiscuous callback: %s", esp_err_to_name(err));
-    }
+    error = esp_wifi_set_promiscuous_rx_cb(cb);
+    if (error != ESP_OK)
+      goto cleanup;
   }
+  error = esp_wifi_set_promiscuous(true);
+  if (error != ESP_OK)
+    goto cleanup;
+  s_promiscuous_active = true;
+  ESP_LOGI(TAG, "Promiscuous mode enabled");
+  return ESP_OK;
+cleanup:
+  (void)esp_wifi_set_promiscuous_rx_cb(NULL);
+  ESP_LOGE(TAG, "Cannot enable promiscuous mode: %s", esp_err_to_name(error));
+  return error;
+}
 
-  err = esp_wifi_set_promiscuous(true);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "Failed to enable promiscuous mode: %s", esp_err_to_name(err));
-  } else {
-    s_promiscuous_active = true;
-    ESP_LOGI(TAG, "Promiscuous mode enabled");
-  }
+void wifi_service_promiscuous_start(wifi_promiscuous_cb_t cb, wifi_promiscuous_filter_t *filter) {
+  (void)wifi_service_promiscuous_start_checked(cb, filter);
 }
 
 void wifi_service_promiscuous_stop(void) {
@@ -1621,7 +1857,17 @@ static void known_network_writer_task(void *arg) {
   wifi_service_known_network_t network;
   while (true) {
     if (xQueueReceive(queue, &network, portMAX_DELAY) == pdTRUE) {
-      save_known_network(network.ssid, network.password);
+      if (network.is_forget) {
+        esp_err_t error = forget_known_network(network.ssid);
+        atomic_store(&s_known_forget_error, error);
+        atomic_store(&s_is_known_forget_pending, false);
+        if (error == ESP_OK)
+          ESP_LOGI(TAG, "Saved network removed");
+        else
+          ESP_LOGE(TAG, "Cannot remove saved network: %s", esp_err_to_name(error));
+      } else {
+        save_known_network(network.ssid, network.password);
+      }
       memset(&network, 0, sizeof(network));
     }
   }
@@ -1715,6 +1961,197 @@ cleanup:
   free(json_string);
   cJSON_Delete(new_item);
   cJSON_Delete(root);
+}
+
+static esp_err_t
+read_known_networks(uint16_t offset,
+                    char out_ssids[WIFI_SERVICE_SAVED_PAGE_SIZE][WIFI_SERVICE_SAVED_SSID_BYTES],
+                    uint8_t *out_count,
+                    bool *out_more,
+                    const char *forget) {
+  if (out_ssids == NULL || out_count == NULL || out_more == NULL)
+    return ESP_ERR_INVALID_ARG;
+  *out_count = 0;
+  *out_more = false;
+  memset(out_ssids, 0, WIFI_SERVICE_SAVED_PAGE_SIZE * WIFI_SERVICE_SAVED_SSID_BYTES);
+  if (!storage_assets_is_mounted())
+    return ESP_ERR_INVALID_STATE;
+  size_t size = 0;
+  esp_err_t error = storage_assets_get_file_size(WIFI_KNOWN_NETWORKS_FILE, &size);
+  if (error == ESP_ERR_NOT_FOUND || (error == ESP_OK && size == 0))
+    return ESP_OK;
+  if (error != ESP_OK)
+    return error;
+  if (size > KNOWN_NETWORK_LIST_MAX_BYTES)
+    return ESP_ERR_INVALID_SIZE;
+  char *buffer = heap_caps_malloc(size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (buffer == NULL) {
+    ESP_LOGE(TAG, "Cannot read saved network names");
+    return ESP_ERR_NO_MEM;
+  }
+  size_t read_size = 0;
+  error = storage_assets_read_file(WIFI_KNOWN_NETWORKS_FILE, (uint8_t *)buffer, size, &read_size);
+  if (error != ESP_OK || read_size != size) {
+    free(buffer);
+    return error != ESP_OK ? error : ESP_FAIL;
+  }
+  buffer[size] = '\0';
+  if (!hb_muse_wifi_json_shallow((const uint8_t *)buffer, size)) {
+    free(buffer);
+    return ESP_FAIL;
+  }
+  char *cursor = buffer;
+  uint32_t index = 0;
+  bool needs_entry = false;
+  while (*cursor == ' ' || *cursor == '\n' || *cursor == '\r' || *cursor == '\t')
+    ++cursor;
+  if (*cursor++ != '[') {
+    free(buffer);
+    return ESP_FAIL;
+  }
+  char *output = buffer + 1;
+  bool kept = false;
+  bool removed = false;
+  error = ESP_FAIL;
+  while (*cursor != '\0') {
+    while (*cursor == ' ' || *cursor == '\n' || *cursor == '\r' || *cursor == '\t')
+      ++cursor;
+    if (*cursor == ']') {
+      if (needs_entry)
+        break;
+      ++cursor;
+      while (*cursor == ' ' || *cursor == '\n' || *cursor == '\r' || *cursor == '\t')
+        ++cursor;
+      error = *cursor == '\0' ? ESP_OK : ESP_FAIL;
+      break;
+    }
+    if (*cursor != '{')
+      break;
+    char *begin = cursor++;
+    bool quoted = false;
+    bool escaped = false;
+    while (*cursor != '\0') {
+      char value = *cursor++;
+      if (quoted) {
+        if (escaped)
+          escaped = false;
+        else if (value == '\\')
+          escaped = true;
+        else if (value == '"')
+          quoted = false;
+      } else if (value == '"') {
+        quoted = true;
+      } else if (value == '}') {
+        break;
+      }
+    }
+    if ((size_t)(cursor - begin) > KNOWN_NETWORK_LIST_ENTRY_BYTES)
+      break;
+    char saved = *cursor;
+    *cursor = '\0';
+    cJSON *entry = cJSON_Parse(begin);
+    *cursor = saved;
+    if (!cJSON_IsObject(entry)) {
+      cJSON_Delete(entry);
+      break;
+    }
+    cJSON *ssid = cJSON_GetObjectItemCaseSensitive(entry, "ssid");
+    if (forget != NULL) {
+      if (cJSON_IsString(ssid) && strcmp(ssid->valuestring, forget) == 0) {
+        removed = true;
+      } else {
+        if (kept)
+          *output++ = ',';
+        size_t entry_size = (size_t)(cursor - begin);
+        memmove(output, begin, entry_size);
+        output += entry_size;
+        kept = true;
+      }
+    }
+    if (cJSON_IsString(ssid) && ssid->valuestring[0] != '\0') {
+      size_t length = strnlen(ssid->valuestring, WIFI_SERVICE_SAVED_SSID_BYTES);
+      if (length < WIFI_SERVICE_SAVED_SSID_BYTES && index++ >= offset) {
+        if (*out_count < WIFI_SERVICE_SAVED_PAGE_SIZE)
+          memcpy(out_ssids[(*out_count)++], ssid->valuestring, length);
+        else
+          *out_more = true;
+      }
+    }
+    cJSON_Delete(entry);
+    while (*cursor == ' ' || *cursor == '\n' || *cursor == '\r' || *cursor == '\t')
+      ++cursor;
+    needs_entry = *cursor == ',';
+    if (needs_entry)
+      ++cursor;
+    else if (*cursor != ']')
+      break;
+  }
+  if (error == ESP_OK && forget != NULL && removed) {
+    buffer[0] = '[';
+    *output++ = ']';
+    *output = '\0';
+    error = storage_assets_write_file(WIFI_KNOWN_NETWORKS_FILE, buffer);
+  }
+  free(buffer);
+  if (error != ESP_OK) {
+    *out_count = 0;
+    *out_more = false;
+    memset(out_ssids, 0, WIFI_SERVICE_SAVED_PAGE_SIZE * WIFI_SERVICE_SAVED_SSID_BYTES);
+  }
+  return error;
+}
+
+esp_err_t wifi_service_list_known_networks(
+    uint16_t offset,
+    char out_ssids[WIFI_SERVICE_SAVED_PAGE_SIZE][WIFI_SERVICE_SAVED_SSID_BYTES],
+    uint8_t *out_count,
+    bool *out_more) {
+  return read_known_networks(offset, out_ssids, out_count, out_more, NULL);
+}
+
+static esp_err_t forget_known_network(const char *ssid) {
+  char names[WIFI_SERVICE_SAVED_PAGE_SIZE][WIFI_SERVICE_SAVED_SSID_BYTES];
+  uint8_t count;
+  bool more;
+  return read_known_networks(0, names, &count, &more, ssid);
+}
+
+esp_err_t wifi_service_forget_known_network(const char *ssid, uint32_t *out_ticket) {
+  if (ssid == NULL || out_ticket == NULL || ssid[0] == '\0' ||
+      strnlen(ssid, WIFI_SERVICE_SAVED_SSID_BYTES) >= WIFI_SERVICE_SAVED_SSID_BYTES)
+    return ESP_ERR_INVALID_ARG;
+  bool expected = false;
+  if (!atomic_compare_exchange_strong(&s_is_known_forget_pending, &expected, true))
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = init_known_network_writer();
+  if (error != ESP_OK) {
+    atomic_store(&s_is_known_forget_pending, false);
+    return error;
+  }
+  wifi_service_known_network_t network = {.is_forget = true};
+  memcpy(network.ssid, ssid, strlen(ssid));
+  uint32_t ticket = atomic_fetch_add(&s_known_forget_ticket, 1) + 1;
+  if (ticket == 0)
+    ticket = atomic_fetch_add(&s_known_forget_ticket, 1) + 1;
+  atomic_store(&s_known_forget_error, ESP_OK);
+  if (xQueueSend(atomic_load(&s_known_network_queue), &network, 0) != pdTRUE) {
+    atomic_store(&s_known_forget_error, ESP_ERR_NO_MEM);
+    atomic_store(&s_is_known_forget_pending, false);
+    return ESP_ERR_NO_MEM;
+  }
+  *out_ticket = ticket;
+  return ESP_OK;
+}
+
+esp_err_t
+wifi_service_known_forget_status(uint32_t ticket, bool *out_pending, esp_err_t *out_error) {
+  if (ticket == 0 || out_pending == NULL || out_error == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (ticket != atomic_load(&s_known_forget_ticket))
+    return ESP_ERR_NOT_FOUND;
+  *out_pending = atomic_load(&s_is_known_forget_pending);
+  *out_error = atomic_load(&s_known_forget_error);
+  return ticket == atomic_load(&s_known_forget_ticket) ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
 static bool get_known_network_password(const char *ssid, char *out_password, size_t buffer_size) {

@@ -41,6 +41,7 @@
 #include "wifi_deauther.h"
 
 static const char *TAG = "WIFI_SNIFFER";
+static bool s_preserve_channel;
 
 _Static_assert(sizeof(spi_sniffer_stats_t) <= SPI_MAX_PAYLOAD,
                "sniffer statistics exceed one SPI payload");
@@ -254,7 +255,9 @@ void wifi_sniffer_set_verbose(bool is_verbose) {
   s_is_verbose = is_verbose;
 }
 
-bool wifi_sniffer_start(wifi_sniffer_type_t type, uint8_t channel) {
+static bool start_capture(wifi_sniffer_type_t type, uint8_t channel, bool preserve_channel) {
+  if ((unsigned)type >= WIFI_SNIFFER_TYPE_COUNT || wifi_service_is_busy())
+    return false;
   if (s_is_sniffing) {
     ESP_LOGW(TAG, "Sniffer already running.");
     return false;
@@ -262,8 +265,9 @@ bool wifi_sniffer_start(wifi_sniffer_type_t type, uint8_t channel) {
 
   if (prepare_tracking() != ESP_OK)
     return false;
-  if (channel == 0 && wifi_service_set_capture_hopping(type == WIFI_SNIFFER_TYPE_EAPOL ||
-                                                       type == WIFI_SNIFFER_TYPE_PMKID) != ESP_OK)
+  if (!preserve_channel && channel == 0 &&
+      wifi_service_set_capture_hopping(type == WIFI_SNIFFER_TYPE_EAPOL ||
+                                       type == WIFI_SNIFFER_TYPE_PMKID) != ESP_OK)
     return false;
 
   const bool is_stream_only = spi_bridge_stream_is_enabled(SPI_ID_WIFI_APP_SNIFFER);
@@ -294,9 +298,10 @@ bool wifi_sniffer_start(wifi_sniffer_type_t type, uint8_t channel) {
   memset(s_sessions, 0, MAX_TRACKED_SESSIONS * sizeof(*s_sessions));
   memset(s_known_aps, 0, MAX_KNOWN_APS * sizeof(*s_known_aps));
 
-  if (channel > 0) {
-    esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
-  } else {
+  if (!preserve_channel && channel > 0) {
+    if (esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE) != ESP_OK)
+      return false;
+  } else if (!preserve_channel) {
     wifi_service_set_capture_action(wifi_deauther_send_capture_frame);
     wifi_service_start_channel_hopping();
   }
@@ -304,11 +309,28 @@ bool wifi_sniffer_start(wifi_sniffer_type_t type, uint8_t channel) {
   wifi_promiscuous_filter_t filter = {.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT |
                                                      WIFI_PROMIS_FILTER_MASK_DATA |
                                                      WIFI_PROMIS_FILTER_MASK_CTRL};
-  wifi_service_promiscuous_start(sniffer_callback, &filter);
+  if (wifi_service_promiscuous_start_checked(sniffer_callback, &filter) != ESP_OK) {
+    if (!preserve_channel && channel == 0)
+      wifi_service_stop_channel_hopping();
+    return false;
+  }
+  s_preserve_channel = preserve_channel;
 
   s_is_sniffing = true;
   ESP_LOGI(TAG, "Sniffer started (Type: %d, Channel: %d)", type, channel);
   return true;
+}
+
+bool wifi_sniffer_start(wifi_sniffer_type_t type, uint8_t channel) {
+  return start_capture(type, channel, false);
+}
+
+bool wifi_sniffer_start_current_channel(wifi_sniffer_type_t type) {
+  uint8_t channel = 0;
+  wifi_second_chan_t secondary;
+  if (esp_wifi_get_channel(&channel, &secondary) != ESP_OK || channel == 0)
+    return false;
+  return start_capture(type, channel, true);
 }
 
 bool wifi_sniffer_start_stream_sd(wifi_sniffer_type_t type, uint8_t channel, const char *filename) {
@@ -409,6 +431,7 @@ bool wifi_sniffer_start_stream_sd(wifi_sniffer_type_t type, uint8_t channel, con
   wifi_promiscuous_filter_t filter = {.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT |
                                                      WIFI_PROMIS_FILTER_MASK_DATA};
   wifi_service_promiscuous_start(sniffer_callback, &filter);
+  s_preserve_channel = false;
 
   ESP_LOGI(TAG, "Sniffer Stream started (Type: %d, Channel: %d) to %s", type, channel, filename);
   return true;
@@ -438,9 +461,12 @@ void wifi_sniffer_stop(void) {
   if (!s_is_sniffing)
     return;
 
-  wifi_service_stop_channel_hopping();
+  if (!s_preserve_channel)
+    wifi_service_stop_channel_hopping();
   wifi_service_promiscuous_stop();
-  wifi_service_set_analysis_band(SPI_WIFI_BAND_DUAL);
+  if (!s_preserve_channel)
+    wifi_service_set_analysis_band(SPI_WIFI_BAND_DUAL);
+  s_preserve_channel = false;
   s_is_sniffing = false;
   s_is_streaming_sd = false;
 

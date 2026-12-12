@@ -23,6 +23,8 @@ extern "C" {
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "esp_err.h"
+
 #include "host/ble_hs.h"
 
 #define SKIMMER_DETECTOR_MAX_RESULTS 50
@@ -62,6 +64,12 @@ skimmer_detector_record_t *skimmer_detector_get_results(uint16_t *out_count);
  * @brief Clear all detected skimmer results.
  */
 void skimmer_detector_clear_results(void);
+
+/** Copy a consistent result list; no pointer into the scanner's storage escapes. */
+esp_err_t skimmer_detector_snapshot(skimmer_detector_record_t *out_records,
+                                    uint16_t capacity,
+                                    uint16_t *out_count,
+                                    bool *out_is_running);
 
 #ifdef __cplusplus
 }

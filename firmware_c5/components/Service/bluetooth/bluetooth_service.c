@@ -22,6 +22,7 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -40,31 +41,38 @@
 #include "storage_write.h"
 #include "ble_hid_keyboard.h"
 #include "sys_prio.h"
+#include "wifi_service.h"
 
 static const char *TAG = "BLE_SERVICE";
 
-#define BLE_ANNOUNCE_CONFIG_FILE "config/bluetooth/ble_announce.conf"
-#define BLE_ANNOUNCE_CONFIG_PATH "/assets/" BLE_ANNOUNCE_CONFIG_FILE
-#define BLE_SPAM_LIST_FILE       "config/bluetooth/beacon_list.conf"
-#define BLE_SPAM_LIST_PATH       "/assets/" BLE_SPAM_LIST_FILE
-#define MAX_BLE_CONNECTIONS      8
-#define BLE_SYNC_TIMEOUT_MS      2000
-#define BLE_STOP_TIMEOUT_MS      3000
-#define BLE_HOST_EXIT_TIMEOUT_MS 500
-#define BLE_STOP_STACK_SIZE      3072
-#define BLE_SCAN_MAX_MS          30000
-#define BLE_SCAN_MARGIN_MS       2000
-#define BLE_CONNECT_TIMEOUT_MS   30000
-#define BLE_NAME_MAX_LEN         31
-#define BLE_MAC_LEN              6
-#define BLE_RANDOM_ADDR_MSB      0xC0
-#define BLE_SCAN_ITVL            0x0010
-#define BLE_SCAN_WINDOW          0x0010
-#define BLE_SUPERVISION_TIMEOUT  0x0100
-#define BLE_MIN_CE_LEN           0x0010
-#define BLE_MAX_CE_LEN           0x0300
-#define DEFAULT_MAX_CONN         CONFIG_BT_NIMBLE_MAX_CONNECTIONS
-#define BLE_ADVERTISED_NAME_MAX  29
+#define BLE_ANNOUNCE_CONFIG_FILE       "config/bluetooth/ble_announce.conf"
+#define BLE_ANNOUNCE_CONFIG_PATH       "/assets/" BLE_ANNOUNCE_CONFIG_FILE
+#define BLE_SPAM_LIST_FILE             "config/bluetooth/beacon_list.conf"
+#define BLE_SPAM_LIST_PATH             "/assets/" BLE_SPAM_LIST_FILE
+#define MAX_BLE_CONNECTIONS            8
+#define BLE_SYNC_TIMEOUT_MS            2000
+#define BLE_STOP_TIMEOUT_MS            3000
+#define BLE_HOST_EXIT_TIMEOUT_MS       500
+#define BLE_STOP_STACK_SIZE            3072
+#define BLE_SCAN_MAX_MS                30000
+#define BLE_SCAN_MARGIN_MS             2000
+#define BLE_SCAN_CLEANUP_RETRY_MS      100
+#define BLE_COMPANION_SCAN_INTERVAL_MS 100
+#define BLE_COMPANION_SCAN_WINDOW_MS   20
+#define BLE_CONNECT_TIMEOUT_MS         30000
+#define BLE_NAME_MAX_LEN               31
+#define BLE_MAC_LEN                    6
+#define BLE_TRACKER_US_PER_MS          1000
+#define BLE_RANDOM_ADDR_MSB            0xC0
+#define BLE_SCAN_ITVL                  0x0010
+#define BLE_SCAN_WINDOW                0x0010
+#define BLE_SUPERVISION_TIMEOUT        0x0100
+#define BLE_MIN_CE_LEN                 0x0010
+#define BLE_MAX_CE_LEN                 0x0300
+#define DEFAULT_MAX_CONN               CONFIG_BT_NIMBLE_MAX_CONNECTIONS
+#define BLE_ADVERTISED_NAME_MAX        BLUETOOTH_SERVICE_ANNOUNCE_NAME_MAX
+#define BLE_CONFIG_MAX_BYTES           512
+#define BLE_DEFAULT_NAME               "Darth Maul"
 
 static uint8_t s_own_addr_type;
 static atomic_bool s_is_initialized;
@@ -91,10 +99,17 @@ static _Atomic(uint8_t) s_max_conn = DEFAULT_MAX_CONN;
 static _Atomic(bluetooth_service_sniffer_cb_t) s_sniffer_cb;
 static _Atomic(bluetooth_service_tracker_cb_t) s_tracker_cb;
 static uint8_t s_tracker_target_addr[BLE_MAC_LEN];
+static portMUX_TYPE s_tracker_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool s_is_tracker_active;
+static bool s_has_tracker_sample;
+static int8_t s_tracker_rssi;
+static int64_t s_tracker_seen_us;
+static uint32_t s_tracker_generation;
 static bluetooth_service_scan_result_t *s_scan_results;
 static uint16_t s_scan_count = 0;
 static SemaphoreHandle_t s_scan_sem = NULL;
 
+static void apply_scan_coexistence(struct ble_gap_disc_params *params);
 static void on_reset(int reason);
 static void on_sync(void);
 static void host_task(void *param);
@@ -330,6 +345,85 @@ uint8_t bluetooth_service_get_own_addr_type(void) {
   return s_own_addr_type;
 }
 
+esp_err_t
+bluetooth_service_get_announce_config(char *out_name, size_t capacity, uint8_t *out_max_conn) {
+  if (out_name == NULL || capacity < BLE_NAME_MAX_LEN + 1 || out_max_conn == NULL)
+    return ESP_ERR_INVALID_ARG;
+  out_name[0] = '\0';
+  *out_max_conn = 0;
+  if (!storage_assets_is_mounted())
+    return ESP_ERR_INVALID_STATE;
+  size_t size = 0;
+  esp_err_t error = storage_assets_get_file_size(BLE_ANNOUNCE_CONFIG_FILE, &size);
+  if (error == ESP_ERR_NOT_FOUND) {
+    memcpy(out_name, BLE_DEFAULT_NAME, sizeof(BLE_DEFAULT_NAME));
+    *out_max_conn = DEFAULT_MAX_CONN;
+    return ESP_OK;
+  }
+  if (error != ESP_OK)
+    return error;
+  if (size == 0 || size > BLE_CONFIG_MAX_BYTES)
+    return ESP_ERR_INVALID_SIZE;
+  char *buffer = heap_caps_malloc(size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  cJSON *root = NULL;
+  if (buffer == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate BLE settings read buffer");
+    return ESP_ERR_NO_MEM;
+  }
+  size_t read_size = 0;
+  error = storage_assets_read_file(BLE_ANNOUNCE_CONFIG_FILE, (uint8_t *)buffer, size, &read_size);
+  if (error != ESP_OK || read_size != size) {
+    error = error != ESP_OK ? error : ESP_FAIL;
+    goto cleanup;
+  }
+  buffer[size] = '\0';
+  bool quoted = false;
+  bool escaped = false;
+  unsigned depth = 0;
+  error = ESP_FAIL;
+  for (size_t index = 0; index < size; ++index) {
+    char value = buffer[index];
+    if (value == '\0')
+      goto cleanup;
+    if (quoted) {
+      if (escaped) {
+        if (value == 'u' && index + 4 < size && memcmp(buffer + index + 1, "0000", 4) == 0)
+          goto cleanup;
+        escaped = false;
+      } else if (value == '\\')
+        escaped = true;
+      else if (value == '"')
+        quoted = false;
+    } else if (value == '"') {
+      quoted = true;
+    } else if (value == '{' || value == '[') {
+      if (++depth > 1)
+        goto cleanup;
+    } else if (value == '}' || value == ']') {
+      if (depth == 0)
+        goto cleanup;
+      --depth;
+    }
+  }
+  root = cJSON_ParseWithLengthOpts(buffer, size + 1, NULL, true);
+  if (!cJSON_IsObject(root))
+    goto cleanup;
+  cJSON *name = cJSON_GetObjectItemCaseSensitive(root, "ssid");
+  cJSON *peers = cJSON_GetObjectItemCaseSensitive(root, "max_conn");
+  if (!cJSON_IsString(name) || name->valuestring[0] == '\0' ||
+      strlen(name->valuestring) > BLE_ADVERTISED_NAME_MAX || !cJSON_IsNumber(peers) ||
+      peers->valuedouble != peers->valueint || peers->valueint < 1 ||
+      peers->valueint > CONFIG_BT_NIMBLE_MAX_CONNECTIONS)
+    goto cleanup;
+  memcpy(out_name, name->valuestring, strlen(name->valuestring) + 1);
+  *out_max_conn = (uint8_t)peers->valueint;
+  error = ESP_OK;
+cleanup:
+  cJSON_Delete(root);
+  free(buffer);
+  return error;
+}
+
 esp_err_t bluetooth_service_save_announce_config(const char *name, uint8_t max_conn) {
   if (name == NULL || strnlen(name, BLE_NAME_MAX_LEN + 1) == 0 ||
       strnlen(name, BLE_NAME_MAX_LEN + 1) > BLE_ADVERTISED_NAME_MAX || max_conn < 1 ||
@@ -456,6 +550,7 @@ void bluetooth_service_scan(uint32_t duration_ms) {
   s_scan_count = 0;
   memset(s_scan_results, 0, BLE_SCAN_LIST_SIZE * sizeof(*s_scan_results));
   struct ble_gap_disc_params disc_params = {0};
+  apply_scan_coexistence(&disc_params);
   int rc = ble_gap_disc(s_own_addr_type, duration_ms, &disc_params, gap_event, NULL);
   if (rc != 0) {
     ESP_LOGE(TAG, "Error initiating GAP discovery: %d", rc);
@@ -463,7 +558,12 @@ void bluetooth_service_scan(uint32_t duration_ms) {
   } else if (xSemaphoreTake(s_scan_sem, pdMS_TO_TICKS(duration_ms + BLE_SCAN_MARGIN_MS)) !=
              pdTRUE) {
     ESP_LOGE(TAG, "BLE scan timed out");
-    ble_gap_disc_cancel();
+    while (ble_gap_disc_active()) {
+      int cancel_result = ble_gap_disc_cancel();
+      if (cancel_result == 0 || cancel_result == BLE_HS_EALREADY)
+        break;
+      vTaskDelay(pdMS_TO_TICKS(BLE_SCAN_CLEANUP_RETRY_MS));
+    }
     s_has_fault = true;
   }
   if (s_has_fault)
@@ -488,6 +588,7 @@ esp_err_t bluetooth_service_start_sniffer(bluetooth_service_sniffer_cb_t cb) {
   disc_params.passive = 1;
   disc_params.itvl = 0;
   disc_params.window = 0;
+  apply_scan_coexistence(&disc_params);
 
   ESP_LOGI(TAG, "Starting BLE sniffer");
   int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &disc_params, gap_event, NULL);
@@ -500,12 +601,25 @@ esp_err_t bluetooth_service_start_sniffer(bluetooth_service_sniffer_cb_t cb) {
   return ESP_OK;
 }
 
-void bluetooth_service_stop_sniffer(void) {
+esp_err_t bluetooth_service_stop_sniffer_checked(void) {
   if (s_is_initialized && ble_gap_disc_active()) {
-    ble_gap_disc_cancel();
+    int result = ble_gap_disc_cancel();
+    if (result != 0 && result != BLE_HS_EALREADY)
+      return ESP_FAIL;
   }
   s_sniffer_cb = NULL;
   ESP_LOGI(TAG, "Sniffer stopped");
+  return ESP_OK;
+}
+
+void bluetooth_service_stop_sniffer(void) {
+  esp_err_t error = bluetooth_service_stop_sniffer_checked();
+  if (error != ESP_OK) {
+    // Legacy callers cannot retain their buffers after a void stop returns.
+    s_sniffer_cb = NULL;
+    s_has_fault = true;
+    ESP_LOGW(TAG, "Sniffer cleanup pending: %s", esp_err_to_name(error));
+  }
 }
 
 esp_err_t bluetooth_service_start_tracker(const uint8_t *addr, bluetooth_service_tracker_cb_t cb) {
@@ -513,9 +627,20 @@ esp_err_t bluetooth_service_start_tracker(const uint8_t *addr, bluetooth_service
     return ESP_FAIL;
   }
 
+  if (addr == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (ble_gap_disc_active())
+    return ESP_ERR_INVALID_STATE;
   bluetooth_service_stop_advertising();
+  portENTER_CRITICAL(&s_tracker_lock);
   s_tracker_cb = cb;
   memcpy(s_tracker_target_addr, addr, BLE_MAC_LEN);
+  s_is_tracker_active = true;
+  s_has_tracker_sample = false;
+  uint32_t generation = ++s_tracker_generation;
+  if (generation == 0)
+    generation = ++s_tracker_generation;
+  portEXIT_CRITICAL(&s_tracker_lock);
 
   struct ble_gap_disc_params disc_params;
   memset(&disc_params, 0, sizeof(disc_params));
@@ -523,10 +648,16 @@ esp_err_t bluetooth_service_start_tracker(const uint8_t *addr, bluetooth_service
   disc_params.passive = 1;
   disc_params.itvl = 0;
   disc_params.window = 0;
+  apply_scan_coexistence(&disc_params);
 
   ESP_LOGI(TAG, "Starting RSSI tracker");
-  int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &disc_params, gap_event, NULL);
+  int rc = ble_gap_disc(
+      s_own_addr_type, BLE_HS_FOREVER, &disc_params, gap_event, (void *)(uintptr_t)generation);
   if (rc != 0) {
+    portENTER_CRITICAL(&s_tracker_lock);
+    s_is_tracker_active = false;
+    s_has_tracker_sample = false;
+    portEXIT_CRITICAL(&s_tracker_lock);
     ESP_LOGE(TAG, "Tracker start failed: %d", rc);
     s_has_fault = true;
     s_tracker_cb = NULL;
@@ -536,11 +667,50 @@ esp_err_t bluetooth_service_start_tracker(const uint8_t *addr, bluetooth_service
 }
 
 void bluetooth_service_stop_tracker(void) {
+  esp_err_t error = bluetooth_service_stop_tracker_checked();
+  if (error != ESP_OK)
+    ESP_LOGW(TAG, "Tracker cleanup pending: %s", esp_err_to_name(error));
+}
+
+esp_err_t bluetooth_service_stop_tracker_checked(void) {
+  portENTER_CRITICAL(&s_tracker_lock);
+  bool is_active = s_is_tracker_active;
+  portEXIT_CRITICAL(&s_tracker_lock);
+  if (!is_active)
+    return ESP_OK;
   if (s_is_initialized && ble_gap_disc_active()) {
-    ble_gap_disc_cancel();
+    int result = ble_gap_disc_cancel();
+    if (result != 0 && result != BLE_HS_EALREADY)
+      return ESP_FAIL;
   }
+  portENTER_CRITICAL(&s_tracker_lock);
   s_tracker_cb = NULL;
+  s_is_tracker_active = false;
+  s_has_tracker_sample = false;
+  portEXIT_CRITICAL(&s_tracker_lock);
   ESP_LOGI(TAG, "Tracker stopped");
+  return ESP_OK;
+}
+
+esp_err_t
+bluetooth_service_get_tracker_snapshot(bluetooth_service_tracker_snapshot_t *out_snapshot) {
+  if (out_snapshot == NULL)
+    return ESP_ERR_INVALID_ARG;
+  int64_t now_us = esp_timer_get_time();
+  portENTER_CRITICAL(&s_tracker_lock);
+  *out_snapshot = (bluetooth_service_tracker_snapshot_t){
+      .is_active = s_is_tracker_active,
+      .has_sample = s_is_tracker_active && s_has_tracker_sample,
+      .rssi = s_tracker_rssi,
+      .age_ms = UINT32_MAX,
+  };
+  memcpy(out_snapshot->address, s_tracker_target_addr, BLE_MAC_LEN);
+  if (out_snapshot->has_sample) {
+    int64_t age_ms = (now_us - s_tracker_seen_us) / BLE_TRACKER_US_PER_MS;
+    out_snapshot->age_ms = age_ms < 0 ? 0 : age_ms > UINT32_MAX ? UINT32_MAX : (uint32_t)age_ms;
+  }
+  portEXIT_CRITICAL(&s_tracker_lock);
+  return ESP_OK;
 }
 
 uint16_t bluetooth_service_get_scan_count(void) {
@@ -599,7 +769,7 @@ static esp_err_t init_locked(void) {
   ble_hs_cfg.reset_cb = on_reset;
   ble_hs_cfg.sync_cb = on_sync;
   ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
-  char device_name[BLE_NAME_MAX_LEN + 1] = "Darth Maul";
+  char device_name[BLE_NAME_MAX_LEN + 1] = BLE_DEFAULT_NAME;
   uint8_t max_conn = DEFAULT_MAX_CONN;
   load_announce_config(device_name, &max_conn);
   s_max_conn =
@@ -758,11 +928,21 @@ static esp_err_t deinit_locked(void) {
   s_is_initialized = s_is_running = s_is_synced = s_is_stopping = s_has_fault = false;
   s_sniffer_cb = NULL;
   s_tracker_cb = NULL;
+
+  portENTER_CRITICAL(&s_tracker_lock);
+  s_is_tracker_active = false;
+  s_has_tracker_sample = false;
+  portEXIT_CRITICAL(&s_tracker_lock);
   s_conn_count = 0;
   return ESP_OK;
 }
 
 static void on_reset(int reason) {
+  portENTER_CRITICAL(&s_tracker_lock);
+  s_is_tracker_active = false;
+  s_has_tracker_sample = false;
+  portEXIT_CRITICAL(&s_tracker_lock);
+
   s_is_synced = false;
   s_has_fault = true;
   s_adv_requested = false;
@@ -858,10 +1038,20 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         return 0;
       }
 
-      if (tracker_cb != NULL) {
-        if (memcmp(event->disc.addr.val, s_tracker_target_addr, BLE_MAC_LEN) == 0) {
+      int64_t seen_us = esp_timer_get_time();
+      portENTER_CRITICAL(&s_tracker_lock);
+      bool is_tracking = s_is_tracker_active;
+      bool is_target = is_tracking && (uintptr_t)arg == s_tracker_generation &&
+                       memcmp(event->disc.addr.val, s_tracker_target_addr, BLE_MAC_LEN) == 0;
+      if (is_target) {
+        s_tracker_rssi = event->disc.rssi;
+        s_tracker_seen_us = seen_us;
+        s_has_tracker_sample = true;
+      }
+      portEXIT_CRITICAL(&s_tracker_lock);
+      if (is_tracking) {
+        if (is_target && tracker_cb != NULL)
           tracker_cb(event->disc.rssi);
-        }
         return 0;
       }
 
@@ -981,6 +1171,13 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
     }
 
     case BLE_GAP_EVENT_DISC_COMPLETE:
+      portENTER_CRITICAL(&s_tracker_lock);
+      if ((uintptr_t)arg == s_tracker_generation) {
+        s_is_tracker_active = false;
+        s_has_tracker_sample = false;
+      }
+      portEXIT_CRITICAL(&s_tracker_lock);
+
       ESP_LOGI(TAG, "Scan complete, reason=%d", event->disc_complete.reason);
       if (s_scan_sem != NULL) {
         xSemaphoreGive(s_scan_sem);
@@ -1023,4 +1220,12 @@ static void load_announce_config(char *out_name, uint8_t *out_max_conn) {
   } else {
     ESP_LOGW(TAG, "BLE config file not found, using defaults");
   }
+}
+
+static void apply_scan_coexistence(struct ble_gap_disc_params *params) {
+  if (!wifi_service_companion_ap_is_reserved())
+    return;
+  // NimBLE defaults scan continuously; leave airtime for the controlling AP.
+  params->itvl = BLE_GAP_SCAN_ITVL_MS(BLE_COMPANION_SCAN_INTERVAL_MS);
+  params->window = BLE_GAP_SCAN_WIN_MS(BLE_COMPANION_SCAN_WINDOW_MS);
 }

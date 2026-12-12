@@ -40,6 +40,8 @@ extern "C" {
 
 /** Callback invoked by the watchdog when a session is auto-killed. */
 typedef void (*session_kill_cb_t)(spi_id_t op_id);
+/** Failed cleanup retains ownership; callback runs outside the session mutex. */
+typedef esp_err_t (*session_stop_cb_t)(spi_id_t op_id);
 
 /**
  * @brief Initialize the session manager and start its watchdog task.
@@ -59,6 +61,7 @@ esp_err_t session_manager_init(void);
  * @return         New session_id (>0), or SPI_SESSION_INVALID_ID on error.
  */
 uint32_t session_manager_start(spi_id_t op_id, session_kill_cb_t kill_cb);
+uint32_t session_manager_start_checked(spi_id_t op_id, session_stop_cb_t stop_cb);
 
 /**
  * @brief Close a session explicitly (called from STOP handlers).
@@ -99,6 +102,9 @@ esp_err_t session_manager_try_emit(uint32_t session_id, const uint8_t *data, uin
  * Used by the BT arbiter to avoid tearing NimBLE out from under an active app.
  */
 bool session_manager_is_active(void);
+
+/** Check the operation and generation without extending its lease. */
+bool session_manager_matches(uint32_t session_id, spi_id_t op_id);
 
 #ifdef __cplusplus
 }

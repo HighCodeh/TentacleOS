@@ -100,6 +100,12 @@ bool skimmer_detector_start(void) {
       goto cleanup;
     }
   }
+  if (xSemaphoreTake(s_list_mutex, pdMS_TO_TICKS(SKIMMER_MUTEX_CLEAR_MS)) != pdTRUE) {
+    ESP_LOGE(TAG, "Cannot reset detector results");
+    goto cleanup;
+  }
+  s_skimmer_count = 0;
+  xSemaphoreGive(s_list_mutex);
   xSemaphoreTake(s_exit_sem, 0);
   s_is_running = true;
   if (xTaskCreatePinnedToCoreWithCaps(monitor_task,
@@ -134,6 +140,32 @@ void skimmer_detector_stop(void) {
 skimmer_detector_record_t *skimmer_detector_get_results(uint16_t *out_count) {
   *out_count = s_skimmer_count;
   return s_found_skimmers;
+}
+
+esp_err_t skimmer_detector_snapshot(skimmer_detector_record_t *out_records,
+                                    uint16_t capacity,
+                                    uint16_t *out_count,
+                                    bool *out_is_running) {
+  if (out_count == NULL || out_is_running == NULL || (capacity != 0 && out_records == NULL))
+    return ESP_ERR_INVALID_ARG;
+  *out_count = 0;
+  *out_is_running = false;
+  if (s_list_mutex == NULL)
+    return ESP_OK;
+  if (xSemaphoreTake(s_list_mutex, pdMS_TO_TICKS(SKIMMER_MUTEX_CLEAR_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  esp_err_t error = ESP_OK;
+  *out_count = s_skimmer_count;
+  *out_is_running = atomic_load(&s_is_running);
+  if (s_skimmer_count > capacity) {
+    error = ESP_ERR_INVALID_SIZE;
+    goto cleanup;
+  }
+  if (s_skimmer_count != 0)
+    memcpy(out_records, s_found_skimmers, s_skimmer_count * sizeof(*out_records));
+cleanup:
+  xSemaphoreGive(s_list_mutex);
+  return error;
 }
 
 void skimmer_detector_clear_results(void) {

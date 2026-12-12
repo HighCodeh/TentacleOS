@@ -51,6 +51,7 @@ typedef struct {
   uint8_t bytes[SPI_ETHERNET_MTU];
 } ethernet_router_packet_t;
 static atomic_bool s_active, s_stop;
+static bool s_adopt_companion_ap;
 static SemaphoreHandle_t s_lock;
 static StaticSemaphore_t s_lock_storage;
 static QueueHandle_t s_rx, s_tx;
@@ -98,6 +99,36 @@ static bool alive(void) {
   xSemaphoreGive(s_lock);
   return fresh && !atomic_load(&s_stop);
 }
+static esp_err_t stop_ap_dhcp(esp_netif_t *ap) {
+  esp_err_t ret = esp_netif_dhcps_stop(ap);
+  return ret == ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED ? ESP_OK : ret;
+}
+
+static void stop_forwarding(esp_netif_t *ap) {
+  esp_err_t ret = esp_netif_napt_disable(ap);
+  if (ret != ESP_OK)
+    failure(ret);
+  while (ret != ESP_OK) {
+    vTaskDelay(pdMS_TO_TICKS(ROUTER_POLL_MS));
+    ret = esp_netif_napt_disable(ap);
+  }
+}
+
+static esp_err_t restore_ap(esp_netif_t *ap,
+                            esp_netif_dns_info_t *dns,
+                            esp_netif_dhcp_status_t dhcp,
+                            uint8_t offer) {
+  esp_err_t ret = stop_ap_dhcp(ap);
+  if (ret == ESP_OK)
+    ret = esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, dns);
+  if (ret == ESP_OK)
+    ret = esp_netif_dhcps_option(
+        ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
+  if (ret == ESP_OK && dhcp == ESP_NETIF_DHCP_STARTED)
+    ret = esp_netif_dhcps_start(ap);
+  return ret;
+}
+
 static void worker(void *arg) {
   (void)arg;
   esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
@@ -106,13 +137,34 @@ static void worker(void *arg) {
   esp_netif_dns_info_t previous_dns = {0}, dns = {0};
   wifi_mode_t previous_mode = WIFI_MODE_NULL;
   bool sharing = false, ap_changed = false, netif_started = false;
-  esp_err_t ret = ap ? esp_netif_get_ip_info(ap, &previous_ip) : ESP_ERR_INVALID_STATE;
+  bool borrowed = false;
+  esp_netif_dhcp_status_t previous_dhcp = ESP_NETIF_DHCP_STOPPED;
+  uint8_t previous_offer = 0;
+  esp_err_t ret = ESP_OK;
+  if (s_adopt_companion_ap) {
+    ret = wifi_service_companion_ap_borrow();
+    if (ret != ESP_OK)
+      goto cleanup;
+    borrowed = true;
+  }
+  ret = ap ? esp_netif_get_ip_info(ap, &previous_ip) : ESP_ERR_INVALID_STATE;
   if (ret == ESP_OK)
     ret = esp_netif_get_dns_info(ap, ESP_NETIF_DNS_MAIN, &previous_dns);
   if (ret == ESP_OK)
     ret = esp_wifi_get_mode(&previous_mode);
   if (ret != ESP_OK)
     goto cleanup;
+  if (borrowed) {
+    ret = esp_netif_dhcps_get_status(ap, &previous_dhcp);
+    if (ret == ESP_OK)
+      ret = esp_netif_dhcps_option(ap,
+                                   ESP_NETIF_OP_GET,
+                                   ESP_NETIF_DOMAIN_NAME_SERVER,
+                                   &previous_offer,
+                                   sizeof(previous_offer));
+    if (ret != ESP_OK)
+      goto cleanup;
+  }
   esp_netif_inherent_config_t base = ESP_NETIF_INHERENT_DEFAULT_ETH();
   base.if_key = "USB_ETHERNET";
   base.if_desc = "USB Ethernet uplink";
@@ -175,16 +227,18 @@ static void worker(void *arg) {
       ret = esp_netif_set_default_netif(s_netif);
       if (ret != ESP_OK)
         break;
-      esp_netif_dhcps_stop(ap);
+      ret = stop_ap_dhcp(ap);
+      if (ret != ESP_OK)
+        break;
       ap_changed = true;
       uint8_t offer = DHCP_OFFER_DNS;
       ret = esp_netif_dhcps_option(
           ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
       if (ret == ESP_OK)
         ret = esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &dns);
-      if (ret == ESP_OK)
+      if (ret == ESP_OK && !borrowed)
         ret = esp_wifi_set_mode(WIFI_MODE_AP);
-      if (ret == ESP_OK) {
+      if (ret == ESP_OK && !borrowed) {
         wifi_service_start();
         if (!wifi_service_is_active())
           ret = ESP_FAIL;
@@ -212,8 +266,16 @@ cleanup:
   if (ret != ESP_OK)
     failure(ret);
   if (sharing)
-    esp_netif_napt_disable(ap);
-  if (ap_changed) {
+    stop_forwarding(ap);
+  if (ap_changed && borrowed) {
+    esp_err_t restore = restore_ap(ap, &previous_dns, previous_dhcp, previous_offer);
+    if (restore != ESP_OK)
+      failure(restore);
+    while (restore != ESP_OK) {
+      vTaskDelay(pdMS_TO_TICKS(ROUTER_POLL_MS));
+      restore = restore_ap(ap, &previous_dns, previous_dhcp, previous_offer);
+    }
+  } else if (ap_changed) {
     wifi_service_stop();
     esp_netif_dhcps_stop(ap);
     esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &previous_dns);
@@ -224,10 +286,22 @@ cleanup:
       esp_netif_action_disconnected(s_netif, NULL, 0, NULL);
       esp_netif_action_stop(s_netif, NULL, 0, NULL);
     }
-    if (previous_default)
-      esp_netif_set_default_netif(previous_default);
+    if (previous_default) {
+      esp_err_t restore = esp_netif_set_default_netif(previous_default);
+      if (borrowed && restore != ESP_OK) {
+        failure(restore);
+        do {
+          vTaskDelay(pdMS_TO_TICKS(ROUTER_POLL_MS));
+          restore = esp_netif_set_default_netif(previous_default);
+        } while (restore != ESP_OK);
+      }
+    }
     esp_netif_destroy(s_netif);
     s_netif = NULL;
+  }
+  if (borrowed) {
+    while (wifi_service_companion_ap_return() != ESP_OK)
+      vTaskDelay(pdMS_TO_TICKS(ROUTER_POLL_MS));
   }
   // Keep the diagnostic visible after forwarding and DHCP have stopped.
   if (ret != ESP_OK)
@@ -310,13 +384,15 @@ spi_status_t ethernet_router_execute(
   if (xSemaphoreTake(s_lock, 0) != pdTRUE)
     return SPI_STATUS_BUSY;
   spi_status_t result = SPI_STATUS_OK;
-  if (id == SPI_ID_ETHERNET_START) {
+  if (id == SPI_ID_ETHERNET_START || id == SPI_ID_ETHERNET_START_COMPANION) {
     if (length != sizeof(s_start)) {
       result = SPI_STATUS_INVALID_ARG;
       goto done;
     }
-    if (atomic_load(&s_active) || wifi_service_is_active() || wifi_service_is_busy() ||
-        grok_wifi_is_active() || session_manager_is_active() || spi_bridge_async_scan_busy()) {
+    bool adopt_companion = id == SPI_ID_ETHERNET_START_COMPANION;
+    if (atomic_load(&s_active) || (!adopt_companion && wifi_service_is_active()) ||
+        wifi_service_is_busy() || grok_wifi_is_active() || session_manager_is_active() ||
+        spi_bridge_async_scan_busy()) {
       result = SPI_STATUS_BUSY;
       goto done;
     }
@@ -348,6 +424,7 @@ spi_status_t ethernet_router_execute(
     if (esp_wifi_get_config(WIFI_IF_AP, &ap_config) == ESP_OK)
       memcpy(s_status.ssid, ap_config.ap.ssid, sizeof(ap_config.ap.ssid));
     s_heartbeat = esp_timer_get_time();
+    s_adopt_companion_ap = adopt_companion;
     atomic_store(&s_stop, false);
     atomic_store(&s_active, true);
     if (xTaskCreatePinnedToCore(

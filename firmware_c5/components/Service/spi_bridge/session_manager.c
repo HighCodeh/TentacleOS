@@ -44,6 +44,9 @@ typedef struct {
   uint32_t dropped_packets;
   uint32_t total_dropped;
   session_kill_cb_t kill_cb;
+  session_stop_cb_t stop_cb;
+  bool is_stopping;
+  bool is_cleanup_running;
 } session_state_t;
 
 static session_state_t s_session = {0};
@@ -57,28 +60,57 @@ static uint32_t generate_session_id(void) {
   return id;
 }
 
-static void close_active_locked(const char *reason) {
+static esp_err_t close_active_locked(const char *reason) {
   if (s_session.id == SPI_SESSION_INVALID_ID)
-    return;
+    return ESP_OK;
+  if (s_session.is_cleanup_running)
+    return ESP_ERR_INVALID_STATE;
+  bool first_stop = !s_session.is_stopping;
+  s_session.is_stopping = true;
 
-  ESP_LOGW(TAG,
-           "Closing session 0x%08lx (op 0x%04X): %s",
-           (unsigned long)s_session.id,
-           s_session.op_id,
-           reason);
+  if (first_stop)
+    ESP_LOGW(TAG,
+             "Closing session 0x%08lx (op 0x%04X): %s",
+             (unsigned long)s_session.id,
+             s_session.op_id,
+             reason);
 
-  if (s_session.total_dropped > 0) {
+  if (first_stop && s_session.total_dropped > 0) {
     ESP_LOGW(TAG,
              "Session dropped %lu packets total due to backpressure",
              (unsigned long)s_session.total_dropped);
   }
 
+  if (s_session.stop_cb != NULL) {
+    uint32_t id = s_session.id;
+    spi_id_t op = s_session.op_id;
+    session_stop_cb_t stop = s_session.stop_cb;
+    s_session.is_cleanup_running = true;
+    xSemaphoreGive(s_mutex);
+    esp_err_t error = stop(op);
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_session.id != id)
+      return ESP_ERR_INVALID_STATE;
+    s_session.is_cleanup_running = false;
+    if (error != ESP_OK)
+      return error;
+  }
+
   session_kill_cb_t cb = s_session.kill_cb;
   spi_id_t op_id = s_session.op_id;
-  memset(&s_session, 0, sizeof(s_session));
-
-  if (cb != NULL)
+  if (cb != NULL) {
+    uint32_t id = s_session.id;
+    s_session.is_cleanup_running = true;
+    // Radio shutdown can wait for a producer that also takes the session mutex.
+    xSemaphoreGive(s_mutex);
     cb(op_id);
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_session.id != id)
+      return ESP_ERR_INVALID_STATE;
+    s_session.is_cleanup_running = false;
+  }
+  memset(&s_session, 0, sizeof(s_session));
+  return ESP_OK;
 }
 
 static void emit_session_lost(uint32_t session_id, spi_id_t op_id) {
@@ -96,12 +128,13 @@ static void watchdog_task(void *arg) {
     if (s_session.id != SPI_SESSION_INVALID_ID) {
       uint64_t now_us = esp_timer_get_time();
       uint64_t age_ms = (now_us - s_session.last_heartbeat_us) / 1000ULL;
-      if (age_ms > SESSION_TIMEOUT_MS) {
+      if (s_session.is_stopping || age_ms > SESSION_TIMEOUT_MS) {
         uint32_t lost_id = s_session.id;
         spi_id_t lost_op = s_session.op_id;
-        close_active_locked("heartbeat timeout");
+        esp_err_t error = close_active_locked("heartbeat timeout or cleanup pending");
         xSemaphoreGive(s_mutex);
-        emit_session_lost(lost_id, lost_op);
+        if (error == ESP_OK)
+          emit_session_lost(lost_id, lost_op);
         continue;
       }
     }
@@ -136,10 +169,14 @@ esp_err_t session_manager_init(void) {
   return ESP_OK;
 }
 
-uint32_t session_manager_start(spi_id_t op_id, session_kill_cb_t kill_cb) {
+static uint32_t
+start_session(spi_id_t op_id, session_kill_cb_t kill_cb, session_stop_cb_t stop_cb) {
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   if (s_session.id != SPI_SESSION_INVALID_ID) {
-    close_active_locked("preempted by new session");
+    if (close_active_locked("preempted by new session") != ESP_OK) {
+      xSemaphoreGive(s_mutex);
+      return SPI_SESSION_INVALID_ID;
+    }
   }
 
   s_session.id = generate_session_id();
@@ -150,11 +187,20 @@ uint32_t session_manager_start(spi_id_t op_id, session_kill_cb_t kill_cb) {
   s_session.dropped_packets = 0;
   s_session.total_dropped = 0;
   s_session.kill_cb = kill_cb;
+  s_session.stop_cb = stop_cb;
   uint32_t id = s_session.id;
   xSemaphoreGive(s_mutex);
 
   ESP_LOGI(TAG, "Session 0x%08lx opened for op 0x%04X", (unsigned long)id, op_id);
   return id;
+}
+
+uint32_t session_manager_start(spi_id_t op_id, session_kill_cb_t kill_cb) {
+  return start_session(op_id, kill_cb, NULL);
+}
+
+uint32_t session_manager_start_checked(spi_id_t op_id, session_stop_cb_t stop_cb) {
+  return start_session(op_id, NULL, stop_cb);
 }
 
 esp_err_t session_manager_stop(uint32_t session_id) {
@@ -163,9 +209,9 @@ esp_err_t session_manager_stop(uint32_t session_id) {
     xSemaphoreGive(s_mutex);
     return ESP_ERR_NOT_FOUND;
   }
-  close_active_locked("explicit stop");
+  esp_err_t error = close_active_locked("explicit stop");
   xSemaphoreGive(s_mutex);
-  return ESP_OK;
+  return error;
 }
 
 bool session_manager_is_active(void) {
@@ -197,7 +243,7 @@ esp_err_t session_manager_try_emit(uint32_t session_id, const uint8_t *data, uin
     return ESP_ERR_INVALID_SIZE;
 
   xSemaphoreTake(s_mutex, portMAX_DELAY);
-  if (s_session.id != session_id || session_id == SPI_SESSION_INVALID_ID) {
+  if (s_session.id != session_id || session_id == SPI_SESSION_INVALID_ID || s_session.is_stopping) {
     xSemaphoreGive(s_mutex);
     return ESP_ERR_INVALID_STATE;
   }
@@ -227,4 +273,13 @@ esp_err_t session_manager_try_emit(uint32_t session_id, const uint8_t *data, uin
   xSemaphoreGive(s_mutex);
 
   return spi_bridge_stream_push(op, buf, total) ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+bool session_manager_matches(uint32_t session_id, spi_id_t op_id) {
+  if (s_mutex == NULL || session_id == SPI_SESSION_INVALID_ID)
+    return false;
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  bool is_match = s_session.id == session_id && s_session.op_id == op_id;
+  xSemaphoreGive(s_mutex);
+  return is_match;
 }

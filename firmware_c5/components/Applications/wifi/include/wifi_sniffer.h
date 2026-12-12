@@ -45,6 +45,8 @@ typedef enum {
  * @return true on success, false on failure.
  */
 bool wifi_sniffer_start(wifi_sniffer_type_t type, uint8_t channel);
+/* Capture without changing the AP/STA channel or band, including on stop. */
+bool wifi_sniffer_start_current_channel(wifi_sniffer_type_t type);
 
 /**
  * @brief Stop the Wi-Fi sniffer.

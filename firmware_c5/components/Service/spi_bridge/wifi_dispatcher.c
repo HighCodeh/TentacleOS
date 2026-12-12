@@ -44,6 +44,7 @@
 #include "target_scanner.h"
 #include "wifi_deauther.h"
 #include "wifi_flood.h"
+#include "host_web.h"
 #include "wifi_service.h"
 #include "wifi_host_probe.h"
 #include "wifi_udp_scan.h"
@@ -298,6 +299,16 @@ static void scan_fn_app_ap_detail(void) {
   spi_bridge_provide_results(s_scan_storage->details, count, sizeof(spi_wifi_scan_record_ex_t));
 }
 
+static spi_status_t start_ap_scan(bool extended) {
+  if (session_manager_is_active() || spi_bridge_async_scan_busy() || atomic_load(&s_step_busy))
+    return SPI_STATUS_BUSY;
+  if (!ensure_scan_storage())
+    return SPI_STATUS_ERROR;
+  return spi_bridge_async_scan_start(extended ? scan_fn_app_ap_detail : scan_fn_app_ap)
+             ? SPI_STATUS_OK
+             : SPI_STATUS_BUSY;
+}
+
 static void scan_fn_app_client(void) {
   if (!client_scanner_start())
     return;
@@ -458,6 +469,41 @@ static bool parse_port_list(const uint8_t *p, uint8_t len, size_t offset) {
   return true;
 }
 
+#define WIFI_AP_STATUS_BYTES       38U
+#define WIFI_AP_STATUS_VERSION     1U
+#define WIFI_AP_STATUS_SSID_OFFSET 6U
+
+static spi_status_t get_ap_status(uint8_t *out_payload, uint8_t *out_length) {
+  wifi_config_t *config = heap_caps_calloc(1, sizeof(*config), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (config == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate hotspot status");
+    return SPI_STATUS_ERROR;
+  }
+  esp_err_t error = esp_wifi_get_config(WIFI_IF_AP, config);
+  if (error != ESP_OK) {
+    free(config);
+    return SPI_STATUS_ERROR;
+  }
+  size_t length = config->ap.ssid_len;
+  if (length == 0)
+    length = strnlen((const char *)config->ap.ssid, sizeof(config->ap.ssid));
+  if (length > sizeof(config->ap.ssid)) {
+    free(config);
+    return SPI_STATUS_ERROR;
+  }
+  memset(out_payload, 0, WIFI_AP_STATUS_BYTES);
+  out_payload[0] = WIFI_AP_STATUS_VERSION;
+  out_payload[1] = (uint8_t)length;
+  out_payload[2] = config->ap.channel;
+  out_payload[3] = (uint8_t)config->ap.authmode;
+  out_payload[4] = config->ap.max_connection;
+  out_payload[5] = config->ap.ssid_hidden != 0;
+  memcpy(out_payload + WIFI_AP_STATUS_SSID_OFFSET, config->ap.ssid, length);
+  *out_length = WIFI_AP_STATUS_BYTES;
+  free(config);
+  return SPI_STATUS_OK;
+}
+
 static int clamp_max_results(uint16_t requested) {
   if (requested == 0 || requested > PORT_SCAN_MAX_RESULTS)
     return PORT_SCAN_MAX_RESULTS;
@@ -471,6 +517,8 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
                                      uint8_t *out_resp_len) {
   (void)TAG;
   *out_resp_len = 0;
+  if (!host_web_wifi_command_allowed(id))
+    return SPI_STATUS_BUSY;
   if (ethernet_router_is_active())
     return SPI_STATUS_BUSY;
 
@@ -615,7 +663,7 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
     }
 
     case SPI_ID_WIFI_SCAN:
-      if (spi_bridge_async_scan_busy())
+      if (session_manager_is_active() || spi_bridge_async_scan_busy() || atomic_load(&s_step_busy))
         return SPI_STATUS_BUSY;
       s_scan_cfg = (spi_wifi_scan_config_t){
           .band = SPI_WIFI_BAND_DUAL,
@@ -629,6 +677,52 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
         return SPI_STATUS_INVALID_ARG;
       return spi_bridge_async_scan_start(scan_fn_wifi_scan) ? SPI_STATUS_OK : SPI_STATUS_BUSY;
 
+    case SPI_ID_WIFI_SAVED_FORGET: {
+      if (payload == NULL || len == 0 || len >= WIFI_SERVICE_SAVED_SSID_BYTES ||
+          memchr(payload, 0, len) != NULL)
+        return SPI_STATUS_INVALID_ARG;
+      char ssid[WIFI_SERVICE_SAVED_SSID_BYTES] = {0};
+      memcpy(ssid, payload, len);
+      uint32_t ticket;
+      esp_err_t error = wifi_service_forget_known_network(ssid, &ticket);
+      if (error != ESP_OK)
+        return error == ESP_ERR_INVALID_STATE ? SPI_STATUS_BUSY : SPI_STATUS_ERROR;
+      memcpy(out_resp_payload, &ticket, sizeof(ticket));
+      *out_resp_len = sizeof(ticket);
+      return SPI_STATUS_OK;
+    }
+    case SPI_ID_WIFI_SAVED_FORGET_STATUS: {
+      if (payload == NULL || len != sizeof(uint32_t))
+        return SPI_STATUS_INVALID_ARG;
+      uint32_t ticket;
+      memcpy(&ticket, payload, sizeof(ticket));
+      bool pending;
+      esp_err_t result;
+      esp_err_t error = wifi_service_known_forget_status(ticket, &pending, &result);
+      if (error != ESP_OK)
+        return error == ESP_ERR_NOT_FOUND ? SPI_STATUS_NOT_FOUND : SPI_STATUS_INVALID_ARG;
+      out_resp_payload[0] = pending;
+      memcpy(out_resp_payload + 1, &result, sizeof(result));
+      *out_resp_len = 1 + sizeof(result);
+      return SPI_STATUS_OK;
+    }
+    case SPI_ID_WIFI_SAVED_LIST: {
+      if (payload == NULL || len != sizeof(uint16_t))
+        return SPI_STATUS_INVALID_ARG;
+      uint16_t offset;
+      memcpy(&offset, payload, sizeof(offset));
+      char names[WIFI_SERVICE_SAVED_PAGE_SIZE][WIFI_SERVICE_SAVED_SSID_BYTES];
+      uint8_t count = 0;
+      bool more = false;
+      esp_err_t error = wifi_service_list_known_networks(offset, names, &count, &more);
+      if (error != ESP_OK)
+        return SPI_STATUS_ERROR;
+      out_resp_payload[0] = more;
+      out_resp_payload[1] = count;
+      memcpy(out_resp_payload + 2, names, count * WIFI_SERVICE_SAVED_SSID_BYTES);
+      *out_resp_len = 2 + count * WIFI_SERVICE_SAVED_SSID_BYTES;
+      return SPI_STATUS_OK;
+    }
     case SPI_ID_WIFI_SCAN_STATUS:
       out_resp_payload[0] = spi_bridge_async_scan_busy() ? 1 : 0;
       *out_resp_len = 1;
@@ -750,14 +844,10 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
       return SPI_STATUS_OK;
 
     case SPI_ID_WIFI_APP_SCAN_AP:
-      if (!ensure_scan_storage())
-        return SPI_STATUS_ERROR;
-      return spi_bridge_async_scan_start(scan_fn_app_ap) ? SPI_STATUS_OK : SPI_STATUS_BUSY;
+      return start_ap_scan(false);
 
     case SPI_ID_WIFI_APP_SCAN_AP_DETAIL:
-      if (!ensure_scan_storage())
-        return SPI_STATUS_ERROR;
-      return spi_bridge_async_scan_start(scan_fn_app_ap_detail) ? SPI_STATUS_OK : SPI_STATUS_BUSY;
+      return start_ap_scan(true);
 
     case SPI_ID_WIFI_APP_SCAN_CLIENT:
       return spi_bridge_async_scan_start(scan_fn_app_client) ? SPI_STATUS_OK : SPI_STATUS_BUSY;
@@ -834,11 +924,20 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
       uint8_t channel = (len >= 2) ? payload[1] : 0;
       bool monitor_mode = (len >= 3) && (payload[2] != 0);
       uint8_t band = (len >= 4) ? payload[3] : SPI_WIFI_BAND_DUAL;
-      if (band > SPI_WIFI_BAND_5G || wifi_service_set_analysis_band(band) != ESP_OK)
+      bool preserve_channel = len == 5 && payload[4] == 1;
+      if (len > 5 || (len == 5 && payload[4] > 1) || type >= WIFI_SNIFFER_TYPE_COUNT ||
+          band > SPI_WIFI_BAND_5G ||
+          (preserve_channel && (channel != 0 || band != SPI_WIFI_BAND_DUAL)))
+        return SPI_STATUS_INVALID_ARG;
+      if (wifi_service_is_busy() ||
+          (!host_web_wifi_command_allowed(SPI_ID_WIFI_STOP) && !preserve_channel))
+        return SPI_STATUS_BUSY;
+      if (!preserve_channel && wifi_service_set_analysis_band(band) != ESP_OK)
         return SPI_STATUS_INVALID_ARG;
       wifi_sniffer_set_monitor_mode(monitor_mode);
       spi_bridge_stream_enable(SPI_ID_WIFI_APP_SNIFFER, true);
-      if (!wifi_sniffer_start(type, channel)) {
+      if (!(preserve_channel ? wifi_sniffer_start_current_channel(type)
+                             : wifi_sniffer_start(type, channel))) {
         spi_bridge_stream_enable(SPI_ID_WIFI_APP_SNIFFER, false);
         return SPI_STATUS_ERROR;
       }
@@ -1325,6 +1424,11 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
       wifi_host_probe_cancel();
       wifi_udp_scan_cancel();
       return SPI_STATUS_OK;
+
+    case SPI_ID_WIFI_AP_STATUS:
+      if (len != 0)
+        return SPI_STATUS_INVALID_ARG;
+      return get_ap_status(out_resp_payload, out_resp_len);
 
     case SPI_ID_WIFI_GET_MAC: {
       uint8_t iface = (len >= 1) ? payload[0] : 0;
