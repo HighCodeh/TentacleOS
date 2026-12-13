@@ -64,5 +64,10 @@ esp_err_t power_manager_no_sleep_release(void);
 esp_err_t spi_bridge_maintenance_begin(void);
 void spi_bridge_maintenance_end(void);
 void spi_bridge_recovery_disable(void);
+static inline void ota_audit_boot(void) {}
+static inline esp_err_t ota_audit_record(const char *source, const char *chip, const char *event,
+                                         esp_err_t result, const char *detail) {
+  (void)source; (void)chip; (void)event; (void)result; (void)detail; return ESP_OK;
+}
 static inline esp_err_t ota_migration_confirm(void) { return ESP_OK; }
 #endif

@@ -38,7 +38,7 @@ def main():
         work=Path(temporary)
         for header in ('freertos/FreeRTOS.h','freertos/task.h','esp_log.h','esp_ota_ops.h',
                        'esp_system.h','ota_version.h','vfs_sdcard.h','storage_assets.h',
-                       'ui_liveness.h','power_manager.h','spi_bridge.h','esp_err.h','ota_migration.h'):
+                       'ui_liveness.h','power_manager.h','spi_bridge.h','esp_err.h','ota_migration.h','ota_audit.h'):
             path=work/header;path.parent.mkdir(parents=True,exist_ok=True)
             path.write_text(NOTICE+'#include "test_platform.h"\n')
         command=[*shlex.split(os.environ.get('CC','cc')),'-std=gnu11','-Wall','-Wextra','-Werror',

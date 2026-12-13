@@ -213,22 +213,30 @@ def main():
     print(f'Flash mode: {args.mode}', flush=True)
     print(f'{args.target.upper()} app SHA256:', digest(app), flush=True)
     print(f'Read: {args.read_baud} baud; write: {args.write_baud} baud. Connecting resets the target.', flush=True)
+    from flash_session import record_ota_audit
+    record_ota_audit(args, app, 'prepare')
     try:
-        security = run_tool(args, 'get_security_info')
-        require('Secure Boot: Disabled' in security and 'Flash Encryption: Disabled' in security,
-                'This development updater requires Secure Boot and Flash Encryption disabled.')
-        update_device(args, app, expected_table, gen)
-    finally:
-        failed = sys.exc_info()[0] is not None
         try:
-            run_tool(args, 'read_mac', reset=True)
-        except Exception as error:
-            if not failed:
-                raise
-            print(f'Final reset also failed: {error}', file=sys.stderr)
-    if args.target == 'c5' and not args.check:
-        from flash_session import confirm_c5_boot
-        confirm_c5_boot(args.control_port)
+            security = run_tool(args, 'get_security_info')
+            require('Secure Boot: Disabled' in security and 'Flash Encryption: Disabled' in security,
+                    'This development updater requires Secure Boot and Flash Encryption disabled.')
+            update_device(args, app, expected_table, gen)
+        finally:
+            failed = sys.exc_info()[0] is not None
+            try:
+                run_tool(args, 'read_mac', reset=True)
+            except Exception as error:
+                if not failed:
+                    raise
+                print(f'Final reset also failed: {error}', file=sys.stderr)
+        if args.target == 'c5' and not args.check:
+            from flash_session import confirm_c5_boot
+            confirm_c5_boot(args.control_port)
+    except BaseException:
+        record_ota_audit(args, app, 'failed')
+        raise
+    else:
+        record_ota_audit(args, app, 'verified')
 
 
 def update_device(args, app, expected_table, gen):

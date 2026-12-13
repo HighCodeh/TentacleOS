@@ -230,3 +230,26 @@ class FlashSession:
             self.esp = None
             self.connected = False
             self.ready = False
+
+
+def record_ota_audit(args, app, event):
+    """Best-effort SD evidence via the running P4, never through ROM/stub."""
+    if args.check:
+        return
+    port = args.port if args.target == 'p4' else args.control_port
+    # esp_app_desc follows the 24-byte image and 8-byte first segment headers.
+    sha_offset = 32 + 144
+    sha_size = 32
+    if not port or len(app) < sha_offset + sha_size:
+        print('SD OTA history unavailable; retain the PC flash log.', flush=True)
+        return
+    expected = app[sha_offset:sha_offset + sha_size].hex()
+    command = f'ota-log {args.target} {event} {expected} {args.mode}'
+    try:
+        saved = request_console_command(port, command, b'OTA audit saved')
+    except Exception as error:
+        saved = False
+        print(f'SD OTA history unavailable: {error}', flush=True)
+    if not saved:
+        print('SD OTA history not acknowledged (console/SD unavailable or older firmware). '
+              'Retain the PC flash log; boot confirmation is a separate event.', flush=True)

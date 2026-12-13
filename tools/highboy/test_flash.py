@@ -200,16 +200,21 @@ class FlowTests(LayoutFixture, unittest.TestCase):
                     patch.object(flash, 'run_tool', side_effect=transport), \
                     patch('ota_flash.verify_bootloader'), \
                     patch('flash_session.confirm_c5_boot') as confirm, \
+                    patch('flash_session.record_ota_audit') as audit, \
                     patch('full_flash.prepare', return_value=[('app', 0x20000, b'candidate')]), \
                     patch.object(check_contracts, 'main'), patch.object(sys, 'argv', args):
                 try:
                     flash.main()
+                    self.assertEqual([call.args[2] for call in audit.call_args_list],
+                                     ['prepare', 'verified'])
                     if self.target == 'c5' and not check:
                         confirm.assert_called_once_with('/dev/p4')
                         self.assertTrue(commands[-1][1], 'Confirm only after the reset')
                     else:
                         confirm.assert_not_called()
                 except Exception:
+                    self.assertEqual([call.args[2] for call in audit.call_args_list],
+                                     ['prepare', 'failed'])
                     self.commands = commands
                     raise
             manifest, = (root / 'integration/device_backups').glob('*/manifest.json')
