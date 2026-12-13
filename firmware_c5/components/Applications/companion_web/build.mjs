@@ -23,7 +23,8 @@ import path from 'node:path';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const output=path.join(root,'bundle');
 await mkdir(output,{recursive:true});
-const license=await readFile(path.join(root,'package.json.license'),'utf8');
+const generator=await readFile(fileURLToPath(import.meta.url),'utf8');
+const license=generator.slice(0,generator.indexOf('\n\nimport '));
 const bundle=await build({entryPoints:[path.join(root,'src/app.mjs')],bundle:true,write:false,
   minify:true,format:'esm',target:['es2022'],legalComments:'inline',banner:{js:license}});
 const sources={};
@@ -34,7 +35,6 @@ for(const [name,data] of [['companion.html.gz',await readFile(path.join(root,'sr
   ['companion.css.gz',await readFile(path.join(root,'src/app.css'))],['companion.js.gz',bundle.outputFiles[0].contents]]){
   const compressed=gzipSync(data,{level:9});
   await writeFile(path.join(output,name),compressed);
-  await writeFile(path.join(output,name+'.license'),license);
   outputs[name]=createHash('sha256').update(compressed).digest('hex');
 }
 let notices=license+'\n';
@@ -43,5 +43,4 @@ for(const dependency of ['@noble/curves','@noble/hashes']){
 }
 await writeFile(path.join(output,'THIRD_PARTY_NOTICES.txt'),notices);
 await writeFile(path.join(output,'manifest.json'),JSON.stringify({sources,outputs},null,2)+'\n');
-await writeFile(path.join(output,'manifest.json.license'),license);
 console.log('Companion assets generated:',Object.keys(outputs).join(', '));

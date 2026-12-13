@@ -18,3 +18,8 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 # Companion WebUI
 
 Canonical documentation: [Host Link](../../../../../docs/host_link/README.md#browser-client-implementation-in-progress).
+
+The project notice above also applies to `package.json`, `package-lock.json`
+and the generated `bundle/manifest.json`. Compressed HTML, CSS and JavaScript
+contain the notices from their source files. Third-party notices are preserved
+in `bundle/THIRD_PARTY_NOTICES.txt`.

@@ -123,13 +123,13 @@
     "src/wifi_monitor_dialog.mjs": "5e2a11bdd550755984ed96d343e82a5a4090a82856c5c703024c74891dfaa7b3",
     "src/wifi_pcap.mjs": "4f058c637c21b573abf5b7209783b6c23d411140c16b8362caaad3e4e23ecd73",
     "src/wifi_sd_capture.mjs": "00edf8ebdd66463b4573100ba2d19cf62797ffb190b6640e39ea1e07550f2259",
-    "package.json": "eeda70dd18f5ea1914742ee90d82f50a57979eb003a3dd952a6f3a2a72416732",
-    "package-lock.json": "6fcd5a6cc182828364587a1cd289d1aff3aec908e90ff8d61fb1b48ba63046ab",
-    "build.mjs": "6d278cab72f01858894b73841717aa9186b89909d113c049ea92dcff002d9cc4"
+    "package.json": "e0b756c2b9ef4242d3c9149c6962d064c06bf86576821d3ca71772b361442575",
+    "package-lock.json": "e38a972d6166e256ff1ec1caa15239ef6b548c07a6aa7c8a2e77b23512de4635",
+    "build.mjs": "8b1b5507c184caea00ad4340d507b16401159b9388f877b0a621bde57731df5b"
   },
   "outputs": {
     "companion.html.gz": "bc6cfd316ccbe08ade78bb0dc0f2af6de8ce6711b2d54fbcecbfe4aa282ec34b",
     "companion.css.gz": "a3438dffff25e1d5cb9717ab45bd6a611084543695360126d002f4cd6c8fc75d",
-    "companion.js.gz": "8231a1691f45404947d5f4330dc8bab8621aea39fa3b9fae1dac22bb650d2a8c"
+    "companion.js.gz": "2bd95ab0ce3a6713b1ec35b0e687c8acfd90f091b73d0a2fb68a0484aad4ad5b"
   }
 }

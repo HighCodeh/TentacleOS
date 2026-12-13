@@ -1426,3 +1426,12 @@ gate; they must not silently discard clicks during telemetry. Background polling
 remains silent. Tests: `interactive_action.test.mjs` and
 `rf_session_lifecycle.test.mjs`;
 rendered hardware observations are tracked in the WebUI acceptance matrix.
+
+### WebUI license notices
+
+The WebUI keeps the full project notice in source comments. The bundle generator
+reuses its own header for JavaScript; HTML and CSS retain their source notices
+inside gzip. No adjacent `.license` files are generated. The component README
+notice covers its JSON package metadata and bundle manifest, which cannot carry
+comments. npm metadata declares `GPL-3.0-or-later`. Third-party notices remain
+in `bundle/THIRD_PARTY_NOTICES.txt`.

@@ -11,5 +11,6 @@
   },
   "devDependencies": {
     "esbuild": "0.25.12"
-  }
+  },
+  "license": "GPL-3.0-or-later"
 }
