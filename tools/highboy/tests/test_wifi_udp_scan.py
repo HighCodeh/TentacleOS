@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix="highboy-udp-scan-") as tmp:
     begin = dispatcher.index("    case SPI_ID_WIFI_UDP_SCAN_START:")
     cases = dispatcher[begin:dispatcher.index("    case SPI_ID_WIFI_PORT_SCAN_TARGET_RANGE:", begin)]
     begin = dispatcher.index("    case SPI_ID_WIFI_PORT_SCAN_STOP:")
-    cases += dispatcher[begin:dispatcher.index("    case SPI_ID_WIFI_GET_MAC:", begin)]
+    cases += dispatcher[begin:dispatcher.index("    case SPI_ID_WIFI_AP_STATUS:", begin)]
     code = code.replace("/* DISPATCH_DECLS */", declarations).replace("/* DISPATCH_GUARD */", guard).replace("/* DISPATCH_CASES */", cases)
     (work / "test.c").write_text(code)
     subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",

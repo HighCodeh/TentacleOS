@@ -24,6 +24,7 @@ static iso15693_listener_card_t s_v_card;
 static bool s_has_v, s_v_result_valid;
 static struct { bool running; int operation; } s_status;
 #define NFC_PROTOCOL_OP_V_EMULATE 1
+#define NFC_PROTOCOL_OP_V_EMULATE_MUTABLE 2
 #define portENTER_CRITICAL(mux) ((void)0)
 #define portEXIT_CRITICAL(mux) ((void)0)
 /* SNAPSHOT */
@@ -53,6 +54,11 @@ int main(int argc, char **argv) {
   s_status.running = false;s_v_card.memory[0] = 42;
   assert(nfc_protocol_service_get_v_result(&saved) == ESP_OK && saved.memory[0] == 42);
   saved.memory[0] = 9;assert(s_v_card.memory[0] == 42);
+  s_status.operation = NFC_PROTOCOL_OP_V_EMULATE_MUTABLE;
+  assert(nfc_protocol_service_get_v_result(&saved) == ESP_OK);
+  s_status.running = true;
+  assert(nfc_protocol_service_get_v_result(&saved) == ESP_ERR_INVALID_STATE);
+  s_status.running = false;
   s_status.operation = 0;
   assert(nfc_protocol_service_get_v_result(&saved) == ESP_ERR_INVALID_STATE);
   assert(nfc_v_file_load(argv[1], &card) == ESP_OK);

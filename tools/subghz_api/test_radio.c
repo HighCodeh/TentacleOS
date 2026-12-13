@@ -180,7 +180,7 @@ static void test_paths(void) {
       {300000000, 1, 0, 0, 0xC2}, {315000000, 1, 0, 0, 0xC2}, {348000000, 1, 0, 0, 0xC2},
       {387000000, 2, 0, 1, 0xC0}, {433920000, 2, 0, 1, 0xC0}, {464000000, 2, 0, 1, 0xC0},
       {779000000, 4, 1, 1, 0xC5}, {868350000, 4, 1, 1, 0xC5}, {899999999, 4, 1, 1, 0xC5},
-      {900000000, 3, 1, 0, 0xC3}, {915000000, 3, 1, 0, 0xC3}, {928000000, 3, 1, 0, 0xC3},
+      {900000000, 2, 0, 1, 0xC3}, {915000000, 2, 0, 1, 0xC3}, {928000000, 2, 0, 1, 0xC3},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
     reset_test();
@@ -359,7 +359,7 @@ static void test_custom_config(void) {
   assert(cc1101_get_radio_config(&observed) == ESP_OK);
   assert(observed.mdmcfg4 == config.mdmcfg4 && observed.mdmcfg3 == config.mdmcfg3);
   assert(observed.deviatn == config.deviatn && observed.agcctrl2 == config.agcctrl2);
-  assert(s_v1 == 1 && s_v2 == 0 && s_registers[CC1101_FSCAL1] == 0x2B);
+  assert(s_v1 == 0 && s_v2 == 1 && s_registers[CC1101_FSCAL1] == 0x2B);
   assert(s_registers[CC1101_AGCCTRL0] == 0x40);
   unsigned transactions = s_transactions;
   config.deviatn |= 0x80;

@@ -25,8 +25,8 @@ WORK = BASE / "gpio-ui"
 WORK.mkdir(parents=True, exist_ok=True)
 source = (UI / "screens/gpio/gpio_ui.c").read_text()
 NOTICE = source.split("#include",1)[0]
-(WORK / "esp_err.h").write_text(NOTICE + "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n")
-(WORK / "esp_log.h").write_text(NOTICE + "#pragma once\n#define ESP_LOGE(tag, ...) ((void)(tag))\n")
+(WORK / "esp_err.h").write_text(NOTICE + '#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\nstatic inline const char *esp_err_to_name(int e) {(void)e;return "test";}\n')
+(WORK / "esp_log.h").write_text(NOTICE + "#pragma once\n#define ESP_LOGE(tag, ...) ((void)(tag))\n#define ESP_LOGW(tag, ...) ((void)(tag))\n")
 (WORK / "assets_manager.h").write_text(NOTICE + '#pragma once\n#include "lvgl.h"\nstatic inline lv_image_dsc_t *assets_get(const char *p) {(void)p;return NULL;}\n')
 def function(signature):
     start=source.index(signature); end=source.index("{",start)+1; depth=1
@@ -57,8 +57,10 @@ ui_theme_t current_theme;
 static gpio_hdr_info_t pins[GPIO_HEADER_COUNT];
 static gpio_hdr_mode_t modes[GPIO_HEADER_COUNT];
 static int begin_count,restore_count;
-void gpio_header_begin(void) {begin_count++;}
-void gpio_header_restore_all(void) {restore_count++;}
+static bool header_busy;
+static int menu_count,notice_count;
+esp_err_t gpio_header_begin(void) {if(header_busy)return 1;begin_count++;return ESP_OK;}
+esp_err_t gpio_header_restore_all(void) {restore_count++;return ESP_OK;}
 int gpio_header_count(void) {return GPIO_HEADER_COUNT;}
 const gpio_hdr_info_t *gpio_header_info(int i) {return &pins[i];}
 bool gpio_header_is_actionable(int i) {return i>=0 && i<GPIO_HEADER_COUNT && i%3!=0;}
@@ -71,8 +73,8 @@ static void ui_input_set_screen_handler(void (*fn)(void),void *ctx) {(void)fn;(v
 static void ui_screen_load_owned(lv_obj_t **owner,lv_obj_t *screen) {*owner=screen;lv_screen_load(screen);}
 #define SCREEN_MENU 0
 #define NOTIFY_WARNING 0
-static void ui_switch_screen(int screen) {(void)screen;assert(false);}
-static void notify(int kind,const char *text) {(void)kind;(void)text;assert(false);}
+static void ui_switch_screen(int screen) {assert(header_busy && screen==SCREEN_MENU);menu_count++;}
+static void notify(int kind,const char *text) {(void)kind;assert(header_busy && strstr(text,"busy"));notice_count++;}
 esp_err_t ui_chrome_gradient(lv_obj_t *o,lv_color_t a,lv_color_t b,int h) {(void)h;lv_obj_set_style_bg_color(o,a,0);lv_obj_set_style_bg_grad_color(o,b,0);return 0;}
 lv_obj_t *ui_chrome_header(lv_obj_t *p,const char *text,const char *icon) {(void)text;(void)icon;lv_obj_t *o=lv_obj_create(p);lv_obj_set_size(o,LV_PCT(100),UI_CHROME_HEADER_H);return o;}
 lv_obj_t *ui_chrome_footer(lv_obj_t *p,const char *text) {(void)text;lv_obj_t *o=lv_obj_create(p);lv_obj_set_size(o,LV_PCT(100),UI_CHROME_FOOTER_H);lv_obj_align(o,LV_ALIGN_BOTTOM_MID,0,0);return o;}
@@ -124,6 +126,8 @@ int main(void) {
  }
  ui_gpio_open();lv_obj_t *old=s_screen,*blank=lv_obj_create(NULL);lv_screen_load(blank);lv_obj_delete(old);
  assert(!s_poll && !s_is_header_owned && restore_count==begin_count);
+ header_busy=true;ui_gpio_open();assert(!s_is_header_owned && !s_poll && !s_screen);
+ assert(menu_count==1 && notice_count==1 && restore_count==begin_count);
  puts("PASS: GPIO modes, long labels, shared layout, orientations/themes and idempotent header release");
 }
 """

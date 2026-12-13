@@ -29,12 +29,19 @@
 #include "wifi_udp_scan.h"
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
-#define ESP_LOGE(tag, ...) ((void)(tag))
+static void log_error(const char *tag,const char *format,...) {
+  char text[256];va_list args;va_start(args,format);vsnprintf(text,sizeof(text),format,args);va_end(args);
+}
+#define ESP_LOGE(tag, ...) log_error(tag, __VA_ARGS__)
 static const char *esp_err_to_name(int error) { return "mock"; }
 static int64_t now;
 static unsigned fault, mode, sockets, open_fds, peak_fds, closes, sends, selects;
 static unsigned received_count, cancel_after, cancel_send, allocations, frees;
 static int raw_fd;
+static unsigned send_pressure;
+static int send_pressure_errno;
+static unsigned socket_limit;
+static int socket_pressure_errno;
 static unsigned log_count;
 static char log_lines[32][160];
 static void log_info(const char *tag,const char *format,...) {
@@ -79,6 +86,7 @@ static int fake_socket(int family,int type,int protocol) {
   assert(family==AF_INET);
   assert((type==SOCK_RAW && protocol==IPPROTO_ICMP) || (type==SOCK_DGRAM && protocol==IPPROTO_UDP));
   if(fault==2 || (fault==3 && type==SOCK_DGRAM)) { errno=EMFILE; return -1; }
+  if(socket_limit && open_fds>=socket_limit) { errno=socket_pressure_errno; return -1; }
   int fd=7+sockets++; assert(fd<128); fd_map[fd]=(socket_t){.used=true,.raw=type==SOCK_RAW,.local=40000+fd};
   if(type==SOCK_RAW) raw_fd=fd;
   if(++open_fds>peak_fds) peak_fds=open_fds;
@@ -105,9 +113,11 @@ static int fake_getsockname(int fd,struct sockaddr *address,socklen_t *length) {
 }
 static ssize_t fake_send(int fd,const void *data,size_t length,int flags) {
   socket_t *s=&fd_map[fd]; assert(s->used && !s->raw && flags==0);
-  ++sends; ++s->attempts; s->bytes=length;
+  ++sends; s->bytes=length;
   if(sends==cancel_send) wifi_udp_scan_cancel();
   if(fault==8) { errno=ENOMEM; return -1; }
+  if(send_pressure) { --send_pressure; errno=send_pressure_errno; return -1; }
+  ++s->attempts;
   if(s->port==10005) { errno=ECONNREFUSED; return -1; }
   const uint8_t *p=data;
   if(s->port==53) {
@@ -124,7 +134,7 @@ static ssize_t fake_send(int fd,const void *data,size_t length,int flags) {
   return length;
 }
 static bool has_reply(socket_t *s) {
-  if(s->raw || !s->used || s->replied) return false;
+  if(s->raw || !s->used || s->replied || !s->attempts) return false;
   if(mode==1) return false;
   if(mode==2) return true;
   return s->port==53 || s->port==123 || s->port==10000 || s->port==10001 ||
@@ -175,7 +185,9 @@ static void hit(const wifi_udp_scan_result_t *result,void *context) {
 static void reset(void) {
   assert(open_fds==0 && allocations==frees);
   now=fault=mode=sockets=peak_fds=closes=sends=selects=received_count=log_count=0;
-  cancel_after=cancel_send=allocations=frees=icmp_write=icmp_read=0;
+  cancel_after=cancel_send=allocations=frees=icmp_write=icmp_read=send_pressure=0;
+  send_pressure_errno=0;
+  socket_limit=0;socket_pressure_errno=0;
   memset(fd_map,0,sizeof(fd_map)); memset(results,0,sizeof(results)); wifi_udp_scan_reset();
 }
 static esp_err_t run(const int *ports,uint16_t count) {
@@ -321,6 +333,20 @@ int main(void) {
   reset(); mode=1; int many[32]; for(unsigned i=0;i<32;++i) many[i]=20000+i;
   assert(run(many,32)==ESP_OK && received_count==32 && sends==64 && now==8000000);
   reset(); mode=2; assert(run(many,32)==ESP_OK && received_count==32 && sends==32 && now==400000);
+  const int socket_errors[]={ENFILE,EMFILE,ENOMEM,ENOBUFS};
+  for(unsigned e=0;e<4;++e) for(unsigned limit=2;limit<=4;++limit) {
+    reset(); mode=1;socket_limit=limit;socket_pressure_errno=socket_errors[e];
+    assert(run(many,32)==ESP_OK && received_count==32 && sends==64 && peak_fds==limit);
+    assert(now==((32+limit-2)/(limit-1))*1000000);
+    for(unsigned i=0;i<32;++i) assert(results[i].port==many[i] && results[i].status==WIFI_UDP_SCAN_OPEN_FILTERED);
+    reset(); mode=2;socket_limit=limit;socket_pressure_errno=socket_errors[e];
+    assert(run(many,32)==ESP_OK && received_count==32 && sends==32);
+    for(unsigned i=0;i<32;++i) assert(results[i].port==many[i] && results[i].status==WIFI_UDP_SCAN_OPEN);
+  }
+  reset();socket_limit=2;socket_pressure_errno=ENFILE;mode=1;cancel_after=1;
+  assert(run(many,32)==ESP_ERR_INVALID_STATE && received_count==1 && sends==2);
+  reset();socket_limit=1;socket_pressure_errno=ENFILE;
+  assert(run(many,32)==ESP_FAIL && received_count==0);
   reset(); mode=1; fault=10; assert(run(many,4)==ESP_OK && received_count==4 && now==1000000);
   reset(); cancel_after=1; assert(run(ports,10)==ESP_ERR_INVALID_STATE && received_count==4 && sends==4);
   for(unsigned i=0;i<received_count;++i) assert(results[i].status==WIFI_UDP_SCAN_OPEN);
@@ -330,6 +356,19 @@ int main(void) {
     assert(err==(f==1 ? ESP_ERR_NO_MEM : ESP_FAIL));
     assert(received_count==0);
   }
+  const int pressure_errors[]={ENOMEM,ENOBUFS,EAGAIN,EINTR};
+  for(unsigned i=0;i<4;++i) {
+    reset(); mode=1; send_pressure=3; send_pressure_errno=pressure_errors[i];
+    assert(run(ports,1)==ESP_OK && received_count==1 && sends==5);
+    assert(now==1150000 && results[0].status==WIFI_UDP_SCAN_OPEN_FILTERED);
+    reset(); send_pressure=3; send_pressure_errno=pressure_errors[i];
+    assert(run(ports,1)==ESP_OK && received_count==1 && sends==4);
+    assert(now==200000 && results[0].status==WIFI_UDP_SCAN_OPEN);
+  }
+  reset(); fault=8; mode=1;
+  assert(run(ports,1)==ESP_FAIL && received_count==0 && sends==17 && now==800000);
+  reset(); fault=8; cancel_send=2;
+  assert(run(ports,1)==ESP_ERR_INVALID_STATE && received_count==0 && sends==2);
   reset(); test_parser(); reset(); test_dispatcher();
   puts("PASS: UDP reply/zero-byte/timeout/retry/ICMP classification, bounded parser, four-socket batches, cancellation, allocation/socket failure cleanup and SPI ownership");
 }

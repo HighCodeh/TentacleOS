@@ -33,6 +33,13 @@
 #define UL_VERSION_SIZE 8
 #define T2T_TAG_ULTRALIGHT_AES 9
 #define ESP_LOGE(...) ((void)0)
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+static unsigned allocation_count,fail_allocation;
+static void *heap_caps_calloc(size_t count,size_t size,unsigned caps){
+ assert(caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+ allocation_count++;return allocation_count==fail_allocation?NULL:calloc(count,size);
+}
 typedef int esp_err_t;
 typedef int hb_nfc_err_t;
 typedef struct {uint8_t sak;} nfc_iso14443a_data_t;
@@ -41,7 +48,12 @@ typedef struct {struct {int type;uint16_t aes_key_known[2];} config;uint8_t memo
 typedef struct {char heading[32];} nfc_protocol_result_t;
 typedef struct {const char *sd_path,*flash_path;size_t key_size,max_keys;} nfc_dict_load_params_t;
 static bool s_has_ul_aes_key,s_ul_aes_secure,s_aes_write_pending,s_aes_copy_key;
+static bool s_is_scoped_read;
+static struct {bool has_key,secure;uint8_t key[16];} s_read_credentials;
 static uint8_t s_ul_aes_key[16];
+static bool s_aes_write_loaded,s_has_ul_card;
+static nfc_t2t_file_t s_ul_card;
+static unsigned file_loads;
 static const char *s_aes_write_path="dump.nfc";
 static bool stop,secure_target,wrong_type,source_key_unknown;
 static unsigned reselects,auths,page_writes,fail_at,last_page;
@@ -64,7 +76,7 @@ static int mful_aes_read_card(t2t_aes_session_t *session,const uint8_t *version,
  card->memory[164]=secure_target?2:0;return 0;
 }
 static int nfc_t2t_file_load(const char *path,nfc_t2t_file_t *card){
- (void)path;card->length=240;card->config.type=T2T_TAG_ULTRALIGHT_AES;
+ (void)path;file_loads++;card->length=240;card->config.type=T2T_TAG_ULTRALIGHT_AES;
  card->config.aes_key_known[0]=source_key_unknown?0:UINT16_MAX;
  for(unsigned page=0;page<60;page++)memset(card->memory+page*4,page,4);return 0;
 }
@@ -95,6 +107,20 @@ int main(void){
  s_aes_copy_key=false;s_has_ul_aes_key=true;memset(s_ul_aes_key,target_key,16);
  s_ul_aes_secure=true;s_aes_write_pending=true;
  assert(write_ul_aes(&result)==0 && page_writes==36);
+ nfc_t2t_file_load("fixture",&s_ul_card);unsigned prior_loads=file_loads;
+ s_has_ul_card=s_aes_write_loaded=s_aes_write_pending=true;page_writes=0;
+ assert(write_ul_aes(&result)==0 && page_writes==36 && file_loads==prior_loads);
+ assert(!s_aes_write_loaded&&!s_aes_write_pending);
+ s_aes_write_loaded=s_aes_write_pending=true;s_has_ul_card=false;page_writes=0;
+ assert(write_ul_aes(&result)==ESP_ERR_INVALID_STATE && page_writes==0 && file_loads==prior_loads);
+ s_aes_write_loaded=s_aes_write_pending=s_has_ul_card=stop=true;
+ assert(write_ul_aes(&result)==ESP_ERR_INVALID_STATE && page_writes==0 && file_loads==prior_loads);
+ stop=false;
+ for(unsigned failure=1;failure<=2;failure++){
+  allocation_count=0;fail_allocation=failure;s_aes_write_pending=s_aes_write_loaded=s_has_ul_card=true;
+  assert(write_ul_aes(&result)==ESP_ERR_NO_MEM && page_writes==0);
+ }
+ fail_allocation=0;
  assert(auths>0 && reselects>0);
  puts("AES workflow: dictionary, plain/CMAC, user/key copy, cancellation and stop-on-failure passed");
 }

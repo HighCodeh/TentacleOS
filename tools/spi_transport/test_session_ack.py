@@ -56,6 +56,7 @@ typedef int res_handle_t;
 #define SPI_SESSION_WINDOW 64u
 #define SPI_CAT_BT 4
 #define SPI_CMD_CAT(id) ((id) >> 8)
+#define SPI_WIFI_BAND_DUAL 0
 #define SPI_ID_WIFI_APP_SNIFFER 0x325
 #define SPI_ID_SESSION_HEARTBEAT 0x110
 #define SPI_ID_SESSION_STOP 0x111
@@ -113,15 +114,18 @@ static void led_signal_warning(void){warning_led++;}
 static void led_signal_info(void){info_led++;}
 static void led_signal_error(void){error_led++;}
 static void resource_mgr_init(void){}
-static int resource_acquire(const res_request_t *req,res_handle_t *out){assert(req);*out=3;return ESP_OK;}
+static bool deny_acquire,invalidate_start,fail_start,lease_valid=true;
+static unsigned acquisitions,start_calls;
+static int resource_acquire(const res_request_t *req,res_handle_t *out){assert(req);acquisitions++;if(deny_acquire)return ESP_FAIL;*out=3;return ESP_OK;}
 static void resource_release(res_handle_t h){if(h)releases++;}
-static bool resource_handle_valid(res_handle_t h){return h==3;}
+static bool resource_handle_valid(res_handle_t h){return h==3&&lease_valid;}
 static void spi_bridge_register_stream_cb(spi_id_t id,void(*cb)(spi_id_t,const uint8_t*,uint8_t)){assert(id&&cb);}
 static void spi_bridge_unregister_stream_cb(spi_id_t id){assert(id);}
 static uint32_t spi_bridge_link_generation(void){return 1;}
 static bool spi_bridge_is_alive(void){return true;}
 static int spi_bridge_get_timeout(spi_id_t id){assert(id);return 1000;}
 static const char *esp_err_to_name(int error){(void)error;return "error";}
+static int stop_result;
 static esp_err_t spi_bridge_send_command(spi_id_t id,const uint8_t *data,uint8_t length,
                                         spi_header_t *header,uint8_t *out,size_t capacity,int timeout){
  assert(mutex_depth==0&&timeout==1000);
@@ -134,7 +138,8 @@ static esp_err_t spi_bridge_send_command(spi_id_t id,const uint8_t *data,uint8_t
   if(!fail_heartbeat&&req.last_acked_seq>peer_acked)peer_acked=req.last_acked_seq;
   heartbeat_event();return fail_heartbeat?ESP_FAIL:ESP_OK;
  }
- if(id==SPI_ID_SESSION_STOP){assert(length==sizeof(spi_session_stop_req_t));stop_calls++;stop_event();return ESP_OK;}
+ if(id==SPI_ID_SESSION_STOP){assert(length==sizeof(spi_session_stop_req_t));stop_calls++;stop_event();return stop_result;}
+ start_calls++;if(fail_start)return ESP_FAIL;if(invalidate_start)lease_valid=false;
  assert(header&&out&&capacity==sizeof(spi_session_resp_t));
  header->sync=SPI_SYNC_BYTE;header->type=SPI_TYPE_RESP;
  ((spi_session_resp_t*)out)->session_id=++peer_id;return ESP_OK;
@@ -168,12 +173,13 @@ static void heartbeat_event(void){
 static void stop_event(void){
  if(!repeat_stop)return;
  repeat_stop=false;unsigned old_notifications=notifications,old_delivered=delivered;
- assert(spi_session_stop(peer_id)==ESP_OK);
+ assert(spi_session_stop(peer_id)==ESP_ERR_INVALID_STATE);
  assert(notifications==old_notifications);
  feed(peer_id,++peer_sent);assert(delivered==old_delivered);
  assert(spi_session_set_ack_interval(peer_id,100)==ESP_ERR_NOT_FOUND);
 }
 static void reset(void){
+ deny_acquire=invalidate_start=fail_start=false;lease_valid=true;acquisitions=start_calls=0;
  s_state=(session_state_t){0};s_mutex=NULL;s_initialized=false;s_res_handle=RES_HANDLE_NONE;
  ticks=elapsed_ms=stop_at=notifications=wait_calls=heartbeat_calls=stop_calls=delivered=lost_calls=0;
  warning_led=info_led=error_led=releases=0;peer_id=10;peer_sent=peer_acked=0;
@@ -241,6 +247,12 @@ int main(void){
  assert(heartbeat_calls==3&&heartbeat_times[0]==100&&heartbeat_times[1]==2100&&heartbeat_times[2]==4100);
  assert(lost_calls==1&&!spi_session_is_active(peer_id));
 
+ // A rejected cleanup must retain ownership and allow a checked retry.
+ reset();start(SPI_ID_WIFI_APP_SNIFFER);stop_result=ESP_FAIL;
+ assert(spi_session_stop(peer_id)==ESP_FAIL&&spi_session_is_active(peer_id));
+ assert(s_state.stop_requested&&!s_state.stop_in_flight);
+ assert(spi_session_start(SPI_ID_WIFI_APP_SNIFFER,NULL,0,receive_stream,lost)==SPI_SESSION_INVALID_ID);
+ stop_result=ESP_OK;assert(spi_session_stop(peer_id)==ESP_OK&&!spi_session_is_active(peer_id));
  // Stop before and during RPC, plus replacement, cannot ACK or invalidate a new owner.
  reset();start(SPI_ID_WIFI_APP_SNIFFER);assert(spi_session_set_ack_interval(peer_id,100)==ESP_OK);
  fill_window();repeat_stop=true;assert(spi_session_stop(peer_id)==ESP_OK);assert(stop_calls==1);
@@ -252,6 +264,20 @@ int main(void){
  reset();start(SPI_ID_WIFI_APP_SNIFFER);uint32_t old_id=peer_id;
  start(0x461);assert(s_state.ack_interval_ms==0);created_arg=(void*)(uintptr_t)old_id;run(100);
  assert(heartbeat_calls==0&&spi_session_is_active(peer_id));
+ const uint8_t monitor[5]={0,0,1,0,1};
+ reset();deny_acquire=true;
+ assert(spi_session_start_ap_monitor(monitor,5,3,receive_stream,lost)==peer_id);
+ assert(acquisitions==0&&start_calls==1&&s_res_handle==RES_HANDLE_NONE);
+ assert(spi_session_stop(peer_id)==ESP_OK&&releases==0&&lease_valid);
+ reset();deny_acquire=true;assert(spi_session_start(0x326,NULL,0,receive_stream,lost)==0);assert(start_calls==0);
+ for(unsigned bad=0;bad<4;bad++){
+  reset();uint8_t params[5];memcpy(params,monitor,5);params[(unsigned[]){1,2,3,4}[bad]]=bad==3?0:2;
+  assert(spi_session_start_ap_monitor(params,5,3,receive_stream,lost)==0);assert(start_calls==0&&acquisitions==0&&releases==0);
+ }
+ reset();lease_valid=false;assert(spi_session_start_ap_monitor(monitor,5,3,receive_stream,lost)==0);assert(start_calls==0);
+ reset();fail_start=true;assert(spi_session_start_ap_monitor(monitor,5,3,receive_stream,lost)==0);assert(releases==0&&s_state.session_id==0);
+ reset();invalidate_start=true;assert(spi_session_start_ap_monitor(monitor,5,3,receive_stream,lost)==0);assert(stop_calls==1&&releases==0&&s_state.session_id==0);
+ reset();assert(spi_session_start_ap_monitor(monitor,5,2,receive_stream,lost)==0);assert(start_calls==0);
  puts("PASS: production worker ACK window, progress/idle cadence, opt-in isolation, sequence gaps/duplicates, clock wrap, explicit sequence-wrap loss, retries and stop/replacement races");
 }
 '''

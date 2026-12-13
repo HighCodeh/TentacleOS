@@ -53,6 +53,7 @@ static const char *TAG="TEST";
 #define EXT_RAM_BSS_ATTR
 static void resolve_hop_name(uint32_t id,char *out,size_t size) {snprintf(out,size,"Node with a long name %lu",(unsigned long)id);}
 static void collect_nodes(void) {}
+static void mt_mod_traceroute_cancel(void) {}
 static void ui_lora_traceroute_close(void);
 lv_obj_t *ui_chrome_screen_create(void) {lv_obj_t *o=lv_obj_create(NULL);lv_obj_set_style_pad_all(o,0,0);lv_obj_set_style_border_width(o,0,0);return o;}
 lv_obj_t *ui_chrome_header(lv_obj_t *p,const char *t,const char *i) {(void)t;(void)i;lv_obj_t *o=lv_obj_create(p);lv_obj_set_size(o,LV_PCT(100),UI_CHROME_HEADER_H);return o;}

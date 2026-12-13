@@ -34,7 +34,9 @@ from hb_pairing import Handshake, mac16, verify_frame
 
 def fixtures(path):
     files={
-      'esp_err.h': '#pragma once\n#include <stdint.h>\n#include <stddef.h>\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_FAIL -1\n#define ESP_ERR_NO_MEM 0x101\n#define ESP_ERR_INVALID_ARG 0x102\n#define ESP_ERR_INVALID_STATE 0x103\n#define ESP_ERR_INVALID_SIZE 0x104\n#define ESP_ERR_INVALID_CRC 0x109\nconst char *esp_err_to_name(esp_err_t);\n',
+      'esp_err.h': '#pragma once\n#include <stdint.h>\n#include <stddef.h>\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_FAIL -1\n#define ESP_ERR_NO_MEM 0x101\n#define ESP_ERR_INVALID_ARG 0x102\n#define ESP_ERR_INVALID_STATE 0x103\n#define ESP_ERR_INVALID_SIZE 0x104\n#define ESP_ERR_INVALID_CRC 0x109\n#define ESP_ERR_TIMEOUT 0x107\n#define ESP_ERR_NVS_NOT_FOUND 0x1102\nconst char *esp_err_to_name(esp_err_t);\n',
+      'led_control.h': '#pragma once\nvoid led_signal_info(void);\nvoid led_signal_error(void);\n',
+      'spi_protocol.h': '#pragma once\n#define SPI_ID_HOST_WEB_ACCOUNT_GET 0x89\n#define SPI_ID_HOST_WEB_ACCOUNT_SET 0x8a\n#define SPI_STATUS_OK 0\n#define SPI_STATUS_ERROR 1\n#define SPI_STATUS_INVALID_ARG 2\n',
       'esp_log.h': '#pragma once\n#define ESP_LOGE(tag,...) ((void)(tag))\n#define ESP_LOGW(tag,...) ((void)(tag))\n#define ESP_LOGI(tag,...) ((void)(tag))\n',
       'esp_timer.h': '#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n',
       'esp_mac.h': '#pragma once\n#include "esp_err.h"\n#define ESP_MAC_BASE 0\nesp_err_t esp_read_mac(uint8_t *,int);\n',
@@ -72,6 +74,73 @@ def interop(path):
     assert lib.host_link_sec_sign_outbound(span,len(span),out)==1
     assert out.raw==mac16(client.k_d2a,span)
     print('PASS: production C security interoperates with Python cryptography X25519 and authenticates automatically with matching directional keys')
+
+def web_accounts(path):
+    import hashlib
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    from cryptography.hazmat.primitives import hashes
+    lib = ctypes.CDLL(str(path))
+    lib.pairing_test_boot()
+    lib.pairing_test_clock.argtypes = [ctypes.c_int64]
+    lib.host_link_sec_handle_web_hello.argtypes = [ctypes.c_void_p, ctypes.c_uint16,
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    lib.host_link_sec_finish.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_uint32]
+    lib.host_link_sec_finish.restype = ctypes.c_bool
+    lib.host_link_sec_web_account_handle.argtypes = [ctypes.c_uint16, ctypes.c_void_p,
+        ctypes.c_uint16, ctypes.c_void_p, ctypes.c_uint16, ctypes.POINTER(ctypes.c_uint16)]
+    clock = 100000000
+    def login(key, success=True):
+        nonlocal clock
+        clock += 2000000; lib.pairing_test_clock(clock)
+        client = Handshake(key); ack = ctypes.create_string_buffer(71); size = ctypes.c_size_t()
+        error = lib.host_link_sec_handle_web_hello(client.hello, len(client.hello), ack, 71, ctypes.byref(size))
+        if not success:
+            assert error != 0
+            return None
+        assert error == 0
+        client.accept(ack.raw)
+        span = bytes.fromhex('0101010000000300120000')
+        assert lib.host_link_sec_finish(span, len(span), mac16(client.k_a2d, span), 1)
+        return client
+    def command(op, body=b''):
+        output = ctypes.create_string_buffer(33); size = ctypes.c_uint16()
+        error = lib.host_link_sec_web_account_handle(op, body, len(body), output, 33, ctypes.byref(size))
+        return error, output.raw[:size.value]
+    def credential(user, password):
+        return hashlib.pbkdf2_hmac('sha256', password.encode(), ('highboy-web-login-v1:' + user).encode(), 100000)
+    default = credential('octobit', 'octobit')
+    lib.host_link_sec_reset()
+    assert command(0x89)[0] != 0
+    login(bytes(range(1, 33)), False)  # BLE/USB PSK cannot enter the Web transport.
+    client = login(default)
+    assert command(0x89) == (0, b'octobit' + bytes(26))
+    nonce = os.urandom(32); new_key = credential('lab-user', 'new secret')
+    mask = HKDF(algorithm=hashes.SHA256(),length=32,salt=nonce,info=b'highboy-web-account-v1').derive(client.k_a2d)
+    body = b'lab-user' + bytes(25) + nonce + bytes(a ^ b for a,b in zip(mask,new_key))
+    assert command(0x8a, body[:-1])[0] != 0
+    assert command(0x8a, b' ' + body[1:])[0] != 0
+    lib.pairing_test_fail_persist(-1)
+    assert command(0x8a,body)[0] != 0
+    assert command(0x89)[1].startswith(b'octobit\0')
+    lib.pairing_test_fail_persist(0)
+    assert command(0x8a,body)[0] == 0
+    assert command(0x89)[1].startswith(b'lab-user\0')
+    login(default,False)
+    login(credential('lab-user','wrong'),False)
+    client = login(new_key)
+    assert lib.host_link_sec_init() == 0  # Reload from fake NVS, not a cached record.
+    client = login(new_key)
+    assert command(0x89)[1].startswith(b'lab-user\0')
+    ack = ctypes.create_string_buffer(71); size = ctypes.c_size_t()
+    assert lib.host_link_sec_handle_web_hello(client.hello,len(client.hello),ack,71,ctypes.byref(size)) == 0x107
+    # Web account changes do not rotate the normal Companion credential.
+    legacy = Handshake(bytes(range(1,33)))
+    assert lib.host_link_sec_handle_hello(legacy.hello,len(legacy.hello),ack,71,ctypes.byref(size)) == 0
+    lib.pairing_test_corrupt_web_account()
+    assert lib.host_link_sec_init() == 0
+    login(default, False)
+    login(new_key, False)
+    print('PASS: Web defaults, transport isolation, failed saves, wrapped account rotation, wrong passwords, NVS reload and rate limiting')
 
 def clients(lib):
     class Serial:
@@ -124,43 +193,61 @@ def clients(lib):
 def ui_test(command,tmp):
     source=(ROOT/'firmware_p4/components/Applications/ui/screens/bluetooth/ble_companion_ui.c').read_text()
     start=source.index('void ui_companion_pairing_stop(void) {')
-    stop=source[start:source.index('static void phase_timer_cb(lv_timer_t *timer) {',start)]
-    start=source.index('static void companion_input(const input_event_t *ev, void *ctx) {')
+    stop=source[start:source.index('static void deleted(',start)]
+    start=source.index('static void input(const input_event_t *event, void *context) {')
     function=source[start:]
     prefix=r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 #define INPUT_ACTION_PRESS 1
 #define INPUT_BTN_OK 1
 #define INPUT_BTN_BACK 2
+#define INPUT_BTN_UP 3
+#define INPUT_BTN_DOWN 4
 #define SCREEN_BLE_MENU 3
+typedef enum {COMPANION_TRANSPORT_BLE,COMPANION_TRANSPORT_WEB,
+              COMPANION_TRANSPORT_COUNT} companion_transport_t;
+#define COMPANION_SESSION_ERROR 4
+#define ESP_OK 0
+#define LV_ANIM_ON 1
+#define ESP_LOGW(...) ((void)0)
+typedef int esp_err_t;
 typedef struct {int action,button;} input_event_t;
-static void *s_phase_timer,*s_screen,*s_body;
-static bool s_started_ble, authenticated,s_is_linked;
-static unsigned stops,exits,timer_deletes,key_toggles;
-static void lv_obj_clean(void *obj) {assert(obj);}
-static void *lv_obj_get_child(void *obj,int index) {(void)obj;assert(index==0);return &key_toggles;}
-static void psk_qr_ui_toggle_key(void *view) {assert(view);++key_toggles;}
-static bool host_link_sec_is_authenticated(void) {return authenticated;}
-static void lv_timer_delete(void *p) {assert(p);++timer_deletes;}
-static void host_link_ble_stop(void) {++stops;}
-void ui_companion_pairing_stop(void);
-static void ui_switch_screen(int id) {assert(id==3);++exits;ui_companion_pairing_stop();}
+typedef struct {int state,transport,error;} companion_session_snapshot_t;
+static void *s_timer,*s_pair_view,*s_rows[2],*s_footer;
+static bool s_has_started,s_wants_exit,s_can_start=true,s_start_failed,exclusive;
+static companion_transport_t s_selected;
+static int s_drawn_state,start_error;
+static unsigned stops,exits,timer_deletes,key_toggles,starts,polls;
+static void companion_session_stop(void){++stops;}
+static bool companion_session_is_exclusive(void){return exclusive;}
+static int companion_session_start(companion_transport_t selected){assert(selected==s_selected);++starts;return start_error;}
+static void ui_chrome_footer_set_text(void *footer,const char *text){(void)footer;assert(strstr(text,"Stopping"));}
+static void ui_list_row_focus(void *row,bool focused){(void)row;(void)focused;}
+static void lv_obj_scroll_to_view(void *row,int animation){(void)row;assert(animation==1);}
+static void psk_qr_ui_toggle_key(void *view){assert(view);++key_toggles;}
+static void lv_timer_delete(void *timer){assert(timer);++timer_deletes;}
+static void show_session(const companion_session_snapshot_t *snapshot){assert(snapshot->error==start_error);}
+static void led_signal_warning(void){}
+static void poll(void *timer){assert(timer);++polls;}
+static void ui_switch_screen(int id){assert(id==3);++exits;}
 """
     suffix=r"""
-int main(void) {
+int main(void){
  input_event_t event={.action=INPUT_ACTION_PRESS,.button=INPUT_BTN_OK};
- companion_input(&event,NULL);assert(!exits && !stops && key_toggles==1);
- s_phase_timer=&stops;s_started_ble=true;
- event.action=0;event.button=INPUT_BTN_BACK;companion_input(&event,NULL);assert(!exits);
- event.action=INPUT_ACTION_PRESS;companion_input(&event,NULL);
- assert(stops==1 && exits==1 && timer_deletes==1 && !s_phase_timer && !s_started_ble);
- ui_companion_pairing_stop();assert(stops==1 && timer_deletes==1);
- s_phase_timer=&stops;s_started_ble=true;authenticated=true;
- companion_input(&event,NULL);assert(stops==1 && exits==2 && timer_deletes==2);
- authenticated=false;s_started_ble=false;ui_companion_pairing_stop();assert(stops==1);
+ input(&event,NULL);assert(!starts);
+ s_timer=&starts;event.button=INPUT_BTN_DOWN;input(&event,NULL);assert(s_selected==COMPANION_TRANSPORT_WEB);
+ event.button=INPUT_BTN_OK;input(&event,NULL);assert(starts==1&&s_has_started&&polls==1);
+ s_pair_view=&starts;input(&event,NULL);assert(key_toggles==1&&starts==1);
+ event.button=INPUT_BTN_BACK;exclusive=true;input(&event,NULL);assert(stops==1&&s_wants_exit&&!exits);
+ exclusive=false;input(&event,NULL);assert(exits==1);
+ ui_companion_pairing_stop();assert(!s_timer&&!s_pair_view&&timer_deletes==1);
+ ui_companion_pairing_stop();assert(timer_deletes==1);
+ s_has_started=false;s_timer=&starts;start_error=9;event.button=INPUT_BTN_OK;
+ input(&event,NULL);assert(s_start_failed&&s_drawn_state==COMPANION_SESSION_ERROR);
  return 0;
 }
 """
@@ -170,7 +257,7 @@ int main(void) {
     subprocess.run([str(tmp/'ui')],check=True,timeout=30)
     manager=(ROOT/'firmware_p4/components/Applications/ui/ui_manager.c').read_text()
     assert 'case SCREEN_COMPANION_PAIRING:\n      return ui_companion_pairing_stop;' in manager
-    print('PASS: Companion OK only shows the key, BACK releases its timer/unlinked BLE, and linked sessions survive navigation')
+    print('PASS: Companion transport selection, start failure, key toggle and exclusive BACK cleanup')
 
 
 def core_hello_test(command, ldflags, tmp):
@@ -194,6 +281,7 @@ static uint32_t s_worker_generation, s_tx_counter;
 static size_t s_acc_len;
 static int s_state_lock;
 static void *s_writer;
+static void *s_web_writer;
 static void *s_lock;
 static uint8_t s_ack[HOST_LINK_HELLO_ACK_SIZE];
 static size_t s_ack_len;
@@ -262,6 +350,7 @@ def main():
         core_hello_test(command, ldflags, tmp)
         interop(tmp/'pairing.so')
         clients(ctypes.CDLL(str(tmp/'pairing.so')))
+        web_accounts(tmp/'pairing.so')
         ui_test(command,tmp)
 
 if __name__=='__main__':main()

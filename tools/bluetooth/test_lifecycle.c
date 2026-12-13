@@ -76,6 +76,10 @@ static atomic_bool exit_requested, host_live, host_loaded, explorer_busy, explor
 static atomic_bool scan_no_event;
 static int discovery_error;
 
+typedef pthread_mutex_t portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
+#define portENTER_CRITICAL(lock) pthread_mutex_lock(lock)
+#define portEXIT_CRITICAL(lock) pthread_mutex_unlock(lock)
 /* GLOBALS */
 
 static void tick(void) { struct timespec delay={.tv_nsec=1000000}; nanosleep(&delay,NULL); }
@@ -162,6 +166,7 @@ static int ble_gap_disc(uint8_t address,uint32_t duration,struct ble_gap_disc_pa
   if(discovery_error)return discovery_error;
   if(!scan_no_event)xSemaphoreGive(s_scan_sem); return 0;
 }
+static bool ble_gap_disc_active(void) { return false; }
 static int ble_gap_disc_cancel(void) { return 0; }
 
 /* FUNCTIONS */

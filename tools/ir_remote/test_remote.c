@@ -43,6 +43,8 @@ static rmt_symbol_word_t *s_rx_buffer;
 static size_t s_rx_capacity;
 static rmt_rx_event_callbacks_t s_callbacks;
 static bool s_receive_frame;
+static bool s_check_reentry;
+static unsigned s_reentry_checks;
 static res_handle_t s_resource;
 static uint64_t s_wire_epoch;
 static uint32_t s_wire_operation;
@@ -132,6 +134,16 @@ esp_err_t spi_bridge_send_command(spi_id_t id, const void *payload, uint16_t len
   assert(!critical && id == SPI_ID_IR_REMOTE && timeout == 250);
   spi_ir_request_t request;
   memcpy(&request, payload, sizeof(request));
+  if (s_check_reentry) {
+    uint8_t original[255];
+    memcpy(original, payload, length);
+    assert(ir_close() == ESP_ERR_INVALID_STATE);
+    assert(ir_rx_init() == ESP_ERR_INVALID_STATE);
+    ir_data_t ignored;
+    assert(ir_receive(&ignored, 100) == ESP_ERR_INVALID_STATE);
+    assert(memcmp(original, payload, length) == 0);
+    ++s_reentry_checks;
+  }
   if (s_offline) { vTaskDelay(timeout); return ESP_ERR_TIMEOUT; }
   uint8_t data[255], size;
   spi_status_t status = ir_remote_dispatch(payload, length, data, &size);
@@ -159,6 +171,8 @@ static spi_ir_request_t req(uint8_t action, uint64_t epoch, uint32_t op) {
   return (spi_ir_request_t){.epoch = epoch, .operation = op, .action = action, .revision = SPI_IR_REVISION};
 }
 
+#include "transport_cache_fixture.h"
+
 int main(void) {
   assert(ir_remote_init() == ESP_OK);
   assert(ir_tx_init() == ESP_OK);
@@ -174,7 +188,10 @@ int main(void) {
 
   assert(ir_rx_init() == ESP_OK); s_receive_frame = true;
   ir_data_t decoded;
+  s_check_reentry = true;
   assert(ir_receive(&decoded, 500) == ESP_OK);
+  s_check_reentry = false;
+  assert(s_reentry_checks > 1);
   assert(decoded.protocol == signal.protocol && decoded.address == signal.address && decoded.command == signal.command);
   rmt_symbol_word_t raw[512]; size_t raw_count;
   assert(ir_get_last_raw(raw, 1, &raw_count) == ESP_ERR_INVALID_SIZE && raw_count == 0);
@@ -259,5 +276,6 @@ int main(void) {
   reply = rpc(req(SPI_IR_STATUS, newer_epoch, 2), NULL, SPI_STATUS_OK);
   assert(reply.epoch != newer_epoch && reply.state == SPI_IR_CLOSED);
   puts("PASS: missing/out-of-order/changed fragments, cancellation tombstone, incomplete upload expiry");
+  test_transport_cache();
   return 0;
 }

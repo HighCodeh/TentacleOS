@@ -305,7 +305,10 @@ static inline uint16_t esp_rom_crc16_le(uint16_t crc, const uint8_t *p, uint32_t
     c5_source = (ROOT / "firmware_c5/components/Service/wifi/wifi_service.c").read_text()
     start = c5_source.index("esp_err_t wifi_service_scan_step(")
     end = c5_source.index("uint16_t wifi_service_get_ap_count", start)
-    (path / "c5_test.c").write_text(NOTICE + C5_TEST.replace("/*PRODUCTION*/", c5_source[start:end]))
+    channels_start = c5_source.index("static const uint8_t s_scan_channels[]")
+    channels_end = c5_source.index("void wifi_service_init(", channels_start)
+    production = c5_source[channels_start:channels_end] + c5_source[start:end]
+    (path / "c5_test.c").write_text(NOTICE + C5_TEST.replace("/*PRODUCTION*/", production))
     subprocess.run(["cc", "-std=c11", "-fsanitize=" + SANITIZERS, "-g",
                     "-I" + str(path),
                     "-I" + str(ROOT / "firmware_c5/components/Service/spi_bridge/include"),

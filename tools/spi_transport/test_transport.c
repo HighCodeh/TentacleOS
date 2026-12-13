@@ -32,7 +32,6 @@
 #define SPI_POLL_FAST_US 150
 #define SPI_POLL_PREWAIT_US 400
 #define SPI_CACHED_REQUEST_RETRY_US 20000
-#define SPI_CACHED_REQUEST_RETRY_LIMIT 3
 #define SPI_BRIDGE_MODE_IRQ 1
 static int s_bridge_mode;
 static unsigned last_wrong_id, stream_pops;
@@ -46,6 +45,10 @@ static uint64_t random_value=100, peer_boot=200, peer_master;
 static uint32_t peer_seq;
 static unsigned executions, commands_sent, syncs;
 static unsigned wake_clocks;
+static int64_t rx_ready_at;
+static unsigned next_tx_rx_gap_us,lost_gap_requests,future_fetch_drops;
+#define MODEL_TX_RX_GAP_US 1000
+
 static size_t peer_cached_size;
 static uint8_t peer_cache[SPI_TRANSPORT_STREAM_SIZE], peer_response[SPI_TRANSPORT_STREAM_SIZE];
 static bool pending, drop_request, corrupt_reply, stale_reply, suppress_peer, recover_reply;
@@ -95,13 +98,23 @@ static esp_err_t spi_bridge_phy_transmit(const uint8_t *tx,uint8_t *rx,size_t n)
       }
     }
     pending=false;
+    if(next_tx_rx_gap_us){rx_ready_at=clock_us+next_tx_rx_gap_us;next_tx_rx_gap_us=0;}
+    return ESP_OK;
+  }
+  // Model an ISR that has not promoted queued RX yet; the clocks reach no RX descriptor.
+  if(clock_us<rx_ready_at){
+    spi_transport_header_t missed;
+    if(spi_transport_valid(tx,n,&missed)&&missed.kind==SPI_TRANSPORT_REQUEST)lost_gap_requests++;
     return ESP_OK;
   }
   if(n!=SPI_TRANSPORT_FRAME_SIZE && n!=SPI_TRANSPORT_STREAM_SIZE)return ESP_OK;
   spi_transport_header_t request;
   spi_transport_action_t action=transport_classify(tx,n,peer_master,peer_boot,peer_seq,
                                                    peer_cache,peer_cached_size,&request);
-  if(action==SPI_TRANSPORT_DROP)return ESP_OK;
+  if(action==SPI_TRANSPORT_DROP){
+    if(s_drop_reason==SPI_DROP_SEQUENCE && request.kind==SPI_TRANSPORT_FETCH && request.sequence>peer_seq)future_fetch_drops++;
+    return ESP_OK;
+  }
   if(action==SPI_TRANSPORT_CACHED){cache_fetches++;pending=true;return ESP_OK;}
   if(action==SPI_TRANSPORT_EXECUTE) {
     commands_sent++;
@@ -148,7 +161,143 @@ static void command(uint8_t *frame) {
   h->sync=SPI_SYNC_BYTE;h->type=SPI_TYPE_CMD;h->category=0;h->op=1;
   spi_frame_seal(h,0);
 }
+static void transition_cases(void) {
+  const spi_id_t ids[]={SPI_ID_HOST_WEB_TX,SPI_ID_SYSTEM_PING,SPI_ID_SYSTEM_STREAM,SPI_ID_IR_REMOTE};
+  uint8_t frame[SPI_FRAME_SIZE],dummy[SPI_STREAM_FRAME_SIZE],reply[SPI_STREAM_FRAME_SIZE];
+  for(size_t i=0;i<sizeof(ids)/sizeof(ids[0]);i++) {
+    assert(!pending);stream_reply=false;stream_bytes=0;
+    // Prime a known response n, then delay only its TX-to-next-RX promotion.
+    command(frame);spi_header_t *header=(spi_header_t *)frame;
+    header->op=SPI_CMD_OP(SPI_ID_SYSTEM_STATUS);spi_frame_seal(header,0);
+    assert(transport_send(frame,clock_us+100000)==ESP_OK);
+    next_tx_rx_gap_us=MODEL_TX_RX_GAP_US;
+    assert(recv_frame(dummy,reply,SPI_FRAME_SIZE,SPI_ID_SYSTEM_STATUS,true,clock_us+100000)==ESP_OK);
+    uint32_t previous=peer_seq;
+    unsigned before=executions,pops=stream_pops,lost=lost_gap_requests,rejected=future_fetch_drops;
+    header->category=SPI_CMD_CAT(ids[i]);header->op=SPI_CMD_OP(ids[i]);spi_frame_seal(header,0);
+    stream_reply=ids[i]==SPI_ID_SYSTEM_STREAM;stream_bytes=stream_reply?12:0;
+    int64_t started=clock_us,deadline=started+(ids[i]==SPI_ID_IR_REMOTE?250000:100000);
+    assert(transport_send(frame,deadline)==ESP_OK);
+    assert(s_transaction==previous+1 && peer_seq==previous && lost_gap_requests==lost+1);
+    bool retryable=ids[i]!=SPI_ID_IR_REMOTE;
+    assert(s_can_retry_request==retryable);
+    uint32_t sequence=s_transaction;
+    int result=recv_frame(dummy,reply,stream_reply?SPI_STREAM_FRAME_SIZE:SPI_FRAME_SIZE,ids[i],true,deadline);
+    assert(future_fetch_drops>rejected && s_transaction==sequence);
+    if(retryable){
+      assert(result==ESP_OK && executions==before+1 && peer_seq==sequence);
+      assert(clock_us<deadline && clock_us-started>=SPI_CACHED_REQUEST_RETRY_US);
+      assert(stream_pops==pops+(stream_reply?1:0));
+    }else{
+      assert(result==ESP_ERR_TIMEOUT && executions==before && peer_seq==previous);
+      assert(stream_pops==pops && clock_us>=deadline && clock_us<deadline+3000);
+    }
+    stream_reply=false;stream_bytes=0;
+  }
+  puts("PASS: modeled delayed TX-to-RX promotion drops next REQUEST; protected retry including STREAM recovers once; IR retains bounded timeout without effects");
+}
+static void delayed_admission_cases(void) {
+  const unsigned gaps[]={85000,150000};
+  uint8_t frame[SPI_FRAME_SIZE],dummy[SPI_FRAME_SIZE],reply[SPI_FRAME_SIZE];
+  for(size_t i=0;i<sizeof(gaps)/sizeof(gaps[0]);i++) {
+    assert(!pending);
+    command(frame);
+    assert(transport_send(frame,clock_us+100000)==ESP_OK);
+    next_tx_rx_gap_us=gaps[i];
+    assert(recv_frame(dummy,reply,sizeof(reply),SPI_ID_SYSTEM_PING,true,clock_us+100000)==ESP_OK);
+    spi_header_t *header=(spi_header_t *)frame;
+    header->category=SPI_CMD_CAT(SPI_ID_HOST_WEB_RX);
+    header->op=SPI_CMD_OP(SPI_ID_HOST_WEB_RX);spi_frame_seal(header,0);
+    unsigned before=executions;
+    int64_t started=clock_us,deadline=started+120000;
+    assert(transport_send(frame,deadline)==ESP_OK);
+    uint32_t sequence=s_transaction;
+    int result=recv_frame(dummy,reply,sizeof(reply),SPI_ID_HOST_WEB_RX,true,deadline);
+    assert(s_transaction==sequence);
+    if(i==0) {
+      assert(result==ESP_OK && executions==before+1);
+      assert(clock_us-started>=gaps[i] && clock_us<deadline);
+    }else {
+      assert(result==ESP_ERR_TIMEOUT && executions==before);
+      assert(clock_us>=deadline && clock_us<deadline+3000);
+    }
+    rx_ready_at=0;
+  }
+  puts("PASS: delayed request admission recovers once after 85 ms; unavailable peer keeps original deadline");
+}
+static void diagnostic_cases(void) {
+  uint8_t packet[SPI_TRANSPORT_STREAM_SIZE]={0}, cache[SPI_TRANSPORT_FRAME_SIZE]={0};
+  spi_transport_header_t h;
+  const uint64_t master=11,slave=12;
+  const uint32_t sequence=10;
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,0,&h)==SPI_TRANSPORT_DROP);
+  assert(s_drop_reason==SPI_DROP_ENVELOPE);
+  assert(!transport_can_classify(packet,sizeof(packet),false));
+  assert(transport_can_classify(packet,sizeof(cache),false));
+  spi_transport_seal(packet,SPI_FRAME_SIZE,SPI_TRANSPORT_REQUEST,master,slave,sequence);
+  assert(!transport_can_classify(packet,sizeof(packet),false));
+  assert(transport_can_classify(packet,sizeof(packet),true));
+  spi_transport_seal(packet,SPI_FRAME_SIZE,SPI_TRANSPORT_FETCH,master,slave,sequence);
+  assert(transport_can_classify(packet,sizeof(packet),false));
+  assert(transport_classify(packet,sizeof(packet),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_DROP);
+  assert(s_drop_reason==SPI_DROP_LONG_FETCH);
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,0,&h)==SPI_TRANSPORT_DROP);
+  assert(s_drop_reason==SPI_DROP_FETCH_EMPTY);
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_CACHED);
+  assert(s_drop_reason==SPI_DROP_NONE);
+  spi_transport_seal(packet,SPI_FRAME_SIZE,SPI_TRANSPORT_FETCH,master,slave,sequence-1);
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_DROP);
+  assert(s_drop_reason==SPI_DROP_SEQUENCE);
+  assert(s_sequence_drop_reason==SPI_SEQUENCE_DROP_FETCH_BEHIND);
+  spi_transport_seal(packet,SPI_FRAME_SIZE,SPI_TRANSPORT_FETCH,master,slave,sequence+1);
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_DROP);
+  assert(s_sequence_drop_reason==SPI_SEQUENCE_DROP_FETCH_AHEAD);
+  spi_transport_seal(packet,SPI_FRAME_SIZE,SPI_TRANSPORT_REQUEST,master,slave,sequence-1);
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_DROP);
+  assert(s_sequence_drop_reason==SPI_SEQUENCE_DROP_REQUEST_BEHIND);
+  spi_transport_seal(packet,SPI_FRAME_SIZE,SPI_TRANSPORT_REQUEST,master,slave,sequence);
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_DROP);
+  assert(s_sequence_drop_reason==SPI_SEQUENCE_DROP_REQUEST_SAME);
+  memcpy(cache,packet,sizeof(cache));
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_CACHED);
+  assert(s_sequence_drop_reason==SPI_SEQUENCE_DROP_NONE);
+  spi_transport_seal(packet,SPI_FRAME_SIZE,SPI_TRANSPORT_RESPONSE,master,slave,sequence+1);
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_DROP);
+  assert(s_sequence_drop_reason==SPI_SEQUENCE_DROP_OTHER);
+  spi_transport_seal(packet,SPI_FRAME_SIZE,SPI_TRANSPORT_FETCH,master,slave+1,sequence);
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_DROP);
+  assert(s_drop_reason==SPI_DROP_SESSION);
+  assert(s_sequence_drop_reason==SPI_SEQUENCE_DROP_NONE);
+  spi_transport_seal(packet,SPI_FRAME_SIZE,SPI_TRANSPORT_REQUEST,master,slave,sequence+1);
+  assert(transport_classify(packet,sizeof(packet),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_DROP);
+  assert(s_drop_reason==SPI_DROP_LENGTH);
+  spi_transport_seal(packet,SPI_STREAM_FRAME_SIZE,SPI_TRANSPORT_REQUEST,master,slave,sequence+1);
+  assert(transport_classify(packet,sizeof(packet),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_DROP);
+  assert(s_drop_reason==SPI_DROP_INNER);
+  spi_transport_seal(packet,SPI_FRAME_SIZE,SPI_TRANSPORT_RESPONSE,master,slave,sequence);
+  assert(transport_classify(packet,sizeof(cache),master,slave,sequence,cache,sizeof(cache),&h)==SPI_TRANSPORT_DROP);
+  assert(s_drop_reason==SPI_DROP_KIND);
+
+  s_master_session=master;s_slave_session=slave;s_transaction=sequence;
+  memset(&s_wire_diag,0,sizeof(s_wire_diag));
+  memset(packet,0,sizeof(packet));record_wire_reply(packet,sizeof(packet),&h,false,SPI_FRAME_SIZE);
+  memset(packet,0xff,sizeof(packet));record_wire_reply(packet,sizeof(packet),&h,false,SPI_FRAME_SIZE);
+  packet[0]=0;record_wire_reply(packet,sizeof(packet),&h,false,SPI_FRAME_SIZE);
+  h=(spi_transport_header_t){.kind=SPI_TRANSPORT_RESPONSE,.master_session=master,.slave_session=slave,.sequence=sequence,.frame_size=SPI_FRAME_SIZE};
+  record_wire_reply(packet,sizeof(packet),&h,true,SPI_FRAME_SIZE);
+  h.sequence--;record_wire_reply(packet,sizeof(packet),&h,true,SPI_FRAME_SIZE);h.sequence++;
+  h.slave_session++;record_wire_reply(packet,sizeof(packet),&h,true,SPI_FRAME_SIZE);h.slave_session--;
+  h.kind=SPI_TRANSPORT_FETCH;record_wire_reply(packet,sizeof(packet),&h,true,SPI_FRAME_SIZE);h.kind=SPI_TRANSPORT_RESPONSE;
+  h.frame_size=SPI_STREAM_FRAME_SIZE;record_wire_reply(packet,sizeof(packet),&h,true,SPI_FRAME_SIZE);
+  assert(s_wire_diag.raw_zero==1 && s_wire_diag.raw_ones==1 && s_wire_diag.invalid_envelope==1);
+  assert(s_wire_diag.accepted==1 && s_wire_diag.other_sequence==1 && s_wire_diag.other_session==1);
+  assert(s_wire_diag.other_kind==1 && s_wire_diag.oversized==1);
+  s_wire_diag.oversized=UINT32_MAX;record_wire_reply(packet,sizeof(packet),&h,true,SPI_FRAME_SIZE);
+  assert(s_wire_diag.oversized==UINT32_MAX);
+  s_master_session=s_slave_session=s_transaction=0;
+}
 int main(void) {
+  diagnostic_cases();
   _Static_assert(sizeof(spi_transport_header_t)==SPI_TRANSPORT_HEADER_SIZE,"envelope size");
   _Static_assert(!(SPI_TRANSPORT_FRAME_SIZE%4),"DMA command alignment");
   _Static_assert(!(SPI_TRANSPORT_STREAM_SIZE%4),"DMA stream alignment");
@@ -226,6 +375,55 @@ int main(void) {
     assert(short_stream_reads==truncated+1 && cache_fetches>fetches);
     assert(stream_rx[sizeof(spi_header_t)]==stream_bytes);
   }
+  // Duplicate wire requests must retain the same batch with automatic recovery enabled.
+  // A short duplicate can clock away a pending long response; cache must recover it.
+  for(unsigned lost=0;lost<2;lost++) {
+    uint8_t exact[SPI_TRANSPORT_FRAME_SIZE];
+    stream_bytes=12;drop_request=lost!=0;
+    pops=stream_pops;before_executions=executions;
+    assert(transport_send(frame,clock_us+100000)==ESP_OK);
+    assert(s_can_retry_request);
+    memcpy(exact,s_wire_tx,sizeof(exact));uint32_t original_sequence=s_transaction;
+    assert(spi_bridge_phy_transmit(exact,NULL,sizeof(exact))==ESP_OK);
+    assert(spi_bridge_phy_transmit(exact,NULL,sizeof(exact))==ESP_OK);
+    assert(recv_frame(stream_tx,stream_rx,sizeof(stream_rx),SPI_ID_SYSTEM_STREAM,true,clock_us+100000)==ESP_OK);
+    assert(executions==before_executions+1 && stream_pops==pops+1);
+    assert(s_transaction==original_sequence && stream_rx[sizeof(spi_header_t)]==12);
+    // Expired cache cannot redispatch an admitted request; nor can a new session.
+    spi_transport_header_t rejected;
+    assert(transport_classify(exact,sizeof(exact),peer_master,peer_boot,peer_seq,peer_cache,0,&rejected)==SPI_TRANSPORT_DROP);
+    assert(transport_classify(exact,sizeof(exact),peer_master,peer_boot,peer_seq+1,peer_cache,0,&rejected)==SPI_TRANSPORT_DROP);
+    assert(transport_classify(exact,sizeof(exact),0,peer_boot+1,0,NULL,0,&rejected)==SPI_TRANSPORT_DROP);
+    // An expired receive budget issues neither FETCH nor an automatic retry.
+    unsigned before_sent=commands_sent;int64_t before_clock=clock_us;
+    assert(recv_frame(stream_tx,stream_rx,sizeof(stream_rx),SPI_ID_SYSTEM_STREAM,true,clock_us)==ESP_ERR_TIMEOUT);
+    assert(commands_sent==before_sent && executions==before_executions+1);
+    assert(clock_us==before_clock+SPI_POLL_PREWAIT_US);
+  }
+  // Exercise automatic recovery of the real long stream, including an unread reply.
+  for(unsigned fault=0;fault<3;fault++) {
+    stream_bytes=12;
+    drop_request=fault==0;
+    pops=stream_pops;before_executions=executions;
+    assert(transport_send(frame,clock_us+100000)==ESP_OK);
+    uint32_t original_sequence=s_transaction;
+    unsigned admitted=executions;
+    if(fault==1)blank_reads=60;
+    if(fault==2) {
+      pending=false;peer_boot++;peer_master=0;peer_seq=0;peer_cached_size=0;
+    }
+    int64_t deadline=clock_us+100000;
+    int result=recv_frame(stream_tx,stream_rx,sizeof(stream_rx),SPI_ID_SYSTEM_STREAM,true,deadline);
+    assert(s_transaction==original_sequence);
+    if(fault==2) {
+      assert(result==ESP_ERR_TIMEOUT && executions==admitted);
+      assert(clock_us>=deadline && clock_us<deadline+3000);
+    }else {
+      assert(result==ESP_OK && executions==before_executions+1);
+      assert(stream_pops==pops+1 && clock_us<deadline);
+      assert(stream_rx[sizeof(spi_header_t)]==12);
+    }
+  }
   // Preserve strict command matching: reproduce the previous zero-ID regression.
   wrong_stream_id=true;
   assert(transport_send(frame,clock_us+100000)==ESP_OK);
@@ -241,12 +439,16 @@ int main(void) {
   for(size_t i=0;i<sizeof(saved);i++)assert(!spi_transport_valid(saved,i,&h));
   corrupt_reply=true;assert(transport_send(frame,clock_us+100000)==ESP_OK);
   unsigned once=executions;
+  uint32_t invalid_before=s_wire_diag.invalid_envelope;
   transport_read(reply,sizeof(reply));assert(!reply[0]);
+  assert(s_wire_diag.invalid_envelope==invalid_before+1);
   transport_read(reply,sizeof(reply));assert(!reply[0]);
   transport_read(reply,sizeof(reply));assert(reply[0]==SPI_SYNC_BYTE && executions==once);
   // A CRC-valid reply for the previous transaction is rejected during RX.
   stale_reply=true;assert(transport_send(frame,clock_us+100000)==ESP_OK);once=executions;
+  uint32_t stale_before=s_wire_diag.other_sequence;
   transport_read(reply,sizeof(reply));assert(!reply[0]);
+  assert(s_wire_diag.other_sequence==stale_before+1);
   transport_read(reply,sizeof(reply));assert(!reply[0]);
   transport_read(reply,sizeof(reply));assert(reply[0]==SPI_SYNC_BYTE && executions==once);
   // Losing command delivery does not turn FETCH into a command retry.
@@ -290,7 +492,9 @@ int main(void) {
   const spi_id_t retry_commands[] = {SPI_ID_ETHERNET_START, SPI_ID_ETHERNET_STOP,
     SPI_ID_ETHERNET_STATUS, SPI_ID_ETHERNET_RX, SPI_ID_ETHERNET_TX,
     SPI_ID_BOARD_NEGOTIATE, SPI_ID_BOARD_STATE, SPI_ID_BOARD_SET,
-    SPI_ID_HOST_TX, SPI_ID_HOST_STATUS};
+    SPI_ID_HOST_TX, SPI_ID_HOST_STATUS, SPI_ID_HOST_WEB_STATUS,
+    SPI_ID_HOST_WEB_TX, SPI_ID_HOST_WEB_RX, SPI_ID_SYSTEM_STATUS, SPI_ID_SYSTEM_PING,
+    SPI_ID_WIFI_SCAN_STATUS};
   for (size_t i=0;i<sizeof(retry_commands)/sizeof(retry_commands[0]);++i) {
     spi_id_t id=retry_commands[i];
     suppress_peer=false;s_transport_ready=false;s_peer_may_sleep=false;
@@ -308,6 +512,13 @@ int main(void) {
     blank_reads=20;
     assert(recv_frame(dummy,reply,sizeof(reply),id,true,clock_us+100000)==ESP_OK);
     assert(executions==once);
+    // An admitted transaction cannot execute again if its response cache is lost.
+    spi_transport_header_t expired_request;
+    assert(transport_classify(s_cached_request, s_cached_request_size, peer_master,
+        peer_boot, peer_seq, peer_cache, 0, &expired_request)==SPI_TRANSPORT_DROP);
+    // A newer transaction also retires this request even with the same sessions.
+    assert(transport_classify(s_cached_request, s_cached_request_size, peer_master,
+        peer_boot, peer_seq+1, peer_cache, 0, &expired_request)==SPI_TRANSPORT_DROP);
     // No retry may execute in a different peer session.
     assert(transport_send(frame,clock_us+100000)==ESP_OK);once=executions;
     pending=false;peer_boot++;peer_master=0;peer_seq=0;peer_cached_size=0;
@@ -392,6 +603,8 @@ int main(void) {
     for(unsigned j=0;j<stream_bytes;j++)assert(stream_rx[sizeof(*sh)+2+j]==0x42);
     stream_reply=false;stream_bytes=0;
   }
+  transition_cases();
+  delayed_admission_cases();
   puts("PASS: actual SPI codec/master helpers/slave admission; late replies, duplicates, restarts, wrap, CRC, bounds and bounded resync");
   return 0;
 }

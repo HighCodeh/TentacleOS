@@ -28,7 +28,7 @@ def main():
     from test_emu_tx import extract
     service = (NFC/'nfc_protocol_service.c').read_text()
     source = '\n'.join(extract(service, signature) for signature in
-                       ('static hb_nfc_err_t read_slix(', 'static hb_nfc_err_t write_slix('))
+                       ('static const uint8_t *selected_slix_password(', 'static hb_nfc_err_t read_slix(', 'static hb_nfc_err_t write_slix('))
     fixture = Path(__file__).with_suffix('.c').read_text().replace('/* PRODUCTION */', source)
     with tempfile.TemporaryDirectory(prefix='slix-workflow-') as tmp:
         path = Path(tmp)

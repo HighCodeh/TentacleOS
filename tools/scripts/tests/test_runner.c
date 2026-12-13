@@ -41,7 +41,14 @@ static bool s_bind_should_fail;
 static int s_consent;
 static bool s_rewrite_pending;
 static void write_script(const char *name, const char *source);
-static const tos_api_t s_api={.abi_major=1,.abi_minor=9};
+static unsigned s_led_calls, s_screen_opens, s_screen_closes;
+static esp_err_t set_led(uint8_t r, uint8_t g, uint8_t b) {
+  (void)r; (void)g; (void)b; ++s_led_calls; return ESP_OK;
+}
+static esp_err_t open_screen(void) { ++s_screen_opens; return ESP_OK; }
+static void close_screen(void) { ++s_screen_closes; }
+static const tos_ui_api_t s_ui = {.screen_open = open_screen, .screen_close = close_screen};
+static const tos_api_t s_api={.abi_major=1,.abi_minor=9,.led_set=set_led,.ui=&s_ui};
 const tos_api_t *tos_api_get(void) { return &s_api; }
 esp_err_t tos_app_ctx_bind(void *task,tos_app_ctx_t *ctx) {
   assert(task==(void *)1 && ctx!=NULL);
@@ -148,6 +155,26 @@ int main(int argc, char **argv) {
   assert(script_runner_start("caps.lua")==ESP_OK); finish();
   script_runner_snapshot(&snapshot);
   assert(snapshot.result==SCRIPT_ENGINE_ERROR && snapshot.output[0]==0);
+  write_script("led.js", "// @caps 0x20\ntos.call('led_set',1,2,3); print('LED done');");
+  s_consent=1;
+  assert(script_runner_start_remote("led.js")==ESP_OK); finish();
+  script_runner_snapshot(&snapshot);
+  assert(snapshot.result==SCRIPT_ENGINE_OK && strcmp(snapshot.output,"LED done\n")==0);
+  assert(s_led_calls==2 && s_screen_opens==0 && s_screen_closes==0);
+  write_script("display.lua", "-- @caps 0x20\ntos.call('ui.screen_open')");
+  s_consent=1;
+  assert(script_runner_start_remote("display.lua")==ESP_OK); finish();
+  script_runner_snapshot(&snapshot);
+  assert(snapshot.result==SCRIPT_ENGINE_ERROR && s_screen_opens==0 && s_screen_closes==0);
+  write_script("close.js", "// @caps 0x20\ntos.call('ui.screen_close');");
+  s_consent=1;
+  assert(script_runner_start_remote("close.js")==ESP_OK); finish();
+  script_runner_snapshot(&snapshot);
+  assert(snapshot.result==SCRIPT_ENGINE_ERROR && s_screen_closes==0);
+  s_consent=1;
+  assert(script_runner_start("display.lua")==ESP_OK); finish();
+  script_runner_snapshot(&snapshot);
+  assert(snapshot.result==SCRIPT_ENGINE_OK && s_screen_opens==1 && s_screen_closes==1);
   assert(s_bindings==0);
   puts("PASS: SD JS/Lua execution, task failure, busy ownership, stop, deadline and bounded output");
 }

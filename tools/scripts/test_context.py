@@ -55,9 +55,13 @@ _Thread_local void *g_test_task;
 static atomic_uint s_ready;
 static atomic_uint s_cancels;
 static atomic_uint s_nfc_cancels,s_lora_cancels;
+static atomic_uint s_header_cancels,s_sdr_cancels,s_usb_cancels;
 void tos_api_subghz_cancel_owner(void *task) { assert(task!=NULL);atomic_fetch_add(&s_cancels,1); }
 void tos_api_nfc_session_cancel_owner(void *task) { assert(task!=NULL);atomic_fetch_add(&s_nfc_cancels,1); }
 void tos_api_lora_cancel_owner(void *task) { assert(task!=NULL);atomic_fetch_add(&s_lora_cancels,1); }
+void tos_api_header_cancel_owner(void *task) { assert(task!=NULL);atomic_fetch_add(&s_header_cancels,1); }
+void sdr_spectrum_cancel_owner(void *task) { assert(task!=NULL);atomic_fetch_add(&s_sdr_cancels,1); }
+void usb_app_session_cancel_owner(void *task) { assert(task!=NULL);atomic_fetch_add(&s_usb_cancels,1); }
 static atomic_bool s_exit;
 static atomic_bool s_lost;
 static void mark_lost(void *ctx, bool is_lost) { assert(ctx==(void *)1); atomic_store(&s_lost,is_lost); }
@@ -95,6 +99,7 @@ int main(void) {
   tos_app_ctx_unbind(g_test_task);
   assert(tos_app_cap_check(1));
   assert(tos_app_ctx_bind(NULL,&context)==ESP_ERR_INVALID_ARG);
+  assert(atomic_load(&s_header_cancels)==19 && atomic_load(&s_sdr_cancels)==19 && atomic_load(&s_usb_cancels)==19);
   assert(atomic_load(&s_cancels)==19 && atomic_load(&s_nfc_cancels)==19 && atomic_load(&s_lora_cancels)==19);
   return 0;
 }
@@ -115,6 +120,8 @@ static inline size_t script_test_strlcpy(char *dst,const char *src,size_t size) 
                         '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                         '-include', str(directory / 'string_compat.h'),
                         '-I', str(directory), '-I', str(CONTEXT / 'include'),
+                        '-I', str(CONTEXT.parent / 'sdr_spectrum/include'),
+                        '-I', str(CONTEXT.parent / 'usb_app_session/include'),
                         str(CONTEXT / 'tos_app_ctx.c'), str(directory / 'test.c'),
                         '-pthread', '-o', str(executable)], check=True, timeout=60)
         subprocess.run([str(executable)], check=True, timeout=30)

@@ -50,6 +50,11 @@ typedef int esp_err_t;
 typedef struct { uint8_t main,error,timer,target,collision; } st25r3916_irq_status_t;
 static uint32_t s_guard_time_us,s_fdt_min_us,s_last_fdt_us;
 static bool s_validate_fdt;
+static int s_timing_lock;
+#define portENTER_CRITICAL(p) ((void)(p))
+#define portEXIT_CRITICAL(p) ((void)(p))
+typedef struct {uint32_t guard_time_us,fdt_min_us;bool validate_fdt;} nfc_poller_timing_t;
+static nfc_poller_timing_t nfc_poller_get_timing(void){return (nfc_poller_timing_t){s_guard_time_us,s_fdt_min_us,s_validate_fdt};}
 static uint8_t error,count=4,flags,main_irq=0x30;
 static int wait_result;
 static int64_t esp_timer_get_time(void) { return 100; }

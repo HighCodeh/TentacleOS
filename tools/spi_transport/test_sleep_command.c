@@ -40,13 +40,14 @@ typedef enum {SPI_BRIDGE_PHASE_LOCAL,SPI_BRIDGE_PHASE_LOCK,SPI_BRIDGE_PHASE_SEND
  SPI_BRIDGE_PHASE_RECEIVE,SPI_BRIDGE_PHASE_VALIDATE,SPI_BRIDGE_PHASE_PEER} spi_bridge_phase_t;
 static void *s_spi_mutex=(void *)1,*s_recovery_owner;
 static bool s_suspended,s_bridge_alive=true,s_is_command_in_flight,s_transport_ready=true,s_peer_may_sleep;
-static int held,takes,gives,stage;
+static int held,takes,gives,stage,sends;
+static bool lock_fails;
 static spi_status_t peer_status;
 static int64_t esp_timer_get_time(void){return 100;}
 static void *xTaskGetCurrentTaskHandle(void){return (void *)2;}
 static bool recovery_allows_command(spi_id_t id){(void)id;return true;}
 static void *xSemaphoreCreateMutex(void){return (void *)1;}
-static int xSemaphoreTake(void *m,unsigned ticks){assert(m && ticks && !held);held=1;takes++;return pdTRUE;}
+static int xSemaphoreTake(void *m,unsigned ticks){assert(m && ticks && !held);takes++;if(lock_fails)return 0;held=1;return pdTRUE;}
 static void xSemaphoreGive(void *m){assert(m && held);held=0;gives++;}
 static void led_signal_warning(void){}
 static void led_signal_error(void){}
@@ -57,7 +58,7 @@ uint16_t esp_rom_crc16_le(uint16_t crc,const uint8_t *bytes,uint32_t length) {
  return (uint16_t)~crc;
 }
 static int transport_send(const uint8_t *tx,int64_t deadline){
- assert(held && deadline>100);const spi_header_t *h=(const spi_header_t *)tx;
+ sends++;assert(held && deadline>100);const spi_header_t *h=(const spi_header_t *)tx;
  assert(spi_header_cmd(h)==SPI_ID_SYSTEM_POWER_STATE && h->length==2);
  assert(tx[sizeof(*h)]==SPI_POWER_DEEP && tx[sizeof(*h)+1]==SPI_POWER_REVISION);
  return stage==1?ESP_ERR_TIMEOUT:ESP_OK;
@@ -83,6 +84,20 @@ int main(void){
   (void)spi_bridge_send_command(SPI_ID_SYSTEM_POWER_STATE,request,2,NULL,NULL,0,1000);
   assert(!held && takes==1 && gives==1 && !s_is_command_in_flight);
  }
+ spi_bridge_phase_t phase=SPI_BRIDGE_PHASE_PEER;
+ stage=0;held=0;sends=0;lock_fails=true;
+ assert(spi_bridge_send_command_with_phase(SPI_ID_SYSTEM_POWER_STATE,request,2,NULL,NULL,0,1000,&phase)==ESP_ERR_TIMEOUT);
+ assert(phase==SPI_BRIDGE_PHASE_LOCK && sends==0 && !held);
+ lock_fails=false;
+ for(stage=0;stage<=4;stage++) {
+  phase=SPI_BRIDGE_PHASE_LOCAL;
+  (void)spi_bridge_send_command_with_phase(SPI_ID_SYSTEM_POWER_STATE,request,2,NULL,NULL,0,1000,&phase);
+  assert(phase==(stage==0?SPI_BRIDGE_PHASE_PEER:stage==1?SPI_BRIDGE_PHASE_SEND:stage==2?SPI_BRIDGE_PHASE_RECEIVE:SPI_BRIDGE_PHASE_VALIDATE));
+  assert(!held);
+ }
+ assert(sends==5);
+ phase=SPI_BRIDGE_PHASE_PEER;
+ assert(spi_bridge_send_command_with_phase(SPI_ID_SYSTEM_POWER_STATE,NULL,2,NULL,NULL,0,1000,&phase)==ESP_ERR_INVALID_ARG && phase==SPI_BRIDGE_PHASE_LOCAL);
  stage=0;held=1;peer_status=SPI_STATUS_BUSY;takes=gives=0;
  assert(spi_bridge_request_deep_sleep_locked(1000)==ESP_ERR_INVALID_STATE && held && !takes && !gives);
  peer_status=SPI_STATUS_UNSUPPORTED;

@@ -32,6 +32,7 @@ HERE=Path(__file__).resolve().parent
 def main():
     with tempfile.TemporaryDirectory(prefix='subghz-api-') as temp:
         temp=Path(temp)
+        (temp/'highboy_nfc_compat.h').write_text('#pragma once\ntypedef struct hb_nfc_card_data hb_nfc_card_data_t;\n')
         (temp/'esp_err.h').write_text('''#pragma once
 typedef int esp_err_t;
 #define ESP_OK 0
@@ -50,6 +51,10 @@ typedef int esp_err_t;
             p=temp/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('#include "test_platform.h"\n')
         (temp/'led_control.h').write_text('#include <stdbool.h>\n#include <stdint.h>\n#define LED_ACTIVITY_SUBGHZ (1U << 1)\nvoid led_signal_error(void);\nvoid led_set_activity(uint32_t source, bool active);\n')
         (temp/'power_manager.h').write_text('#include "esp_err.h"\nesp_err_t power_manager_no_sleep_acquire(void);\nesp_err_t power_manager_no_sleep_release(void);\n')
+        notice = (ROOT / "firmware_p4/components/Service/host_link/host_link_rf.c").read_text().split("#include")[0]
+        for fixture in temp.rglob("*"):
+            if fixture.suffix in (".c", ".h"):
+                fixture.write_text(notice + fixture.read_text())
         command=[*shlex.split(os.environ.get('CC','cc')),'-std=gnu11','-Wall','-Wextra','-Werror',
                  '-Wno-unused-parameter','-fsanitize=address,undefined','-fno-sanitize-recover=all','-pthread', str(DRIVER/'cc1101_config.c')]
         for folder in [temp,HERE/'fixtures',SERVICE/'app_runtime',SERVICE/'app_runtime/include',

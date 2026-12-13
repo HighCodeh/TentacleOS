@@ -54,8 +54,29 @@ esp_err_t board_pins_download_c5(void) {
   physical_calls++; return physical_result;
 }
 void spi_bridge_recovery_finish(bool value) { assert(exclusive && !value); exclusive = false; alive = value; }
-static FILE *missing_file(const char *path, const char *mode) { assert(holds == 1); return NULL; }
-static void *allocate(size_t size) { assert(holds == 1); return no_memory ? NULL : malloc(size); }
+#define MALLOC_CAP_SPIRAM 1u
+#define MALLOC_CAP_8BIT 2u
+static bool sd_busy, has_image;
+static int sd_leases;
+bool vfs_sdcard_try_acquire(void) {
+  assert(holds == 1);
+  if (sd_busy) return false;
+  sd_leases++;
+  return true;
+}
+void vfs_sdcard_release(void) { assert(sd_leases == 1); sd_leases--; }
+void *heap_caps_malloc(size_t size, unsigned caps) {
+  assert(holds == 1 && sd_leases == 1);
+  assert(caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  return no_memory ? NULL : malloc(size);
+}
+static FILE *image_file(const char *path, const char *mode) {
+  assert(holds == 1 && sd_leases == 1);
+  if (!has_image) return NULL;
+  FILE *file = tmpfile();
+  assert(file != NULL && fputc(1, file) != EOF && fflush(file) == 0);
+  return file;
+}
 esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *tx, uint8_t len,
                                   spi_header_t *header, uint8_t *out, size_t cap, uint32_t timeout) {
   assert(holds == 1); commands++;
@@ -68,13 +89,12 @@ esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *tx, uint8_t len,
   }
   return command_result;
 }
-#define fopen missing_file
-#define malloc allocate
+#define fopen image_file
 /* PRODUCTION */
 #undef fopen
-#undef malloc
 static void clear(void) {
-  assert(holds == 0); commands = polls = 0; now = 0;
+  assert(holds == 0 && sd_leases == 0); commands = polls = 0; now = 0;
+  sd_busy = has_image = false;
   busy = disabled = no_memory = no_status = reject_image = false;
   command_result = ESP_OK; alive = true;
 }
@@ -93,13 +113,22 @@ int main(void) {
   clear(); busy = true;
   assert(c5_flasher_update(image, sizeof(image), SPI_OTA_TRANSPORT_SPI) == ESP_ERR_INVALID_STATE);
   assert(commands == 0 && holds == 0);
+  clear(); sd_busy = true;
+  assert(c5_flasher_update(NULL, 0, SPI_OTA_TRANSPORT_SPI) == ESP_ERR_INVALID_STATE);
+  assert(!disabled && holds == 0 && commands == 0 && sd_leases == 0);
   clear(); assert(c5_flasher_update(NULL, 0, SPI_OTA_TRANSPORT_SPI) == ESP_ERR_NOT_FOUND);
   assert(!disabled && holds == 0 && commands == 0);
   clear(); assert(c5_flasher_update(image, 0, SPI_OTA_TRANSPORT_SPI) == ESP_ERR_INVALID_ARG);
   assert(!disabled && holds == 0);
-  clear(); no_memory = true;
-  assert(c5_flasher_update(image, sizeof(image), SPI_OTA_TRANSPORT_SPI) == ESP_ERR_NO_MEM);
+  clear(); no_memory = true; has_image = true;
+  assert(c5_flasher_update(NULL, 0, SPI_OTA_TRANSPORT_SPI) == ESP_ERR_NO_MEM);
   assert(!disabled && holds == 0 && commands == 0);
+  clear(); no_memory = true;
+  assert(c5_flasher_update(image, sizeof(image), SPI_OTA_TRANSPORT_SPI) == ESP_OK);
+  assert(!disabled && holds == 0 && sd_leases == 0);
+  clear(); has_image = true;
+  assert(c5_flasher_update(NULL, 0, SPI_OTA_TRANSPORT_SPI) == ESP_OK);
+  assert(!disabled && holds == 0 && sd_leases == 0);
   clear(); no_status = true;
   assert(c5_flasher_update(image, sizeof(image), SPI_OTA_TRANSPORT_SPI) != ESP_OK);
   assert(disabled && holds == 0 && commands > 0);

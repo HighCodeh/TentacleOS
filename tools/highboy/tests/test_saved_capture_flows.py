@@ -28,7 +28,7 @@ STORAGE = ROOT / "firmware_p4/components/Service/storage_api"
 BASE = Path(sys.argv[1]).resolve()
 WORK = BASE / "saved-capture"
 WORK.mkdir(parents=True, exist_ok=True)
-NOTICE = (UI / "screens/infrared/ir_store.c").read_text().split("#include", 1)[0]
+NOTICE = (IR / "ir_store.c").read_text().split("#include", 1)[0]
 
 
 def write(name, text):
@@ -118,7 +118,7 @@ common = r"""
 #include "esp_err.h"
 #include "esp_log.h"
 """
-store = (UI / "screens/infrared/ir_store.c").read_text()
+store = (IR / "ir_store.c").read_text()
 store = store[store.index("static bool valid_name("):store.index("// Transmit (blocking;")]
 run("ir_store_roundtrip", common + r"""
 #include "esp_heap_caps.h"

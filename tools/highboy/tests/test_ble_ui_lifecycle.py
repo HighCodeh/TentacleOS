@@ -42,6 +42,7 @@ typedef int esp_err_t;
 #define pdTRUE 1
 #define portMAX_DELAY 100
 #define pdMS_TO_TICKS(x) (x)
+#define ESP_LOGW(...) ((void)0)
 #define ESP_LOGD(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
 #define ESP_LOGI(...) ((void)0)
@@ -63,6 +64,8 @@ typedef void (*packet_cb_t)(const uint8_t*,uint8_t,int,const uint8_t*,uint16_t);
 static packet_cb_t callback;
 static int bluetooth_service_start_sniffer(packet_cb_t cb){starts++;callback=cb;return start_error;}
 static void bluetooth_service_stop_sniffer(void){callback=NULL;}
+static int cancel_error;
+static esp_err_t bluetooth_service_stop_sniffer_checked(void){if(cancel_error)return cancel_error;callback=NULL;return ESP_OK;}
 """
 sniffer=r"""
 typedef void *QueueHandle_t;
@@ -110,6 +113,11 @@ static void session_manager_try_emit(uint32_t id,const uint8_t *data,size_t n){}
 """
 source=re.sub(r'^#include.*\n','', (ROOT/'firmware_c5/components/Applications/bluetooth/ble_sniffer.c').read_text(),flags=re.M)
 c5_checks=checks.replace(' return 0;\n}', '''
+ assert(ble_sniffer_start()==ESP_OK);ble_sniffer_bind_session(17);
+ cancel_error=ESP_FAIL;assert(ble_sniffer_stop_checked()==ESP_FAIL);
+ assert(s_session_id==17&&stream_enabled&&allocations>0&&tasks==1&&callback);
+ cancel_error=ESP_OK;assert(ble_sniffer_stop_checked()==ESP_OK);
+ assert(!allocations&&!tasks&&!callback&&!stream_enabled);
  for(int cycle=0;cycle<30;cycle++){
   assert(ble_sniffer_start()==ESP_OK);assert(!stream_enabled);ble_sniffer_bind_session(17);
   assert(s_session_id==17&&stream_enabled);late=callback;ble_sniffer_session_killed(SPI_ID_BT_APP_SNIFFER);

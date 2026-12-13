@@ -46,6 +46,7 @@ BACKEND = r'''
 #include <string.h>
 #include <stdio.h>
 #include "cJSON.h"
+/* JSON_BOUND */
 #include "spi_protocol.h"
 typedef int esp_err_t;
 #define ESP_OK 0
@@ -55,6 +56,9 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_NOT_SUPPORTED 0x106
 #define ESP_ERR_NO_MEM 0x101
+#define ESP_ERR_INVALID_SIZE 0x104
+#define WIFI_SERVICE_SAVED_PAGE_SIZE 6
+#define WIFI_SERVICE_SAVED_SSID_BYTES 33
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
@@ -64,6 +68,7 @@ typedef int esp_err_t;
 #define WIFI_SSID_BUF_LEN 33
 #define WIFI_PASS_BUF_LEN 65
 #define WIFI_KNOWN_NETWORKS_FILE "storage/wifi/know_networks.json"
+#define WPA3_SAE_PWE_BOTH 3
 #define WIFI_AUTH_OPEN 0
 #define WIFI_AUTH_WPA2_PSK 3
 #define WIFI_IF_STA 0
@@ -76,8 +81,9 @@ typedef int esp_err_t;
 #define IP_EVENT_STA_GOT_IP 5
 typedef int esp_event_base_t;
 typedef struct { uint8_t mac[6]; } wifi_event_ap_staconnected_t;
+typedef struct { uint16_t reason; } wifi_event_sta_disconnected_t;
 typedef struct { struct {char ssid[32], password[64]; struct {int authmode;} threshold;
- struct {bool capable, required;} pmf_cfg;} sta;} wifi_config_t;
+ struct {bool capable, required;} pmf_cfg; int sae_pwe_h2e;} sta;} wifi_config_t;
 static wifi_config_t configured;
 static bool s_is_connected;
 static bool in_event;
@@ -117,6 +123,7 @@ static int esp_wifi_get_config(int interface,wifi_config_t *out) {
 /* ASSET_LOAD */
 static uint32_t spi_bridge_get_timeout(spi_id_t id) { assert(id==SPI_ID_WIFI_CONNECT);return 1000; }
 static void save_known_network(const char *ssid,const char *password);
+static esp_err_t forget_known_network(const char *ssid);
 static bool get_known_network_password(const char *ssid,char *out_password,size_t buffer_size);
 static void known_network_writer_task(void *arg);
 static void queue_known_network(void);
@@ -149,6 +156,25 @@ static void expect_password(const char *ssid,const char *password) {
  assert(!strcmp(actual,password));
 }
 int main(void) {
+ char names[6][33];uint8_t count=99;bool more=true;
+ assert(wifi_service_list_known_networks(0,names,&count,&more)==ESP_OK&&!count&&!more);
+ stored=strdup("[{\"ssid\":\"one\",\"password\":\"private-secret\"},{\"ssid\":\"two\"},{\"ssid\":\"three\"},{\"ssid\":\"four\"},{\"ssid\":\"five\"},{\"ssid\":\"six\"},{\"ssid\":\"seven\"}]");
+ assert(wifi_service_list_known_networks(0,names,&count,&more)==ESP_OK&&count==6&&more);
+ assert(!strcmp(names[0],"one")&&!strcmp(names[5],"six"));
+ assert(wifi_service_list_known_networks(6,names,&count,&more)==ESP_OK&&count==1&&!more&&!strcmp(names[0],"seven"));
+ assert(wifi_service_list_known_networks(7,names,&count,&more)==ESP_OK&&count==0&&!more);
+ read_fails=true;assert(wifi_service_list_known_networks(0,names,&count,&more)!=ESP_OK&&!count);read_fails=false;
+ free(stored);stored=strdup("{broken");assert(wifi_service_list_known_networks(0,names,&count,&more)!=ESP_OK);
+ free(stored);stored=calloc(65538,1);memset(stored,'x',65537);
+ assert(wifi_service_list_known_networks(0,names,&count,&more)==ESP_ERR_INVALID_SIZE);
+ free(stored);stored=NULL;
+ assert(wifi_service_list_known_networks(0,NULL,&count,&more)==ESP_ERR_INVALID_ARG);
+ free(stored);stored=strdup("[{},]");assert(wifi_service_list_known_networks(0,names,&count,&more)!=ESP_OK&&!count&&!more);
+ free(stored);stored=strdup("[{\"ssid\":\"ok\"}] trailing");assert(wifi_service_list_known_networks(0,names,&count,&more)!=ESP_OK&&!count&&!more);
+ free(stored);stored=strdup("[{\"ssid\":{\"nested\":[]}}]");assert(wifi_service_list_known_networks(0,names,&count,&more)!=ESP_OK&&!count&&!more);
+ free(stored);stored=strdup("[{\"ssid\":\"a\\u0000b\"}]");assert(wifi_service_list_known_networks(0,names,&count,&more)!=ESP_OK&&!count&&!more);
+ free(stored);stored=strdup("[{\"ssid\": \"braces{} and \\\"quotes\\\"\", \"password\": \"private-secret\"}]");assert(wifi_service_list_known_networks(0,names,&count,&more)==ESP_OK&&count==1);
+ free(stored);stored=NULL;
  // Initialization failures leave no published queue and permit a later retry.
  got_ip_event();assert(!writes && !s_known_network_queue);
  atomic_store(&s_is_known_network_starting,true);
@@ -170,6 +196,8 @@ int main(void) {
  assert(tasks_created==1 && init_known_network_writer()==ESP_OK && tasks_created==1);
  assert(!writes && !strcmp(configured.sta.password,"first-password"));
  assert(configured.sta.threshold.authmode==WIFI_AUTH_WPA2_PSK);
+ assert(configured.sta.sae_pwe_h2e==WPA3_SAE_PWE_BOTH);
+ assert(configured.sta.pmf_cfg.capable && !configured.sta.pmf_cfg.required);
  event_handler(NULL,WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,NULL);
  assert(!writes);
  got_ip();assert(writes==1);expect_password("Home","first-password");
@@ -243,7 +271,37 @@ int main(void) {
  free(stored);stored=strdup("{bad-json");save_known_network("Home","new-password");
  assert(!strcmp(stored,"{bad-json"));char out[65];
  assert(!get_known_network_password("Home",out,sizeof(out)));
- assert(!get_known_network_password("Home",out,0));free(stored);
+ assert(!get_known_network_password("Home",out,0));free(stored);stored=strdup("[]");
+ uint32_t ticket=0,other=0;bool pending;esp_err_t result;
+ assert(p4_connect("ForgetMe","queued-secret")==ESP_OK);got_ip_event();
+ assert(wifi_service_forget_known_network("ForgetMe",&ticket)==ESP_OK&&ticket);
+ assert(wifi_service_known_forget_status(ticket,&pending,&result)==ESP_OK&&pending);
+ assert(wifi_service_forget_known_network("Other",&other)==ESP_ERR_INVALID_STATE);
+ drain_writer();
+ assert(wifi_service_known_forget_status(ticket,&pending,&result)==ESP_OK&&!pending&&result==ESP_OK);
+ assert(!get_known_network_password("ForgetMe",out,sizeof(out)));
+ save_known_network("Keep","kept-secret");save_known_network("ForgetMe","old");
+ assert(wifi_service_forget_known_network("ForgetMe",&other)==ESP_OK);
+ assert(wifi_service_known_forget_status(ticket,&pending,&result)==ESP_ERR_NOT_FOUND);
+ write_fails=true;drain_writer();write_fails=false;
+ assert(wifi_service_known_forget_status(other,&pending,&result)==ESP_OK&&!pending&&result!=ESP_OK);
+ expect_password("ForgetMe","old");expect_password("Keep","kept-secret");
+ assert(wifi_service_forget_known_network("ForgetMe",&ticket)==ESP_OK);drain_writer();
+ assert(!get_known_network_password("ForgetMe",out,sizeof(out)));expect_password("Keep","kept-secret");
+ before=writes;assert(wifi_service_forget_known_network("Missing",&ticket)==ESP_OK);drain_writer();assert(writes==before);
+ assert(wifi_service_forget_known_network("",&ticket)==ESP_ERR_INVALID_ARG);
+ assert(wifi_service_known_forget_status(0,&pending,&result)==ESP_ERR_INVALID_ARG);
+ for(unsigned i=0;i<KNOWN_NETWORK_QUEUE_LENGTH;i++)got_ip_event();
+ assert(wifi_service_forget_known_network("Keep",&ticket)==ESP_ERR_NO_MEM&&!s_is_known_forget_pending);
+ drain_writer();
+ free(stored);stored=strdup("[{\"ssid\":\"Keep\",\"password\":\"x\"},]");
+ before=writes;assert(wifi_service_forget_known_network("Keep",&ticket)==ESP_OK);drain_writer();assert(writes==before);
+ assert(wifi_service_known_forget_status(ticket,&pending,&result)==ESP_OK&&!pending&&result!=ESP_OK);
+ free(stored);stored=strdup("[\n  {\n    \"ssid\": \"Drop\",\n    \"password\": \"a\"\n  },\n  {\n    \"ssid\": \"Keep\",\n    \"password\": \"brace } and quote \\\"\"\n  },\n  {\n    \"ssid\": \"Drop\",\n    \"password\": \"b\"\n  }\n]");
+ assert(wifi_service_forget_known_network("Drop",&ticket)==ESP_OK);drain_writer();
+ assert(!get_known_network_password("Drop",out,sizeof(out)));expect_password("Keep","brace } and quote \"");
+ assert(wifi_service_forget_known_network("Keep",&ticket)==ESP_OK);drain_writer();assert(!strcmp(stored,"[]"));
+ free(stored);
  free(queue_items);
  puts("PASS: saved credentials, deferred FIFO writes outside sys_evt, snapshot ownership, queue/task allocation failures, saturation, retries, failed replacement and wire bounds");
 }
@@ -291,7 +349,8 @@ static int xTaskCreatePinnedToCore(void (*fn)(void *),const char *name,unsigned 
  worker_fn=fn;worker_arg=arg;tasks_created++;return pdPASS;
 }
 static int xQueueSend(QueueHandle_t queue,const void *item,unsigned wait) {
- assert(in_event && queue==s_known_network_queue && wait==0);
+ assert(queue==s_known_network_queue && wait==0);
+ assert(in_event || ((const wifi_service_known_network_t*)item)->is_forget);
  if(queued==KNOWN_NETWORK_QUEUE_LENGTH)return 0;
  memcpy(queue_items+queued*sizeof(wifi_service_known_network_t),item,sizeof(wifi_service_known_network_t));
  queued++;return pdTRUE;
@@ -304,11 +363,12 @@ static int xQueueReceive(QueueHandle_t queue,void *item,unsigned wait) {
  return pdTRUE;
 }
 '''
-worker_state = c5[c5.index('typedef struct {\n  char ssid[SSID_MAX_LEN + 1];'):c5.index('static wifi_ap_record_t s_stored_aps')]
+worker_state = c5[c5.index('typedef struct {\n  char ssid[SSID_MAX_LEN + 1];'):c5.index('static wifi_ap_record_t *s_stored_aps')]
 worker_defines = '\n'.join(re.findall(r'^#define KNOWN_NETWORK_.*$', c5, re.MULTILINE))
 BACKEND = BACKEND.replace('/* WORKER_FIXTURES */', WORKER_FIXTURES.replace('/* WORKER_STATE */', worker_defines+'\n'+worker_state))
 BACKEND = BACKEND.replace('/* ASSET_LOAD */', extract(assets, 'uint8_t *storage_assets_load_file(const char *filename, size_t *out_size) {'))
 
+BACKEND = BACKEND.replace('/* JSON_BOUND */', '#include "'+str(C5 / 'Service/wifi/hb_muse_wifi_json_bound.h')+'"')
 backend = BACKEND.replace('/* C5 */','\n'.join(extract(c5,sig) for sig in (
  'esp_err_t wifi_service_connect_to_ap(const char *ssid, const char *password) {',
  'static esp_err_t init_known_network_writer(void) {',
@@ -316,6 +376,11 @@ backend = BACKEND.replace('/* C5 */','\n'.join(extract(c5,sig) for sig in (
  'static void queue_known_network(void) {',
  'static void save_known_network(const char *ssid, const char *password) {',
  'static bool get_known_network_password(const char *ssid, char *out_password, size_t buffer_size) {',
+ 'static esp_err_t read_known_networks(uint16_t offset,',
+ 'esp_err_t wifi_service_list_known_networks(uint16_t offset,',
+ 'static esp_err_t forget_known_network(const char *ssid) {',
+ 'esp_err_t wifi_service_forget_known_network(const char *ssid, uint32_t *out_ticket) {',
+ 'esp_err_t wifi_service_known_forget_status(uint32_t ticket, bool *out_pending, esp_err_t *out_error) {',
  'static void\nevent_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {')))
 backend=backend.replace('/* P4 */',extract(p4,'esp_err_t wifi_service_connect_to_ap(const char *ssid, const char *password) {').replace('wifi_service_connect_to_ap(', 'p4_connect('))
 backend=backend.replace('/* STATUS */',extract(bridge,'static esp_err_t status_to_err(spi_status_t status) {'))
@@ -354,14 +419,16 @@ static lv_timer_t *s_connect_timer=(void*)1;
 static lv_obj_t *s_join_footer=(void*)2;
 static uint8_t s_connect_state,s_connect_ip[4];
 static int current_screen=SCREEN_CONNECT_WIFI,connect_error,keyboards,messages,elapsed;
-static bool task_fails,cancel_on_delay,connected;
+static bool task_fails,cancel_on_delay,connected,scan_connecting;
+static unsigned scan_closes;
+static void wifi_live_scan_ui_set_connecting(bool value) { scan_connecting=value; }
+static void wifi_live_scan_ui_close(void) { scan_closes++; scan_connecting=false; }
 static const char *reported_ssid;
 static char received_pass[65];static bool received_null;
 static void (*task_fn)(void*);static void (*keyboard_cb)(const char*,void*);
 static void (*message_cb)(bool);
 static int ui_current_screen(void) { return current_screen; }
 static void led_signal_info(void) {} static void led_signal_warning(void) {} static void led_signal_error(void) {}
-static void ui_chrome_footer_set_text(lv_obj_t *obj,const char *text) { assert(obj && text); }
 static void lv_timer_delete(lv_timer_t *timer) { assert(timer); }
 static void keyboard_open_config(const keyboard_config_t *cfg,void (*cb)(const char*,void*),void *ctx) {
  assert(cfg->initial==NULL && cfg->max_chars==64 && !ctx);keyboard_cb=cb;keyboards++;
@@ -386,16 +453,16 @@ static void on_keyboard_submit(const char *text,void *user_data);
 /* FUNCTIONS */
 static void reset(void) {
  s_connect_timer=(void*)1;s_join_footer=(void*)2;s_connecting=false;s_connect_cancelled=false;
- s_scanning=false;s_connect_state=CONNECT_STATE_IDLE;strcpy(s_connect_ssid,"Home");s_is_secured=true;
+ s_scanning=false;scan_connecting=false;scan_closes=0;s_connect_state=CONNECT_STATE_IDLE;strcpy(s_connect_ssid,"Home");s_is_secured=true;
  connect_error=keyboards=messages=elapsed=0;task_fails=cancel_on_delay=connected=false;
  reported_ssid="Home";current_screen=SCREEN_CONNECT_WIFI;
 }
 int main(void) {
- reset();connect_error=ESP_ERR_NOT_FOUND;start_connection(NULL);assert(connection_busy());
+ reset();connect_error=ESP_ERR_NOT_FOUND;start_connection(NULL);assert(connection_busy() && scan_connecting);
  task_fn(NULL);assert(received_null && !connection_busy() && !keyboards);
  connect_done_cb(NULL);assert(keyboards==1);keyboard_cb("first-password",NULL);
  assert(connection_busy());connect_error=0;connected=true;task_fn(NULL);connect_done_cb(NULL);
- assert(messages==1 && !strcmp(received_pass,"first-password") && !s_connect_pass[0]);
+ assert(messages==1 && !strcmp(received_pass,"first-password") && !s_connect_pass[0] && !scan_connecting);
  reset();connected=true;start_connection(NULL);task_fn(NULL);connect_done_cb(NULL);
  assert(received_null && !keyboards && messages==1);
  reset();start_connection(NULL);task_fn(NULL);connect_done_cb(NULL);
@@ -407,7 +474,7 @@ int main(void) {
  reset();task_fails=true;start_connection(NULL);assert(!connection_busy());connect_done_cb(NULL);assert(messages==1);
  reset();start_connection(NULL);cancel_on_delay=true;task_fn(NULL);
  assert(!s_connect_timer && !connection_busy() && s_connect_state==CONNECT_STATE_IDLE);
- connect_done_cb(NULL);assert(!keyboards && !messages);ui_connect_wifi_close();
+ connect_done_cb(NULL);assert(!keyboards && !messages && scan_closes>0);ui_connect_wifi_close();
  // A late missing-password result after navigation never opens a keyboard.
  reset();connect_error=ESP_ERR_NOT_FOUND;start_connection(NULL);ui_connect_wifi_close();
  task_fn(NULL);connect_done_cb(NULL);assert(!keyboards && !messages);

@@ -40,6 +40,7 @@ typedef struct {int type,cmd;size_t length;} spi_header_t;
 #define SPI_ID_ETHERNET_RX 1
 #define SPI_ID_ETHERNET_TX 2
 #define SPI_ID_ETHERNET_START 3
+#define SPI_ID_ETHERNET_START_COMPANION 8
 #define SPI_ID_ETHERNET_STOP 4
 #define SPI_TIMEOUT_MS 500
 #define TRANSPORT_YIELD_MS 1
@@ -49,6 +50,20 @@ typedef struct {int type,cmd;size_t length;} spi_header_t;
 #define SPI_ETHERNET_CHUNK 240
 typedef struct {uint32_t token;uint16_t sequence,offset,total;} spi_ethernet_fragment_t;
 #define pdMS_TO_TICKS(x) (x)
+#define WIFI_HOTSPOT_PRESET_SSID "HighBoy_AP"
+#define WIFI_HOTSPOT_PRESET_PASSWORD ""
+#define WIFI_HOTSPOT_PRESET_MAX_CLIENTS 8
+#define WIFI_HOTSPOT_PRESET_IP "192.168.4.1"
+static bool wifi_active;
+static unsigned preset_calls;
+static int preset_result;
+static bool wifi_service_is_active(void){return wifi_active;}
+static int wifi_service_save_ap_config(const char *ssid,const char *password,
+ unsigned clients,const char *ip,bool enabled){
+ assert(strcmp(ssid,WIFI_HOTSPOT_PRESET_SSID)==0 && !*password);
+ assert(clients==8 && strcmp(ip,WIFI_HOTSPOT_PRESET_IP)==0 && !enabled);
+ preset_calls++;return preset_result;
+}
 static atomic_bool s_stop;
 static unsigned calls,delays,busy_count,yields;
 static bool local_failure,wrong_header;
@@ -72,6 +87,14 @@ static esp_err_t spi_bridge_send_command(spi_id_t id,const void *data,size_t len
 """
 tests=r"""
 int main(void){
+ wifi_active=true;
+ assert(prepare_hotspot(true)==ESP_OK && preset_calls==0);
+ assert(prepare_hotspot(false)==ESP_ERR_INVALID_STATE && preset_calls==0);
+ wifi_active=false;
+ assert(prepare_hotspot(false)==ESP_OK && preset_calls==1);
+ preset_result=ESP_ERR_TIMEOUT;
+ assert(prepare_hotspot(false)==ESP_ERR_TIMEOUT && preset_calls==2);
+ assert(prepare_hotspot(true)==ESP_OK && preset_calls==2);
  size_t count=99;busy_count=2;
  assert(command(SPI_ID_ETHERNET_TX,NULL,0,NULL,0,&count)==ESP_OK);
  assert(calls==3&&delays==2&&count==8);
@@ -82,6 +105,8 @@ int main(void){
  assert(command(SPI_ID_ETHERNET_RX,NULL,0,NULL,0,NULL)==ESP_ERR_NOT_FINISHED);
  assert(calls==1&&delays==0);
  calls=0;assert(command(SPI_ID_ETHERNET_START,NULL,0,NULL,0,NULL)==ESP_ERR_NOT_FINISHED);
+ assert(calls==1);
+ calls=0;assert(command(SPI_ID_ETHERNET_START_COMPANION,NULL,0,NULL,0,NULL)==ESP_ERR_NOT_FINISHED);
  assert(calls==1);
  calls=0;local_failure=true;
  assert(command(SPI_ID_ETHERNET_TX,NULL,0,NULL,0,NULL)==ESP_ERR_INVALID_STATE&&calls==1);

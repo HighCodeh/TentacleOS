@@ -29,6 +29,8 @@ def function(source, signature):
 
 core = (SERVICE / "host_link.c").read_text()
 log = (SERVICE / "host_link_log.c").read_text()
+console = (SERVICE / "host_link_state.c").read_text()
+capture_state = re.search(r"^static .*s_console_capturing = false;.*$", console, re.M).group()
 state = re.search(r"^static .*s_is_emitting = false;.*$", core, re.M).group()
 code = r"""
 #include <assert.h>
@@ -54,9 +56,9 @@ static int (*s_prev_vprintf)(const char*,va_list)=previous;
 static unsigned host_link_output_generation(void){return 1;}
 static bool busb_msc_is_exposed(void){return false;}
 static void queue_relay_line(const char *fmt,va_list ap){(void)fmt;(void)ap;relay_lines++;}
-""" + state + "\n" + function(core, "bool host_link_is_emitting(void)") + "\n" + function(log, "static int log_vprintf(") + r"""
+""" + capture_state + "\n" + function(console, "bool host_link_console_is_capturing(void)") + "\n" + state + "\n" + function(core, "bool host_link_is_emitting(void)") + "\n" + function(log, "static int log_vprintf(") + r"""
 static void *writer(void *unused) {
- (void)unused;s_is_emitting=true;
+ (void)unused;s_is_emitting=true;s_console_capturing=true;
  pthread_mutex_lock(&lock);ready=true;pthread_cond_signal(&cond);
  while(!finished)pthread_cond_wait(&cond,&lock);
  pthread_mutex_unlock(&lock);
@@ -64,8 +66,11 @@ static void *writer(void *unused) {
  assert(emit("writer transport error")==7);
  assert(local_lines==1 && relay_lines==0);
  s_is_emitting=false;
+ assert(emit("captured console output")==7);
+ assert(local_lines==2 && relay_lines==0);
+ s_console_capturing=false;
  assert(emit("writer completed")==7);
- assert(local_lines==2 && relay_lines==1);
+ assert(local_lines==3 && relay_lines==1);
  return NULL;
 }
 int main(void) {

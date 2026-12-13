@@ -33,6 +33,7 @@
 typedef struct {uint16_t length;} spi_header_t;
 typedef struct {uint8_t wifi_active,wifi_connected,bt_running,bt_initialized;} spi_system_status_t;
 static spi_system_status_t hardware;
+static unsigned queries;
 static int query_error, query_length = sizeof(hardware);
 static bool stuck_radio;
 static int64_t now = 1;
@@ -40,6 +41,7 @@ static int64_t esp_timer_get_time(void){return now;}
 static void vTaskDelay(unsigned ticks){now += ticks * 1000;}
 static esp_err_t spi_bridge_send_command(int id,const void *data,unsigned length,
  spi_header_t *header,void *reply,unsigned capacity,unsigned timeout){
+ ++queries;
  assert(id==SPI_ID_SYSTEM_STATUS && capacity>sizeof(hardware));
  header->length=query_length;memcpy(reply,&hardware,sizeof(hardware));return query_error;
 }
@@ -61,7 +63,7 @@ tos_config_wifi_t g_config_wifi;
 tos_config_ble_t g_config_ble;
 static bool allocation_failure, task_failure;
 static int save_error, wifi_error, stop_error, start_error, config_error, adv_error;
-static unsigned saves, stops, starts, advertisements, signals;
+static unsigned saves, stops, starts, advertisements, signals, wifi_applies;
 static void (*worker)(void *);
 static void *request_data;
 static void *heap_caps_calloc(size_t count, size_t size, int caps) {
@@ -80,6 +82,7 @@ static int xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *), const char *name,
 static void vTaskDeleteWithCaps(void *task) { assert(task == NULL); }
 static int wifi_service_save_ap_config(const char *name, const char *password, unsigned clients,
                                        const char *ip, bool enabled) {
+  ++wifi_applies;
   assert(strlen(name) <= 32 && strlen(password) <= 63 && clients >= 1 && clients <= 8);
   if(!wifi_error && !stuck_radio)hardware.wifi_active=enabled;
   return wifi_error;
@@ -92,6 +95,8 @@ static int bluetooth_service_save_announce_config(const char *name, unsigned cli
 }
 static int bluetooth_service_start_advertising(void) { ++advertisements; return adv_error; }
 int tos_config_save(const char *path, const char *module) { ++saves; return save_error; }
+int tos_config_save_ble_snapshot(const tos_config_ble_t *config) { assert(strcmp(g_config_ble.name,config->name)!=0); ++saves; return save_error; }
+int tos_config_save_wifi_snapshot(const tos_config_wifi_t *config) { assert(strcmp(g_config_wifi.ap.ssid,config->ap.ssid)!=0); ++saves; return save_error; }
 static void led_signal_info(void) { ++signals; }
 static void led_signal_error(void) { ++signals; }
 /* PRODUCTION */
@@ -173,5 +178,33 @@ int main(void) {
   connection_settings_get_radios(&actual);assert(!actual.is_known);
   query_error=0;assert(connection_settings_refresh_radios()==ESP_OK);
   now+=RADIO_FRESH_US;connection_settings_get_radios(&actual);assert(!actual.is_known);
+  unsigned old_queries=queries, old_applies=wifi_applies;
+  tos_config_wifi_t old_wifi=g_config_wifi;
+  strcpy(wifi.ap.ssid,"Next hotspot");
+  save_error=ESP_FAIL;
+  assert(connection_settings_store_wifi(&wifi)==ESP_OK);
+  assert(connection_settings_request_wifi(&wifi)==ESP_ERR_INVALID_STATE);
+  status=finish();
+  assert(status.error==ESP_FAIL && !status.is_applied);
+  assert(memcmp(&g_config_wifi,&old_wifi,sizeof(old_wifi))==0);
+  assert(queries==old_queries && wifi_applies==old_applies);
+  save_error=ESP_OK;
+  assert(connection_settings_store_wifi(&wifi)==ESP_OK);
+  status=finish();
+  assert(status.error==ESP_OK && !status.is_applied);
+  assert(strcmp(g_config_wifi.ap.ssid,"Next hotspot")==0);
+  assert(queries==old_queries && wifi_applies==old_applies);
+  tos_config_ble_t old_ble=g_config_ble;
+  strcpy(ble.name,"Next Bluetooth");ble.advertising=!old_ble.advertising;
+  old_queries=queries;save_error=ESP_FAIL;
+  assert(connection_settings_store_ble(&ble)==ESP_OK);
+  assert(connection_settings_request_ble(&ble)==ESP_ERR_INVALID_STATE);
+  status=finish();assert(status.error==ESP_FAIL&&!status.is_applied);
+  assert(memcmp(&g_config_ble,&old_ble,sizeof(old_ble))==0&&queries==old_queries);
+  save_error=ESP_OK;
+  assert(connection_settings_store_ble(&ble)==ESP_OK);
+  status=finish();assert(status.error==ESP_OK&&!status.is_applied);
+  assert(strcmp(g_config_ble.name,"Next Bluetooth")==0);
+  assert(g_config_ble.advertising==ble.advertising&&queries==old_queries);
   puts("PASS: settings validation, PSRAM/task failures, overlap, radio failures, save failure, visibility and on/off persistence");
 }

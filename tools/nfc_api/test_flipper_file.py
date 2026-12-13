@@ -30,7 +30,7 @@ def main():
         (directory / "esp_err.h").write_text("typedef int esp_err_t;\n" + "\n".join(
             f"#define {name} {index}" for index, name in enumerate([
                 "ESP_OK", "ESP_FAIL", "ESP_ERR_INVALID_ARG", "ESP_ERR_NOT_FOUND",
-                "ESP_ERR_INVALID_RESPONSE"])))
+                "ESP_ERR_INVALID_RESPONSE", "ESP_ERR_INVALID_SIZE"])))
         (directory / "esp_log.h").write_text("#define ESP_LOGW(tag, ...) ((void)(tag))\n")
         (directory / "mf_classic_emu.h").write_text("""
 #include <stdint.h>

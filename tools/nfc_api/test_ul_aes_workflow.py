@@ -28,7 +28,7 @@ def main():
     from test_emu_tx import extract
     service = (NFC/'nfc_protocol_service.c').read_text()
     source = '\n'.join(extract(service, signature) for signature in
-                       ('static esp_err_t capture_aes(', 'static hb_nfc_err_t write_ul_aes('))
+                       ('static const uint8_t *selected_read_key(', 'static esp_err_t capture_aes(', 'static hb_nfc_err_t write_ul_aes('))
     fixture = Path(__file__).with_suffix('.c').read_text().replace('/* PRODUCTION */', source)
     with tempfile.TemporaryDirectory(prefix='plus-poller-') as tmp:
         path = Path(tmp)

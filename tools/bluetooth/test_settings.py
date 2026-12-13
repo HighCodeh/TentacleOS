@@ -31,8 +31,8 @@ CJSON = ROOT / "firmware_p4/managed_components/espressif__cjson/cJSON"
 signatures = ["static void json_get_str(cJSON *obj, const char *key, char *dst, size_t max)",
               "static int json_get_int(cJSON *obj, const char *key, int fallback)",
               "static bool json_get_bool(cJSON *obj, const char *key, bool fallback)",
-              "static void parse_ble(cJSON *root)", "static cJSON *serialize_ble(void)",
-              "static void parse_wifi(cJSON *root)", "static cJSON *serialize_wifi(void)"]
+              "static void parse_ble(cJSON *root)", "static cJSON *serialize_ble_config(const tos_config_ble_t *config)", "static cJSON *serialize_ble(void)",
+              "static void parse_wifi(cJSON *root)", "static cJSON *serialize_wifi_config(const tos_config_wifi_t *config)", "static cJSON *serialize_wifi(void)", "esp_err_t tos_config_save_wifi_snapshot(const tos_config_wifi_t *config)", "esp_err_t tos_config_save_ble_snapshot(const tos_config_ble_t *config)"]
 functions = "\n".join(extract(config, signature + " {") for signature in signatures)
 config_fixture = Path(__file__).with_suffix(".c").read_text().replace("/* FUNCTIONS */", functions)
 with tempfile.TemporaryDirectory(prefix="highboy-ble-settings-") as tmp:

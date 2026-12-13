@@ -86,12 +86,19 @@ void vTaskDelay(TickType_t ticks) {
 static void run(bool cancelled,bool partial) {
   s_cancel_start=cancelled;s_stop_during_sweep=partial;s_worker=NULL;s_samples=0;
   subghz_spectrum_start(433920000,1000000);assert(s_worker!=NULL && s_has_grant);
+  subghz_spectrum_line_t line = {.timestamp = 99};
+  assert(!subghz_spectrum_get_line(&line));
+  assert(line.timestamp == 99);
   void (*worker)(void *)=s_worker;
   subghz_spectrum_start(433920000,1000000);assert(s_worker==worker);
   worker(NULL);assert(!s_has_grant && s_state==SUBGHZ_SPECTRUM_IDLE);
-  subghz_spectrum_line_t line;assert(subghz_spectrum_get_line(&line));
-  if(cancelled || partial)assert(line.timestamp==0);
-  else assert(line.timestamp==1 && s_samples==SPECTRUM_SAMPLES*RSSI_SAMPLE_COUNT);
+  if(cancelled || partial) {
+    assert(!subghz_spectrum_get_line(&line));
+    assert(line.timestamp == 99);
+  } else {
+    assert(subghz_spectrum_get_line(&line));
+    assert(line.timestamp==1 && s_samples==SPECTRUM_SAMPLES*RSSI_SAMPLE_COUNT);
+  }
   if(cancelled)assert(s_samples==0);
 }
 int main(void) {
@@ -121,8 +128,9 @@ int main(void) {
     s_worker(NULL);
     assert(!s_has_grant && s_state == SUBGHZ_SPECTRUM_IDLE);
     assert(subghz_spectrum_get_error() == ESP_FAIL && s_cleanup_retries == (call == 1 ? 0 : 2));
-    subghz_spectrum_line_t line; assert(subghz_spectrum_get_line(&line));
-    assert(line.timestamp == 0);
+    subghz_spectrum_line_t line = {.timestamp = 99};
+    assert(!subghz_spectrum_get_line(&line));
+    assert(line.timestamp == 99);
   }
   s_radio_fail = 0; s_idle_failures = 0;
   run(false, false); assert(subghz_spectrum_get_error() == ESP_OK);

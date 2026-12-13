@@ -45,6 +45,16 @@ typedef struct {uint8_t uid[8]; uint16_t block_count; uint8_t block_size,dsfid,a
 typedef struct {bool is_read_only,has_system_info,afi_locked,dsfid_locked,eas_locked,protection_locked,has_signature;uint8_t dsfid,afi,ic_ref,protection_pointer,protection_condition,signature[32];bool locked[256],has_password[5];uint8_t passwords[5][4];bool is_slix; uint8_t uid[8]; uint16_t block_count;uint8_t block_size;uint8_t memory[BLOCKS*BLOCK_SIZE];} card_t;
 typedef struct {char heading[32];} nfc_protocol_result_t;
 typedef struct {uint8_t protection_pointer,protection_condition,lock_bits;} slix_system_info_t;
+#define SLIX_PASSWORD_READ 0
+#define SLIX_PASSWORD_COUNT 5
+#define SLIX_PASSWORD_BYTES 4
+#define NFC_PROTOCOL_OP_SLIX_WRITE 15
+typedef int slix_password_t;
+static bool s_is_scoped_read;
+static struct {uint8_t slix_mask,slix_passwords[5][4];} s_read_credentials;
+static const char NATIVE_OWNER;
+static const void *s_owner = &NATIVE_OWNER;
+static struct {int operation;} s_status;
 static bool s_has_slix_password[5];
 static uint8_t s_slix_password[5][4];
 static char s_slix_last_path[UL_AES_PATH_SIZE];
@@ -73,15 +83,16 @@ static int nfc_v_file_save(const char *path,const card_t *card){
  assert(card->locked[0]);saves++;return 0;
 }
 static card_t s_v_card;
+static bool s_slix_write_loaded;
 static bool s_slix_write_pending,s_has_v,s_v_result_valid;
 static char s_slix_write_path[]="slix.nfc";
 static uint8_t memory[BLOCKS][BLOCK_SIZE];
 static bool cancel,locked,wrong_uid,corrupt,fail_write;
-static unsigned writes;
+static unsigned writes,loads;
 static bool cancel_requested(void){return cancel;}
 static bool is_slix2(const iso15693_tag_t *tag){(void)tag;return true;}
 static int select_slix(iso15693_tag_t *tag){memset(tag,0,sizeof(*tag));tag->uid[0]=wrong_uid;tag->block_count=BLOCKS;tag->block_size=BLOCK_SIZE;return 0;}
-static int nfc_v_file_load(const char *path,card_t *card){(void)path;memset(card,0,sizeof(*card));card->is_slix=true;card->block_count=BLOCKS;card->block_size=BLOCK_SIZE;memset(card->memory,1,sizeof(card->memory));return 0;}
+static int nfc_v_file_load(const char *path,card_t *card){(void)path;loads++;memset(card,0,sizeof(*card));card->is_slix=true;card->block_count=BLOCKS;card->block_size=BLOCK_SIZE;memset(card->memory,1,sizeof(card->memory));return 0;}
 static int iso15693_read_single_block(const iso15693_tag_t *tag,uint8_t block,uint8_t *out,size_t capacity,size_t *length){(void)tag;assert(capacity>=BLOCK_SIZE);memcpy(out,memory[block],BLOCK_SIZE);*length=BLOCK_SIZE;return 0;}
 static int iso15693_get_multi_block_sec(const iso15693_tag_t *tag,uint8_t block,uint8_t count,uint8_t *out,size_t capacity,size_t *length){(void)tag;(void)block;assert(count==1 && capacity==1);*out=locked;*length=bad_security?0:1;return 0;}
 static int iso15693_write_single_block(const iso15693_tag_t *tag,uint8_t block,const uint8_t *data,size_t length){(void)tag;assert(block!=SLIX_COUNTER_BLOCK && length==BLOCK_SIZE);writes++;if(fail_write)return FAILURE;if(!corrupt)memcpy(memory[block],data,length);return 0;}
@@ -102,5 +113,12 @@ int main(void){
  locked=true;assert(read_slix(&result)==0 && saves==1 && s_has_v);
  bad_security=true;assert(read_slix(&result)!=0 && saves==1 && !s_has_v);bad_security=false;
  cancel=true;assert(read_slix(&result)!=0 && saves==1);cancel=false;
+ memset(memory,0,sizeof(memory));locked=false;
+ assert(nfc_v_file_load(s_slix_write_path,&s_v_card)==0);
+ memset(s_v_card.memory,2,sizeof(s_v_card.memory));unsigned before=loads;
+ s_has_v=s_slix_write_loaded=true;
+ assert(run()==0 && loads==before && writes==BLOCKS-1 && memory[0][0]==2);
+ assert(!s_has_v&&!s_slix_write_loaded);
+ s_slix_write_loaded=true;assert(run()==ESP_ERR_INVALID_STATE&&loads==before&&writes==0);
  puts("SLIX capture/restore: matching UID, locked blocks, counter exclusion, verification, cancellation and no retry passed");
 }

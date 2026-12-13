@@ -27,6 +27,7 @@
 #include "meshcore_nvs.h"
 #include "meshtastic_nvs.h"
 #include "esp_log.h"
+#include "nvs.h"
 #define EXT_RAM_BSS_ATTR
 #define pdTRUE 1
 #define pdMS_TO_TICKS(ms) (ms)
@@ -45,6 +46,12 @@ static int xSemaphoreTake(SemaphoreHandle_t mutex,uint32_t timeout) {
   return pthread_mutex_lock(mutex)==0;
 }
 static void xSemaphoreGive(SemaphoreHandle_t mutex) {assert(pthread_mutex_unlock(mutex)==0);}
+void *test_channel_alloc(size_t count,size_t size,int caps) {assert(caps==3);return s_fail_allocate?NULL:calloc(count,size);}
+static esp_err_t s_channel_save_error;
+static bool s_inspect_channel_commit;
+static char s_expected_channel_name;
+static esp_err_t s_channel_read_error=ESP_ERR_NVS_NOT_FOUND;
+static int64_t esp_timer_get_time(void) {return 1000000;}
 /* SESSION */
 uint32_t xTaskGetTickCount(void) {return 1000;}
 int mt_nvs_get_blob(const char *key,void *out,size_t capacity) {
@@ -54,10 +61,15 @@ esp_err_t mt_nvs_set_blob(const char *key,const void *in,size_t size) {
   (void)key;(void)in;(void)size;return ESP_OK;
 }
 esp_err_t mc_nvs_get_blob(const char *key,void *out,size_t *size) {
-  (void)key;(void)out;(void)size;return ESP_ERR_NOT_FOUND;
+  (void)out;(void)size;return !strcmp(key,"channels")?s_channel_read_error:ESP_ERR_NOT_FOUND;
 }
 esp_err_t mc_nvs_set_blob(const char *key,const void *in,size_t size) {
-  (void)key;(void)in;(void)size;return ESP_OK;
+  (void)in;(void)size;
+  if(s_inspect_channel_commit&&!strcmp(key,"channels")) {
+    meshcore_channel_t snapshot;assert(meshcore_channel_snapshot(2,&snapshot)==ESP_OK&&snapshot.name[0]==s_expected_channel_name);
+    assert(meshcore_channel_rename(2,"conflict")==ESP_ERR_INVALID_STATE);
+  }
+  return !strcmp(key,"channels")?s_channel_save_error:ESP_OK;
 }
 uint32_t mc_now_ms(void) {return 1000;}
 uint32_t meshcore_get_unix_time(void) {return 1000;}
@@ -140,6 +152,26 @@ static void *write_mc(void *argument) {
   }
   return NULL;
 }
+static void *write_channels(void *argument) {
+  (void)argument;
+  for(unsigned iteration=0;iteration<1000;iteration++) {
+    char name[MESHCORE_NAME_MAX];uint8_t secret[16];char value=iteration%2?'X':'Y';
+    memset(name,value,sizeof(name)-1);name[sizeof(name)-1]=0;memset(secret,value,sizeof(secret));
+    esp_err_t error=meshcore_channel_save(2,name,secret);
+    assert(error==ESP_OK||error==ESP_ERR_INVALID_STATE);
+  }
+  return NULL;
+}
+static void *read_channels(void *argument) {
+  (void)argument;
+  for(unsigned iteration=0;iteration<1000;iteration++) {
+    meshcore_channel_t snapshot;assert(meshcore_channel_snapshot(2,&snapshot)==ESP_OK&&snapshot.is_used);
+    for(unsigned offset=0;offset<sizeof(snapshot.secret);offset++)assert(snapshot.secret[offset]==snapshot.name[0]);
+    for(unsigned offset=0;offset<sizeof(snapshot.name)-1;offset++)assert(snapshot.name[offset]==snapshot.name[0]);
+    assert(snapshot.name[sizeof(snapshot.name)-1]==0);
+  }
+  return NULL;
+}
 static void run_threads(void *(*writer)(void *),void *(*reader)(void *)) {
   pthread_t threads[3];
   assert(pthread_create(&threads[0],NULL,writer,(void *)1)==0);
@@ -178,7 +210,28 @@ int main(void) {
   assert(mt_nodedb_upsert_from_user(43,overflow,sizeof(overflow),0,0,0));
   assert(lora_session_nodes_snapshot(0,&node,&count)==ESP_OK && strcmp(node.name,"!0000002b")==0);
   assert(!mt_nodedb_upsert_from_user(44,NULL,1,0,0,0));
+  s_channel_read_error=ESP_FAIL;assert(mc_db_init()==ESP_FAIL);s_channel_read_error=ESP_ERR_NVS_NOT_FOUND;
   assert(mc_db_init()==ESP_OK);s_proto=LORA_PROTO_MESHCORE;
+  meshcore_channel_t channel;assert(meshcore_channel_snapshot(0,&channel)==ESP_OK&&channel.is_used);
+  uint8_t secret[16];memset(secret,0x22,sizeof(secret));
+  assert(meshcore_channel_save(1,"first",secret)==ESP_OK);
+  s_channel_save_error=ESP_FAIL;assert(meshcore_channel_rename(1,"failed")==ESP_FAIL);
+  assert(meshcore_channel_snapshot(1,&channel)==ESP_OK&&!strcmp(channel.name,"first")&&channel.secret[0]==0x22);
+  assert(!meshcore_channel_set(1,NULL,NULL));assert(meshcore_channel_snapshot(1,&channel)==ESP_OK&&channel.is_used);
+  s_channel_save_error=ESP_OK;assert(meshcore_channel_rename(1,"second")==ESP_OK);
+  assert(meshcore_channel_snapshot(1,&channel)==ESP_OK&&!strcmp(channel.name,"second")&&channel.secret[0]==0x22);
+  s_fail_allocate=true;assert(meshcore_channel_rename(1,"no memory")==ESP_ERR_NO_MEM);s_fail_allocate=false;
+  assert(meshcore_channel_save(1,NULL,NULL)==ESP_OK);assert(meshcore_channel_snapshot(1,&channel)==ESP_OK&&!channel.is_used);
+  assert(meshcore_channel_rename(1,"new")==ESP_OK);assert(meshcore_channel_snapshot(1,&channel)==ESP_OK&&channel.secret[0]==0x7e);
+  assert(meshcore_channel_rename(8,"bad")==ESP_ERR_INVALID_ARG);
+  assert(meshcore_channel_rename(1,"")==ESP_ERR_INVALID_ARG);
+  assert(meshcore_channel_rename(1,"abcdefghijklmnopqrstuvwxyz123456789")==ESP_ERR_INVALID_ARG);
+
+  char channel_name[MESHCORE_NAME_MAX];memset(channel_name,'X',sizeof(channel_name)-1);channel_name[sizeof(channel_name)-1]=0;memset(secret,'X',sizeof(secret));
+  assert(meshcore_channel_save(2,channel_name,secret)==ESP_OK);run_threads(write_channels,read_channels);
+  assert(meshcore_channel_snapshot(2,&channel)==ESP_OK);s_expected_channel_name=channel.name[0];
+  s_inspect_channel_commit=true;assert(meshcore_channel_rename(2,"changed")==ESP_OK);s_inspect_channel_commit=false;
+  assert(channel.name[0]==s_expected_channel_name);
   mc=(meshcore_contact_t){.is_used=true,.pub_key={7},.name="XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",.out_path_len=MESHCORE_OUT_PATH_UNKNOWN};
   assert(meshcore_contact_upsert(&mc));run_threads(write_mc,read_mc);
   uint8_t path[]={1,2,3};assert(mc_contact_update_path(mc.pub_key,3,path)==ESP_OK);

@@ -808,9 +808,9 @@ wraps without clipping and leaves the timing fields and Close action visible.
 This fixture does not validate radio transmission or the physical HTTP path;
 device checks remain pending.
 
-The current redesign follows [the WebUI parity plan](webui-plan.md). Games and
-`.hb` apps are excluded; Player and Lua/JavaScript remain in scope. The plan tracks
-remaining service adapters; sidebar entries alone do not establish feature parity.
+The WebUI includes Player and Lua/JavaScript; games and `.hb` apps are excluded.
+The [acceptance matrix](webui-acceptance.md) records validation and remaining
+work; sidebar entries alone do not establish feature parity.
 
 Script status and pending-start replies are bound to their original connection
 epoch and panel. A newer status request supersedes an older snapshot, preventing

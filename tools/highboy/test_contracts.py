@@ -61,6 +61,15 @@ class ContractTests(unittest.TestCase):
     def test_source_only_without_builds(self):
         self.run_check()
 
+    def test_paired_duplicate_command_fails(self):
+        for chip in ("p4", "c5"):
+            header = self.root / f"firmware_{chip}/components/Service/spi_bridge/include/spi_protocol.h"
+            header.write_text(header.read_text().replace(
+                "SPI_ID_HOST_BLE_PRESET_STATUS = SPI_CMD(SPI_CAT_BT, 0x80)",
+                "SPI_ID_HOST_BLE_PRESET_STATUS = SPI_CMD(SPI_CAT_BT, 0x7F)"))
+        with self.assertRaisesRegex(SystemExit, "Duplicate SPI command"):
+            self.run_check()
+
     def test_missing_required_build_fails(self):
         for chip in ("p4", "c5"):
             with self.subTest(chip=chip), self.assertRaisesRegex(SystemExit, "Missing generated"):

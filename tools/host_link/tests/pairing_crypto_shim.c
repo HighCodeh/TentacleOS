@@ -32,6 +32,10 @@ static pthread_mutex_t s_lock;
 static int64_t s_now=1;
 static uint8_t s_rng=1;
 static uint8_t s_psk[32];
+static uint8_t s_account[65];
+static bool s_account_saved;
+void led_signal_info(void) {}
+void led_signal_error(void) {}
 static int s_persist_error;
 static int s_mac_error;
 void *xSemaphoreCreateRecursiveMutex(void) {
@@ -48,10 +52,21 @@ esp_err_t esp_read_mac(uint8_t *out,int type) {(void)type;memcpy(out,"ABCDEF",6)
 void host_link_reset_rx(void) {host_link_sec_reset();}
 esp_err_t nvs_open(const char *name,int mode,nvs_handle_t *out) {(void)name;(void)mode;*out=1;return ESP_OK;}
 esp_err_t nvs_get_blob(nvs_handle_t h,const char *key,void *out,size_t *length) {
- (void)h;(void)key;assert(*length==sizeof(s_psk));memcpy(out,s_psk,sizeof(s_psk));return ESP_OK;
+ (void)h;
+ if (!strcmp(key,"web_account")) {
+   if (!s_account_saved) return ESP_ERR_NVS_NOT_FOUND;
+   assert(*length==sizeof(s_account)); memcpy(out,s_account,sizeof(s_account)); return ESP_OK;
+ }
+ assert(*length==sizeof(s_psk));memcpy(out,s_psk,sizeof(s_psk));return ESP_OK;
 }
 esp_err_t nvs_set_blob(nvs_handle_t h,const char *key,const void *data,size_t size) {
- (void)h;(void)key;assert(size==sizeof(s_psk));if(!s_persist_error)memcpy(s_psk,data,size);return s_persist_error;
+ (void)h;
+ if (!strcmp(key,"web_account")) {
+   assert(size==sizeof(s_account));
+   if (!s_persist_error) {memcpy(s_account,data,size);s_account_saved=true;}
+   return s_persist_error;
+ }
+ assert(size==sizeof(s_psk));if(!s_persist_error)memcpy(s_psk,data,size);return s_persist_error;
 }
 esp_err_t nvs_commit(nvs_handle_t h) {(void)h;return s_persist_error;}
 void nvs_close(nvs_handle_t h) {(void)h;}
@@ -92,3 +107,5 @@ int mbedtls_hkdf(const mbedtls_md_info_t *info,const uint8_t *salt,size_t salt_l
  firmware_crypto_hkdf_t params={.secret={key,key_length},.salt={salt,salt_length},.info={label,label_length}};
  return firmware_crypto_hkdf(&params,out,length);
 }
+
+void pairing_test_corrupt_web_account(void) {s_account[0] = 0;}

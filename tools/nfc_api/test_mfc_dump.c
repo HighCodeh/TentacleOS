@@ -27,6 +27,8 @@
 #define ESP_FAIL -1
 #define ESP_ERR_NO_MEM -2
 #define ESP_ERR_INVALID_STATE -3
+#define ESP_ERR_INVALID_ARG -10
+#define ESP_ERR_INVALID_SIZE -11
 #define HB_NFC_OK 0
 #define HB_NFC_ERR_AUTH -4
 #define HB_NFC_ERR_PARAM -5
@@ -55,9 +57,10 @@ typedef struct { const uint8_t *uid; int uid_len, sector, sector_count, type; co
 /* HEADER */
 static int power_count, field_count, reads, cancelled_after, bad_block, auths, latest_block;
 static bool b_readable, transient_a, cancel_next_sector;
+static bool fail_power, fail_field, empty_dictionary;
 static int first_a_attempts, last_type, selected_sector;
 static uint8_t expected_cuid[4];
-static esp_err_t power_manager_no_sleep_acquire(void) { power_count++;return ESP_OK; }
+static esp_err_t power_manager_no_sleep_acquire(void) { if(fail_power)return ESP_FAIL;power_count++;return ESP_OK; }
 static esp_err_t power_manager_no_sleep_release(void) { power_count--;return ESP_OK; }
 static void mf_key_dict_init(void) {}
 static void mf_key_cache_init(void) {}
@@ -66,9 +69,9 @@ static void mf_key_cache_store(const mf_key_cache_store_params_t *p) { assert(p-
 static bool mf_key_cache_lookup(const uint8_t *uid,int len,int sector,int type,uint8_t *key) {
  (void)uid;(void)len;(void)sector;(void)type;(void)key;return false;
 }
-static int mf_key_dict_count(void) {return 1;}
+static int mf_key_dict_count(void) {return empty_dictionary?0:1;}
 static void mf_key_dict_get(int index,uint8_t *key) {(void)index;memset(key,0xff,6);}
-static hb_nfc_err_t nfc_poller_start(void) {field_count++;return HB_NFC_OK;}
+static hb_nfc_err_t nfc_poller_start(void) {if(fail_field)return HB_NFC_ERR_FIELD;field_count++;return HB_NFC_OK;}
 static void nfc_poller_stop(void) {field_count--;}
 static void vTaskDelay(int ms) {(void)ms;}
 static void mf_classic_reset_auth(void) {}
@@ -90,28 +93,76 @@ static hb_nfc_err_t mf_classic_read_block(uint8_t block,uint8_t *data) {
 }
 static int mf_classic_get_type(uint8_t sak) {return sak==9?MF_CLASSIC_MINI:sak==0x18?MF_CLASSIC_4K:MF_CLASSIC_1K;}
 static int mf_classic_get_sector_count(int type) {return type==MF_CLASSIC_MINI?5:type==MF_CLASSIC_4K?40:16;}
-static esp_err_t storage_mkdir_recursive(const char *path) {mkdir(path,0700);return ESP_OK;}
-static bool fail_bin_open;
+static bool sd_available=true, sd_leased;
+static unsigned sd_releases, file_opens;
+static bool vfs_sdcard_try_acquire(void) {if(!sd_available)return false;assert(!sd_leased);sd_leased=true;return true;}
+static void vfs_sdcard_release(void) {assert(sd_leased);sd_leased=false;sd_releases++;}
+static esp_err_t storage_mkdir_recursive(const char *path) {assert(sd_leased);mkdir(path,0700);return ESP_OK;}
+static bool fail_bin_open, fail_close;
+static int mock_fclose(FILE *file) {assert(sd_leased);int result=fclose(file);return fail_close?EOF:result;}
 static int mock_open(const char *path, int flags, mode_t mode) {
+ assert(sd_leased);file_opens++;
  if (fail_bin_open && strstr(path, ".bin")) return -1;
  return open(path, flags, mode);
 }
 #define open mock_open
+#define fclose mock_fclose
 /* PRODUCTION */
+#undef fclose
 #undef open
 static bool cancel(void *context) {(void)context;return (cancelled_after>=0 && reads>=cancelled_after) || (cancel_next_sector && selected_sector>0);}
 static void reset(nfc_iso14443a_data_t *card) {
  memcpy(expected_cuid,card->uid+card->uid_len-4,4);
+ fail_power=fail_field=empty_dictionary=false;
  power_count=field_count=reads=auths=0;cancelled_after=-1;bad_block=-1;b_readable=transient_a=cancel_next_sector=false;first_a_attempts=selected_sector=0;
 }
 static char *load(const char *path) {
  FILE *f=fopen(path,"rb");assert(f);fseek(f,0,SEEK_END);long n=ftell(f);rewind(f);
  char *data=calloc(n+1,1);assert(data);assert(fread(data,1,n,f)==(size_t)n);fclose(f);return data;
 }
+static void test_format_page(void) {
+ static nfc_mfc_dump_result_t dump;
+ char text[512];
+ dump.total_blocks=256;dump.sector_count=40;
+ memset(dump.blocks,0xAA,sizeof(dump.blocks));
+ assert(nfc_mfc_dump_format_page(&dump,63,text,sizeof(text))==ESP_OK);
+ assert(strstr(text,"Block 255 / Sector 39 / Trailer"));
+ assert(strstr(text,"?? ?? ?? ??"));assert(!strstr(text,"AA AA"));
+ dump.block_read[255]=true;dump.key_a_found[39]=true;
+ memset(dump.key_a[39],0xBB,6);
+ assert(nfc_mfc_dump_format_page(&dump,63,text,sizeof(text))==ESP_OK);
+ assert(strstr(text,"BB BB BB BB BB BB AA AA AA AA ?? ?? ?? ?? ?? ??"));
+ dump.key_b_found[39]=true;memset(dump.key_b[39],0xCC,6);
+ assert(nfc_mfc_dump_format_page(&dump,63,text,sizeof(text))==ESP_OK);
+ assert(strstr(text,"BB BB BB BB BB BB AA AA AA AA CC CC CC CC CC CC"));
+ size_t exact=strlen(text)+1;
+ for(size_t size=1;size<exact;size++) {
+  memset(text,0x55,sizeof(text));
+  assert(nfc_mfc_dump_format_page(&dump,63,text,size)==ESP_ERR_INVALID_SIZE);
+  assert(text[0]==0 && (unsigned char)text[size]==0x55);
+ }
+ assert(nfc_mfc_dump_format_page(&dump,63,text,exact)==ESP_OK);
+ assert(nfc_mfc_dump_format_page(&dump,64,text,sizeof(text))==ESP_ERR_INVALID_ARG&&text[0]==0);
+ assert(nfc_mfc_dump_format_page(&dump,SIZE_MAX,text,sizeof(text))==ESP_ERR_INVALID_ARG);
+ assert(nfc_mfc_dump_format_page(NULL,0,text,sizeof(text))==ESP_ERR_INVALID_ARG);
+ assert(nfc_mfc_dump_format_page(&dump,0,NULL,0)==ESP_ERR_INVALID_ARG);
+ dump.sector_count=39;assert(nfc_mfc_dump_format_page(&dump,0,text,sizeof(text))==ESP_ERR_INVALID_ARG);
+ dump.total_blocks=257;assert(nfc_mfc_dump_format_page(&dump,0,text,sizeof(text))==ESP_ERR_INVALID_ARG);
+}
 int main(void) {
+ test_format_page();
  const nfc_mfc_dump_callbacks_t callbacks={.cancel=cancel};
  static nfc_mfc_dump_result_t dump;
  nfc_iso14443a_data_t card={.uid={0x04,0x11,0x22,0x33,0x44,0x55,0x66},.uid_len=7,.atqa={4,0}};
+ card.sak=8;
+ for(int failure=0;failure<3;failure++) {
+  reset(&card);fail_power=failure==0;empty_dictionary=failure==1;fail_field=failure==2;
+  const hb_nfc_err_t expected=failure==0?HB_NFC_ERR_INTERNAL:failure==1?HB_NFC_ERR_NOT_FOUND:HB_NFC_ERR_FIELD;
+  memset(&dump,0xAA,sizeof(dump));
+  assert(nfc_mfc_dump_read(&card,&callbacks,&dump)==expected);
+  assert(dump.err==expected && dump.blocks_read==0 && !dump.emulation_ready);
+  assert(power_count==0 && field_count==0 && reads==0 && auths==0);
+ }
  const uint8_t sak[]={9,8,0x18};const int blocks[]={20,64,256};const int sectors[]={5,16,40};
  assert(nfc_mfc_dump_first_block(31)==124 && nfc_mfc_dump_first_block(32)==128);
  assert(nfc_mfc_dump_first_block(39)==240 && nfc_mfc_dump_block_sector(255)==39);
@@ -122,13 +173,26 @@ int main(void) {
   assert(dump.total_blocks==blocks[i] && dump.blocks_read==blocks[i]);
   assert(dump.sector_count==sectors[i] && dump.sectors_complete==sectors[i]);
   assert(dump.keys_a_found==sectors[i] && dump.keys_b_found==sectors[i] && dump.emulation_ready);
+  sd_available=false;dump.saved=true;
+  unsigned old_opens=file_opens, old_releases=sd_releases;
+  assert(nfc_mfc_dump_save(&card,&dump)==ESP_ERR_INVALID_STATE && !dump.saved);
+  assert(file_opens==old_opens && sd_releases==old_releases && !sd_leased);
+  sd_available=true;
   fail_bin_open=true;
   assert(nfc_mfc_dump_save(&card,&dump)==ESP_FAIL && !dump.saved);
   assert(access(dump.nfc_path,F_OK)!=0 && access(dump.bin_path,F_OK)!=0);
+  assert(!sd_leased && sd_releases==old_releases+1);
   fail_bin_open=false;
   assert(nfc_mfc_dump_save(&card,&dump)==ESP_OK && dump.saved);
+  assert(!sd_leased && sd_releases==old_releases+2);
   struct stat info;assert(stat(dump.bin_path,&info)==0 && info.st_size==blocks[i]*16);
   char *profile=load(dump.nfc_path);assert(!strstr(profile,"??"));free(profile);
+  char preserved[NFC_MFC_PATH_MAX];strcpy(preserved,dump.nfc_path);
+  fail_close=true;
+  assert(nfc_mfc_dump_save(&card,&dump)==ESP_FAIL && !dump.saved);
+  assert(!sd_leased && sd_releases==old_releases+3);
+  assert(access(preserved,F_OK)==0 && access(dump.nfc_path,F_OK)!=0);
+  fail_close=false;
  }
  card.sak=8;reset(&card);b_readable=true;
  assert(nfc_mfc_dump_read(&card,&callbacks,&dump)==HB_NFC_OK);

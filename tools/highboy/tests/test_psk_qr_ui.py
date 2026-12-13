@@ -37,7 +37,8 @@ def write(name, text):
 
 for name in ("esp_log.h", "esp_heap_caps.h", "host_link_sec.h", "host_link_ble.h", "host_link.h",
              "host_pc_monitor.h", "ui_theme.h", "ui_chrome.h", "ui_manager.h", "ui_feedback.h",
-             "ui_metrics.h", "st7789.h", "led_control.h"):
+             "ui_metrics.h", "st7789.h", "led_control.h", "companion_session.h", "ui_list.h", "c5_status_ui.h", "c5_update_ui.h",
+             "notify_ui.h", "power_policy.h"):
     write(name, "#pragma once\n")
 
 common = r"""
@@ -135,8 +136,52 @@ static bool host_pc_monitor_get(host_pc_monitor_snapshot_t *out) {
 #define lv_obj_add_event_cb add_event
 #define free free_checked
 """
+common += r"""
+typedef int esp_err_t;
+#define ESP_ERR_NO_MEM 0x101
+#define SPI_HOST_WEB_IP_LEN 16
+typedef enum {COMPANION_TRANSPORT_BLE,COMPANION_TRANSPORT_WEB,COMPANION_TRANSPORT_COUNT} companion_transport_t;
+typedef enum {COMPANION_SESSION_IDLE,COMPANION_SESSION_STARTING,COMPANION_SESSION_WAITING,COMPANION_SESSION_CONNECTED,COMPANION_SESSION_STOPPING,COMPANION_SESSION_ERROR,COMPANION_SESSION_COUNT} companion_session_state_t;
+typedef struct {companion_transport_t transport; companion_session_state_t state; bool is_exclusive; int error;char address[16];} companion_session_snapshot_t;
+#define SCREEN_C5_CONSOLE 3
+#define SCREEN_C5_UPDATE 4
+#define SCREEN_C5_STATUS 5
+#define SCREEN_POWER 6
+#define SCREEN_DEEP_SLEEP 7
+#define NOTIFY_WARNING 1
+typedef enum {COMPANION_C5_ACTION_NONE,COMPANION_C5_ACTION_CONSOLE,COMPANION_C5_ACTION_UPDATE,COMPANION_C5_ACTION_SYNC,COMPANION_C5_ACTION_REBOOT} companion_c5_action_t;
+typedef enum {C5_STATUS_ACTION_SYNC,C5_STATUS_ACTION_REBOOT,C5_STATUS_ACTION_DOWNLOAD} c5_status_action_t;
+static companion_c5_action_t companion_session_take_c5_request(void) {return COMPANION_C5_ACTION_NONE;}
+static bool companion_session_take_power_off_request(void) {return false;}
+static bool companion_session_take_deep_sleep_request(void) {return false;}
+static void power_policy_shutdown_confirmed(void) {abort();}
+static int ui_c5_update_start_confirmed(void) {abort();}
+static int ui_c5_status_run_maintenance(c5_status_action_t action) {(void)action;abort();}
+static void notify(int level,const char *message) {(void)level;(void)message;abort();}
+static unsigned object_calls, fail_object;
+static lv_obj_t *create_object(lv_obj_t *parent) {
+ if(++object_calls==fail_object)return NULL;return lv_obj_create(parent);
+}
+static lv_obj_t *create_label(lv_obj_t *parent) {
+ if(++object_calls==fail_object)return NULL;return lv_label_create(parent);
+}
+static companion_session_snapshot_t snapshot;
+static bool fail_row;
+static void companion_session_get(companion_session_snapshot_t *out) {*out=snapshot;}
+static bool companion_session_is_exclusive(void) {return snapshot.is_exclusive;}
+static void companion_session_stop(void) {++stops;snapshot.state=COMPANION_SESSION_STOPPING;}
+static int companion_session_start(companion_transport_t mode) {++starts;if(ble_error)return ESP_ERR_NO_MEM;snapshot=(companion_session_snapshot_t){.transport=mode,.state=COMPANION_SESSION_STARTING,.is_exclusive=true};return 0;}
+static const char *esp_err_to_name(int error) {(void)error;return "ESP_ERR_NO_MEM";}
+typedef struct {const char *title,*detail;} ui_list_entry_t;
+typedef struct {lv_obj_t *root;} ui_list_row_t;
+static lv_obj_t *ui_list_create(lv_obj_t *parent) {lv_obj_t *o=lv_obj_create(parent);lv_obj_set_size(o,lv_pct(100),ui_screen_h()-74);lv_obj_set_pos(o,0,42);lv_obj_set_style_border_width(o,0,0);return o;}
+static ui_list_row_t ui_list_row_create(lv_obj_t *parent,const ui_list_entry_t *entry) {if(fail_row)return (ui_list_row_t){0};lv_obj_t *o=lv_obj_create(parent);lv_obj_set_width(o,lv_pct(100));lv_obj_t *l=lv_label_create(o);lv_label_set_text(l,entry->title);return (ui_list_row_t){o};}
+static void ui_list_row_focus(lv_obj_t *row,bool focus) {(void)row;(void)focus;}
+"""
 common += f'#include "{UI}/components/scroll/ui_scroll.c"\n'
+common += "#define lv_obj_create create_object\n#define lv_label_create create_label\n"
 common += f'#include "{UI}/components/psk_qr/psk_qr_ui.c"\n'
+common += "#undef lv_obj_create\n#undef lv_label_create\n"
 common += r"""
 #undef free
 #undef lv_obj_add_event_cb
@@ -201,8 +246,8 @@ for kind, source in (("companion", "bluetooth/ble_companion_ui.c"), ("monitor", 
 #define OPEN ui_companion_pairing_open
 #define STOP ui_companion_pairing_stop
 #define BODY s_body
-static void key(void) {input_event_t ev={INPUT_ACTION_PRESS,INPUT_BTN_OK};companion_input(&ev,NULL);}
-static void update(void) {phase_timer_cb(s_phase_timer);}
+static void key(void) {input_event_t ev={INPUT_ACTION_PRESS,INPUT_BTN_OK};input(&ev,NULL);}
+static void update(void) {poll(s_timer);}
 """
     else:
         code += r"""
@@ -244,12 +289,55 @@ int main(int argc,char **argv) {
       view=lv_obj_get_child(BODY,0);lv_obj_update_layout(s_screen);inside(view,&bounds);
       assert(!lv_obj_has_flag(lv_obj_get_child(view,KEY_INDEX),LV_OBJ_FLAG_HIDDEN));key();close_screen(blank);fail_alloc=0;
     }
+    for(unsigned failure=1;failure<=5;failure++) {
+      object_calls=0;fail_object=failure;unsigned before=starts;OPEN();
+      assert(live==0 && starts==before && s_timer==NULL);key();close_screen(blank);
+      fail_object=0;
+    }
     fail_event=true;OPEN();assert(live==0);close_screen(blank);fail_event=false;
     psk_error=true;OPEN();assert(live==0);view=lv_obj_get_child(BODY,0);lv_obj_update_layout(s_screen);inside(view,&bounds);close_screen(blank);psk_error=false;
     ble_error=true;OPEN();view=lv_obj_get_child(BODY,0);check_qr(view);key();close_screen(blank);ble_error=false;
     fail_timer=true;unsigned old_starts=starts;OPEN();assert(starts==old_starts);close_screen(blank);fail_timer=false;
   }
   puts("PASS: real LVGL QR/screens, portrait/landscape, light/dark themes, quiet zone, text toggle, allocation failures, navigation and cleanup");
+}
+"""
+    if kind == "companion":
+        code = code[:code.index('static void close_screen')]+r"""
+static void press(unsigned button) {input_event_t ev={INPUT_ACTION_PRESS,button};input(&ev,NULL);}
+static void close_screen(lv_obj_t *blank) {snapshot.is_exclusive=false;STOP();lv_screen_load(blank);lv_obj_delete(s_screen);assert(live==0);}
+int main(int argc,char **argv) {
+ assert(argc==2);lv_init();lv_display_t *display=lv_display_create(240,320);
+ _Alignas(LV_DRAW_BUF_ALIGN) static uint8_t pixels[320*40*2];lv_display_set_buffers(display,pixels,NULL,sizeof(pixels),LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(display,flush);
+ lv_obj_t *blank=lv_obj_create(NULL);lv_screen_load(blank);
+ for(unsigned rotation=0;rotation<2;rotation++)for(unsigned mode=0;mode<2;mode++) {
+  lv_display_set_resolution(display,rotation?320:240,rotation?240:320);
+  current_theme.text_main=lv_color_hex(0xffffff);current_theme.text_secondary=lv_color_hex(0xaaaaaa);
+  snapshot=(companion_session_snapshot_t){0};OPEN();assert(live==0);
+  if(mode)press(INPUT_BTN_DOWN);press(INPUT_BTN_OK);assert(snapshot.is_exclusive);
+  snapshot.state=COMPANION_SESSION_WAITING;strcpy(snapshot.address,"192.168.1.123");poll(NULL);tick();lv_obj_update_layout(s_screen);
+  assert(s_pair_view && live==1);
+  lv_area_t bounds={0,42,ui_screen_w()-1,ui_screen_h()-33};inside(s_pair_view,&bounds);
+  press(INPUT_BTN_OK);lv_obj_update_layout(s_screen);inside(s_pair_view,&bounds);press(INPUT_BTN_OK);
+  char name[512];snprintf(name,sizeof(name),"%s-%u-%u.ppm",argv[1],rotation,mode);save_image(name);
+  snapshot.state=COMPANION_SESSION_CONNECTED;poll(NULL);tick();assert(live==0);inside(s_body,&bounds);
+  unsigned before=backs;press(INPUT_BTN_BACK);assert(backs==before && s_wants_exit);
+  poll(NULL);assert(backs==before);snapshot.is_exclusive=false;snapshot.state=COMPANION_SESSION_IDLE;poll(NULL);assert(backs==before+1);
+  close_screen(blank);
+  for(unsigned failure=1;failure<=5;failure++) {
+   snapshot=(companion_session_snapshot_t){0};OPEN();press(INPUT_BTN_OK);
+   object_calls=0;fail_object=failure;snapshot.state=COMPANION_SESSION_WAITING;
+   unsigned before_stop=stops;poll(NULL);
+   assert(!s_pair_view && live==0 && s_wants_exit && stops==before_stop+1);
+   unsigned before_exit=backs;poll(NULL);assert(backs==before_exit);
+   snapshot.is_exclusive=false;poll(NULL);assert(backs==before_exit+1);
+   fail_object=0;close_screen(blank);
+  }
+  fail_timer=true;unsigned old=starts;OPEN();press(INPUT_BTN_OK);assert(starts==old);close_screen(blank);fail_timer=false;
+  fail_row=true;old=starts;OPEN();press(INPUT_BTN_OK);assert(starts==old && !s_can_start);close_screen(blank);fail_row=false;
+  ble_error=true;OPEN();press(INPUT_BTN_OK);assert(s_start_failed);poll(NULL);close_screen(blank);ble_error=false;
+ }
+ puts("PASS: Companion BLE/Web selection, QR both orientations, asynchronous BACK, startup/timer failures and cleanup");
 }
 """
     test = write(kind + ".c", code)

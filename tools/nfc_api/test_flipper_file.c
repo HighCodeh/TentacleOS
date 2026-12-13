@@ -96,5 +96,35 @@ int main(int argc, char **argv) {
   assert(fclose(oversized_comment) == 0);
   assert(nfc_flipper_file_load_classic(argv[1], &card) != ESP_OK);
   assert(nfc_flipper_file_load_classic(NULL, &card) == ESP_ERR_INVALID_ARG);
+  char binary_path[512];
+  assert(snprintf(binary_path, sizeof(binary_path), "%s.bin", argv[1]) < (int)sizeof(binary_path));
+  for (size_t length = 1023; length <= 1025; ++length) {
+    FILE *binary = fopen(binary_path, "wb");
+    assert(binary);
+    for (size_t index = 0; index < length; ++index)
+      assert(fputc((int)(index & 255), binary) != EOF);
+    assert(fclose(binary) == 0);
+    memset(&card, 0xa5, sizeof(card));
+    esp_err_t error = nfc_flipper_file_load_classic_dump(binary_path, &card);
+    if (length != 1024) {
+      assert(error == ESP_ERR_INVALID_SIZE);
+      mfc_emu_card_data_t zero = {0};
+      assert(memcmp(&card, &zero, sizeof(card)) == 0);
+    } else {
+      assert(error == ESP_OK && card.uid_len == 4 && card.uid[3] == 3);
+      assert(card.total_blocks == 64 && card.sector_count == 16 && card.sak == 8);
+      for (int sector = 0; sector < 16; ++sector) {
+        assert(card.keys[sector].key_a[0] == (uint8_t)((sector * 4 + 3) * 16));
+        assert(card.keys[sector].key_b[0] == (uint8_t)((sector * 4 + 3) * 16 + 10));
+        assert(card.keys[sector].key_a_known && card.keys[sector].key_b_known);
+      }
+    }
+  }
+  fixture(argv[1], "1K", 64, 0);
+  assert(nfc_flipper_file_load_classic_dump(argv[1], &card) == ESP_OK);
+  assert(card.uid_len == 7);
+  assert(nfc_flipper_file_load_classic_dump(NULL, &card) == ESP_ERR_INVALID_ARG);
+  assert(nfc_flipper_file_load_classic_dump(binary_path, NULL) == ESP_ERR_INVALID_ARG);
+  assert(remove(binary_path) == 0);
   puts("Classic .nfc: Mini/1K/4K, geometry, UID, ATQA, malformed and incomplete files passed");
 }

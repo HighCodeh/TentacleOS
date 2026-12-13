@@ -36,6 +36,7 @@ for name,timer in (("mqtt","s_refresh"),("rnode","s_refresh_timer"),("telemetry"
 static lv_obj_t *s_screen;
 static unsigned stops;
 static void lora_lab_stop(void) {++stops;}
+static void mt_mod_traceroute_cancel(void) {++stops;}
 static void tick(lv_timer_t *t) {(void)t;}
 """+f"static lv_timer_t *{timer};\n"
  code+=function(f"void ui_lora_{name}_close(")+function("static void screen_deleted(")
@@ -53,7 +54,7 @@ int main(void) {{
   lv_obj_t *old=s_screen,*blank=lv_obj_create(NULL);lv_screen_load(blank);lv_obj_delete(old);
   assert(!s_screen&&!{timer});
  }}
- assert(stops=={8 if name=='rnode' else 0});
+ assert(stops=={8 if name in ('rnode','traceroute') else 0});
  puts("PASS: {name} explicit close and delete fallback");
 }}
 """

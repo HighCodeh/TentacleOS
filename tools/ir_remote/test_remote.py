@@ -99,6 +99,12 @@ def main():
             path = tmp / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(NOTICE + content)
+        bridge = (ROOT / "firmware_c5/components/Service/spi_bridge/spi_bridge.c").read_text()
+        classifier = bridge[bridge.index("typedef enum {\n  SPI_TRANSPORT_DROP"):bridge.index("static void bridge_task(void *pvParameters) {")]
+        publication = bridge[bridge.index("    if (!tx_ready) {"):bridge.index("queue_response:")].replace("publish_response:", "")
+        fixture = (ROOT / "tools/ir_remote/test_transport_cache.c").read_text()
+        fixture = fixture.replace("/* CLASSIFIER */", classifier).replace("/* PUBLICATION */", publication)
+        (tmp / "transport_cache_fixture.h").write_text(fixture)
         c5 = ROOT / "firmware_c5/components/Service/ir_remote"
         p4 = ROOT / "firmware_p4/components/Service/ir"
         (tmp / "c5.c").write_text(NOTICE + '#include "ir_remote.c"\nvoid test_c5_tick(void) { poll_once(); }\n')

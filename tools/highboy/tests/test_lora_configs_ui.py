@@ -59,27 +59,27 @@ static bool alerts_enabled;
 static bool lora_notify_ui_enabled(void) { return alerts_enabled; }
 static int lora_notify_ui_set_enabled(bool enabled) { ++saves; if(save_error)return save_error; alerts_enabled=enabled;return 0; }
 static meshcore_radio_prefs_t stored;
-static int mt_selected;
+static int mt_selected, mt_region_selected;
 static int lora_session_active(void) {return active;}
 static int meshcore_load_radio_prefs(meshcore_radio_prefs_t *out) {*out=stored;return 0;}
 static int meshcore_save_radio_prefs(const meshcore_radio_prefs_t *prefs) {
  ++saves;if(save_error)return save_error;stored=*prefs;return 0;
 }
-static mt_region_t mt_region_current(void) {return MT_REGION_US;}
+static mt_region_t mt_region_current(void) {return (mt_region_t)mt_region_selected;}
 static mt_preset_t mt_preset_current(void) {return mt_selected;}
 static const mt_region_info_t *mt_region_info(mt_region_t id) {(void)id;static const mt_region_info_t r={.name="US"};return &r;}
 static const mt_preset_info_t *mt_preset_info(mt_preset_t id) {(void)id;static const mt_preset_info_t p={.name="LONG_FAST"};return &p;}
 static int mt_role_current(void) {return 0;}
 static int mt_region_count(void) {return 3;}
 static int mt_preset_count(void) {return 10;}
-static void mt_region_set(mt_region_t id) {(void)id;}
+static int mt_region_save(mt_region_t id) {++saves;if(save_error)return save_error;mt_region_selected=id;return 0;}
 static int mt_preset_save(mt_preset_t id) {++saves;if(save_error)return save_error;mt_selected=id;return 0;}
 static void build_screen(void);
 '''
 # Native headers declare these fixtures with external linkage.
 for name in ['meshcore_load_radio_prefs','meshcore_save_radio_prefs','mt_region_current',
              'mt_preset_current','mt_region_info','mt_preset_info','mt_region_count',
-             'mt_preset_count','mt_region_set','mt_preset_save']:
+             'mt_preset_count','mt_region_save','mt_preset_save']:
     import re
     code=re.sub(r'static (?=[^;{}\n]+\b'+name+r'\()', '', code)
 source=(UI/'screens/lora/lora_chat_ui.c').read_text()
@@ -153,6 +153,8 @@ int main(void) {
   save_error=0;cycle_config(0,-1);assert(stored.sf==MESHCORE_SF && stored.freq_hz==869525000);
   active=2;build_screen();assert(s_menu.item_count==5);layout();
   assert(is_alert_setting(CFG_ALERTS)); toggle_alerts(CFG_ALERTS);assert(alerts_enabled);toggle_alerts(CFG_ALERTS);assert(!alerts_enabled);
+  mt_region_selected=0;s_cfg_region=0;save_error=1;cycle_config(CFG_REGION,1);assert(mt_region_selected==0&&s_cfg_region==0);
+  save_error=0;cycle_config(CFG_REGION,1);assert(mt_region_selected==1&&s_cfg_region==1);
   mt_selected=0;s_cfg_preset=0;save_error=1;cycle_config(CFG_PRESET,1);assert(mt_selected==0 && s_cfg_preset==0);
   save_error=0;cycle_config(CFG_PRESET,1);assert(mt_selected==1 && s_cfg_preset==1);
  }

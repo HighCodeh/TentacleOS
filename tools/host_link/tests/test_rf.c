@@ -126,10 +126,36 @@ int main(void) {
     else assert(output[14]==0 && output[15]==0 && output[16]==0);
     assert(s_locks==0 && rf_frontend_get_mode()==RF_FRONTEND_IDLE);
   }
-  payload[0]=0;
+  hb_nfc_card_data_t captured;uint32_t ticket=0;
+  assert(host_rf_identified_snapshot(&captured,&ticket)==ESP_OK&&ticket&&captured.protocol==HB_PROTO_ISO15693);
+  uint32_t old_ticket=ticket;captured.protocol=HB_PROTO_UNKNOWN;
+  assert(host_rf_identified_snapshot(&captured,&ticket)==ESP_OK&&captured.protocol==HB_PROTO_ISO15693);
+  host_rf_stop();memset(&captured,0xAA,sizeof(captured));ticket=99;
+  assert(host_rf_identified_snapshot(&captured,&ticket)==ESP_ERR_INVALID_STATE&&!ticket);
+  hb_nfc_card_data_t empty={0};assert(memcmp(&captured,&empty,sizeof(empty))==0);
+  assert(host_rf_identified_snapshot(NULL,&ticket)==ESP_ERR_INVALID_ARG&&!ticket);
+  payload[0]=0;assert(host_rf_handle(&request)==SPI_STATUS_OK);
+  assert(host_rf_identified_snapshot(&captured,&ticket)==ESP_OK&&ticket!=old_ticket);
+  uint8_t identified[HOST_RF_IDENTIFIED_RESPONSE_MAX+1];
+  request.command=SPI_ID_NFC_READ_IDENTIFIED;request.out=identified;
+  request.capacity=HOST_RF_IDENTIFIED_RESPONSE_MAX-1;
+  assert(host_rf_handle(&request)==SPI_STATUS_INVALID_ARG);
+  assert(host_rf_identified_snapshot(&captured,&ticket)==ESP_ERR_INVALID_STATE);
+  request.capacity=HOST_RF_IDENTIFIED_RESPONSE_MAX;memset(identified,0xAA,sizeof(identified));
+  assert(host_rf_handle(&request)==SPI_STATUS_OK&&request.out_length==HOST_RF_IDENTIFIED_RESPONSE_MAX);
+  assert(host_rf_identified_snapshot(&captured,&ticket)==ESP_OK);
+  uint32_t wire_ticket=(uint32_t)identified[17]|((uint32_t)identified[18]<<8)|
+      ((uint32_t)identified[19]<<16)|((uint32_t)identified[20]<<24);
+  assert(wire_ticket==ticket&&ticket&&identified[21]==0xAA);
+  s_poll_error=ESP_ERR_NOT_FOUND;
+  assert(host_rf_handle(&request)==SPI_STATUS_OK&&request.out_length==1&&identified[0]==0);
+  assert(host_rf_identified_snapshot(&captured,&ticket)==ESP_ERR_INVALID_STATE);
+  s_poll_error=ESP_OK;
+  request.command=SPI_ID_NFC_READ;request.out=output;request.capacity=HOST_RF_RESPONSE_MAX;
   unsigned reads=s_reads;
   assert(rf_frontend_claim(RF_FRONTEND_NFC_13MHZ)==ESP_OK);
   assert(host_rf_handle(&request)==SPI_STATUS_BUSY && s_reads==reads);
+  assert(host_rf_identified_snapshot(&captured,&ticket)==ESP_ERR_INVALID_STATE&&!ticket);
   rf_frontend_release(RF_FRONTEND_NFC_13MHZ);
   request.capacity=16; assert(host_rf_handle(&request)==SPI_STATUS_INVALID_ARG); request.capacity=17;
   request.payload=NULL; assert(host_rf_handle(&request)==SPI_STATUS_INVALID_ARG); request.payload=payload;
@@ -144,6 +170,7 @@ int main(void) {
   s_pm_error=ESP_FAIL; assert(host_rf_handle(&request)==SPI_STATUS_ERROR && s_locks==0); s_pm_error=ESP_OK;
   s_off_error=ESP_FAIL;
   assert(host_rf_handle(&request)==SPI_STATUS_ERROR && request.out_length==0 && s_locks==1);
+  assert(host_rf_identified_snapshot(&captured,&ticket)==ESP_ERR_INVALID_STATE&&!ticket);
   assert(rf_frontend_claim(RF_FRONTEND_LF_125KHZ)==ESP_ERR_INVALID_STATE);
   request.command=SPI_ID_NFC_STATUS; request.length=0;
   assert(host_rf_handle(&request)==SPI_STATUS_OK && output[0]==1 && output[1]==RF_FRONTEND_NFC_13MHZ);

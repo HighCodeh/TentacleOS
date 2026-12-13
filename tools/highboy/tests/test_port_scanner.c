@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
+typedef int res_handle_t;
 #include "port_scanner.h"
 #include "spi_protocol.h"
 #define ESP_OK 0
@@ -52,7 +53,6 @@ typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(lock) ((void)(lock))
 #define portEXIT_CRITICAL(lock) ((void)(lock))
-typedef int res_handle_t;
 typedef struct { int id, owner_kind; void (*on_revoke)(void *); } res_request_t;
 static int64_t clock_us;
 static unsigned starts, stops, polls, batches, scanned_ports, allocs, fail_alloc;
@@ -109,6 +109,7 @@ static int xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *), const char *name,
   pending = fn; pending_arg = argument; return pdPASS;
 }
 static void vTaskDeleteWithCaps(void *unused) {}
+static bool resource_handle_valid(res_handle_t handle) { return handle == 1 && has_radio; }
 static esp_err_t resource_acquire(const res_request_t *request, res_handle_t *handle) {
   assert(!has_radio); if (radio_fails) return ESP_FAIL; has_radio = true; *handle = 1; return ESP_OK;
 }
@@ -397,6 +398,25 @@ int main(void) {
   reset(); config.target_mode=PORT_SCANNER_LOCAL; run(&config);
   assert(s_status.state==PORT_SCANNER_DONE && s_status.hosts_done==254 && scanned_ports==508);
   config.target_mode=PORT_SCANNER_GATEWAY;
+  reset();
+  assert(port_scanner_start_with_lease(&config, RES_HANDLE_NONE)==ESP_ERR_INVALID_STATE);
+  assert(port_scanner_start_with_lease(&config, 1)==ESP_ERR_INVALID_STATE);
+  has_radio=true;
+  assert(port_scanner_start_with_lease(&config, 1)==ESP_OK);
+  assert(port_scanner_start_with_lease(&config, 1)==ESP_ERR_INVALID_STATE);
+  void (*borrowed_worker)(void *)=pending; pending=NULL; borrowed_worker(pending_arg);
+  assert(s_status.state==PORT_SCANNER_DONE && has_radio && !has_power && starts>0);
+  has_radio=false;
+  reset(); has_radio=true; cancel_batch=1; busy_polls=5;
+  assert(port_scanner_start_with_lease(&config, 1)==ESP_OK);
+  borrowed_worker=pending; pending=NULL; borrowed_worker(pending_arg);
+  assert(s_status.state==PORT_SCANNER_CANCELLED && has_radio && !has_power && stops>0);
+  has_radio=false;
+  reset(); has_radio=true;
+  assert(port_scanner_start_with_lease(&config, 1)==ESP_OK);
+  has_radio=false;
+  borrowed_worker=pending; pending=NULL; borrowed_worker(pending_arg);
+  assert(s_status.error==ESP_ERR_INVALID_STATE && starts==0 && !has_power);
   reset(); radio_fails=true; run(&config); assert(s_status.error==ESP_FAIL && starts==0);
   reset(); power_fails=true; run(&config); assert(s_status.error==ESP_FAIL && starts==0);
   reset(); bad_count=true; run(&config); assert(s_status.error==ESP_ERR_INVALID_RESPONSE);

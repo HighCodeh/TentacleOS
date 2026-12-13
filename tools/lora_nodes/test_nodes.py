@@ -48,7 +48,15 @@ static inline void test_log(const char *format, ...) {(void)format;}
 ''')
         (work/'freertos').mkdir()
         (work/'freertos/FreeRTOS.h').write_text('#pragma once\n#include <stdint.h>\n#define portTICK_PERIOD_MS 1\n#define EXT_RAM_BSS_ATTR\n')
+        (work/'nvs.h').write_text('#pragma once\n#define ESP_ERR_NVS_NOT_FOUND 0x1102\n')
+        (work/'esp_heap_caps.h').write_text('#pragma once\n#include <stddef.h>\n#define MALLOC_CAP_SPIRAM 1\n#define MALLOC_CAP_8BIT 2\nvoid *test_channel_alloc(size_t count,size_t size,int caps);\n#define heap_caps_calloc test_channel_alloc\n')
+        (work/'esp_random.h').write_text('#pragma once\n#include <stddef.h>\n#include <string.h>\nstatic inline void esp_fill_random(void *data,size_t length){memset(data,0x7e,length);}\n')
+        with (work/'freertos/FreeRTOS.h').open('a') as header:
+            header.write('#include <pthread.h>\n#include <assert.h>\ntypedef pthread_mutex_t portMUX_TYPE;\n#define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER\n#define portENTER_CRITICAL(lock) assert(pthread_mutex_lock(lock)==0)\n#define portEXIT_CRITICAL(lock) assert(pthread_mutex_unlock(lock)==0)\n')
         (work/'freertos/task.h').write_text('uint32_t xTaskGetTickCount(void);\n')
+        notice = (HERE/'test_nodes.c').read_text().split('#include',1)[0]
+        for header in work.rglob('*.h'):
+            header.write_text(notice + header.read_text())
         session = (LORA/'session/lora_session.c').read_text()
         prefix = session[:session.index('static esp_err_t start_protocol(')]
         prefix = '\n'.join(line for line in prefix.splitlines() if not line.startswith('#include'))

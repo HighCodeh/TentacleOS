@@ -21,6 +21,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[3]
 source = (root / "firmware_p4/components/Drivers/header_spi/header_spi.c").read_text()
+notice = source.split("#include", 1)[0]
 source = re.sub(r'^#include .*$', '', source, flags=re.M)
 fixture = r"""
 #include <assert.h>
@@ -57,16 +58,16 @@ typedef struct { size_t length; const void *tx_buffer; void *rx_buffer; } spi_tr
 #define ESP_LOGI(tag, ...) ((void)(tag))
 #define ESP_LOGE(tag, ...) ((void)(tag))
 static bool locked, owned, hold, cs_high = true;
-static int add_error, transfer_error, acquire_error, remove_error;
+static int add_error, transfer_error, acquire_error, remove_error, pin_error, release_error;
 static bool spi_bus_lock_take(uint32_t timeout) { assert(timeout && !locked); locked=true; return true; }
 static void spi_bus_lock_give(void) { assert(locked && !owned); locked=false; }
 static int power_manager_no_sleep_acquire(void) { assert(!hold); hold=true; return 0; }
-static int power_manager_no_sleep_release(void) { assert(hold); hold=false; return 0; }
+static int power_manager_no_sleep_release(void) { assert(hold); if(release_error)return release_error;hold=false;return 0; }
 static int gpio_set_level(int pin, int level) {
   if (pin == 25) { if (!level) assert(locked && owned); cs_high=level; }
   return 0;
 }
-static int gpio_config(const gpio_config_t *config) { assert(config); return 0; }
+static int gpio_config(const gpio_config_t *config) { assert(config);return pin_error; }
 static int spi_bus_add_device(int host, const spi_device_interface_config_t *config, void **out) {
   assert(host == 2 && locked && hold && cs_high);
   /* Hardware CS slots are occupied by internal peripherals. */
@@ -115,12 +116,22 @@ int main(void) {
   remove_error=0;
   assert(header_spi_close()==0 && !hold && !s_device);
   assert(header_spi_close()==0);
+  pin_error=ESP_ERR_INVALID_STATE;
+  assert(header_spi_open(&config)==pin_error && header_spi_is_active() && hold);
+  assert(header_spi_close()==pin_error && header_spi_is_active());
+  pin_error=0;release_error=ESP_ERR_TIMEOUT;
+  assert(header_spi_close()==release_error && header_spi_is_active() && hold);
+  release_error=0;assert(header_spi_close()==0 && !header_spi_is_active() && !hold);
+  assert(header_spi_open(&config)==0);pin_error=ESP_ERR_INVALID_STATE;
+  assert(header_spi_close()==pin_error && !s_device && header_spi_is_active() && hold);
+  assert(header_spi_open(&config)==ESP_ERR_INVALID_STATE);
+  pin_error=0;assert(header_spi_close()==0 && !header_spi_is_active());
   return 0;
 }
 """
 with tempfile.TemporaryDirectory(prefix="header-spi-test-") as directory:
     path = Path(directory)
-    (path / "test.c").write_text(fixture + source + checks)
+    (path / "test.c").write_text(notice + fixture + source + checks)
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", str(path / "test.c"),
                     "-o", str(path / "test")], check=True)

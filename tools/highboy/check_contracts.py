@@ -62,6 +62,14 @@ def main():
     headers = [(ROOT / f"firmware_{chip}/components/Service/spi_bridge/include/spi_protocol.h").read_bytes()
                for chip in ("p4", "c5")]
     require(headers[0] == headers[1], "P4/C5 SPI contract mismatch")
+    commands = {}
+    for name, category, operation in re.findall(
+            rb"(SPI_ID_\w+)\s*=\s*SPI_CMD\(\s*(SPI_CAT_\w+)\s*,\s*(0x[0-9a-fA-F]+|[0-9]+)\s*\)",
+            headers[0]):
+        key = (category, int(operation, 0))
+        require(key not in commands,
+                f"Duplicate SPI command: {name.decode()} conflicts with {commands.get(key, b'').decode()}")
+        commands[key] = name
     require(re.search(rb"#define\s+SPI_PROTOCOL_VERSION\s+2\b", headers[0]), "Unexpected SPI version")
     require(re.search(rb"#define\s+SPI_TRANSPORT_REVISION\s+1\b", headers[0]), "Unexpected SPI transport revision")
     for chip in ("p4", "c5"):
