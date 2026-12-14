@@ -63,6 +63,42 @@ with a diagnostic instead of reporting success or bypassing formatting.
 Host tests: `python3 tools/highboy/test_formatter.py` cover resolution, version
 mismatch, repeated installation and installer failure with mocked dependencies.
 
+## Host regression tests
+
+`tools/highboy/test.command` runs every registered group and returns nonzero if
+any group fails. Groups include compiled production code with SDK/HAL fixtures,
+static contracts and JavaScript tests; this is not a hardware coverage percentage.
+The shared-scroll regression targets `ui_scroll.c`, not the removed custom menu
+scrollbar. Real LVGL layout checks remain separate in `test_ui_components.py`.
+
+Prepare a Python environment explicitly; the runner does not install packages or
+silently skip missing dependencies. On macOS with Homebrew:
+
+```sh
+brew install libsodium openssl@3 pkg-config
+python3 -m venv "$(git rev-parse --git-common-dir)/highboy-tools/tests"
+. "$(git rev-parse --git-common-dir)/highboy-tools/tests/bin/activate"
+python -m pip install -r tools/host_link/requirements.txt -r tools/dependencies/requirements.txt
+export PKG_CONFIG_PATH="$(brew --prefix libsodium)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+PYTHONDONTWRITEBYTECODE=1 bash tools/highboy/test.command
+python3 tools/sdmmc/test_sdmmc.py --idf "$HOME/esp/v6.1/esp-idf"
+```
+
+The explicit pkg-config paths matter when MacPorts' `pkg-config` precedes
+Homebrew on PATH. On Linux install `build-essential`, `clang`, `pkg-config`,
+`libsodium-dev` and `libssl-dev`, then use the same Python requirements and runner.
+Node.js is also required. The scripts resolve cJSON through the host dependency
+project; firmware builds keep their separate IDF environment.
+
+Validation on 2026-12-14: all 155 registered groups passed on macOS/arm64
+with Python 3.15.2, Node 26.13.1 and Apple Clang 21.0.0, after installing
+the Python requirements in an isolated environment and exposing Homebrew native
+libraries to pkg-config. The separate SDMMC regression also passed. Linux CI
+and physical-device behavior were not exercised in this run.
+
+A passing host run does not establish hardware timing, RF performance, flash
+recovery on a physical device or runtime heap behavior. Record those separately.
+
 ## Ownership and layout
 
 This is an editable source repository, not another generated `integrated_*/source`
