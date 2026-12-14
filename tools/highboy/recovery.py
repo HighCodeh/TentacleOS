@@ -27,14 +27,14 @@ import tempfile
 import verify_package
 
 ROOT = Path(__file__).resolve().parents[2]
-FLASH_SIZE = 0x800000
+FLASH_SIZE = {'P4': 0x1000000, 'C5': 0x800000}
 BOOT_OFFSET = 0x2000
 TABLE_OFFSET = 0x8000
 TABLE_SIZE = 0xc00
 SECTOR_SIZE = 0x1000
 OTA_OFFSET = 0xf000
 APP_OFFSET = 0x20000
-ASSETS = {'P4': (0x650000, 0x1b0000), 'C5': (0x630000, 0x1d0000)}
+ASSETS = {'P4': (0xc30000, 0x3d0000), 'C5': (0x630000, 0x1d0000)}
 BOUNDARY = {'schema_version': 1, 'status': 'private_recovery_review_only',
             'contains_private_device_data': True, 'deployment_approved': False,
             'device_identity_verified': False, 'security_state_verified': False,
@@ -93,13 +93,13 @@ def verify_image(data, chip):
 
 
 def validate_flash(flash, chip, candidate):
-    require(len(flash) == FLASH_SIZE, chip + ' backup must cover the full reviewed 8 MiB flash')
+    require(len(flash) == FLASH_SIZE[chip], chip + ' backup must cover the full reviewed flash')
     profile = verify_package.PROFILE[chip]
     table = flash[TABLE_OFFSET:TABLE_OFFSET + TABLE_SIZE]
     require(digest(table) == profile['partition_table_sha256'], chip + ' installed map differs from the integrated profile')
     verify_image(flash[BOOT_OFFSET:TABLE_OFFSET], chip)
     slot = active_slot(flash[OTA_OFFSET:OTA_OFFSET + 2 * SECTOR_SIZE])
-    offset = APP_OFFSET if slot == 0 else 0x320000
+    offset = APP_OFFSET + slot * profile['slot_bytes']
     verify_image(flash[offset:offset + profile['slot_bytes']], chip)
     require(0 < len(candidate) <= profile['slot_bytes'], chip + ' candidate exceeds its slot')
     verify_image(candidate, chip)
@@ -150,7 +150,7 @@ def verify(directory):
     require(report.get('candidate_manifest_sha256') == digest(files['manifest.json']), 'Candidate manifest mismatch')
     require(isinstance(report.get('targets'), dict) and set(report['targets']) == set(ASSETS), 'Missing recovery target')
     for chip, target in report['targets'].items():
-        flash = read_regular(directory / (chip + '_flash.bin'), FLASH_SIZE)
+        flash = read_regular(directory / (chip + '_flash.bin'), FLASH_SIZE[chip])
         metadata = read_json(directory / (chip + '_capture.json'))
         validate_metadata(metadata, flash, chip)
         actual = validate_flash(flash, chip, files[verify_package.PROFILE[chip]['file']])
@@ -173,7 +173,7 @@ def prepare(candidate_directory, backups, destination):
     snapshots, metadata, targets = {}, {}, {}
     for chip, backup in backups.items():
         backup = Path(backup)
-        snapshots[chip] = read_regular(backup, FLASH_SIZE)
+        snapshots[chip] = read_regular(backup, FLASH_SIZE[chip])
         metadata[chip] = read_regular(backup.parent / 'manifest.json', 1024 * 1024)
         capture = json.loads(metadata[chip], object_pairs_hook=verify_package.unique_object,
                              parse_constant=verify_package.reject_constant)

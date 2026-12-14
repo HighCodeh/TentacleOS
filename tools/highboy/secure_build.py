@@ -57,7 +57,7 @@ def signature_budget(unsigned_bytes, capacity, alignment):
             'capacity_bytes': capacity, 'signed_free_bytes': capacity - signed}
 
 
-def partition_table(path):
+def partition_table(path, flash_size=0x800000):
     types = {'app': 0, 'data': 1}
     subtypes = {'ota_0': 0x10, 'ota_1': 0x11, 'ota': 0, 'phy': 1,
                 'nvs': 2, 'coredump': 3, 'nvs_keys': 4, 'littlefs': 0x83}
@@ -70,9 +70,12 @@ def partition_table(path):
         row += [''] * (6 - len(row))
         name, kind, subtype, offset, size, flags = row
         require(name not in entries and len(name.encode()) < 16 and flags in ('', 'encrypted'), 'Invalid partition definition')
-        entry = (types[kind], subtypes[subtype], number(offset), number(size), 1 if flags else 0)
+        kind_value = types[kind] if kind in types else int(kind, 0)
+        subtype_value = subtypes[subtype] if subtype in subtypes else int(subtype, 0)
+        require(0 <= kind_value <= 0xff and 0 <= subtype_value <= 0xff, 'Invalid partition type/subtype')
+        entry = (kind_value, subtype_value, number(offset), number(size), 1 if flags else 0)
         require(entry[2] >= end and entry[2] % SECTOR == 0 and entry[3] > 0 and
-                entry[3] % SECTOR == 0 and entry[2] + entry[3] <= 0x800000,
+                entry[3] % SECTOR == 0 and entry[2] + entry[3] <= flash_size,
                 'Overlapping, unordered or unaligned partition: '+name)
         end = entry[2] + entry[3]
         entries[name] = entry
@@ -95,7 +98,7 @@ def audit_artifacts(target, config_path, baseline_path, images):
         recovery.verify_image(images[name], chip)
     expected, by_name = partition_table(ROOT/'tools/highboy/security_profiles'/f'partitions-{target}.csv')
     require(images['partitions'] == expected, 'Factory partition map differs from reviewed source')
-    _, installed = partition_table(ROOT/f'firmware_{target}/partitions.csv')
+    _, installed = partition_table(ROOT/f'firmware_{target}/partitions.csv', flash_size=0x1000000 if target == 'p4' else 0x800000)
     for name, original in installed.items():
         actual = by_name.get(name)
         require(actual is not None and actual[:2] == original[:2] and actual[3] == original[3],

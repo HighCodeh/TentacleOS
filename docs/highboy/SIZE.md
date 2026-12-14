@@ -23,9 +23,10 @@ that same source tree; the changed P4 libsodium compile policy is the comparison
 variable. Existing partitions, features, trust identities and vendor sources
 are unchanged. This is build evidence, not runtime performance acceptance.
 
-## Current P4 storage budget
+## Historical 8 MB P4 storage budget
 
-The scanner integration uses two 0x310000-byte OTA slots. Lossless frame
+This historical scanner integration used two 0x310000-byte OTA slots.
+The current normal P4 profile has 16 MiB flash and two 0x600000-byte OTA slots. Lossless frame
 compression reduces assets allocation by 152 KiB; 128 KiB is reassigned to the
 slots and the smaller LittleFS partition retains 68 KiB free. Decoder code is
 included in the final app size; decoded images retain their existing RAM usage.

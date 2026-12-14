@@ -46,8 +46,8 @@ class RecoveryTests(unittest.TestCase):
             (self.candidate / profile['file']).write_bytes(image)
             self.report['targets'][chip] = dict(profile, bytes=len(image), free_bytes=profile['slot_bytes']-len(image), sha256=recovery.digest(image))
             directory = self.root / chip; directory.mkdir()
-            flash = bytearray(b'\xff' * recovery.FLASH_SIZE)
-            flash[recovery.TABLE_OFFSET:recovery.TABLE_OFFSET + recovery.TABLE_SIZE] = secure_build.partition_table(recovery.ROOT / f"firmware_{chip.lower()}/partitions.csv")[0]
+            flash = bytearray(b'\xff' * recovery.FLASH_SIZE[chip])
+            flash[recovery.TABLE_OFFSET:recovery.TABLE_OFFSET + recovery.TABLE_SIZE] = secure_build.partition_table(recovery.ROOT / f"firmware_{chip.lower()}/partitions.csv", recovery.FLASH_SIZE[chip])[0]
             assets, _ = recovery.ASSETS[chip]; flash[assets] = 0x42
             backup = directory / 'flash.bin'; backup.write_bytes(flash); self.backups[chip] = backup
             self.metadata(chip)
@@ -92,6 +92,18 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(report['targets']['P4']['app_update_offset'], 0x20000)
         self.assertEqual(report['targets']['C5']['snapshot_sha256'], recovery.digest(self.backups['C5'].read_bytes()))
         with self.assertRaises(ValueError): self.prepare()
+
+    def test_p4_second_slot_and_flash_capacity(self):
+        data = bytearray(self.backups['P4'].read_bytes())
+        sequence = 2
+        crc = binascii.crc32(struct.pack('<I', sequence), 0xffffffff) & 0xffffffff
+        struct.pack_into('<I', data, recovery.OTA_OFFSET, sequence)
+        struct.pack_into('<II', data, recovery.OTA_OFFSET + 24, 2, crc)
+        report = recovery.validate_flash(data, 'P4', b'P4 candidate')
+        self.assertEqual(report['app_update_offset'], 0x620000)
+        self.assertEqual(report['snapshot_bytes'], 0x1000000)
+        with self.assertRaisesRegex(ValueError, 'full reviewed flash'):
+            recovery.validate_flash(data[:0x800000], 'P4', b'P4 candidate')
 
     def test_corrupted_snapshot_metadata_and_map(self):
         data = bytearray(self.backups['P4'].read_bytes()); data[0] ^= 1

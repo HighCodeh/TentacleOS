@@ -22,10 +22,10 @@ from pathlib import Path
 import re
 
 PROFILE = {
-    'P4': {'file': 'TentacleOS_P4.bin', 'slot_bytes': 0x310000, 'idf_version': 'v6.1',
-           'partition_table_sha256': '7ec273c0f983ebbaa73bc56f16d8aab005e048d5a6395bdca1f2be3daa97c427'},
+    'P4': {'file': 'TentacleOS_P4.bin', 'slot_bytes': 0x600000, 'idf_version': 'v6.1',
+           'partition_table_sha256': '181e7f302249ba4bece771f2361d2ac09a42940c5becf1bb3b962447767004b7'},
     'C5': {'file': 'TentacleOS_C5.bin', 'slot_bytes': 0x300000, 'idf_version': 'v6.1',
-           'partition_table_sha256': 'f469ead809dcf7fad7e790b538fc78fb9f5a106f7e8d8ba647f8e0525d54905e'},
+           'partition_table_sha256': '815d20ffe020797a6d5d1845ca836c8826faf3c6bfb3048e1899046053dd9769'},
 }
 
 

@@ -37,7 +37,7 @@ def main():
             image.segments = [bin_image.ELFSection(b'.dram0.data', address, b'\x00' * 16)]
             image.entrypoint = address
             boot = directory / 'image-container.bin'; image.save(boot)
-            data = bytearray(b'\xff' * recovery.FLASH_SIZE)
+            data = bytearray(b'\xff' * recovery.FLASH_SIZE[chip])
             boot_data = boot.read_bytes()
             data[recovery.BOOT_OFFSET:recovery.BOOT_OFFSET + len(boot_data)] = boot_data
             table = (recovery.ROOT / ('firmware_' + chip.lower()) / 'build/partition_table/partition-table.bin').read_bytes()

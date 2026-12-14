@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 # Private paired recovery preparation
 
 The integrated build produces applications, not a factory/full-restoration image.
@@ -9,7 +26,10 @@ not flash, reset a target, generate keys or change the existing updater.
 
 Supply the complete P4 and C5 `flash.bin` backups captured by the guarded updater,
 each with its adjacent `manifest.json`, plus an app-only candidate that passes
-`verify_package.py`. Both backups must cover the reviewed 8 MiB chip profile.
+`verify_package.py`. Backups must cover the complete target: 16 MiB for P4 and 8 MiB for C5.
+The package pins the current normal partition hashes, including `ota_recovery`;
+P4 has 6 MiB app slots and C5 has 3 MiB slots. Slot 1 starts at `0x620000`
+on P4 and `0x320000` on C5. Older partition maps are rejected, not migrated.
 Use an IDF Python containing esptool; no tool/dependency is downloaded implicitly.
 
 ```sh
@@ -27,6 +47,13 @@ maps, chip/image checksums and appended SHA-256 digests for boot and selected
 apps, valid/nonpending OTA metadata, candidate slot limits and nonblank assets.
 It never treats a backup's self-declared "checked" status as sufficient evidence.
 Image integrity checks do not authenticate signatures or verify device identity.
+
+The separate `security_profiles` factory layouts remain historical 8 MiB reviews.
+They do not include the normal recovery journal and are not compatible with the
+current normal layout. `secure_build.py` must reject that mismatch; this host-test
+repair does not authorize or implement factory-security partition migration.
+The partition parser supports symbolic and numeric types/subtypes and checks the
+explicit target capacity without widening the default 8 MiB factory bound.
 
 The private output includes both complete original snapshots, their capture
 metadata, the copied verified candidate and `recovery.json`. That file records

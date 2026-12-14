@@ -76,15 +76,38 @@ class SecurityAuditTests(unittest.TestCase):
 class FactoryBuildAuditTests(unittest.TestCase):
     def test_original_and_factory_tables(self):
         for target in ('p4', 'c5'):
-            data, original = secure_build.partition_table(security.ROOT/f'firmware_{target}/partitions.csv')
+            data, original = secure_build.partition_table(security.ROOT/f'firmware_{target}/partitions.csv', 0x1000000 if target == 'p4' else 0x800000)
             self.assertEqual(hashlib.sha256(data).hexdigest(), verify_package.PROFILE[target.upper()]['partition_table_sha256'])
             _, factory = secure_build.partition_table(security.ROOT/f'tools/highboy/security_profiles/partitions-{target}.csv')
             for name in ('ota_0', 'ota_1', 'assets', 'coredump'):
-                self.assertEqual(factory[name][:4], original[name][:4])
+                if target == 'c5':
+                    self.assertEqual(factory[name][:4], original[name][:4])
+                else:
+                    self.assertNotEqual(factory[name][2:4], original[name][2:4])
+            self.assertEqual(original['ota_recovery'][1], 0x40)
             self.assertEqual(factory['nvs_keys'][2:5], (0x1a000, 0x1000, 1))
             self.assertEqual(factory['nvs'][4], 0)
             self.assertEqual(factory['assets'][4], 1)
             self.assertEqual(factory['coredump'][4], 1)
+
+    def test_numeric_subtypes_and_capacity_bounds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'partitions.csv'
+            path.write_text('journal,data,0x40,0x12000,56K,\n')
+            _, entries = secure_build.partition_table(path)
+            self.assertEqual(entries['journal'][:4], (1, 0x40, 0x12000, 56 * 1024))
+            for subtype in ('0x100', '-1', 'unknown'):
+                path.write_text(f'journal,data,{subtype},0x12000,56K,\n')
+                with self.subTest(subtype=subtype), self.assertRaises(ValueError):
+                    secure_build.partition_table(path)
+            path.write_text('assets,data,littlefs,0xc30000,0x3d0000,\n')
+            with self.assertRaises(ValueError):
+                secure_build.partition_table(path)
+            _, entries = secure_build.partition_table(path, flash_size=0x1000000)
+            self.assertEqual(entries['assets'][2] + entries['assets'][3], 0x1000000)
+            path.write_text('assets,data,littlefs,0xc30000,0x3d1000,\n')
+            with self.assertRaises(ValueError):
+                secure_build.partition_table(path, flash_size=0x1000000)
 
     def test_budget_reserves_real_signature_sector(self):
         self.assertEqual(secure_build.signature_budget(0x5000, 0x6000, 0x1000)['signed_free_bytes'], 0)
