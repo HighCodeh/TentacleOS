@@ -37,6 +37,7 @@ signatures = [
     "void bluetooth_service_scan(uint32_t duration_ms)",
     "esp_err_t bluetooth_service_start_sniffer(bluetooth_service_sniffer_cb_t cb)",
     "esp_err_t bluetooth_service_start_tracker(const uint8_t *addr, bluetooth_service_tracker_cb_t cb)",
+    "static void apply_scan_coexistence(struct ble_gap_disc_params *params)",
     "static esp_err_t init_locked(void)", "static esp_err_t start_locked(void)",
     "static esp_err_t stop_locked(void)", "static esp_err_t deinit_locked(void)",
     "static void on_reset(int reason)", "static void on_sync(void)",

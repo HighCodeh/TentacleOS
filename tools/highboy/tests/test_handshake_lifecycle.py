@@ -29,6 +29,7 @@ handler = s[s.index("static void wifi_handshake_input("):s.index("void ui_wifi_h
 code += handler
 fakes = r"""
 #include <assert.h>
+#define SCREEN_WIFI_PACKETS_MENU 43
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -117,7 +118,7 @@ int main(void) {
  input_event_t back={INPUT_ACTION_PRESS,INPUT_BTN_BACK};wifi_handshake_input(&back,NULL);
  assert(!s_is_poll_running && s_is_exit_requested && navigations==0 && s_generation==32);
  capture_stopped_cb((void *)24);assert(navigations==0);
- s_is_worker_busy=false;capture_stopped_cb((void *)32);assert(navigations==1 && screen==SCREEN_WIFI_MENU);
+ s_is_worker_busy=false;capture_stopped_cb((void *)32);assert(navigations==1 && screen==SCREEN_WIFI_PACKETS_MENU);
  puts("PASS: Back waits for drain, stale callback ignored; failed start, successful stop and cancellation before start");
 }
 """

@@ -1,4 +1,19 @@
 #!/usr/bin/env python3
+# Copyright (c) 2025 HIGH CODE LLC
+#
+# TentacleOS is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# TentacleOS is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
 """Compile production RF ABI wrappers with an explicit broker fixture."""
 import os
 from pathlib import Path
@@ -24,6 +39,7 @@ def main():
                         "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                         "-I", str(directory), "-I", str(SERVICE / "app_runtime/include"),
                         "-I", str(SERVICE / "host_link/include"),
+                        "-I", str(ROOT / "firmware_p4/components/Drivers/st25r3916/include"),
                         "-I", str(SERVICE / "spi_bridge/include"),
                         str(SERVICE / "app_runtime/tos_api_rf.c"),
                         str(ROOT / "tools/app_sdk/tests/test_rf_api.c"), "-o", str(executable)],
@@ -51,6 +67,7 @@ def main():
         subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra",
                         "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                         "-pthread", "-I", str(directory), "-I", str(SERVICE / "host_link/include"),
+                        "-I", str(ROOT / "firmware_p4/components/Drivers/st25r3916/include"),
                         "-I", str(SERVICE / "spi_bridge/include"),
                         str(SERVICE / "host_link/host_link_local_rf.c"),
                         str(ROOT / "tools/app_sdk/tests/test_local_rf.c"), "-o", str(executable)],

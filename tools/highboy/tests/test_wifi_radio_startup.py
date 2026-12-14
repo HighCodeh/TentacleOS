@@ -44,6 +44,14 @@ SHIM = r"""
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#define WIFI_SCAN_LIST_SIZE 32
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+typedef struct { int unused; } wifi_ap_record_t;
+static wifi_ap_record_t *s_stored_aps;
+static bool alloc_fail;
+static void *heap_caps_calloc(size_t n,size_t size,int caps) { assert(caps == 3); return alloc_fail ? NULL : calloc(n,size); }
 typedef int esp_err_t;
 typedef int wifi_interface_t;
 typedef struct {int ghz_2g,ghz_5g;} wifi_bandwidths_t, wifi_protocols_t;
@@ -134,11 +142,13 @@ static esp_err_t start_radio(void);
 """
 TEST = r"""
 static void reset(bool boot_enabled){
+ free(s_stored_aps);s_stored_aps=NULL;alloc_fail=false;
  enabled=boot_enabled;initialized=started=s_is_active=s_is_connected=false;s_mutex=NULL;
  mode=configure_calls=fail_config_call=starts=band_calls=stops=0;start_error=band_error=stop_error=0;
  for(int i=0;i<2;i++){bandwidths[i]=(wifi_bandwidths_t){2,2};protocols[i]=(wifi_protocols_t){WIFI_PROTOCOL_11N,WIFI_PROTOCOL_11N};}
 }
 int main(void){
+ reset(true);alloc_fail=true;wifi_service_init();assert(!initialized && !started && !s_stored_aps);
  reset(true);wifi_service_init();assert(started && s_is_active && starts==1 && band_calls==1 && configure_calls==4);
  wifi_service_start();assert(starts==1 && band_calls==1);
  reset(false);wifi_service_init();assert(!started && !s_is_active && starts==0 && band_calls==0 && configure_calls==4);
@@ -156,6 +166,7 @@ int main(void){
  band_error=0;wifi_service_start();assert(s_is_active && started && band_calls==2);
  reset(false);wifi_service_init();band_error=stop_error=ESP_ERR_INVALID_STATE;wifi_service_start();
  assert(s_is_active && started && stops==1);
+ free(s_stored_aps);
  puts("PASS: C5 actual init/start: 20 MHz before AX/start, dual-band after start, disabled boot, restart, configuration and cleanup failures");
 }
 """

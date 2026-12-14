@@ -80,6 +80,8 @@ typedef pthread_mutex_t portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
 #define portENTER_CRITICAL(lock) pthread_mutex_lock(lock)
 #define portEXIT_CRITICAL(lock) pthread_mutex_unlock(lock)
+#define BLE_HS_EALREADY 2
+static void vTaskDelay(unsigned ticks) { struct timespec delay={.tv_sec=ticks/1000,.tv_nsec=(ticks%1000)*1000000}; nanosleep(&delay,NULL); }
 /* GLOBALS */
 
 static void tick(void) { struct timespec delay={.tv_nsec=1000000}; nanosleep(&delay,NULL); }
@@ -169,6 +171,9 @@ static int ble_gap_disc(uint8_t address,uint32_t duration,struct ble_gap_disc_pa
 static bool ble_gap_disc_active(void) { return false; }
 static int ble_gap_disc_cancel(void) { return 0; }
 
+#define BLE_GAP_SCAN_ITVL_MS(ms) ((ms)*1000/625)
+#define BLE_GAP_SCAN_WIN_MS(ms) ((ms)*1000/625)
+static bool wifi_service_companion_ap_is_reserved(void) {return false;}
 /* FUNCTIONS */
 
 static void clean(void) {

@@ -304,7 +304,7 @@ with tempfile.TemporaryDirectory(prefix="highboy-host-probe-") as tmp:
     begin = dispatcher.index("    case SPI_ID_WIFI_HOST_PROBE_START:")
     cases = dispatcher[begin:dispatcher.index("    case SPI_ID_WIFI_UDP_SCAN_START:", begin)]
     begin = dispatcher.index("    case SPI_ID_WIFI_PORT_SCAN_STOP:")
-    cases += dispatcher[begin:dispatcher.index("    case SPI_ID_WIFI_GET_MAC:", begin)]
+    cases += dispatcher[begin:dispatcher.index("    case SPI_ID_WIFI_AP_STATUS:", begin)]
     code = CODE.replace("/* DISPATCH_DECLS */", declarations).replace("/* DISPATCH_GUARD */", guard).replace("/* DISPATCH_CASES */", cases)
     (work / "esp_rom_crc.h").write_text(NOTICE + "#pragma once\nstatic uint16_t esp_rom_crc16_le(uint16_t crc, const uint8_t *data, uint32_t len) { (void)data; (void)len; return crc; }\n")
     (work / "test.c").write_text(NOTICE + code.replace("/* SOURCE */", '#include "' + str(WIFI / "wifi_host_probe.c") + '"'))

@@ -377,7 +377,7 @@ backend = BACKEND.replace('/* C5 */','\n'.join(extract(c5,sig) for sig in (
  'static void save_known_network(const char *ssid, const char *password) {',
  'static bool get_known_network_password(const char *ssid, char *out_password, size_t buffer_size) {',
  'static esp_err_t read_known_networks(uint16_t offset,',
- 'esp_err_t wifi_service_list_known_networks(uint16_t offset,',
+ 'esp_err_t wifi_service_list_known_networks(',
  'static esp_err_t forget_known_network(const char *ssid) {',
  'esp_err_t wifi_service_forget_known_network(const char *ssid, uint32_t *out_ticket) {',
  'esp_err_t wifi_service_known_forget_status(uint32_t ticket, bool *out_pending, esp_err_t *out_error) {',

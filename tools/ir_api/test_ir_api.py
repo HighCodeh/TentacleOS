@@ -34,7 +34,7 @@ def main():
         command=[*shlex.split(os.environ.get('CC','cc')),'-std=c11','-D_POSIX_C_SOURCE=200809L','-Wall','-Wextra','-Werror',
                  '-fsanitize=address,undefined','-fno-sanitize-recover=all','-pthread']
         for folder in (ROOT/'tools/ir_api/fixtures',ROOT/'tools/mqtt/fixtures',SERVICE/'ir/include',
-                       SERVICE/'host_link/include',SERVICE/'app_runtime/include',SERVICE/'spi_bridge/include'):
+                       ROOT/'firmware_p4/components/Drivers/st25r3916/include',SERVICE/'host_link/include',SERVICE/'app_runtime/include',SERVICE/'spi_bridge/include'):
             command+=['-I',str(folder)]
         command += [str(tmp/'test.c'),str(SERVICE/'ir/ir_lease.c'),str(SERVICE/'host_link/host_link_local_ir.c'),
                     str(tmp/'tos_api_ir.c'),str(SERVICE/'ir/ir_file.c'),'-o',str(tmp/'test')]

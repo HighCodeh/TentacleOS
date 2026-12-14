@@ -1,4 +1,19 @@
 #!/usr/bin/env python3
+# Copyright (c) 2025 HIGH CODE LLC
+#
+# TentacleOS is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# TentacleOS is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
 """Exercise script screen close/delete callbacks during ABI display handoff."""
 import os
 from pathlib import Path
@@ -28,7 +43,7 @@ def main():
 #include <stddef.h>
 #define SCREEN_APP_RUNNING 1
 typedef int lv_event_t;
-static void *s_screen=(void *)1, *s_timer, *s_output, *s_status;
+static void *s_screen=(void *)1, *s_timer, *s_output, *s_status, *s_output_panel;
 static unsigned s_stops;
 static uint32_t s_consent_generation;
 static bool s_has_display, s_is_app_task, s_modal;
@@ -40,7 +55,8 @@ static bool msgbox_is_open(void) { return s_modal; }
 static void msgbox_close(void) { s_modal=false; }
 static int ui_current_screen(void) { return s_current_screen; }
 static void *lv_event_get_target(lv_event_t *event) { (void)event; return (void *)1; }
-static void lv_timer_del(void *timer) { assert(timer==(void *)2); }
+#define lv_timer_del lv_timer_delete
+static void lv_timer_delete(void *timer) { assert(timer==(void *)2); }
 void ui_scripts_stop(void);
 '''
     harness += function(source, 'void ui_scripts_stop(void)') + '\n'

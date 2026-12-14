@@ -31,6 +31,7 @@ fakes = r"""
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
+#define EXT_RAM_BSS_ATTR
 #define VOL_STEPS 10
 #define ROW_VOLUME 0
 #define ROW_UI_SOUNDS 1

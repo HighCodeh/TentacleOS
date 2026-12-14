@@ -48,9 +48,12 @@ static void STOP(void) { stopped++; }
 static int bluetooth_service_deinit(void) { assert(stopped); deinitialized++; return 0; }
 """.replace("TIMER", timer).replace("STOP", stop)
     if "s_phase" in code: fixture += "static int s_phase = 1;\n"
+    if "s_owns_bt" in code: fixture += "static bool s_owns_bt = true;\n"
+    if "s_has_session" in code: fixture += "static bool s_has_session = true;\n"
     if "s_is_run_active" in code: fixture += "static bool s_is_run_active = true;\n"
     if "ble_sniffer_set_observer" in code:
         fixture += "static void ble_sniffer_set_observer(void *p) { assert(p == NULL); }\n"
+    if "s_body" in code: fixture += "static void *s_body;\n"
     fixture += code
     fixture += f"\nint main(void) {{ {function}(); assert(!{timer} && stopped == 1 && deleted == 1 && deinitialized == 1); {function}(); assert(deleted == 1); }}"
     with tempfile.TemporaryDirectory(prefix="ble-stop-") as tmp:
@@ -85,7 +88,7 @@ static int released, deleted;
 static inline void lv_timer_delete(void *t) { assert(t); deleted++; }
 static inline int ble_hid_deinit(void) { released++; return 0; }
 static inline int bluetooth_service_deinit(void) { released++; return 0; }
-""" + state + "\n" + mocks + code
+""" + ("static void *s_body;\n" if "s_body" in code else "") + state + "\n" + mocks + code
     fixture += f"\nint main(void) {{ {function}(); {check} assert(released == 1); {function}(); assert(released == 2); }}"
     with tempfile.TemporaryDirectory(prefix="ble-hid-stop-") as tmp:
         path = Path(tmp)

@@ -57,6 +57,7 @@ static bool cad_check_clear(void){return true;}
 static unsigned esp_random(void){return 0;}
 static void vTaskDelay(unsigned ticks){now+=ticks;if(done_at && now>=done_at){done_at=0;on_tx_done(NULL);}if(timeout_at && now>=timeout_at){timeout_at=0;on_timeout(NULL);}}
 static unsigned mc_now_ms(void){return now;}
+static unsigned sx1262_tx_timeout_ms(uint16_t length) { assert(length > 0); return 5000; }
 static int sx1262_stop_rx(void){return 0;}
 static int sx1262_transmit(const uint8_t *p,uint8_t n,unsigned ms){(void)p;(void)n;assert(ms==5000);return tx_error;}
 static bool mc_is_running(void){return running;}

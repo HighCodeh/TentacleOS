@@ -24,6 +24,10 @@ typedef int esp_err_t;
 typedef int BaseType_t;
 typedef void *TaskHandle_t;
 #define ESP_OK 0
+typedef int ota_recovery_state_t;
+#define OTA_RECOVERY_TESTING 1
+static int ota_migration_recovery_state(ota_recovery_state_t *out) {*out=0;return ESP_OK;}
+static void esp_restart(void) {assert(0 && "unexpected recovery restart");}
 #define ESP_FAIL -1
 #define ESP_ERR_INVALID_STATE 1
 #define ESP_ERR_NO_MEM 2

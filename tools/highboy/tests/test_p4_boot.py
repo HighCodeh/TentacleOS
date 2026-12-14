@@ -34,6 +34,7 @@ def main():
     defines = "\n".join(re.findall(r"^#define P4_BOOT_.*$", source, re.MULTILINE))
     harness = notice + r'''#include <assert.h>
 #include <string.h>
+#include <stdbool.h>
 #include <stdarg.h>
 #include <stdio.h>
 typedef int esp_err_t;
@@ -67,6 +68,8 @@ static esp_err_t board_pins_prepare_download_p4(void) {
   phase = 2;
   return boot_result;
 }
+static void power_sleep_request_light(void) {}
+static void power_sleep_request_deep(bool force) { (void)force; }
 static void esp_restart(void) {
   assert(phase == 2 && boot_result == ESP_OK);
   phase = 3;

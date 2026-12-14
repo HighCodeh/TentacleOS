@@ -16,6 +16,10 @@
 #include <assert.h>
 #include <stdio.h>
 #define ESP_OK 0
+#define ESP_FAIL -1
+static int ota_migration_startup(void) { return ESP_OK; }
+static void esp_restart(void) { assert(0 && "unexpected migration restart"); }
+static void ota_audit_record(const char *stage,const char *target,const char *event,int error,const char *detail) { assert(stage && target && event && detail && error==ESP_FAIL); }
 #define ESP_LOGE(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 static unsigned s_tracks,s_kernel,s_ota,s_console;

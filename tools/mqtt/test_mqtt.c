@@ -216,6 +216,7 @@ uint32_t ulTaskNotifyTake(BaseType_t clear,TickType_t timeout) {
   return 1;
 }
 lora_proto_t lora_session_active(void) { return s_proto; }
+esp_err_t mt_channel_snapshot(uint8_t index, mt_channel_t *out) { if(index!=0 || !out)return ESP_ERR_INVALID_ARG; *out=s_channel; return ESP_OK; }
 const mt_channel_t *mt_channel_get(uint8_t index) { return index==0 ? &s_channel : NULL; }
 mt_region_t mt_region_current(void) { return MT_REGION_US; }
 const mt_region_info_t *mt_region_info(mt_region_t id) { assert(id==MT_REGION_US); return &s_region; }

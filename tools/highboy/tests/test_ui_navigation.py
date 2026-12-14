@@ -483,7 +483,8 @@ static screen_id_t current_screen_id=SCREEN_HOME;
 static lv_obj_t old_root,new_root;
 static lv_obj_t *active=&old_root;
 static lv_event_dsc_t watch;
-static bool rebuild,fail_watch;
+static bool rebuild,fail_watch,exclusive;
+static bool companion_session_is_exclusive(void) { return exclusive; }
 static int opened,closed,async_deletes,removed,released;
 static void screen_slot_clear_cb(lv_event_t *);
 static uint32_t lv_tick_get(void) {return 1;}
@@ -519,7 +520,8 @@ static void screen_tips_hook(int s) {(void)s;}
 """
 tests=r"""
 int main(void) {
- rebuild=true;ui_switch_screen(SCREEN_HOME);
+ exclusive=true;ui_switch_screen(SCREEN_HOME);assert(!opened && !closed && !released);
+ exclusive=false;rebuild=true;ui_switch_screen(SCREEN_HOME);
  assert(opened==1 && closed==1 && async_deletes==0 && removed==0 && released==1);
  assert(watch.data==NULL);
  active=&old_root;rebuild=false;ui_switch_screen(SCREEN_MENU);

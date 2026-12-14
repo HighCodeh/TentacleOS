@@ -34,12 +34,13 @@ def main():
         work = Path(temporary)
         (work / 'esp_err.h').write_text('#pragma once\n#include "tos_api.h"\nstatic inline const char *esp_err_to_name(esp_err_t e) {(void)e;return "test";}\n')
         (work / 'esp_log.h').write_text('#define ESP_LOGD(tag, ...) ((void)(tag))\n')
-        (work / 'cc1101.h').write_text(NOTICE + '#pragma once\ntypedef int cc1101_preset_t;\ntypedef struct cc1101_radio_config cc1101_radio_config_t;\n')
+        (work / 'cc1101.h').write_text(NOTICE + '#pragma once\ntypedef int cc1101_preset_t;\ntypedef struct { cc1101_preset_t preset; uint8_t mdmcfg4, mdmcfg3, deviatn, agcctrl2; } cc1101_radio_config_t;\n')
         command = [*shlex.split(os.environ.get('CC', 'cc')), '-std=c11',
                    '-D_POSIX_C_SOURCE=200809L', '-Wall', '-Wextra',
                    '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                    '-I', str(work), '-I', str(SERVICE / 'app_runtime/include'),
                    '-I', str(SERVICE / 'host_link/include'),
+                   '-I', str(ROOT / 'firmware_p4/components/Drivers/st25r3916/include'),
                    '-I', str(SERVICE / 'spi_bridge/include'),
                    '-I', str(ROOT / 'firmware_p4/components/Drivers/sx1262/include'),
                    '-I', str(APPS / 'LoRa/session/include'), '-I', str(APPS / 'SubGhz/include')]
@@ -61,6 +62,7 @@ def main():
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             return source[start:end]
+        prefix = prefix.replace(function('static esp_err_t node_observation('), '')
         test = (ROOT / 'tools/app_sdk/tests/test_chat_ring.c').read_text()
         native = prefix + '\n' + '\n'.join(function(signature) for signature in (
             'uint16_t lora_session_msg_count(', 'uint16_t lora_session_msg_since(',

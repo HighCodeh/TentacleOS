@@ -97,6 +97,9 @@ static int64_t clock_us;
 static const char *stream;
 static bool installed, wardrive_running;
 static bool wardrive_is_running(void) { return wardrive_running; }
+static bool leased;
+static int header_pin_lease_acquire(uint32_t *token) { assert(!leased); leased=true; *token=1; return ESP_OK; }
+static int header_pin_lease_release(uint32_t token) { assert(leased && token==1); leased=false; return ESP_OK; }
 static int installs,deletes,resets,fail_stage;
 static const char *esp_err_to_name(int err) { return err ? "FAIL":"OK"; }
 static int64_t esp_timer_get_time(void) { return clock_us; }
@@ -142,7 +145,7 @@ int main(void) {
  fail_stage=0;
  char *invalid[]={"gps","--baud","0"}; int old_installs=installs;
  assert(cmd_gps(3,invalid)==1 && installs==old_installs);
- assert(deletes==installs && resets==deletes);
+ assert(deletes==installs && resets==deletes && !leased);
  register_gps_commands();
  return 0;
 }
@@ -150,7 +153,7 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix="hb-gps-uart-") as temp:
     work = Path(temp)
     notice = (SOURCE / "gps_nmea.c").read_text().split('#include', 1)[0]
-    for name in ("console_service.h", "driver/gpio.h", "driver/uart.h", "esp_console.h", "esp_log.h", "esp_timer.h", "pin_def.h", "wardrive.h"):
+    for name in ("console_service.h", "driver/gpio.h", "driver/uart.h", "esp_console.h", "esp_log.h", "esp_timer.h", "pin_def.h", "wardrive.h", "header_pin_lease.h"):
         header = work / name
         header.parent.mkdir(parents=True, exist_ok=True)
         header.write_text(notice)

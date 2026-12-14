@@ -72,6 +72,10 @@ static void assets_manager_evict_cache(void) {}
 static unsigned ui_render_beat(void) { return s_beats; }
 static void boot_report_mark_healthy(void) { ++s_healthy; }
 static bool storage_is_mounted(void) { return false; }
+#ifdef TEST_P4
+static bool power_sleep_defer_storage_health(void) { return false; }
+static void led_signal_warning(void) {}
+#endif
 static int storage_check_health(void) { return ESP_OK; }
 static void header_ui_request_sd_remount(void) {}
 static unsigned i2c_recover_count(void) { return 0; }

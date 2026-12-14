@@ -81,7 +81,9 @@ static int esp_sleep_disable_wakeup_source(int source) {assert(source==ESP_SLEEP
 static void esp_deep_sleep_start(void) {assert(!spi_enabled && pins_held && holds==1);longjmp(deep_jump,1);}
 /* DRIVER */
 #undef TAG
-static bool active[10];
+static bool active[12];
+static bool ota_http_is_active(void){return active[10];}
+static bool ota_migration_rpc_is_active(void){return active[11];}
 static bool ethernet_router_is_active(void){return active[9];}
 static uint8_t ota_state;
 static bool wifi_service_is_active(void){return active[0];}
@@ -125,7 +127,7 @@ int main(void) {
   configure_fail=false;holds=0;s_wake_held=false;
   assert(init_sleep()==ESP_OK && holds==1 && spi_slave_driver_sleep_ready());
   assert(!power_manager_can_sleep());power_manager_set_ready();assert(power_manager_can_sleep());
-  for(unsigned i=0;i<10;i++){if(i==5)continue;active[i]=true;assert(!power_manager_can_sleep());active[i]=false;}
+  for(unsigned i=0;i<12;i++){if(i==5)continue;active[i]=true;assert(!power_manager_can_sleep());active[i]=false;}
   // Saved/default online preference must not make an unused radio busy.
   assert(s_is_online && !service_esp_now_is_active() && power_manager_can_sleep());
   init_result=ESP_FAIL;

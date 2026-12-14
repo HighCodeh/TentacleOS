@@ -246,6 +246,19 @@ def ingress_case():
     source = (SERVICE / "console/commands/cmd_badusb.c").read_text()
     host = (SERVICE / "host_link/host_link_theme.c").read_text()
     declarations = r"""
+#include <stdatomic.h>
+#define SPI_ID_SYSTEM_SET_THEME 10
+#define SPI_ID_SYSTEM_THEME_STATUS 11
+#define SPI_STATUS_UNSUPPORTED 2
+#define SPI_STATUS_BUSY 3
+#define SPI_STATUS_ERROR 4
+#define THEME_STATUS_SIZE 5
+#define ESP_LOGE(...) ((void)0)
+#define LV_RESULT_OK 0
+typedef int lv_result_t;
+static atomic_bool s_is_pending;
+static atomic_int_least32_t s_last_error;
+static uint32_t s_ticket;
 #define BADUSB_ASSET_PATH_MAX 128
 #define BADUSB_ASSET_DIR "storage/bad_usb_scripts/"
 #define DUCKY_OUTPUT_USB 0
@@ -268,7 +281,10 @@ static esp_err_t ducky_run_from_sdcard(const char *path) {return ducky_run_from_
 static void bad_ble_deinit(void) {}
 static void bad_usb_deinit(void) {}
 static const char *esp_err_to_name(esp_err_t err) {(void)err;return "error";}
-static void apply_theme_cb(void *arg) {(void)arg;}
+static void apply_theme_cb(void *arg) {(void)arg;strcpy(g_config_screen.theme,s_theme_name);saves++;atomic_store(&s_is_pending,false);}
+static bool ui_acquire(void) {return true;}
+static void ui_release(void) {}
+static int lv_async_call(void (*cb)(void *),void *arg) {schedules++;cb(arg);return LV_RESULT_OK;}
 static void ui_async_call(void (*cb)(void *),void *arg) {(void)cb;(void)arg;schedules++;}
 static void tos_config_save(const char *path,const char *section) {(void)path;(void)section;saves++;}
 """
@@ -276,6 +292,7 @@ static void tos_config_save(const char *path,const char *section) {(void)path;(v
     declarations += function(host, "uint8_t host_theme_handle(")
     return declarations + r"""
 int main(void) {
+  uint8_t reply[5];uint16_t reply_len;
   char name[256];memset(name,'a',sizeof(name));name[sizeof(name)-1]=0;
   struct arg_str asset={1,{name}},file={0,{NULL}};struct arg_lit ble={0};
   s_run_args.asset=&asset;s_run_args.file=&file;s_run_args.ble=&ble;
@@ -285,16 +302,16 @@ int main(void) {
   assert(subcmd_run(0,NULL)==0 && starts==1 && executions==1);
   assert(strlen(last_path)==BADUSB_ASSET_PATH_MAX-1);
   memset(name,'t',sizeof(name));name[31]=0;
-  assert(host_theme_handle(0,(const uint8_t *)name,31,NULL,0,NULL)==SPI_STATUS_OK);
+  assert(host_theme_handle(SPI_ID_SYSTEM_SET_THEME,(const uint8_t *)name,31,reply,sizeof(reply),&reply_len)==SPI_STATUS_OK);
   assert(saves==1 && schedules==1 && !strcmp(g_config_screen.theme,name));
-  assert(host_theme_handle(0,(const uint8_t *)name,32,NULL,0,NULL)==SPI_STATUS_OK);
+  assert(host_theme_handle(SPI_ID_SYSTEM_SET_THEME,(const uint8_t *)name,32,reply,sizeof(reply),&reply_len)==SPI_STATUS_OK);
   assert(saves==2 && schedules==2);
   char previous[32];strcpy(previous,g_config_screen.theme);
   name[31]='t';name[32]=0;
-  assert(host_theme_handle(0,(const uint8_t *)name,32,NULL,0,NULL)==SPI_STATUS_INVALID_ARG);
+  assert(host_theme_handle(SPI_ID_SYSTEM_SET_THEME,(const uint8_t *)name,32,reply,sizeof(reply),&reply_len)==SPI_STATUS_INVALID_ARG);
   assert(saves==2 && schedules==2 && !strcmp(g_config_screen.theme,previous));
   name[1]=0;
-  assert(host_theme_handle(0,(const uint8_t *)name,31,NULL,0,NULL)==SPI_STATUS_INVALID_ARG);
+  assert(host_theme_handle(SPI_ID_SYSTEM_SET_THEME,(const uint8_t *)name,31,reply,sizeof(reply),&reply_len)==SPI_STATUS_INVALID_ARG);
   assert(saves==2 && schedules==2 && !strcmp(g_config_screen.theme,previous));
   return 0;
 }

@@ -76,7 +76,7 @@ def main():
                       'static esp_err_t tx_begin(', 'static esp_err_t tx_end(',
                       'static int write_all(', 'static void write_silence(',
                       'esp_err_t audio_i2s_play_pcm(', 'esp_err_t audio_i2s_stream_start(',
-                      'int audio_i2s_stream_write(', 'void audio_i2s_stream_stop(')
+                      'int audio_i2s_stream_write(', 'esp_err_t audio_i2s_stream_stop_checked(', 'void audio_i2s_stream_stop(')
         constants = '\n'.join(re.findall(r'^#define [^\n]+', audio, re.M))
         compile_run(directory, 'audio', (HERE/'test_audio.c').read_text().replace('/* CONSTANTS */', constants),
                     '\n'.join(function(audio, signature) for signature in signatures))
