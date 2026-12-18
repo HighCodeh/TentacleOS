@@ -68,6 +68,13 @@ esp_err_t http_service_register_uri(const httpd_uri_t *uri_handler);
 esp_err_t http_service_register_404_handler(httpd_err_handler_func_t fn);
 
 /**
+ * @brief Check whether an HTTP request originated from the device loopback.
+ *
+ * Captive-portal station traffic is never considered local.
+ */
+bool http_service_request_is_loopback(const httpd_req_t *req);
+
+/**
  * @brief Stop the HTTP server (alias).
  *
  * @return ESP_OK on success.

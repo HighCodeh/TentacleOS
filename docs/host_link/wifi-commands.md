@@ -201,12 +201,37 @@ header).
 | `0x42` | `WIFI_EVIL_TWIN_HAS_PASSWORD` | none | `[has u8]` |
 | `0x43` | `WIFI_EVIL_TWIN_GET_PASSWORD` | none | captured password, NUL-terminated |
 | `0x44` | `WIFI_EVIL_TWIN_RESET_CAPTURE` | none | none |
-| `0xA0` | `WIFI_EVIL_TWIN_TMPL_BEGIN` | `[total_size u16]` | none |
-| `0xA1` | `WIFI_EVIL_TWIN_TMPL_CHUNK` | raw HTML chunk bytes | none |
+| `0xA0` | `WIFI_EVIL_TWIN_TMPL_BEGIN` | `[total_size u16]` or `[total_size u16][slot u8]` (`0` = login/index, `1` = thank-you; max `65535` bytes) | none |
+| `0xA1` | `WIFI_EVIL_TWIN_TMPL_CHUNK` | raw HTML chunk bytes appended to the slot selected by the last `TMPL_BEGIN` | none |
+| `0xA2` | `WIFI_EVIL_TWIN_TMPL_CLEAR` | optional `[slot u8]` (`0` = login/index, `1` = thank-you, `2`/omitted = both) | none |
 
-To push a custom portal from the app: `TMPL_BEGIN` with the total size, then a
-sequence of `TMPL_CHUNK` frames whose bytes concatenate to that size, then start
-the attack with `WIFI_APP_EVIL_TWIN` (`0x26`).
+To push a custom portal from the app: call `TMPL_CLEAR` (optional, resets to
+C5 flash defaults), then `TMPL_BEGIN` with the total size and optional slot
+(`0` for the password/login page, `1` for the thank-you page), then a sequence
+of `TMPL_CHUNK` frames whose bytes concatenate to that size, then start the
+attack with `WIFI_APP_EVIL_TWIN` (`0x26`). Omitting `slot` in `TMPL_BEGIN`
+defaults to `0` for backwards compatibility. Uploaded templates live in C5
+PSRAM and are freed on `TMPL_CLEAR` or when the portal stops. C5 validates the
+complete upload as strict RFC 3629 UTF-8 without embedded NUL bytes before
+making the slot available; an invalid final upload is rejected and the slot is
+discarded.
+
+Custom HTML files on the P4 microSD go under `/sdcard/wifi/captive_portal/templates/`
+and must be non-empty strict UTF-8 (RFC 3629) `.html` or `.htm` files (<= 64 KiB,
+no hidden/dot prefix, no NUL bytes). Non-HTML files (e.g. `.zip`, images,
+dotfiles) and non-UTF-8 files (e.g. Latin-1/Windows-1252) are ignored. The
+P4 catalog retains up to 1024 alphabetically first valid files in PSRAM and
+exposes truncation/skipped counts to the native paginated picker. Names may use
+up to 127 UTF-8 bytes (the UI ellipsizes long display labels). Only the login and
+thank-you pages are customizable; the C5 HTTP
+server always serves HTML with `Content-Type: text/html; charset=utf-8`,
+decodes `application/x-www-form-urlencoded` `POST /submit` (`password` field,
+including `+` and `%XX` UTF-8 escapes), and keeps the default `GET /passwords`
+JSON endpoint (`application/json; charset=utf-8`, loopback-only, RAM-only on C5). Captured
+passwords are persisted by P4 to `/sdcard/wifi/captive_portal/passwords.json`.
+
+While the embedded WebUI owns the Highboy AP, `0x26`, `0x41` and `0xA0`–`0xA2`
+return `BUSY` because starting a captive portal replaces that AP.
 
 ---
 

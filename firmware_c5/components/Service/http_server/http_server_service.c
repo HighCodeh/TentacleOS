@@ -20,6 +20,8 @@
 #include "esp_err.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
 
 #include "storage_impl.h"
 
@@ -64,6 +66,28 @@ esp_err_t http_service_register_404_handler(httpd_err_handler_func_t fn) {
     return ESP_FAIL;
   }
   return httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, fn);
+}
+
+bool http_service_request_is_loopback(const httpd_req_t *req) {
+  if (req == NULL)
+    return false;
+  int socket_fd = httpd_req_to_sockfd((httpd_req_t *)req);
+  if (socket_fd < 0)
+    return false;
+
+  struct sockaddr_storage peer = {0};
+  socklen_t peer_len = sizeof(peer);
+  if (getpeername(socket_fd, (struct sockaddr *)&peer, &peer_len) != 0)
+    return false;
+  if (peer.ss_family == AF_INET) {
+    const struct sockaddr_in *peer4 = (const struct sockaddr_in *)&peer;
+    return ntohl(peer4->sin_addr.s_addr) == INADDR_LOOPBACK;
+  }
+  if (peer.ss_family == AF_INET6) {
+    const struct sockaddr_in6 *peer6 = (const struct sockaddr_in6 *)&peer;
+    return IN6_IS_ADDR_LOOPBACK(&peer6->sin6_addr);
+  }
+  return false;
 }
 
 esp_err_t stop_http_server(void) {

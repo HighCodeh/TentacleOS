@@ -587,6 +587,8 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
       return ui_wifi_ethernet_stop;
     case SCREEN_WIFI_HOTSPOT:
       return ui_wifi_hotspot_stop;
+    case SCREEN_WIFI_EVIL_TWIN:
+      return ui_wifi_evil_twin_stop;
     case SCREEN_SCRIPTS:
       return ui_scripts_stop;
     case SCREEN_SUBGHZ_WATERFALL:

@@ -47,6 +47,7 @@ exit 0
             assert result.returncode == (0 if failure == 0 else 1), result.stderr
             executed = log.read_text()
             assert 'test_contracts.py' in executed
+            assert 'test_evil_twin_templates.py' in executed
             assert 'test_usb_msc.mjs' in executed and 'test_doom_dma.mjs' in executed
             assert ('1 host test group(s) failed.' in result.stderr) is (failure != 0)
     print('PASS: host runner reaches the final group and preserves nonzero aggregate status')

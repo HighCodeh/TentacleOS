@@ -1,19 +1,204 @@
+<!DOCTYPE html>
+<!--
+Copyright (c) 2025 HIGH CODE LLC
 
-    <!DOCTYPE html><html><head><title>Wi-Fi Login</title><meta 
-    name='viewport' content='width=device-width, 
-    initial-scale=1'><style>body{font-family:Arial,sans-serif;text-align:
-    center;background-color:#f0f0f0;}div{background:white;margin:50px 
-    auto;padding:20px;border-radius:10px;width:80%;max-width:400px;box-shadow:
-    0 4px 8px 
-    rgba(0,0,0,0.1);}input[type=password]{width:90%;padding:10px;margin:10px 
-    0;border:1px solid 
-    #ccc;border-radius:5px;}input[type=submit]{background-color:#4CAF50;color:
-    white;padding:10px 
-    20px;border:none;border-radius:5px;cursor:pointer;}</style></
-    head><body><div><h2>Conecte-se a rede</h2><p>Por favor, insira a senha da 
-    rede para continuar.</p><form action='/submit' method='post'><input 
-    type='password' name='password' placeholder='Senha do Wi-Fi'><input 
-    type='submit' value='Conectar'></form></div></body></html>
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
 
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
 
-
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Autenticação Wi-Fi</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+    }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+      background: #f2f4f8;
+      color: #1a1f2e;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      min-height: 100svh;
+      padding: 20px;
+      line-height: 1.5;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 32px 24px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+      text-align: center;
+    }
+    .icon {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 16px;
+      border-radius: 50%;
+      background: #e8f0fe;
+      color: #1a73e8;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .icon svg {
+      width: 28px;
+      height: 28px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    p {
+      margin: 0 0 24px;
+      font-size: 0.95rem;
+      color: #4b5563;
+    }
+    form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      text-align: left;
+    }
+    label {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: #374151;
+    }
+    input[type="password"],
+    input[type="text"] {
+      width: 100%;
+      padding: 12px 14px;
+      font-size: 1rem;
+      color: #111827;
+      background: #f9fafb;
+      border: 1.5px solid #d1d5db;
+      border-radius: 10px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    input[type="password"]:focus,
+    input[type="text"]:focus {
+      border-color: #1a73e8;
+      background: #ffffff;
+      box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.15);
+    }
+    button[type="submit"] {
+      width: 100%;
+      margin-top: 6px;
+      padding: 13px 18px;
+      font-size: 1rem;
+      font-weight: 600;
+      color: #ffffff;
+      background: #1a73e8;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.05s ease;
+    }
+    button[type="submit"]:hover {
+      background: #1557b0;
+    }
+    button[type="submit"]:active {
+      transform: scale(0.99);
+    }
+    @media (max-width: 360px) {
+      .card {
+        padding: 24px 18px;
+        border-radius: 12px;
+      }
+      h1 {
+        font-size: 1.2rem;
+      }
+    }
+    @media (prefers-color-scheme: dark) {
+      body {
+        background: #0f172a;
+        color: #f1f5f9;
+      }
+      .card {
+        background: #1e293b;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+      }
+      .icon {
+        background: rgba(59, 130, 246, 0.18);
+        color: #60a5fa;
+      }
+      p {
+        color: #94a3b8;
+      }
+      label {
+        color: #cbd5e1;
+      }
+      input[type="password"],
+      input[type="text"] {
+        background: #0f172a;
+        border-color: #334155;
+        color: #f8fafc;
+      }
+      input[type="password"]:focus,
+      input[type="text"]:focus {
+        background: #0f172a;
+        border-color: #60a5fa;
+        box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.22);
+      }
+      button[type="submit"] {
+        background: #2563eb;
+      }
+      button[type="submit"]:hover {
+        background: #1d4ed8;
+      }
+    }
+    .poc-warning {
+      color: #b91c1c;
+      font-weight: 700;
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+    @media (prefers-color-scheme: dark) {
+      .poc-warning { color: #f87171; }
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+        <path d="M1.42 9a16 16 0 0 1 21.16 0"></path>
+        <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+        <line x1="12" y1="20" x2="12.01" y2="20"></line>
+      </svg>
+    </div>
+    <h1>Conecte-se à rede</h1>
+    <p>Por favor, insira a senha da rede Wi-Fi para continuar.</p>
+    <form action="/submit" method="post" accept-charset="UTF-8">
+      <label for="password">Senha do Wi-Fi</label>
+      <input id="password" type="password" name="password" placeholder="Digite a senha" autocomplete="current-password" required>
+      <button type="submit">Conectar</button>
+    </form>
+  </main>
+</body>
+</html>

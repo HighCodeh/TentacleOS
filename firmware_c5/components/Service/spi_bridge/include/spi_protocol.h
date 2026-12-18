@@ -47,9 +47,13 @@ extern "C" {
 // of this header that drifted are caught at boot instead of silently misparsing frames.
 #define SPI_PROTOCOL_VERSION 2
 
-#define SPI_BT_SPAM_ITEM_LEN          32
-#define SPI_BT_SPAM_LIST_MAX          64
-#define SPI_WIFI_SNIFFER_FILENAME_MAX 96
+#define SPI_BT_SPAM_ITEM_LEN             32
+#define SPI_BT_SPAM_LIST_MAX             64
+#define SPI_WIFI_SNIFFER_FILENAME_MAX    96
+#define SPI_WIFI_EVIL_TWIN_TMPL_MAX_SIZE 65535U
+#define SPI_WIFI_EVIL_TWIN_TMPL_INDEX    0U
+#define SPI_WIFI_EVIL_TWIN_TMPL_THANKS   1U
+#define SPI_WIFI_EVIL_TWIN_TMPL_ALL      2U
 
 // Special indices for SPI_ID_SYSTEM_DATA
 #define SPI_DATA_INDEX_COUNT        0xFFFF
@@ -509,6 +513,7 @@ typedef enum {
 
   SPI_ID_WIFI_EVIL_TWIN_TMPL_BEGIN = SPI_CMD(SPI_CAT_WIFI, 0xA0),
   SPI_ID_WIFI_EVIL_TWIN_TMPL_CHUNK = SPI_CMD(SPI_CAT_WIFI, 0xA1),
+  SPI_ID_WIFI_EVIL_TWIN_TMPL_CLEAR = SPI_CMD(SPI_CAT_WIFI, 0xA2),
 
   // Bluetooth Basic
   SPI_ID_BT_SCAN = SPI_CMD(SPI_CAT_BT, 0x50),

@@ -864,6 +864,7 @@ in [`../host_link/protocol.md`](../host_link/protocol.md).
 | `SPI_ID_WIFI_GET_IP_INFO` | `0x4F` | `0x014F` |
 | `SPI_ID_WIFI_EVIL_TWIN_TMPL_BEGIN` | `0xA0` | `0x01A0` |
 | `SPI_ID_WIFI_EVIL_TWIN_TMPL_CHUNK` | `0xA1` | `0x01A1` |
+| `SPI_ID_WIFI_EVIL_TWIN_TMPL_CLEAR` | `0xA2` | `0x01A2` |
 
 Port-scanner ICMP discovery uses HOST_PROBE_BATCH_START/STATUS on the C5 shared
 radio worker. START takes `spi_wifi_host_probe_batch_req_t` (8 bytes: first IPv4

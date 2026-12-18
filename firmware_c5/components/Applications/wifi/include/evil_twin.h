@@ -24,6 +24,8 @@ extern "C" {
 #include <stddef.h>
 #include <stdint.h>
 
+#include "esp_err.h"
+
 /**
  * @brief Start an evil twin attack using the default captive portal template.
  *
@@ -77,19 +79,38 @@ bool evil_twin_has_password(void);
 void evil_twin_get_last_password(char *out, size_t len);
 
 /**
- * @brief Begin receiving a captive portal template over chunked transfer.
+ * @brief Begin receiving a captive portal login template over chunked transfer.
  *
  * @param total_size  Total size of the template in bytes.
+ * @return ESP_OK on success, error code otherwise.
  */
-void evil_twin_tmpl_begin(uint16_t total_size);
+esp_err_t evil_twin_tmpl_begin(uint16_t total_size);
 
 /**
- * @brief Receive a chunk of the captive portal template.
+ * @brief Begin receiving a captive portal template into the selected slot.
+ *
+ * @param total_size  Total size of the template in bytes.
+ * @param slot        SPI_WIFI_EVIL_TWIN_TMPL_INDEX (0) or SPI_WIFI_EVIL_TWIN_TMPL_THANKS (1).
+ * @return ESP_OK on success, error code otherwise.
+ */
+esp_err_t evil_twin_tmpl_begin_slot(uint16_t total_size, uint8_t slot);
+
+/**
+ * @brief Receive a chunk of the active captive portal template upload.
  *
  * @param data  Pointer to the chunk data.
  * @param len   Length of the chunk in bytes.
+ * @return ESP_OK on success, error code otherwise.
  */
-void evil_twin_tmpl_chunk(const uint8_t *data, uint8_t len);
+esp_err_t evil_twin_tmpl_chunk(const uint8_t *data, uint8_t len);
+
+/**
+ * @brief Clear uploaded template slot(s) and fall back to C5 flash defaults.
+ *
+ * @param slot  SPI_WIFI_EVIL_TWIN_TMPL_INDEX (0), _THANKS (1), or _ALL (2).
+ * @return ESP_OK on success, ESP_ERR_INVALID_ARG for an unknown slot.
+ */
+esp_err_t evil_twin_tmpl_clear(uint8_t slot);
 
 #ifdef __cplusplus
 }

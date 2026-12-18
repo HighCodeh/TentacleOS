@@ -1,6 +1,117 @@
+<!DOCTYPE html>
+<!--
+Copyright (c) 2025 HIGH CODE LLC
 
-    "<!DOCTYPE html><html><head><title>Conectado</title><meta name='viewport' "
-    "content='width=device-width, "
-    "initial-scale=1'><style>body{font-family:Arial,sans-serif;text-align:"
-    "center;padding:50px;}</style></head><body><h1>Obrigado!</h1><p>Você está "
-    "conectado a internet.</p></body></html>";
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Conectado</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+    }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+      background: #f2f4f8;
+      color: #1a1f2e;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      min-height: 100svh;
+      padding: 20px;
+      line-height: 1.5;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: #ffffff;
+      border-radius: 16px;
+      padding: 36px 24px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+      text-align: center;
+    }
+    .icon {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 16px;
+      border-radius: 50%;
+      background: #dcfce7;
+      color: #16a34a;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .icon svg {
+      width: 28px;
+      height: 28px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.4rem;
+      font-weight: 700;
+    }
+    p {
+      margin: 0;
+      font-size: 0.95rem;
+      color: #4b5563;
+    }
+    @media (max-width: 360px) {
+      .card {
+        padding: 28px 18px;
+        border-radius: 12px;
+      }
+      h1 {
+        font-size: 1.25rem;
+      }
+    }
+    @media (prefers-color-scheme: dark) {
+      body {
+        background: #0f172a;
+        color: #f1f5f9;
+      }
+      .card {
+        background: #1e293b;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+      }
+      .icon {
+        background: rgba(34, 197, 94, 0.18);
+        color: #4ade80;
+      }
+      p {
+        color: #94a3b8;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="20 6 9 17 4 12"></polyline>
+      </svg>
+    </div>
+    <h1>Obrigado!</h1>
+    <p>Você está conectado à internet.</p>
+  </main>
+</body>
+</html>

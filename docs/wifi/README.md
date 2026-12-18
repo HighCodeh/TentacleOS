@@ -40,6 +40,39 @@ they do not disconnect an active station. See [the wire contract](../host_link/w
 Connection preferences remain under Settings → Connections; that editor saves
 on BACK and contains no external-network connection shortcut.
 
+## Evil Twin captive portal templates
+
+The Evil Twin screen (`SCREEN_WIFI_EVIL_TWIN`) lets the user choose between:
+
+- **Default (C5 Flash):** fixed responsive UTF-8 HTML templates bundled in C5 flash
+  (`firmware_c5/assets/html/captive_portal/evil_twin_index.html` and
+  `evil_twin_thank_you.html`, mirrored in `firmware_p4/assets/html/captive_portal/`
+  for first-boot SD provisioning).
+- **Custom (microSD):** standalone UTF-8 `.html` or `.htm` files placed in
+  `/sdcard/wifi/captive_portal/templates/` (`TOS_PATH_CAPTIVE_TMPL`). Non-HTML
+  files (e.g., `.zip`, images), dotfiles/macOS `._*` metadata, directories,
+  empty files, files over 64 KiB, binary files containing NUL bytes and
+  non-UTF-8 files (e.g., Latin-1/Windows-1252) are filtered out via streaming
+  RFC 3629 UTF-8 validation. The screen scans the directory asynchronously on a
+  worker task (`Loading templates...`, cancellable with BACK; the worker checks
+  cancellation between directory entries and SD read chunks), loads up to 1024
+  valid entries in PSRAM retaining the alphabetically first ones if truncated,
+  reports skipped invalid `.html`/`.htm` files, and paginates with LEFT/RIGHT
+  (19 entries per page). Users pick the login HTML first and then either a
+  custom thank-you HTML (paired `*_thank_you`, `*_thanks` or `*_obrigado` files
+  are preselected, jumping to their page) or the C5 flash default.
+
+Custom pages only replace the login (`GET /`) and thank-you (`POST /submit`
+response) screens. A custom login page submits `POST /submit` with a `password`
+field (`application/x-www-form-urlencoded`, URL-decoded including UTF-8
+sequences). P4 validates files before upload, and C5 repeats strict UTF-8/NUL
+validation when the complete upload arrives. The HTTP server always replies with
+`text/html; charset=utf-8` for
+portal pages and `application/json; charset=utf-8` for the fixed `GET /passwords`
+endpoint (loopback-only; in-RAM capture list on C5; P4 pulls captured passwords over SPI and
+persists them to `/sdcard/wifi/captive_portal/passwords.json`).
+See [the wire contract](../host_link/wifi-commands.md#evil-twin-portal-template-upload).
+
 ## Capture while Companion owns the AP
 
 The P4 `wifi_sniffer_start_current_channel(type)` entry point uses the existing

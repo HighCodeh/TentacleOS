@@ -236,6 +236,9 @@ bool host_web_wifi_command_allowed(spi_id_t command) {
     case SPI_ID_WIFI_SET_ENABLED:
     case SPI_ID_WIFI_APP_EVIL_TWIN:
     case SPI_ID_WIFI_EVIL_TWIN_TEMPLATE:
+    case SPI_ID_WIFI_EVIL_TWIN_TMPL_BEGIN:
+    case SPI_ID_WIFI_EVIL_TWIN_TMPL_CHUNK:
+    case SPI_ID_WIFI_EVIL_TWIN_TMPL_CLEAR:
       needs_ap_change = true;
       break;
     default:

@@ -21,9 +21,14 @@ extern "C" {
 #endif
 
 /**
- * @brief Open the Wi-Fi evil-twin running screen.
+ * @brief Open the Wi-Fi evil-twin captive portal screen.
  */
 void ui_wifi_evil_twin_open(void);
+
+/**
+ * @brief Stop any active evil-twin scan or captive portal session.
+ */
+void ui_wifi_evil_twin_stop(void);
 
 #ifdef __cplusplus
 }

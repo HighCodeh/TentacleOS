@@ -158,7 +158,7 @@ On first boot, `tos_first_boot_setup()` creates the full directory tree on the S
 ├── wifi/
 │   ├── assets/        - OUI DB, wordlists
 │   ├── loot/          - handshakes/, pcaps/, deauth_logs/
-│   └── captive_portal/templates/
+│   └── captive_portal/templates/  - Custom UTF-8 .html/.htm login and thank-you pages (<= 32 KiB)
 ├── ble/
 │   ├── assets/        - Company ID DB
 │   └── loot/          - Scan results

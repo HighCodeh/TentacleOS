@@ -1212,16 +1212,32 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
       return SPI_STATUS_OK;
 
     case SPI_ID_WIFI_EVIL_TWIN_TMPL_BEGIN: {
-      if (len < 2)
-        return SPI_STATUS_ERROR;
+      if (len != 2 && len != 3)
+        return SPI_STATUS_INVALID_ARG;
       uint16_t total_size = (uint16_t)(payload[0] | (payload[1] << 8));
-      evil_twin_tmpl_begin(total_size);
-      return SPI_STATUS_OK;
+      uint8_t slot = (len == 3) ? payload[2] : SPI_WIFI_EVIL_TWIN_TMPL_INDEX;
+      esp_err_t err = evil_twin_tmpl_begin_slot(total_size, slot);
+      if (err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_SIZE)
+        return SPI_STATUS_INVALID_ARG;
+      return (err == ESP_OK) ? SPI_STATUS_OK : SPI_STATUS_ERROR;
     }
 
-    case SPI_ID_WIFI_EVIL_TWIN_TMPL_CHUNK:
-      evil_twin_tmpl_chunk(payload, len);
-      return SPI_STATUS_OK;
+    case SPI_ID_WIFI_EVIL_TWIN_TMPL_CHUNK: {
+      esp_err_t err = evil_twin_tmpl_chunk(payload, len);
+      if (err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_SIZE)
+        return SPI_STATUS_INVALID_ARG;
+      return (err == ESP_OK) ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+    }
+
+    case SPI_ID_WIFI_EVIL_TWIN_TMPL_CLEAR: {
+      if (len > 1)
+        return SPI_STATUS_INVALID_ARG;
+      uint8_t slot = (len == 1) ? payload[0] : SPI_WIFI_EVIL_TWIN_TMPL_ALL;
+      esp_err_t err = evil_twin_tmpl_clear(slot);
+      return (err == ESP_ERR_INVALID_ARG) ? SPI_STATUS_INVALID_ARG
+             : (err == ESP_OK)            ? SPI_STATUS_OK
+                                          : SPI_STATUS_ERROR;
+    }
 
     case SPI_ID_WIFI_CLIENT_SAVE_FLASH:
       return client_scanner_save_results_to_internal_flash() ? SPI_STATUS_OK : SPI_STATUS_ERROR;
