@@ -317,12 +317,23 @@ LEFT/RIGHT pages through the remaining legacy AP selection lists.
 
 The radio worker runs on core 0; all LVGL updates run on the UI thread. Results
 are deduplicated by BSSID, with up to 128 records and RSSI observations in PSRAM.
+SSID case is preserved: `Sandrinha` and `sandrinha` are distinct names. Different
+BSSIDs remain separate even with identical SSIDs. The P4 live-scan and C5
+Companion-scan host regressions cover these cases; a missing RF observation is
+not evidence of name deduplication.
 Storage insertion order stays stable during discovery (the UI sorts an index), and hidden beacons cannot erase
 a previously discovered SSID. At capacity, existing records still update. A
 stopped snapshot is saved through the existing SD-only AP JSON persistence path.
 
-C5 scans one channel per asynchronous request with 120 ms dwell: active on 2.4 GHz,
-passive on 5 GHz, subject to the driver's country/channel restrictions. Each slot
+C5 scans one channel per asynchronous request with 120 ms dwell: active on
+2.4 GHz and non-DFS 5 GHz (including primary channel 153), passive on DFS
+channels 52–144, subject to the driver's country/channel restrictions. The
+Companion AP survey uses the same policy unless the caller explicitly requests
+a passive scan. Previously every 5 GHz slot was passive, relying only on a
+beacon arriving within that short window; non-DFS discovery now also solicits
+probe responses. This does not guarantee reception of an AP in a particular
+RF environment. No country policy, channel mask, dwell budget or wire format
+is overridden. Each slot
 sets the SDK's explicit `channel` field, with no band-bypass bitmap. This avoids
 the misleading per-channel "skip all 5G channels" warnings in AUTO mode without
 switching the radio to a single-band mode for each scan. The original band mode

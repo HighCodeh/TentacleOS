@@ -96,7 +96,7 @@ static esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *payload, ui
    spi_wifi_scan_step_status_t status={0};
    if(mode==5) status.busy=1;
    if(mode==2 && step_polls<3) {status.busy=1;wifi_live_scan_stop();}
-   status.count=(mode==0 || mode==1 || mode==6 || mode==9) ? 1 : 0;
+   status.count=(mode==0 || mode==1 || mode==6 || mode==9 || mode==10) ? 1 : 0;
    if(mode==7) status.count=WIFI_SCAN_LIST_SIZE+1;
    memcpy(out,&status,sizeof(status));header->length=sizeof(status);
    if(mode==3) header->length--;
@@ -118,6 +118,7 @@ static esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *payload, ui
  if(mode==0 && starts==2) {record.ssid[0]=0;record.rssi=-60;}
  if(mode==0 && starts==3) {record.bssid[5]=7;record.ssid[0]=1;}
  if(mode==1) {record.bssid[4]=starts>>8;record.bssid[5]=starts;}
+ if(mode==10) {record.bssid[5]=starts;strcpy((char*)record.ssid,starts==1?"Sandrinha":"sandrinha");}
  memcpy(out,&record,sizeof(record));header->length=sizeof(record);records++;
  if(mode==6)header->length--;
  return ESP_OK;
@@ -137,6 +138,13 @@ int main(void) {
  wifi_ap_record_t legacy;assert(wifi_live_scan_get_record(0,&legacy)==ESP_OK);
  assert(legacy.pairwise_cipher==SPI_WIFI_SCAN_FIELD_UNKNOWN&&!legacy.wps);
 
+ reset(10,4);assert(wifi_live_scan_start(SPI_WIFI_BAND_DUAL)==ESP_OK);run();
+ assert(status().count==3);
+ wifi_ap_record_t first,second,third;
+ assert(wifi_live_scan_get_record(0,&first)==ESP_OK && !strcmp((char*)first.ssid,"Sandrinha"));
+ assert(wifi_live_scan_get_record(1,&second)==ESP_OK && !strcmp((char*)second.ssid,"sandrinha"));
+ assert(wifi_live_scan_get_record(2,&third)==ESP_OK && !strcmp((char*)third.ssid,"sandrinha"));
+ assert(memcmp(second.bssid,third.bssid,sizeof(second.bssid))!=0);
  reset(0,4);
  assert(wifi_live_scan_start(SPI_WIFI_BAND_2G)==ESP_OK);
  assert(wifi_live_scan_start(SPI_WIFI_BAND_DUAL)==ESP_ERR_INVALID_STATE);
@@ -242,7 +250,7 @@ int main(void) {
  assert(observed.show_hidden && observed.channel==1 && observed.scan_time.active.max==120);
  assert(observed.channel_bitmap.ghz_2_channels==0 && observed.channel_bitmap.ghz_5_channels==0);
  assert(wifi_service_scan_step(14)==ESP_OK && band==2);
- assert(observed.scan_type==WIFI_SCAN_TYPE_PASSIVE && observed.scan_time.passive==120);
+ assert(observed.scan_type==WIFI_SCAN_TYPE_ACTIVE && observed.scan_time.active.max==120);
  assert(observed.channel==36);
  assert(observed.channel_bitmap.ghz_2_channels==0 && observed.channel_bitmap.ghz_5_channels==0);
  assert(wifi_service_scan_step(41)==ESP_OK && observed.channel==177);
@@ -250,8 +258,10 @@ int main(void) {
   100,104,108,112,116,120,124,128,132,136,140,144,149,153,157,161,165,169,173,177};
  for(unsigned i=0;i<sizeof(expected);++i){
   assert(wifi_service_scan_step(i)==ESP_OK && observed.channel==expected[i]);
-  assert(observed.scan_type==(i<14?WIFI_SCAN_TYPE_ACTIVE:WIFI_SCAN_TYPE_PASSIVE));
+  assert(observed.scan_type==((expected[i]>=52&&expected[i]<=144)?WIFI_SCAN_TYPE_PASSIVE:WIFI_SCAN_TYPE_ACTIVE));
  }
+ assert(wifi_service_scan_step(35)==ESP_OK && observed.channel==153);
+ assert(observed.scan_type==WIFI_SCAN_TYPE_ACTIVE && observed.scan_time.active.max==120);
  band=WIFI_BAND_MODE_AUTO;int before=band_sets;
  assert(wifi_service_scan_step(0)==ESP_OK && band_sets==before);
  band=2;
@@ -307,14 +317,15 @@ static inline uint16_t esp_rom_crc16_le(uint16_t crc, const uint8_t *p, uint32_t
     end = c5_source.index("uint16_t wifi_service_get_ap_count", start)
     channels_start = c5_source.index("static const uint8_t s_scan_channels[]")
     channels_end = c5_source.index("void wifi_service_init(", channels_start)
-    production = c5_source[channels_start:channels_end] + c5_source[start:end]
+    scan_defines = "\n".join(line for line in c5_source.splitlines() if line.startswith("#define SCAN_DFS_"))
+    production = scan_defines + "\n" + c5_source[channels_start:channels_end] + c5_source[start:end]
     (path / "c5_test.c").write_text(NOTICE + C5_TEST.replace("/*PRODUCTION*/", production))
     subprocess.run(["cc", "-std=c11", "-fsanitize=" + SANITIZERS, "-g",
                     "-I" + str(path),
                     "-I" + str(ROOT / "firmware_c5/components/Service/spi_bridge/include"),
                     str(path / "c5_test.c"), "-o", str(path / "c5_test")], check=True, timeout=60)
     subprocess.run([str(path / "c5_test")], check=True, timeout=60)
-    print("C5 channel scans: all 42 channels, passive 5 GHz, no bypass bitmap, band/start failures and restore passed")
+    print("C5 channel scans: all 42 channels, active non-DFS/passive DFS, channel 153, no bypass bitmap, band/start failures and restore passed")
 
     dispatcher = (ROOT / "firmware_c5/components/Service/spi_bridge/wifi_dispatcher.c").read_text()
     worker_start = dispatcher.index("static void scan_step_worker(void)")

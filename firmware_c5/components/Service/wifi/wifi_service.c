@@ -90,6 +90,8 @@ static const char *TAG = "WIFI_SERVICE";
 #define CAPTURE_HOP_AGE_MAX               20
 #define MAX_WIFI_CHANNEL                  13
 #define SCAN_STEP_DWELL_MS                120
+#define SCAN_DFS_FIRST_CHANNEL            52
+#define SCAN_DFS_LAST_CHANNEL             144
 #define SCAN_COMPANION_DWELL_MS           120
 #define SCAN_COMPANION_HOME_MS            120
 #define SCAN_COMPANION_YIELD_MS           500
@@ -210,6 +212,10 @@ static const uint8_t s_scan_channels[] = {
     124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165, 169, 173, 177,
 };
 _Static_assert(sizeof(s_scan_channels) == SPI_WIFI_SCAN_SLOT_COUNT, "Scan slot/channel mismatch");
+
+static bool scan_channel_requires_passive(uint8_t channel) {
+  return channel >= SCAN_DFS_FIRST_CHANNEL && channel <= SCAN_DFS_LAST_CHANNEL;
+}
 
 void wifi_service_init(void) {
   esp_err_t err;
@@ -655,7 +661,9 @@ scan_with_companion_ap(uint8_t band, bool passive, uint16_t dwell_min_ms, uint16
     wifi_scan_config_t config = {
         .channel = s_scan_channels[slot],
         .show_hidden = true,
-        .scan_type = passive || !is_2g ? WIFI_SCAN_TYPE_PASSIVE : WIFI_SCAN_TYPE_ACTIVE,
+        .scan_type = passive || scan_channel_requires_passive(s_scan_channels[slot])
+                         ? WIFI_SCAN_TYPE_PASSIVE
+                         : WIFI_SCAN_TYPE_ACTIVE,
         .home_chan_dwell_time = SCAN_COMPANION_HOME_MS,
         .coex_background_scan = true,
     };
@@ -862,7 +870,8 @@ esp_err_t wifi_service_scan_step(uint8_t slot) {
   wifi_scan_config_t config = {
       .channel = s_scan_channels[slot],
       .show_hidden = true,
-      .scan_type = slot < SPI_WIFI_SCAN_2G_SLOTS ? WIFI_SCAN_TYPE_ACTIVE : WIFI_SCAN_TYPE_PASSIVE,
+      .scan_type = scan_channel_requires_passive(s_scan_channels[slot]) ? WIFI_SCAN_TYPE_PASSIVE
+                                                                        : WIFI_SCAN_TYPE_ACTIVE,
       .scan_time = {.active = {.min = SCAN_STEP_DWELL_MS, .max = SCAN_STEP_DWELL_MS},
                     .passive = SCAN_STEP_DWELL_MS},
   };

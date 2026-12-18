@@ -23,9 +23,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 source = (ROOT / "firmware_c5/components/Service/wifi/wifi_service.c").read_text()
 license_notice = source[:source.index("#include")]
-function = source[source.index("static esp_err_t scan_with_companion_ap("):source.index("void wifi_service_scan_ex(")]
+function = source[re.search(r"static\s+esp_err_t\s+scan_with_companion_ap\(", source).start():source.index("void wifi_service_scan_ex(")]
 channels = source[source.index("static const uint8_t s_scan_channels[]"):source.index("void wifi_service_init(")]
-defines = "\n".join(re.findall(r"^#define SCAN_COMPANION_\w+\s+.+$", source, re.M))
+defines = "\n".join(re.findall(r"^#define SCAN_(?:COMPANION|DFS)_\w+\s+.+$", source, re.M))
 fixture = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -60,14 +60,14 @@ static int64_t esp_timer_get_time(void){return now_us;}
 #define pdMS_TO_TICKS(value) (value)
 typedef int esp_err_t;
 typedef int wifi_band_mode_t;
-typedef struct {uint8_t bssid[6];int8_t rssi;uint8_t primary;} wifi_ap_record_t;
+typedef struct {uint8_t bssid[6];char ssid[33];int8_t rssi;uint8_t primary;} wifi_ap_record_t;
 typedef struct {uint8_t channel;bool show_hidden;int scan_type;
  uint8_t home_chan_dwell_time;bool coex_background_scan;
  union {struct {unsigned min,max;} active;unsigned passive;} scan_time;} wifi_scan_config_t;
 static bool s_companion_ap_ready=true,s_is_active=true;
 static wifi_ap_record_t storage[WIFI_SCAN_LIST_SIZE],*s_stored_aps=storage;
 static uint16_t s_stored_ap_count;
-static bool fail_alloc,fail_band,fail_scan,fail_results,merge_mode;
+static bool fail_alloc,fail_band,fail_scan,fail_results,merge_mode,ssid_mode,requested_passive;
 static unsigned scans,pauses,clears,allocations,releases,channels_2g,channels_5g;
 static int active_band=WIFI_BAND_MODE_AUTO;
 static uint8_t current_channel;
@@ -85,7 +85,8 @@ static int esp_wifi_scan_start(const wifi_scan_config_t *config,bool blocking){
  current_channel=config->channel;scans++;now_us+=current_channel==6?750000:100000;
  if(config->scan_type==WIFI_SCAN_TYPE_PASSIVE)assert(config->scan_time.passive<=120);
  else assert(config->scan_time.active.min<=config->scan_time.active.max&&config->scan_time.active.max<=120);
- if(current_channel<=14)channels_2g++;else {channels_5g++;assert(config->scan_type==WIFI_SCAN_TYPE_PASSIVE);}
+ if(current_channel<=14)channels_2g++;else channels_5g++;
+ assert(config->scan_type==((requested_passive||(current_channel>=52&&current_channel<=144))?WIFI_SCAN_TYPE_PASSIVE:WIFI_SCAN_TYPE_ACTIVE));
  if(fail_scan)return ESP_FAIL;
  return current_channel==14?ESP_ERR_INVALID_ARG:ESP_OK;
 }
@@ -95,6 +96,10 @@ static int esp_wifi_scan_get_ap_records(uint16_t *count,wifi_ap_record_t *record
  *count=1;memset(records,0,sizeof(*records));
  records[0].bssid[0]=merge_mode?1:current_channel;
  records[0].primary=current_channel;records[0].rssi=-(int8_t)(current_channel%50+20);
+ if(ssid_mode){
+  if(current_channel!=1&&current_channel!=6&&current_channel!=11){*count=0;return ESP_OK;}
+  strcpy(records[0].ssid,current_channel==1?"Sandrinha":"sandrinha");
+ }
  return ESP_OK;
 }
 static int esp_wifi_clear_ap_list(void){clears++;return ESP_OK;}
@@ -103,12 +108,17 @@ static void vTaskDelay(unsigned ticks){assert(ticks==500);pauses++;now_us+=(int6
 tests=r"""
 static void reset(void){
  now_us=0;summaries=0;
- fail_alloc=fail_band=fail_scan=fail_results=merge_mode=false;
+ fail_alloc=fail_band=fail_scan=fail_results=merge_mode=ssid_mode=requested_passive=false;
  scans=pauses=clears=allocations=releases=channels_2g=channels_5g=0;
  s_stored_ap_count=3;s_stored_aps=storage;s_companion_ap_ready=s_is_active=true;
  active_band=WIFI_BAND_MODE_AUTO;memset(storage,0,sizeof(storage));
 }
 int main(void){
+ reset();ssid_mode=true;assert(scan_with_companion_ap(0,false,100,300)==ESP_OK);
+ assert(s_stored_ap_count==3);
+ assert(!strcmp(storage[0].ssid,"Sandrinha"));
+ assert(!strcmp(storage[1].ssid,"sandrinha")&&!strcmp(storage[2].ssid,"sandrinha"));
+ assert(memcmp(storage[1].bssid,storage[2].bssid,6)!=0);
  reset();assert(scan_with_companion_ap(0,false,100,300)==ESP_OK);
  assert(scans==42&&pauses==41&&channels_2g==14&&channels_5g==28);
  assert(now_us==42*100000LL+650000LL+41*500000LL);
@@ -120,7 +130,7 @@ int main(void){
  assert(s_stored_ap_count==1&&storage[0].primary==177);
  reset();assert(scan_with_companion_ap(1,false,20,20)==ESP_OK);
  assert(channels_2g==14&&channels_5g==0);
- reset();assert(scan_with_companion_ap(2,true,1500,1500)==ESP_OK);
+ reset();requested_passive=true;assert(scan_with_companion_ap(2,true,1500,1500)==ESP_OK);
  assert(channels_2g==0&&channels_5g==28);
  reset();active_band=WIFI_BAND_MODE_2G_ONLY;assert(scan_with_companion_ap(0,false,100,300)==ESP_OK);
  assert(channels_2g==14&&channels_5g==0&&active_band==WIFI_BAND_MODE_2G_ONLY);
