@@ -72,7 +72,7 @@ typedef struct {struct {char ssid[33], password[64];uint8_t ssid_len,channel,max
 #define WIFI_MODE_APSTA 3
 #define WIFI_BAND_MODE_AUTO 3
 #define WIFI_AUTH_OPEN 0
-#define WIFI_AUTH_WPA_WPA2_PSK 3
+#define WIFI_AUTH_WPA2_PSK 3
 #define WIFI_PS_MIN_MODEM 1
 #define WIFI_INIT_CONFIG_DEFAULT() ((wifi_init_config_t){0})
 #define ESP_LOGI(...) ((void)0)
@@ -91,7 +91,8 @@ typedef struct {struct {char ssid[33], password[64];uint8_t ssid_len,channel,max
 #define IP4_ADDR(...) ((void)0)
 static bool s_is_active,s_is_connected;
 static void *s_mutex;
-static bool enabled,initialized,started;
+static bool enabled,initialized,started,open_ap;
+static int applied_auth;
 static int mode,configure_calls,fail_config_call,starts,band_calls,stops;
 static int start_error,band_error,stop_error;
 static wifi_bandwidths_t bandwidths[2];
@@ -105,7 +106,7 @@ static esp_netif_t *esp_netif_create_default_wifi_sta(void){return &netif;}
 static int esp_wifi_init(const wifi_init_config_t *cfg){(void)cfg;initialized=true;return ESP_OK;}
 #define esp_event_handler_instance_register(...) (ESP_OK)
 static int esp_wifi_set_mode(int value){assert(initialized);mode=value;return ESP_OK;}
-static int esp_wifi_set_config(int ifx,const wifi_config_t *cfg){assert(ifx==WIFI_IF_AP && cfg->ap.channel==1);return ESP_OK;}
+static int esp_wifi_set_config(int ifx,const wifi_config_t *cfg){assert(ifx==WIFI_IF_AP && cfg->ap.channel==1);applied_auth=cfg->ap.authmode;return ESP_OK;}
 static int esp_netif_dhcps_stop(esp_netif_t *n){assert(n);return ESP_OK;}
 static int esp_netif_dhcps_start(esp_netif_t *n){assert(n);return ESP_OK;}
 static int esp_netif_str_to_ip4(const char *s,void *out){assert(s&&out);return ESP_OK;}
@@ -114,7 +115,8 @@ static int esp_wifi_set_ps(int value){assert(value==WIFI_PS_MIN_MODEM);return ES
 static void *xSemaphoreCreateMutex(void){return &netif;}
 static int init_known_network_writer(void){return ESP_OK;}
 static void load_ap_config(char *ssid,char *password,uint8_t *clients,char *ip,bool *out_enabled){
- (void)ssid;(void)password;(void)clients;(void)ip;*out_enabled=enabled;
+ (void)ssid;(void)clients;(void)ip;*out_enabled=enabled;
+ if(open_ap) password[0]=0;
 }
 static int esp_wifi_set_bandwidths(int ifx,const wifi_bandwidths_t *bw){
  assert(initialized && !started && ifx>=0 && ifx<2);
@@ -143,11 +145,16 @@ static esp_err_t start_radio(void);
 TEST = r"""
 static void reset(bool boot_enabled){
  free(s_stored_aps);s_stored_aps=NULL;alloc_fail=false;
- enabled=boot_enabled;initialized=started=s_is_active=s_is_connected=false;s_mutex=NULL;
+ open_ap=false;applied_auth=-1;enabled=boot_enabled;initialized=started=s_is_active=s_is_connected=false;s_mutex=NULL;
  mode=configure_calls=fail_config_call=starts=band_calls=stops=0;start_error=band_error=stop_error=0;
  for(int i=0;i<2;i++){bandwidths[i]=(wifi_bandwidths_t){2,2};protocols[i]=(wifi_protocols_t){WIFI_PROTOCOL_11N,WIFI_PROTOCOL_11N};}
 }
 int main(void){
+ reset(true);wifi_service_init();assert(applied_auth==WIFI_AUTH_WPA2_PSK);
+ reset(true);open_ap=true;wifi_service_init();assert(applied_auth==WIFI_AUTH_OPEN);
+ reset(false);wifi_service_init();assert(applied_auth==WIFI_AUTH_WPA2_PSK);
+ reset(false);open_ap=true;wifi_service_init();assert(applied_auth==WIFI_AUTH_OPEN);
+
  reset(true);alloc_fail=true;wifi_service_init();assert(!initialized && !started && !s_stored_aps);
  reset(true);wifi_service_init();assert(started && s_is_active && starts==1 && band_calls==1 && configure_calls==4);
  wifi_service_start();assert(starts==1 && band_calls==1);

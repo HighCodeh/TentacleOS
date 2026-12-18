@@ -1185,6 +1185,16 @@ queue remains responsible for SD persistence. Hardware acceptance compares
 repeated reconnections on an owned AP against fixed-channel capture, then repeats
 with APs on different channels; inspect saved EAPOL frames and P4 queue losses.
 
+## Hotspot authentication
+
+The shared C5 AP service uses WPA2-Personal (`WIFI_AUTH_WPA2_PSK`) whenever
+its configured password is nonempty, both at boot and when applying settings.
+An empty password retains open authentication. Restarting the device does not
+switch a protected AP to legacy WPA/WPA2 mixed mode. Native settings and Companion
+BLE/USB/WebUI use the same service; no protocol change is required.
+`test_wifi_radio_startup.py` checks protected/open boot configurations with the
+radio enabled and disabled. Physical iPhone association remains a hardware check.
+
 ## Ethernet-backed hotspot
 
 Hotspot includes **Share USB Ethernet**, opening the

@@ -294,7 +294,7 @@ void wifi_service_init(void) {
   if (strlen(target_password) == 0) {
     ap_config.ap.authmode = WIFI_AUTH_OPEN;
   } else {
-    ap_config.ap.authmode = WIFI_AUTH_WPA_WPA2_PSK;
+    ap_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
   }
 
   esp_err_t ap_cfg_err = esp_wifi_set_config(WIFI_IF_AP, &ap_config);
