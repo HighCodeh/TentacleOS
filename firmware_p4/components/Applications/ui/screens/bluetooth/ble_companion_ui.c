@@ -41,7 +41,7 @@ static const char *TAG = "COMPANION_UI";
 #define COMPANION_POLL_MS     200
 #define COMPANION_ICON        "/assets/icons/app_shortcut.bin"
 #define COMPANION_CONTENT_PAD 12
-#define COMPANION_ROW_HEIGHT  76
+#define COMPANION_ROW_HEIGHT  56
 #define COMPANION_ROW_GAP     10
 #define COMPANION_GLYPH_SIZE  36
 #define COMPANION_URL_SIZE    128
@@ -149,10 +149,10 @@ static void show_selection(void) {
   lv_obj_set_style_pad_row(s_body, COMPANION_ROW_GAP, 0);
   label(s_body, "Choose how to connect", &lv_font_montserrat_14, current_theme.text_secondary);
   const char *names[] = {"Bluetooth", "Web browser"};
-  const char *details[] = {"Pair with the Companion app", "Start Highboy hotspot"};
+  const char *symbols[] = {LV_SYMBOL_BLUETOOTH, LV_SYMBOL_WIFI};
   for (unsigned index = 0; index < COMPANION_TRANSPORT_COUNT; index++) {
-    ui_list_entry_t entry = {.title = names[index], .detail = details[index]};
-    ui_list_row_t row = ui_list_row_create(s_body, &entry);
+    ui_list_value_row_t row = ui_list_value_row_create(
+        s_body, LV_PCT(100), COMPANION_ROW_HEIGHT, symbols[index], names[index], LV_SYMBOL_RIGHT);
     s_rows[index] = row.root;
     if (row.root == NULL) {
       s_can_start = false;
@@ -161,8 +161,7 @@ static void show_selection(void) {
       ui_chrome_footer_set_text(s_footer, "Unavailable   BACK exit");
       return;
     }
-    lv_obj_set_height(row.root, COMPANION_ROW_HEIGHT);
-    ui_list_row_focus(row.root, index == s_selected);
+    ui_list_value_row_focus(row.root, index == s_selected);
   }
   ui_chrome_footer_set_text(s_footer, "UP/DOWN choose   OK open");
 }
@@ -323,7 +322,7 @@ static void input(const input_event_t *event, void *context) {
     s_selected =
         s_selected == COMPANION_TRANSPORT_BLE ? COMPANION_TRANSPORT_WEB : COMPANION_TRANSPORT_BLE;
     for (unsigned index = 0; index < COMPANION_TRANSPORT_COUNT; index++)
-      ui_list_row_focus(s_rows[index], index == s_selected);
+      ui_list_value_row_focus(s_rows[index], index == s_selected);
     lv_obj_scroll_to_view(s_rows[s_selected], LV_ANIM_ON);
   } else if (event->button == INPUT_BTN_OK && s_timer != NULL) {
     esp_err_t error = companion_session_start(s_selected);

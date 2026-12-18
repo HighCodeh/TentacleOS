@@ -153,7 +153,10 @@ still comes from `crypto.getRandomValues()`.
 Run `npm ci --ignore-scripts` and `npm test` in that directory. Tests compare
 pairing and directional frame MACs against Node/OpenSSL, and cover fragmentation,
 replay, corruption and oversized messages. These are host tests, not a claim of
-hardware validation. The Companion screen offers Bluetooth and WebUI transports. Both reserve the
+hardware validation. The Companion screen offers Bluetooth and WebUI transports
+using the shared action-list rows, with Bluetooth/Wi-Fi symbols and an open
+indicator rather than file-browser folder icons. This selection is local to
+the device; it does not change transport commands or session ownership. Both reserve the
 controller session before accepting connections and keep local navigation locked
 until BACK has completed cleanup. Other transports cannot take over that reservation. Teardown also retains it
 while the power-manager wake lease fails to release: the supervisor retries in

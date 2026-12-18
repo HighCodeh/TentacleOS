@@ -226,7 +226,7 @@ static void companion_session_stop(void){++stops;}
 static bool companion_session_is_exclusive(void){return exclusive;}
 static int companion_session_start(companion_transport_t selected){assert(selected==s_selected);++starts;return start_error;}
 static void ui_chrome_footer_set_text(void *footer,const char *text){(void)footer;assert(strstr(text,"Stopping"));}
-static void ui_list_row_focus(void *row,bool focused){(void)row;(void)focused;}
+static void ui_list_value_row_focus(void *row,bool focused){(void)row;(void)focused;}
 static void lv_obj_scroll_to_view(void *row,int animation){(void)row;assert(animation==1);}
 static void psk_qr_ui_toggle_key(void *view){assert(view);++key_toggles;}
 static void lv_timer_delete(void *timer){assert(timer);++timer_deletes;}
