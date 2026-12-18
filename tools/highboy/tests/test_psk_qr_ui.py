@@ -173,10 +173,10 @@ static void companion_session_stop(void) {++stops;snapshot.state=COMPANION_SESSI
 static int companion_session_start(companion_transport_t mode) {++starts;if(ble_error)return ESP_ERR_NO_MEM;snapshot=(companion_session_snapshot_t){.transport=mode,.state=COMPANION_SESSION_STARTING,.is_exclusive=true};return 0;}
 static const char *esp_err_to_name(int error) {(void)error;return "ESP_ERR_NO_MEM";}
 typedef struct {const char *title,*detail;} ui_list_entry_t;
-typedef struct {lv_obj_t *root;} ui_list_row_t;
+typedef struct {lv_obj_t *root;} ui_list_value_row_t;
 static lv_obj_t *ui_list_create(lv_obj_t *parent) {lv_obj_t *o=lv_obj_create(parent);lv_obj_set_size(o,lv_pct(100),ui_screen_h()-74);lv_obj_set_pos(o,0,42);lv_obj_set_style_border_width(o,0,0);return o;}
-static ui_list_row_t ui_list_row_create(lv_obj_t *parent,const ui_list_entry_t *entry) {if(fail_row)return (ui_list_row_t){0};lv_obj_t *o=lv_obj_create(parent);lv_obj_set_width(o,lv_pct(100));lv_obj_t *l=lv_label_create(o);lv_label_set_text(l,entry->title);return (ui_list_row_t){o};}
-static void ui_list_row_focus(lv_obj_t *row,bool focus) {(void)row;(void)focus;}
+static ui_list_value_row_t ui_list_value_row_create(lv_obj_t *parent,int width,int height,const char *icon,const char *title,const char *value) {(void)icon;(void)value;if(fail_row)return (ui_list_value_row_t){0};lv_obj_t *o=lv_obj_create(parent);lv_obj_set_size(o,width,height);lv_obj_t *l=lv_label_create(o);lv_label_set_text(l,title);return (ui_list_value_row_t){o};}
+static void ui_list_value_row_focus(lv_obj_t *row,bool focus) {(void)row;(void)focus;}
 """
 common += f'#include "{UI}/components/scroll/ui_scroll.c"\n'
 common += "#define lv_obj_create create_object\n#define lv_label_create create_label\n"

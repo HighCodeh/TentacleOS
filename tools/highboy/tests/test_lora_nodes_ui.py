@@ -53,7 +53,7 @@ code=r'''
 enum {INPUT_ACTION_PRESS,INPUT_ACTION_REPEAT,INPUT_ACTION_RELEASE,INPUT_ACTION_LONG_PRESS};
 enum {INPUT_BTN_BACK,INPUT_BTN_UP,INPUT_BTN_DOWN,INPUT_BTN_LEFT,INPUT_BTN_RIGHT,INPUT_BTN_OK};
 typedef struct {int button,action;} input_event_t;
-static struct {lv_color_t screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_inactive,bg_item_top,bg_item_bot;} current_theme;
+static struct {lv_color_t icon_info,icon_coverflow,screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_inactive,bg_item_top,bg_item_bot;} current_theme;
 static int ui_screen_w(void){return lv_display_get_horizontal_resolution(NULL);}
 static int ui_screen_h(void){return lv_display_get_vertical_resolution(NULL);}
 static void ui_feedback(int event){(void)event;}
@@ -181,6 +181,7 @@ int main(void){
   current_theme.text_main=lv_color_hex(theme?0x18082e:0xffffff);
   current_theme.text_secondary=lv_color_hex(theme?0x4c385e:0xaaa0ba);
   current_theme.border_accent=lv_color_hex(theme?0x6a309a:0xb58af5);
+  current_theme.icon_info=current_theme.text_main;
   current_theme.border_inactive=lv_color_hex(0x333333);
   current_theme.bg_item_top=lv_color_hex(theme?0xf0e7fa:0x210d3d);
   current_theme.bg_item_bot=lv_color_hex(theme?0xd8c6ef:0x0c0618);

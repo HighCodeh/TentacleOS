@@ -15,6 +15,7 @@
 
 """Verify C5 maintenance completion does not capture navigation or change operation."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -25,7 +26,9 @@ WORK = BASE / "c5-status-lifecycle"
 WORK.mkdir(parents=True, exist_ok=True)
 source = SOURCE.read_text()
 def function(signature):
-    start=source.index(signature);end=source.index("{",start)+1;depth=1
+    match=re.search(re.escape(signature)+r"[^;{]*\{",source)
+    assert match,signature
+    start=match.start();end=match.end();depth=1
     while depth:
         depth+=(source[end]=="{")-(source[end]=="}");end+=1
     return source[start:end]+"\n"
@@ -34,6 +37,11 @@ code=r"""
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdatomic.h>
+#define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_INVALID_ARG 0x102
+#define ESP_ERR_NO_MEM 0x101
+#define ESP_LOGE(...) ((void)0)
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
@@ -51,13 +59,21 @@ enum {INPUT_ACTION_PRESS,INPUT_ACTION_REPEAT,INPUT_ACTION_RELEASE};
 enum {INPUT_BTN_BACK,INPUT_BTN_DOWN,INPUT_BTN_UP,INPUT_BTN_OK};
 typedef struct {int button,action;} input_event_t;
 static struct {int border_accent;} current_theme;
+typedef int lv_timer_t;
+static lv_timer_t timer;
+static lv_timer_t *s_completion_timer=&timer;
+static void *s_screen=&timer;
+static atomic_bool s_worker_running,s_worker_done,s_cancel_worker;
+static esp_err_t s_worker_result;
+typedef enum {C5_STATUS_ACTION_SYNC,C5_STATUS_ACTION_REBOOT,C5_STATUS_ACTION_DOWNLOAD,C5_STATUS_ACTION_COUNT} c5_status_action_t;
+static esp_err_t start_operation(int operation);
+esp_err_t ui_c5_status_run_maintenance(c5_status_action_t action);
+static void lv_timer_delete(lv_timer_t *t){assert(t==&timer);}
 static bool s_is_busy;
 static int s_pending=-1,s_sel;
 static int screen=SCREEN_C5_STATUS,switched,notifications,dialogs,starts,last_operation;
 static bool alive=true,overlay_ok=true,task_ok=true;
 static void *task_arg;
-static void (*queued)(void *);
-static void *queued_arg;
 static int ui_current_screen(void) {return screen;}
 static void ui_switch_screen(int next) {screen=next;switched++;}
 static void notify(int kind,const char *text) {(void)kind;(void)text;notifications++;}
@@ -67,7 +83,6 @@ static void msgbox_open(void *p,const char *a,const char *b,const char *c,void (
 static int c5_flasher_sync(void) {last_operation=ACT_SYNC;return ESP_OK;}
 static int c5_flasher_reboot(void) {last_operation=ACT_REBOOT;return ESP_FAIL;}
 static int c5_flasher_enter_download(void) {last_operation=ACT_DOWNLOAD;return ESP_OK;}
-static void ui_async_call(void (*fn)(void *),void *arg) {queued=fn;queued_arg=arg;}
 static void vTaskDelay(int ticks) {(void)ticks;}
 static void vTaskDelete(void *p) {(void)p;}
 static bool c5_reboot_overlay_show(void) {return overlay_ok;}
@@ -75,7 +90,7 @@ static int xTaskCreatePinnedToCore(void (*fn)(void *),const char *name,int stack
 static void refresh_selection(void) {}
 static void ui_feedback(int type) {(void)type;}
 """
-for signature in ("static void c5_op_done(","static void c5_op_task(","static void c5_reboot_input(","static void on_op_confirm(","static void start_operation(","static void c5_status_input("):
+for signature in ("static void c5_op_done(","static void c5_op_task(","static void c5_reboot_input(","static void on_op_confirm(","static esp_err_t start_operation(","esp_err_t ui_c5_status_run_maintenance(","static void completion_poll(","void ui_c5_status_close(","static void c5_status_input("):
     code+=function(signature)
 code+=r"""
 int main(void) {
@@ -83,16 +98,22 @@ int main(void) {
  start_operation(ACT_SYNC);assert(s_is_busy && starts==1 && (intptr_t)task_arg==ACT_SYNC);
  s_sel=ACT_DOWNLOAD;c5_status_input(&ok,NULL);assert(s_pending==ACT_SYNC && dialogs==0);
  c5_status_input(&back,NULL);assert(screen==SCREEN_SETTINGS);
- int before=switched;c5_op_task(task_arg);assert(last_operation==ACT_SYNC);queued(queued_arg);
+ int before=switched;c5_op_task(task_arg);assert(last_operation==ACT_SYNC);completion_poll(&timer);
  assert(!s_is_busy && s_pending==-1 && switched==before && notifications==0);
  screen=SCREEN_C5_STATUS;start_operation(ACT_DOWNLOAD);screen=SCREEN_SETTINGS;
- c5_op_task(task_arg);queued(queued_arg);assert(!alive && dialogs==0 && !s_is_busy);
- screen=SCREEN_C5_STATUS;start_operation(ACT_SYNC);c5_op_task(task_arg);queued(queued_arg);
+ c5_op_task(task_arg);completion_poll(&timer);assert(!alive && dialogs==0 && !s_is_busy);
+ screen=SCREEN_C5_STATUS;start_operation(ACT_SYNC);c5_op_task(task_arg);completion_poll(&timer);
  assert(screen==SCREEN_C5_STATUS && notifications==1);
  s_pending=ACT_REBOOT;overlay_ok=false;before=starts;on_op_confirm(true);assert(starts==before && !s_is_busy);
  overlay_ok=true;task_ok=false;on_op_confirm(true);assert(!s_is_busy && screen==SCREEN_C5_STATUS);
  screen=SCREEN_SETTINGS;before=starts;on_op_confirm(true);assert(starts==before);
  screen=SCREEN_C5_STATUS;c5_reboot_input(&back,NULL);assert(screen==SCREEN_SETTINGS);
+ task_ok=true;s_pending=-1;s_completion_timer=NULL;
+ assert(start_operation(ACT_SYNC)==ESP_ERR_INVALID_STATE&&!s_is_busy);
+ s_completion_timer=&timer;assert(start_operation(ACT_SYNC)==ESP_OK);
+ ui_c5_status_close();ui_c5_status_close();assert(!s_completion_timer&&atomic_load(&s_cancel_worker));
+ c5_op_task(task_arg);assert(atomic_load(&s_worker_done)&&!atomic_load(&s_worker_running));
+ screen=SCREEN_SETTINGS;completion_poll(&timer);assert(!s_is_busy);
  puts("PASS: C5 immutable operation, busy input, BACK, background completion and creation failure");
 }
 """

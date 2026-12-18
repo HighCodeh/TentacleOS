@@ -90,6 +90,10 @@ any group fails. Groups include compiled production code with SDK/HAL fixtures,
 static contracts and JavaScript tests; this is not a hardware coverage percentage.
 The shared-scroll regression targets `ui_scroll.c`, not the removed custom menu
 scrollbar. Real LVGL layout checks remain separate in `test_ui_components.py`.
+The UI fixtures model the current value-row Companion selector, timer-polled C5
+maintenance completion, OTA online snapshots and recorder buffer retirement.
+They exercise screen teardown and allocation failures with mocked services;
+passing them does not demonstrate hardware radio, audio or OTA operation.
 
 Prepare a Python environment explicitly; the runner does not install packages or
 silently skip missing dependencies. On macOS with Homebrew:

@@ -60,7 +60,7 @@ code = r'''
 enum { INPUT_ACTION_PRESS, INPUT_ACTION_REPEAT, INPUT_ACTION_RELEASE, INPUT_ACTION_LONG_PRESS };
 enum { INPUT_BTN_BACK, INPUT_BTN_UP, INPUT_BTN_DOWN, INPUT_BTN_LEFT, INPUT_BTN_RIGHT, INPUT_BTN_OK };
 typedef struct { int action, button; } input_event_t;
-static struct { lv_color_t screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_inactive,bg_item_top,bg_item_bot; } current_theme;
+static struct { lv_color_t icon_info,icon_coverflow,screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_inactive,bg_item_top,bg_item_bot; } current_theme;
 static bool running, fail_start, fail_save, delayed_stop, save_ready;
 static uint32_t saving_seq;
 static char saving_name[40];
@@ -238,6 +238,7 @@ int main(void) {
   current_theme.text_main=lv_color_white();
   current_theme.text_secondary=lv_color_hex(0xa0a0a0);
   current_theme.border_accent=lv_color_hex(theme?0x00d9ff:0x834ec6);
+  current_theme.icon_info=current_theme.text_main;
   current_theme.border_inactive=lv_color_hex(0x333333);
   current_theme.bg_item_top=lv_color_hex(theme?0x050f14:0x000000);
   current_theme.bg_item_bot=lv_color_hex(theme?0x0d2633:0x2e0157);

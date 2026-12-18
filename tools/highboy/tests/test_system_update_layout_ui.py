@@ -34,6 +34,8 @@ def function(signature):
 code=r"""
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
+#include "ota_online.h"
 #include "lvgl.h"
 #include "ui_theme.h"
 #include "ui_metrics.h"
@@ -59,7 +61,12 @@ static void update_input(const input_event_t *e,void *c) {(void)e;(void)c;}
 static void ui_input_set_screen_handler(void (*f)(const input_event_t *,void *),void *c) {(void)f;(void)c;}
 static void ui_screen_load(lv_obj_t *root) {lv_screen_load(root);}
 static const char *ota_get_current_version(void) {return "v1.5.0-with-a-long-build-description";}
-static void start_worker(bool install) {(void)install;++workers;}
+static ota_online_snapshot_t snapshot;
+void ota_online_get(ota_online_snapshot_t *out){*out=snapshot;}
+void ota_online_cancel(void){}
+void ota_online_load_server(char *out,size_t size){snprintf(out,size,"192.168.0.2:8080");}
+static void keyboard_close(void){}
+static void action_clicked(lv_event_t *event){(void)event;}
 static void ui_switch_screen(int screen) {(void)screen;}
 static void notify(int type,const char *text) {(void)type;(void)text;++errors;}
 static lv_timer_t *create_timer(lv_timer_cb_t cb,uint32_t ms,void *data) {return fail_timer?NULL:lv_timer_create(cb,ms,data);}
@@ -69,8 +76,8 @@ lv_obj_t *ui_chrome_header(lv_obj_t *p,const char *t,const char *i) {(void)t;(vo
 lv_obj_t *ui_chrome_footer(lv_obj_t *p,const char *t) {(void)t;lv_obj_t *o=lv_obj_create(p);lv_obj_set_size(o,LV_PCT(100),UI_CHROME_FOOTER_H);lv_obj_align(o,LV_ALIGN_BOTTOM_MID,0,0);return o;}
 esp_err_t ui_chrome_gradient(lv_obj_t *o,lv_color_t a,lv_color_t b,int h) {(void)h;lv_obj_set_style_bg_color(o,a,0);lv_obj_set_style_bg_grad_color(o,b,0);return 0;}
 """
-code+=source[source.index('#define UPDATE_TASK_STACK'):source.index('static void publish(')]
-for signature in ('static void publish(', 'static void refresh(', 'void ui_system_update_close(', 'static void screen_deleted(', 'void ui_system_update_open('):code+=function(signature)
+code+=source[source.index('#define UPDATE_REFRESH_MS'):source.index('static void refresh(')]
+for signature in ('static lv_obj_t *label(', 'static void refresh(', 'void ui_system_update_close(', 'static void screen_deleted(', 'void ui_system_update_open('):code+=function(signature)
 code+=r"""
 #undef lv_timer_create
 int main(void) {
@@ -79,18 +86,26 @@ int main(void) {
   lv_display_set_resolution(display,wide?320:240,wide?240:320);
   current_theme=(ui_theme_t){.screen_base=lv_color_hex(light?0xffffff:0),.text_main=lv_color_hex(light?0:0xffffff),.text_secondary=lv_color_hex(light?0x333333:0xcccccc),.border_accent=lv_color_hex(0x008888)};
   ui_system_update_open();assert(s_screen&&s_timer);
-  publish(SYSTEM_UPDATE_FAILED,50,"A long update status message with enough detail to require several lines");refresh(s_timer);lv_obj_update_layout(s_screen);
+  for(int state=0;state<OTA_ONLINE_STATE_COUNT;state++) {
+   snapshot.state=state;snapshot.percent=50;snapshot.total=8192;
+   snapshot.is_busy=state==OTA_ONLINE_DOWNLOADING;s_show_snapshot=true;
+   snprintf(snapshot.message,sizeof(snapshot.message),"A long update status message with enough detail to require several lines");
+   refresh(s_timer);lv_obj_update_layout(s_screen);
+   assert(lv_bar_get_value(s_bar)==50);
+   assert(lv_obj_has_flag(s_bar,LV_OBJ_FLAG_HIDDEN)==!snapshot.is_busy);
+   assert(!strcmp(lv_label_get_text(s_status),snapshot.message));
+  }
   for(unsigned i=2;i<lv_obj_get_child_count(s_screen);++i){lv_area_t area;lv_obj_get_coords(lv_obj_get_child(s_screen,i),&area);assert(area.x1>=0&&area.x2<ui_screen_w()&&area.y1>=UI_CHROME_HEADER_H&&area.y2<ui_screen_h()-UI_CHROME_FOOTER_H);}
   ui_system_update_close();ui_system_update_close();assert(!s_timer);
   lv_obj_t *old=s_screen,*blank=lv_obj_create(NULL);lv_screen_load(blank);lv_obj_delete(old);assert(!s_screen&&!s_status&&!s_bar);
  }
- fail_timer=true;int before=workers;ui_system_update_open();assert(s_screen&&!s_timer&&workers==before);
+ fail_timer=true;int before=workers;ui_system_update_open();assert(!s_screen&&!s_timer&&workers==before&&errors>0);
  puts("PASS: update display bounds, themes/orientations, close and no worker on timer failure");
 }
 """
 (WORK/"test.c").write_text(NOTICE+code)
 command=["cc","-std=gnu11","-g","-fsanitize=address,undefined","-fno-sanitize-recover=all","-DLV_CONF_INCLUDE_SIMPLE","-DLV_KCONFIG_IGNORE"]
-for folder in (WORK,BASE,UI/"include",UI/"components/chrome/include",UI/"components/button/include",UI/"components/sigwave/include",ROOT/"firmware_p4/managed_components/lvgl__lvgl"):command += ["-I"+str(folder)]
+for folder in (ROOT/"firmware_p4/components/Service/ota/include",WORK,BASE,UI/"include",UI/"components/chrome/include",UI/"components/button/include",UI/"components/sigwave/include",ROOT/"firmware_p4/managed_components/lvgl__lvgl"):command += ["-I"+str(folder)]
 command += [str(WORK/"test.c"),str(UI/"components/button/control_skin_ui.c"),str(UI/"components/button/control_glyphs.c"),str(UI/"components/scroll/ui_scroll.c"),str(BASE/"build/lvgl-build/lib/liblvgl.a"),"-lm","-o",str(WORK/"test")]
 subprocess.run(command,check=True,timeout=60)
 subprocess.run([str(WORK/"test")],check=True,timeout=30)

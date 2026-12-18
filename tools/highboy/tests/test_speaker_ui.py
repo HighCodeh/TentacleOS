@@ -53,7 +53,7 @@ static lv_obj_t *s_screen,*s_nowplaying,*s_eq[N_EQ],*s_progress,*s_np_title,*s_n
 static lv_timer_t *s_np_timer;
 static bool s_cancel;
 static float s_eq_disp[N_EQ];
-typedef struct {const char *name;int count;} speaker_song_t;
+typedef struct {const char *name;int count;} speaker_catalog_song_t;
 static void np_timer_cb(lv_timer_t *t) {(void)t;}
 static void speaker_np_input(void) {}
 static void ui_input_set_screen_handler(void (*f)(void),void *ctx) {(void)f;(void)ctx;}
@@ -70,7 +70,7 @@ static void flush(lv_display_t *d,const lv_area_t *a,uint8_t *b) {(void)a;(void)
 int main(void) {
  lv_init();lv_display_t *d=lv_display_create(240,320);static uint8_t buffer[320*40*4];
  lv_display_set_buffers(d,buffer,NULL,sizeof(buffer),LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(d,flush);
- speaker_song_t song={"This is a long song name that must not cover the graph",100};
+ speaker_catalog_song_t song={"This is a long song name that must not cover the graph",100};
  for(int wide=0;wide<2;++wide) for(int light=0;light<2;++light) {
   lv_display_set_resolution(d,wide?320:240,wide?240:320);
   current_theme=(ui_theme_t){.screen_base=lv_color_hex(light?0xffffff:0),.text_main=lv_color_hex(light?0:0xffffff),.border_accent=lv_color_hex(0x008888)};

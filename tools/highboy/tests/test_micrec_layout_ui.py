@@ -37,6 +37,8 @@ code=r'''
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <stdatomic.h>
+#include "mic_recording_buffer.h"
 #include "lvgl.h"
 #include "ui_theme.h"
 #include "ui_chrome.h"
@@ -50,7 +52,9 @@ esp_err_t ui_chrome_gradient(lv_obj_t *o,lv_color_t a,lv_color_t b,int h){(void)
 #define EXT_RAM_BSS_ATTR
 typedef struct {lv_obj_t *items_cont;} menu_component_t;
 #define NOTIFY_WARNING 1
-static unsigned warnings,allocations,fail_at;
+static unsigned warnings,allocations,fail_at,retired;
+struct mic_recording_buffer { int unused; };
+void mic_recording_buffer_retire(mic_recording_buffer_t *buffer){if(buffer)++retired;}
 static bool fails(void){return ++allocations==fail_at;}
 static void notify(int level,const char *text){(void)level;(void)text;++warnings;}
 static void scope_redraw(void){}
@@ -102,7 +106,9 @@ int main(void){
     s_op_done=true;overlay_tick(s_ov_timer);assert(!s_ov_timer&&s_hide_timer);
     assert(overlay_show("PLAYING",5000,OV_TIME)&&!s_hide_timer&&s_ov_timer);
    }
-   ui_micrec_close();ui_micrec_close();assert(!s_ov_timer&&!s_hide_timer&&!s_status_timer&&!s_ov&&s_stop_req);
+   struct mic_recording_buffer recording={0};s_recording_buffer=&recording;
+   unsigned retired_before=retired;
+   ui_micrec_close();ui_micrec_close();assert(retired==retired_before+1&&!s_recording_buffer);assert(!s_ov_timer&&!s_hide_timer&&!s_status_timer&&!s_ov&&s_stop_req);
    lv_obj_t *blank=lv_obj_create(NULL);lv_screen_load(blank);lv_obj_delete(s_screen);s_screen=NULL;
   }
  }
@@ -111,7 +117,7 @@ int main(void){
 '''
 (WORK/"test.c").write_text(NOTICE+code)
 command=["cc","-std=gnu11","-g","-fsanitize=undefined,bounds","-fno-sanitize-recover=all","-DLV_CONF_INCLUDE_SIMPLE","-DLV_KCONFIG_IGNORE"]
-for folder in (WORK,BASE,UI/"include",UI/"components/chrome/include",UI/"components/button/include",ROOT/"firmware_p4/managed_components/lvgl__lvgl"):
+for folder in (ROOT/"firmware_p4/components/Service/media_player/include",WORK,BASE,UI/"include",UI/"components/chrome/include",UI/"components/button/include",ROOT/"firmware_p4/managed_components/lvgl__lvgl"):
  command += ["-I"+str(folder)]
 command += [str(WORK/"test.c"),str(UI/"components/button/control_skin_ui.c"),str(UI/"components/button/control_glyphs.c"),str(BASE/"build/lvgl-build/lib/liblvgl.a"),"-lm","-o",str(WORK/"test")]
 subprocess.run(command,check=True,timeout=60)
