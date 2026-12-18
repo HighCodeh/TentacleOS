@@ -65,6 +65,26 @@ mismatch, repeated installation and installer failure with mocked dependencies.
 
 ## Host regression tests
 
+To gate compilation on the registered offline test suites:
+
+```sh
+./tools/build.sh --test          # test once, then build C5 and P4
+./tools/build.sh p4 --test       # same tests, then build P4 only
+```
+
+`--test` runs the host regression runner, the real-LVGL UI runner, all embedded
+WebUI unit tests and the SDK SDMMC regression before invoking IDF or compiling
+firmware. Any failing suite or missing dependency blocks compilation (nonzero
+exit); existing build artifacts are left untouched and must not be mistaken for
+a fresh build. Without `--test`, the existing build behavior is unchanged.
+Tests use the caller's Python/Node/native compiler environment; activate the test
+venv below first. UI/image tests additionally require `pypng`, `lz4`, `Pillow`
+and `numpy`. UI tests require the pinned LVGL dependency already resolved; a
+fresh checkout must prepare dependencies first. No test dependency is installed
+silently. Hardware acceptance, RF transmissions, device flashing and unregistered
+experimental/app scripts are not part of this offline gate.
+
+
 `tools/highboy/test.command` runs every registered group and returns nonzero if
 any group fails. Groups include compiled production code with SDK/HAL fixtures,
 static contracts and JavaScript tests; this is not a hardware coverage percentage.
@@ -79,6 +99,7 @@ brew install libsodium openssl@3 pkg-config
 python3 -m venv "$(git rev-parse --git-common-dir)/highboy-tools/tests"
 . "$(git rev-parse --git-common-dir)/highboy-tools/tests/bin/activate"
 python -m pip install -r tools/host_link/requirements.txt -r tools/dependencies/requirements.txt
+python -m pip install pypng lz4 Pillow numpy
 export PKG_CONFIG_PATH="$(brew --prefix libsodium)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 PYTHONDONTWRITEBYTECODE=1 bash tools/highboy/test.command
 python3 tools/sdmmc/test_sdmmc.py --idf "$HOME/esp/v6.1/esp-idf"

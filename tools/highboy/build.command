@@ -37,8 +37,32 @@ fi
 for ((index=0; index<${#explicit_names[@]}; index++)); do
   export "${explicit_names[$index]}=${explicit_values[$index]}"
 done
-target="${1:-all}"
-if [ "$#" -gt 1 ]; then exit 2; fi
+target=all
+has_target=false
+run_tests=false
+for argument in "$@"; do
+  case "$argument" in
+    --test) run_tests=true ;;
+    all|p4|c5)
+      if "$has_target"; then echo 'Only one build target is allowed.' >&2; exit 2; fi
+      target="$argument"
+      has_target=true
+      ;;
+    -h|--help)
+      echo 'Usage: tools/build.sh [all|p4|c5] [--test]'
+      echo '  --test  Run host, LVGL UI, WebUI and SDMMC suites before firmware compilation.'
+      exit 0
+      ;;
+    *) echo "Unknown build argument: $argument" >&2; exit 2 ;;
+  esac
+done
+if "$run_tests"; then
+  if ! HIGHBOY_P4_IDF_PATH="${HIGHBOY_P4_IDF_PATH:-${IDF_PATH:-}}" \
+    bash "$repo/tools/highboy/test_all.command"; then
+    echo 'Tests failed. Firmware compilation was not started.' >&2
+    exit 1
+  fi
+fi
 case "$target" in
   all)
     bash "$0" c5
