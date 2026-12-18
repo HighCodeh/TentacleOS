@@ -20,6 +20,7 @@
 extern "C" {
 #endif
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "lvgl.h"
@@ -34,6 +35,9 @@ typedef struct {
   lv_color_t border_accent;
   lv_color_t border_interface;
   lv_color_t border_inactive;
+  lv_color_t icon_info;
+  lv_color_t icon_coverflow;
+  bool icon_coverflow_original;
   lv_color_t text_main;
   lv_color_t text_secondary;
   lv_color_t screen_base;

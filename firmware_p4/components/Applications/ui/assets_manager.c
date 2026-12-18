@@ -285,7 +285,14 @@ static lv_result_t asset_decoder_open(lv_image_decoder_t *decoder, lv_image_deco
     return LV_RESULT_INVALID;
   }
 
-  ui_theme_frames_apply(node->path, node->file, buf, current_theme.border_accent);
+  const bool is_base =
+      strncmp(node->path, "/assets/frames/base_frame_", sizeof("/assets/frames/base_frame_") - 1) ==
+      0;
+  if (is_base || !current_theme.icon_coverflow_original)
+    ui_theme_frames_apply(node->path,
+                          node->file,
+                          buf,
+                          is_base ? current_theme.border_accent : current_theme.icon_coverflow);
   dsc->decoded = buf;
 
   if (lv_image_cache_is_enabled()) {

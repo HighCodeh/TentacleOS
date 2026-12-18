@@ -37,6 +37,8 @@ void ui_theme_frames_apply(const char *path,
       buffer->header.cf != LV_COLOR_FORMAT_ARGB8888 ||
       buffer->header.stride < buffer->header.w * FRAME_PIXEL_BYTES)
     return;
+  const bool is_base =
+      strncmp(path + sizeof(prefix) - 1, "base_frame_", sizeof("base_frame_") - 1) == 0;
   const uint8_t channels[] = {accent.blue, accent.green, accent.red};
   for (uint32_t y = 0; y < buffer->header.h; y++) {
     uint8_t *row = buffer->data + y * buffer->header.stride;
@@ -47,10 +49,11 @@ void ui_theme_frames_apply(const char *path,
       uint32_t low = LV_MIN(pixel[FRAME_RED], LV_MIN(pixel[FRAME_GREEN], pixel[FRAME_BLUE]));
       uint32_t high = LV_MAX(pixel[FRAME_RED], LV_MAX(pixel[FRAME_GREEN], pixel[FRAME_BLUE]));
       uint32_t chroma = high - low;
-      if (chroma <= FRAME_NEUTRAL_TOLERANCE)
+      if (is_base && chroma <= FRAME_NEUTRAL_TOLERANCE)
         continue;
       for (uint32_t channel = 0; channel < FRAME_ALPHA; channel++)
-        pixel[channel] = low + chroma * channels[channel] / FRAME_CHANNEL_MAX;
+        pixel[channel] = is_base ? low + chroma * channels[channel] / FRAME_CHANNEL_MAX
+                                 : high * channels[channel] / FRAME_CHANNEL_MAX;
     }
   }
 }

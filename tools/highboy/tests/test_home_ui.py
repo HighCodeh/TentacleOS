@@ -92,7 +92,7 @@ static int last_open;
 #define INPUT_BTN_BACK 6
 typedef struct {int action, button;} input_event_t;
 static struct {lv_color_t screen_base, bg_primary, bg_secondary, border_accent,
-  border_inactive, text_main, text_secondary;} current_theme;
+  border_inactive, icon_coverflow, text_main, text_secondary;} current_theme;
 static void (*handler)(const input_event_t *, void *);
 static unsigned opens;
 static bool has_art;
@@ -148,6 +148,7 @@ int main(void) {
       current_theme.bg_secondary=lv_color_hex(light?0xdddddd:0x333333);
       current_theme.text_main=lv_color_hex(light?0:0xffffff);
       current_theme.text_secondary=current_theme.text_main;
+      current_theme.icon_coverflow=lv_color_hex(light?0x005599:0x834ec6);
       current_theme.border_accent=lv_color_hex(light?0x005599:0x66bbff);
       current_theme.border_inactive=lv_color_hex(0x888888);
       for(int mode=0;mode<3;mode++) {
@@ -158,6 +159,10 @@ int main(void) {
         ui_home_open();lv_obj_update_layout(s_screen_home);
         assert(s_clock && s_focus==0 && s_shortcut_count==(mode==0?1:mode==1?2:menu_ui_catalog_count()));
         assert(!strcmp(lv_label_get_text(s_name),"Settings"));
+        for(int icon=0;icon<s_visible;icon++) {
+          assert(lv_color_eq(lv_obj_get_style_image_recolor(s_icons[icon],0),current_theme.text_main));
+          assert(lv_color_eq(lv_obj_get_style_text_color(s_fallbacks[icon],0),current_theme.text_main));
+        }
         ui_home_set_idle(true);
         assert(s_wallpaper == NULL && wallpaper_live == 0);
         assert(lv_timer_get_paused(s_clock));

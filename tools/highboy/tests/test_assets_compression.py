@@ -88,7 +88,7 @@ manifest.with_suffix('.txt.license').write_text(NOTICE)
 write('lv_conf.h', (BASE / 'lv_conf.h').read_text() + '\n#define LV_USE_LZ4 1\n#define LV_USE_LZ4_INTERNAL 1\n')
 write('esp_log.h', '#define ESP_LOGE(tag, ...) ((void)(tag))\n#define ESP_LOGW(tag, ...) ((void)(tag))\n#define ESP_LOGI(tag, ...) ((void)(tag))\n')
 write('esp_heap_caps.h', '#define MALLOC_CAP_SPIRAM 1\n#define MALLOC_CAP_8BIT 2\n')
-write('ui_theme.h', '#include "lvgl.h"\nstatic struct {lv_color_t border_accent;} current_theme;\n')
+write('ui_theme.h', '#include "lvgl.h"\nstatic struct {lv_color_t border_accent, icon_coverflow; bool icon_coverflow_original;} current_theme;\n')
 write('lvgl_glue.h', 'static bool lvgl_glue_lock(int timeout) { (void)timeout; return true; }\nstatic void lvgl_glue_unlock(void) {}\n')
 write('esp_littlefs.h', r"""
 typedef int esp_err_t;
@@ -142,30 +142,42 @@ int main(int argc, char **argv) {
   ui_theme_frames_apply("/assets/icons/usb.bin","/assets/icons/usb.bin",frame,lv_color_hex(0x00ff00));
   assert(!memcmp(frame->data,original,sizeof(original)));
   ui_theme_frames_apply("/assets/frames/wifi_frame_0.bin","/assets/frames/wifi_frame_0.bin",frame,lv_color_hex(0x00ff00));
-  assert(frame->data[0]==20&&frame->data[1]==200&&frame->data[2]==20&&frame->data[3]==255);
-  assert(!memcmp(frame->data+4,original+4,8));
+  assert(frame->data[0]==0&&frame->data[1]==200&&frame->data[2]==0&&frame->data[3]==255);
+  assert(frame->data[4]==0&&frame->data[5]==80&&frame->data[6]==0&&frame->data[7]==128);
+  assert(!memcmp(frame->data+8,original+8,4));
   memcpy(frame->data,original,sizeof(original));
   ui_theme_frames_apply("/assets/frames/wifi_frame_0.bin","/assets/frames/wifi_frame_0.bin",frame,lv_color_hex(0xff0000));
-  assert(frame->data[0]==20&&frame->data[1]==20&&frame->data[2]==200);
+  assert(frame->data[0]==0&&frame->data[1]==0&&frame->data[2]==200);
+  memcpy(frame->data,original,sizeof(original));
+  ui_theme_frames_apply("/assets/frames/base_frame_0.bin","/assets/frames/base_frame_0.bin",frame,lv_color_hex(0x00ff00));
+  assert(frame->data[0]==20&&frame->data[1]==200&&frame->data[2]==20);
+  assert(!memcmp(frame->data+4,original+4,8));
   lv_draw_buf_destroy(frame);
 
   sd_path=argv[2];
-  current_theme.border_accent=lv_color_hex(0x00ffff);
+  current_theme.icon_coverflow=lv_color_hex(0x00ffff);
   lv_image_dsc_t *themed=assets_get("/assets/frames/wifi_frame_0.bin");assert(themed);
   lv_image_decoder_dsc_t theme_decode={0};
   assert(lv_image_decoder_open(&theme_decode,themed,NULL)==LV_RESULT_OK);
   lv_draw_buf_t *expected_frame=lv_draw_buf_create(themed->header.w,themed->header.h,themed->header.cf,LV_STRIDE_AUTO);
   assert(expected_frame&&read_pixels(sd_path,expected_frame->data,expected_frame->data_size));
-  ui_theme_frames_apply("/assets/frames/wifi_frame_0.bin","/assets/frames/wifi_frame_0.bin",expected_frame,current_theme.border_accent);
+  ui_theme_frames_apply("/assets/frames/wifi_frame_0.bin","/assets/frames/wifi_frame_0.bin",expected_frame,current_theme.icon_coverflow);
   assert(!memcmp(theme_decode.decoded->data,expected_frame->data,expected_frame->data_size));
   lv_image_decoder_close(&theme_decode);
   assets_manager_evict_cache();
-  current_theme.border_accent=lv_color_hex(0x00ff00);
+  current_theme.icon_coverflow=lv_color_hex(0x00ff00);
   assert(lv_image_decoder_open(&theme_decode,themed,NULL)==LV_RESULT_OK);
   assert(read_pixels(sd_path,expected_frame->data,expected_frame->data_size));
-  ui_theme_frames_apply("/assets/frames/wifi_frame_0.bin","/assets/frames/wifi_frame_0.bin",expected_frame,current_theme.border_accent);
+  ui_theme_frames_apply("/assets/frames/wifi_frame_0.bin","/assets/frames/wifi_frame_0.bin",expected_frame,current_theme.icon_coverflow);
   assert(!memcmp(theme_decode.decoded->data,expected_frame->data,expected_frame->data_size));
   lv_image_decoder_close(&theme_decode);
+  assets_manager_evict_cache();
+  current_theme.icon_coverflow_original=true;
+  assert(lv_image_decoder_open(&theme_decode,themed,NULL)==LV_RESULT_OK);
+  assert(read_pixels(sd_path,expected_frame->data,expected_frame->data_size));
+  assert(!memcmp(theme_decode.decoded->data,expected_frame->data,expected_frame->data_size));
+  lv_image_decoder_close(&theme_decode);
+  current_theme.icon_coverflow_original=false;
   lv_draw_buf_destroy(expected_frame);
   lv_image_cache_resize(0,true);
   assets_manager_free_all();
@@ -190,6 +202,7 @@ int main(int argc, char **argv) {
       if(strstr(path,"_frame_") != NULL) {
         const char *name=strrchr(path,'/'); assert(name);
         char flash_path[1024]; snprintf(flash_path,sizeof(flash_path),"/assets/frames/%s",name+1);
+        current_theme.icon_coverflow=lv_color_hex(0x00ff00);
         current_theme.border_accent=lv_color_hex(0x00ff00);
         lv_image_dsc_t *flash_image=assets_get(flash_path); assert(flash_image);
         assert(lv_image_decoder_open(&dsc,flash_image,NULL)==LV_RESULT_OK);

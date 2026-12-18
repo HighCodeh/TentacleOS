@@ -34,6 +34,7 @@
 
 #define THEME_TEXT_MIN_LUMINANCE   96
 #define THEME_SECONDARY_TEXT_COLOR 0xA0A0A0
+#define THEME_LEGACY_PURPLE_ACCENT 0x834EC6
 #define THEME_COUNT                2
 #define CONF_KV_BUF_SIZE           64
 #define THEME_PATH_MAX             128
@@ -70,6 +71,25 @@ static uint32_t hex_to_int(const char *hex) {
   if (hex == NULL)
     return 0;
   return (uint32_t)strtol(hex, NULL, 16);
+}
+
+static void load_default_coverflow(void) {
+  current_theme.icon_coverflow = current_theme.border_accent;
+  current_theme.icon_coverflow_original =
+      lv_color_eq(current_theme.border_accent, lv_color_hex(THEME_LEGACY_PURPLE_ACCENT));
+}
+
+static void load_icon_colors(cJSON *colors) {
+  cJSON *info = cJSON_GetObjectItem(colors, "icon_info");
+  cJSON *coverflow = cJSON_GetObjectItem(colors, "icon_coverflow");
+  current_theme.icon_info =
+      cJSON_IsString(info) ? lv_color_hex(hex_to_int(info->valuestring)) : current_theme.text_main;
+  load_default_coverflow();
+  if (cJSON_IsString(coverflow)) {
+    current_theme.icon_coverflow_original = strcmp(coverflow->valuestring, "original") == 0;
+    if (!current_theme.icon_coverflow_original)
+      current_theme.icon_coverflow = lv_color_hex(hex_to_int(coverflow->valuestring));
+  }
 }
 
 void ui_theme_load_settings(void) {
@@ -126,6 +146,8 @@ void ui_theme_load_idx(int color_idx) {
     current_theme.border_inactive = lv_color_hex(0x2A2A2A);
     current_theme.text_main = lv_color_hex(0xFFFFFF);
     current_theme.text_secondary = lv_color_hex(0x8A8594);
+    current_theme.icon_info = current_theme.text_main;
+    load_default_coverflow();
     current_theme.screen_base = lv_color_hex(0x000000);
     current_theme.protocol_nfc = lv_color_hex(0xCC00FF);
     current_theme.protocol_wifi = lv_color_hex(0xBF00FF);
@@ -174,6 +196,7 @@ void ui_theme_load_idx(int color_idx) {
       current_theme.screen_base =
           lv_color_hex(hex_to_int(cJSON_GetObjectItem(theme_node, "screen_base")->valuestring));
 
+      load_icon_colors(theme_node);
       cJSON *v;
       v = cJSON_GetObjectItem(theme_node, "text_secondary");
       current_theme.text_secondary =
@@ -225,7 +248,12 @@ static void apply_conf_color(const char *key, const char *value, int section) {
       current_theme.border_interface = color;
     else if (strcmp(key, "border_inactive") == 0)
       current_theme.border_inactive = color;
-    else if (strcmp(key, "text_main") == 0)
+    else if (strcmp(key, "icon_info") == 0)
+      current_theme.icon_info = color;
+    else if (strcmp(key, "icon_coverflow") == 0) {
+      current_theme.icon_coverflow = color;
+      current_theme.icon_coverflow_original = strcmp(value, "original") == 0;
+    } else if (strcmp(key, "text_main") == 0)
       current_theme.text_main = color;
     else if (strcmp(key, "text_secondary") == 0)
       current_theme.text_secondary = color;
@@ -250,6 +278,8 @@ static void apply_conf_color(const char *key, const char *value, int section) {
 }
 
 static void parse_theme_conf(const char *data) {
+  bool has_icon_info = false;
+  bool has_icon_coverflow = false;
   int section = CONF_SECTION_NONE;
   const char *p = data;
 
@@ -300,12 +330,20 @@ static void parse_theme_conf(const char *data) {
           while (*vp == ' ')
             vp++;
           apply_conf_color(kp, vp, section);
+          if (section == CONF_SECTION_COLORS) {
+            has_icon_info |= strcmp(kp, "icon_info") == 0;
+            has_icon_coverflow |= strcmp(kp, "icon_coverflow") == 0;
+          }
         }
       }
     }
 
     p = eol ? eol + 1 : NULL;
   }
+  if (!has_icon_info)
+    current_theme.icon_info = current_theme.text_main;
+  if (!has_icon_coverflow)
+    load_default_coverflow();
 }
 
 static void parse_theme_json(const char *data) {
@@ -348,6 +386,8 @@ static void parse_theme_json(const char *data) {
   v = cJSON_GetObjectItem(colors, "screen_base");
   if (v)
     current_theme.screen_base = lv_color_hex(hex_to_int(v->valuestring));
+
+  load_icon_colors(colors);
 
   v = cJSON_GetObjectItem(colors, "protocol_nfc");
   if (v)

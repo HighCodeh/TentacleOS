@@ -296,6 +296,38 @@ Points that differ from older screens - all required for new screens:
   `protocol_subghz`, `protocol_rfid`, `protocol_ir`, `protocol_lora`). Do not
   hardcode `lv_color_black()` / `lv_color_white()`.
 
+### Independent icon colors
+
+The value `icon_coverflow=original` preserves the built-in artwork byte-for-byte,
+including its original shadows and highlights; the default purple palette uses it.
+A hexadecimal value instead enables recoloring.
+Theme files accept `icon_coverflow` for the main-menu coverflow and its native preview, and `icon_info` for the header's
+small informational symbols. Built-in frame tint preserves luminance and alpha, including white/gray pixels.
+Home shortcut images and fallback glyphs retain their previous `text_main` tint,
+independent of the coverflow color. Explicit custom icon colors are respected.
+Custom SD coverflow artwork retains its own colors, as before. Text retains `text_main`; battery and active-status
+indicators retain their semantic colors. Both built-in JSON palettes and SD
+`theme.conf` (`[colors]`) / `theme.json` (`colors`) accept these fields.
+
+```ini
+[colors]
+icon_coverflow=original
+icon_info=FFFFFF
+```
+
+For existing themes without these fields, each load derives `icon_coverflow`
+from that theme's `border_accent` (the legacy default purple `834EC6` preserves original artwork) and `icon_info` from `text_main`, rather than
+retaining the previous theme's icon colors. No SD file is rewritten. The fallback
+also works with older flash assets after an application-only update; the explicit
+built-in palette fields are installed by an assets/full deployment.
+
+Native theme selection and Companion BLE/USB/embedded WebUI use the same P4
+loader. Custom files can be uploaded/edited through the existing file protocol,
+then selected through SET_THEME (0x004C) and THEME_STATUS (0x0064); no new wire
+fields or client-specific parsing is needed. The WebUI's own browser palette is
+independent of the selected device theme. `test_theme_icons.py` exercises JSON/CONF
+colors, missing/invalid optional JSON fields and blue-to-purple legacy transitions.
+
 ### 5. Link from the main menu
 The main menu (`ui/screens/menu/menu_ui.c`) is a data table: each
 `menu_ui_item_t` carries a `target` of type `screen_id_t`. Add (or point) an
@@ -970,10 +1002,12 @@ and retains on-demand loading. Rapid navigation to a not-yet-preloaded image can
 still require a synchronous load. Display DMA buffers and the separate coverflow
 preview are unchanged.
 
-Built-in Coverflow frames (icons and shared bases, including side views and
-previews) follow the theme's `border_accent`. The theme palette adapter changes
-chromatic ARGB8888 pixels once when decoded, preserving neutral highlights,
-shadows and alpha; it uses the existing PSRAM draw buffer, without another
+Built-in Coverflow icons (including side views and previews) follow
+`icon_coverflow`; shared bases retain `border_accent`. The theme palette adapter
+leaves icon pixels untouched in `original` mode; otherwise it tints ARGB8888
+pixels, including neutral white/gray, preserving intensity
+and alpha. Bases retain their neutral highlights and shadows. It uses the
+existing PSRAM draw buffer once when decoded, without another
 persistent image copy or work on each animation tick. Theme changes invalidate
 the decoded cache only after `lv_init()` has created it (boot loads the theme
 before LVGL initialization), and switching back to a built-in theme clears SD overrides.

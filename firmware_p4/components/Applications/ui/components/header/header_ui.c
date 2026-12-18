@@ -99,7 +99,7 @@ static void apply_active_tint(lv_obj_t *obj, bool active) {
   if (!obj || !lv_obj_is_valid(obj))
     return;
   lv_obj_set_style_text_color(
-      obj, active ? lv_color_hex(HEADER_ACTIVE_TINT_HEX) : current_theme.text_main, 0);
+      obj, active ? lv_color_hex(HEADER_ACTIVE_TINT_HEX) : current_theme.icon_info, 0);
   lv_obj_set_style_text_opa(obj, active ? LV_OPA_COVER : LV_OPA_50, 0);
 }
 
@@ -523,7 +523,7 @@ static lv_obj_t *battery_cluster_create(lv_obj_t *parent, lv_obj_t **symbol) {
   *symbol = lv_label_create(cont);
   lv_label_set_text(*symbol, "?");
   lv_obj_set_style_text_font(*symbol, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(*symbol, current_theme.text_main, 0);
+  lv_obj_set_style_text_color(*symbol, current_theme.icon_info, 0);
   lv_obj_align_to(*symbol, icon, LV_ALIGN_CENTER, 0, 0);
   return icon;
 }
@@ -601,13 +601,13 @@ void header_ui_attach_status(lv_obj_t *parent, int y_offset) {
   lv_obj_t *bt_img = lv_label_create(icon_cont);
   lv_label_set_text(bt_img, LV_SYMBOL_BLUETOOTH);
   lv_obj_set_style_text_font(bt_img, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(bt_img, current_theme.text_main, 0);
+  lv_obj_set_style_text_color(bt_img, current_theme.icon_info, 0);
   bt_img_ref = bt_img;
 
   lv_obj_t *card_img = lv_label_create(icon_cont);
   lv_label_set_text(card_img, LV_SYMBOL_SD_CARD);
   lv_obj_set_style_text_font(card_img, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(card_img, current_theme.text_main, 0);
+  lv_obj_set_style_text_color(card_img, current_theme.icon_info, 0);
   card_img_ref = card_img;
 
   sd_cd_ensure_configured();
@@ -700,7 +700,7 @@ void header_ui_attach_status_snapshot(lv_obj_t *parent, int y_offset) {
   lv_obj_t *bt = lv_label_create(icon_cont);
   lv_label_set_text(bt, LV_SYMBOL_BLUETOOTH);
   lv_obj_set_style_text_font(bt, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(bt, current_theme.text_main, 0);
+  lv_obj_set_style_text_color(bt, current_theme.icon_info, 0);
   bool ble_run = bluetooth_service_is_running_cached();
   if (bluetooth_visible())
     apply_active_tint(bt, ble_run);
@@ -710,7 +710,7 @@ void header_ui_attach_status_snapshot(lv_obj_t *parent, int y_offset) {
   lv_obj_t *sd = lv_label_create(icon_cont);
   lv_label_set_text(sd, LV_SYMBOL_SD_CARD);
   lv_obj_set_style_text_font(sd, &lv_font_montserrat_14, 0);
-  lv_obj_set_style_text_color(sd, current_theme.text_main, 0);
+  lv_obj_set_style_text_color(sd, current_theme.icon_info, 0);
   if (!s_sd_mounted)
     lv_obj_add_flag(sd, LV_OBJ_FLAG_HIDDEN);
 

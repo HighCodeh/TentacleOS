@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# Copyright (c) 2025 HIGH CODE LLC
+#
+# TentacleOS is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# TentacleOS is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
+"""Exercise production theme color parsing and legacy theme transitions."""
+import subprocess
+import tempfile
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[3]
+ui = ROOT / "firmware_p4/components/Applications/ui"
+source = (ui / "ui_theme.c").read_text()
+header = (ui / "include/ui_theme.h").read_text()
+colors = header[header.index("typedef struct {"):header.index("} ui_theme_t;") + len("} ui_theme_t;")]
+helpers = source[source.index("static uint32_t hex_to_int"):source.index("void ui_theme_load_settings")]
+parsers = source[source.index("static void apply_conf_color"):source.index("static char *read_file_alloc")]
+cjson = ROOT / "tools/dependencies/build/managed_components/espressif__cjson/cJSON"
+fixture = r"""
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+#include "cJSON.h"
+typedef uint32_t lv_color_t;
+#define THEME_LEGACY_PURPLE_ACCENT 0x834EC6
+static bool lv_color_eq(lv_color_t a, lv_color_t b) { return a == b; }
+static lv_color_t lv_color_hex(uint32_t value) { return value; }
+#define CONF_KV_BUF_SIZE 64
+#define CONF_SECTION_NONE 0
+#define CONF_SECTION_COLORS 1
+#define CONF_SECTION_PROTOCOL 2
+"""
+tests = r'''
+int main(void) {
+ parse_theme_conf("[colors]\nicon_coverflow=original\nborder_accent=834EC6\n");
+ assert(current_theme.icon_coverflow_original);
+ parse_theme_json("{\"icon_coverflow\":\"original\"}");
+ assert(current_theme.icon_coverflow_original);
+
+ parse_theme_conf("[colors]\nborder_accent=00D9FF\ntext_main=FFFFFF\nicon_coverflow=123456\nicon_info=FEDCBA\n");
+ assert(!current_theme.icon_coverflow_original && current_theme.icon_coverflow==0x123456 && current_theme.icon_info==0xFEDCBA);
+ parse_theme_conf("[colors]\nborder_accent=834EC6\ntext_main=FFFFFF\n");
+ assert(current_theme.icon_coverflow_original && current_theme.icon_coverflow==0x834EC6 && current_theme.icon_info==0xFFFFFF);
+ parse_theme_json("{\"colors\":{\"border_accent\":\"00D9FF\",\"text_main\":\"FFFFFF\",\"icon_info\":\"ABCDEF\",\"icon_coverflow\":\"012345\"}}");
+ assert(current_theme.icon_coverflow==0x012345 && current_theme.icon_info==0xABCDEF);
+ parse_theme_json("{\"border_accent\":\"834EC6\",\"text_main\":\"FFFFFF\",\"icon_coverflow\":null,\"icon_info\":42}");
+ assert(current_theme.icon_coverflow_original && current_theme.icon_coverflow==0x834EC6 && current_theme.icon_info==0xFFFFFF);
+ parse_theme_conf("[colors]\nicon_coverflow=000000\nicon_info=000000\ntext_main=FFFFFF\nborder_accent=834EC6\n");
+ assert(current_theme.icon_coverflow==0 && current_theme.icon_info==0);
+}
+'''
+with tempfile.TemporaryDirectory() as directory:
+ path = Path(directory)
+ (path / "test.c").write_text(fixture + colors + "\nstatic ui_theme_t current_theme;\n" + helpers + parsers + tests)
+ subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", "-fsanitize=address,undefined", "-I"+str(cjson), str(path/"test.c"), str(cjson/"cJSON.c"), "-o", str(path/"test")], check=True)
+ subprocess.run([str(path/"test")], check=True)
+print("Independent icon colors and legacy theme transitions passed")
