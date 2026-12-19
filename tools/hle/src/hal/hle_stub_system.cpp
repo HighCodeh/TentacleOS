@@ -54,6 +54,21 @@ esp_err_t ledc_timer_config(const void *cfg) { (void)cfg; return ESP_OK; }
 esp_err_t ledc_channel_config(const void *cfg) { (void)cfg; return ESP_OK; }
 esp_err_t ledc_set_duty(int mode, int chan, int duty) { (void)mode; (void)chan; (void)duty; return ESP_OK; }
 esp_err_t ledc_update_duty(int mode, int chan) { (void)mode; (void)chan; return ESP_OK; }
+esp_err_t ledc_stop(int mode, int chan, uint32_t idle_level) {
+    (void)mode; (void)chan; (void)idle_level;
+    return ESP_OK;
+}
+
+esp_err_t esp_register_shutdown_handler(void (*handler)(void)) { (void)handler; return ESP_OK; }
+esp_err_t esp_console_cmd_register(const void *cmd) { (void)cmd; return ESP_OK; }
+esp_err_t esp_console_cmd_deregister(const char *cmd_name) { (void)cmd_name; return ESP_OK; }
+bool esp_littlefs_mounted(const char *partition_label) { (void)partition_label; return true; }
+static constexpr uint8_t HLE_BASE_MAC[6] = {0x02, 0x48, 0x4C, 0x45, 0x00, 0x01};
+esp_err_t esp_efuse_mac_get_default(uint8_t *mac) {
+    if (mac == nullptr) return ESP_ERR_INVALID_ARG;
+    memcpy(mac, HLE_BASE_MAC, sizeof(HLE_BASE_MAC));
+    return ESP_OK;
+}
 
 const char *esp_err_to_name(int err) {
     switch (err) {

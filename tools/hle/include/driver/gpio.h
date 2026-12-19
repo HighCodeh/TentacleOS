@@ -54,6 +54,7 @@ typedef uint8_t gpio_num_t;
 #define GPIO_NUM_47 47
 #define GPIO_NUM_48 48
 #define GPIO_NUM_54 54
+#define GPIO_NUM_MAX 55
 
 typedef struct {
     uint64_t pin_bit_mask;
@@ -67,6 +68,8 @@ typedef struct {
 #define GPIO_INTR_POSEDGE    1
 #define GPIO_INTR_NEGEDGE    2
 #define GPIO_INTR_ANYEDGE    3
+#define GPIO_INTR_LOW_LEVEL  4
+#define GPIO_INTR_HIGH_LEVEL 5
 #define GPIO_MODE_INPUT      1
 #define GPIO_MODE_OUTPUT     2
 #define GPIO_MODE_INPUT_OUTPUT 3
@@ -75,6 +78,15 @@ typedef struct {
 #define GPIO_PULLUP_DISABLE   0
 #define GPIO_PULLDOWN_ENABLE  1
 #define GPIO_PULLDOWN_DISABLE 0
+#define GPIO_MODE_OUTPUT_OD   5
+#define GPIO_PULLUP_ONLY      0
+#define GPIO_PULLDOWN_ONLY    1
+#define GPIO_PULLUP_PULLDOWN  2
+#define GPIO_FLOATING         3
+#define GPIO_DRIVE_CAP_0      0
+#define GPIO_DRIVE_CAP_1      1
+#define GPIO_DRIVE_CAP_2      2
+#define GPIO_DRIVE_CAP_3      3
 
 esp_err_t gpio_config(const gpio_config_t *cfg);
 esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level);
@@ -82,6 +94,10 @@ int       gpio_get_level(gpio_num_t pin);
 esp_err_t gpio_install_isr_service(int flags);
 esp_err_t gpio_isr_handler_add(gpio_num_t pin, void (*handler)(void *), void *arg);
 void      gpio_reset_pin(gpio_num_t pin);
+esp_err_t gpio_set_direction(gpio_num_t pin, int mode);
+esp_err_t gpio_set_pull_mode(gpio_num_t pin, int pull);
+esp_err_t gpio_set_drive_capability(gpio_num_t pin, int strength);
+esp_err_t gpio_wakeup_enable(gpio_num_t pin, int intr_type);
 
 #ifdef __cplusplus
 }

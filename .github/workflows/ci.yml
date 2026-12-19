@@ -219,10 +219,10 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev
+          sudo apt-get install -y libsdl2-dev libssl-dev
 
       - name: Configure
-        run: cmake -B build -S tools/hle -DHLE_BUILD_INTERACTIVE=OFF
+        run: cmake -B build -S tools/hle
         env:
           SDL_VIDEODRIVER: dummy
 
@@ -231,3 +231,21 @@ jobs:
 
       - name: Run tests
         run: ./build/hle_tests
+
+      - name: Build simulator
+        run: cmake --build build --target hle_interactive -j$(nproc)
+
+      - name: Boot simulator headless
+        env:
+          SDL_VIDEODRIVER: dummy
+          HLE_STORAGE_PATH: ${{ runner.temp }}/hle-storage
+          HLE_SNAPSHOT_PATH: ${{ runner.temp }}/hle-boot.ppm
+          HLE_SNAPSHOT_MS: "6500"
+        run: |
+          timeout 60 ./build/hle_interactive
+          python3 - "$HLE_SNAPSHOT_PATH" <<'EOF'
+          import sys
+          pixels = open(sys.argv[1], "rb").read().split(b"\n", 3)[3]
+          colours = {pixels[i:i + 3] for i in range(0, len(pixels), 3)}
+          sys.exit(0 if len(colours) > 1 else "HLE snapshot is a single colour")
+          EOF

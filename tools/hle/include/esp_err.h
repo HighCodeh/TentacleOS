@@ -53,8 +53,12 @@ typedef int32_t esp_err_t;
         }                                                               \
     } while(0)
 
+const char *esp_err_to_name(esp_err_t code);
+
 void _esp_error_check_failed(esp_err_t rc, const char *file, int line,
                               const char *func, const char *expr);
+
+#define ESP_ERROR_CHECK_WITHOUT_ABORT(x) ({ esp_err_t _esp_err_rc = (x); _esp_err_rc; })
 
 #ifdef __cplusplus
 }

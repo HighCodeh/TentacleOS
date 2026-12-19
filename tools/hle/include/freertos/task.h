@@ -20,8 +20,13 @@ extern "C" {
 typedef struct {
     TaskHandle_t xHandle;
     const char *pcTaskName;
+    UBaseType_t xTaskNumber;
+    eTaskState eCurrentState;
     UBaseType_t uxCurrentPriority;
+    UBaseType_t uxBasePriority;
+    uint32_t ulRunTimeCounter;
     uint32_t usStackHighWaterMark;
+    BaseType_t xCoreID;
 } TaskStatus_t;
 
 UBaseType_t uxTaskGetNumberOfTasks(void);

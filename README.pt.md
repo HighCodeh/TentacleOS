@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 <p align="center">
   <img src="pics/banner.png" alt="HighBoy Banner" width="1000"/>
 </p>
@@ -87,7 +104,7 @@ desenvolver a interface e os fluxos do firmware sem conectar um High Boy.
 - Linux
 - CMake 3.16 ou mais recente
 - Um compilador compatível com C11/C++17
-- Git e os cabeçalhos de desenvolvimento do SDL2
+- Git, os cabeçalhos de desenvolvimento do SDL2 e os do OpenSSL (libcrypto)
 - Acesso à internet durante a primeira configuração, que baixa LVGL, cJSON e
   GoogleTest
 
@@ -95,7 +112,7 @@ No Ubuntu ou Debian:
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake git libsdl2-dev
+sudo apt install build-essential cmake git libsdl2-dev libssl-dev
 ```
 
 O simulador nativo não exige ESP-IDF, um toolchain ESP32 ou um High Boy
