@@ -113,7 +113,7 @@ static lv_obj_t *label(lv_obj_t *parent, const char *text, lv_color_t color) {
 static void clock_refresh(lv_timer_t *timer) {
   (void)timer;
   char date[32];
-  if (s_date != NULL && sys_time_format(date, sizeof(date), "%a, %d %b %Y"))
+  if (s_date != NULL && sys_time_format_local(date, sizeof(date), "%a, %d %b %Y"))
     lv_label_set_text(s_date, date);
 }
 

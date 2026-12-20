@@ -23,6 +23,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "network_time.h"
 #include "esp_rom_sys.h"
 #include "esp_chip_info.h"
 #include "esp_mac.h"
@@ -905,6 +906,10 @@ static void bridge_task(void *pvParameters) {
           } else {
             status = SPI_STATUS_UNSUPPORTED;
           }
+          break;
+        case SPI_CAT_TIME:
+          status = network_time_handle(
+              SPI_CMD(SPI_CAT_TIME, cmd), cmd_payload, header->length, resp_payload, &resp_len);
           break;
         case SPI_CAT_MQTT: {
           mqtt_bridge_request_t request = {.command = cmd,

@@ -82,6 +82,7 @@
 #include "host_link_rf_audio.h"
 #include "host_link_recorder.h"
 #include "host_link_motion.h"
+#include "host_link_time.h"
 #include "host_link_audio_spectrum.h"
 #include "host_link_diag.h"
 #include "lvgl_screen_share.h"
@@ -1327,6 +1328,7 @@ static void register_builtins(void) {
       {SPI_CAT_SUBGHZ, 0x00, 0xFF, HOST_FILE_CHUNK, host_subghz_handle, "subghz"},
       {SPI_CAT_AUDIO, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_audio_handle, "audio"},
       {SPI_CAT_LED, 0x00, 0xFF, 8, host_led_handle, "led"},
+      {SPI_CAT_TIME, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_time_handle, "clock"},
       {SPI_CAT_BADUSB, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_badusb_handle, "badusb"},
       {SPI_CAT_LORACFG, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_lora_handle, "loracfg"},
       {SPI_CAT_LORACHAT, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_lora_handle, "lorachat"},

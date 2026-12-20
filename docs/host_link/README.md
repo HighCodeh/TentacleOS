@@ -23,6 +23,7 @@ It deliberately does **not** repeat the per-file reference tables - those live i
 the component READMEs, and the byte-level wire format lives in the protocol spec.
 
 - Companion app implementation guide: [`app-guide.md`](./app-guide.md)
+- Regional clock / NTP contract (`0x17`): [system time](../sys_time/README.md#shared-time-protocol-0x17)
 - Wire spec: [`protocol.md`](./protocol.md)
 - Embedded WebUI acceptance matrix and physical-test gaps: [`webui-acceptance.md`](./webui-acceptance.md)
 - PSK authentication and ephemeral keys: [`pairing.md`](./pairing.md)

@@ -35,6 +35,7 @@ for(const [name,data] of [['companion.html.gz',await readFile(path.join(root,'sr
   ['companion.css.gz',await readFile(path.join(root,'src/app.css'))],['companion.js.gz',bundle.outputFiles[0].contents]]){
   const compressed=gzipSync(data,{level:9});
   await writeFile(path.join(output,name),compressed);
+  await writeFile(path.join(output,name+'.license'),license+'\n');
   outputs[name]=createHash('sha256').update(compressed).digest('hex');
 }
 let notices=license+'\n';
@@ -43,4 +44,5 @@ for(const dependency of ['@noble/curves','@noble/hashes']){
 }
 await writeFile(path.join(output,'THIRD_PARTY_NOTICES.txt'),notices);
 await writeFile(path.join(output,'manifest.json'),JSON.stringify({sources,outputs},null,2)+'\n');
+await writeFile(path.join(output,'manifest.json.license'),license+'\n');
 console.log('Companion assets generated:',Object.keys(outputs).join(', '));

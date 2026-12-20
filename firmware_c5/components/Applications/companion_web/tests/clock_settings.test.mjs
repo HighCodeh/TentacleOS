@@ -16,7 +16,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {encodeClock,parseClock,showClock} from '../src/clock_settings.mjs';
+import {encodeClock,parseClock,showManualClock as showClock} from '../src/clock_settings.mjs';
 class Element{
  constructor(tag){this.tag=tag;this.children=[];this.listeners={};this.nodes=new Map();this.classList={add(){},remove(){},toggle(){}};this.value='';this.checked=false;}
  append(...nodes){this.children.push(...nodes);}

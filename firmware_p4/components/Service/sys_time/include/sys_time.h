@@ -24,10 +24,9 @@
  * maintained by the internal timer until the next power loss.
  *
  * At boot the clock is seeded with a baseline so nothing is ever dated to 1970:
- * the firmware build date acts as a floor (the device cannot predate its own
- * image), raised to the last-known time persisted in NVS when that is newer. This
+ * the firmware build date is used when no plausible last-known time is in NVS. This
  * baseline is @ref SYS_TIME_STATE_ESTIMATED until a real source promotes it to
- * @ref SYS_TIME_STATE_SYNCED. The whole system runs in UTC.
+ * @ref SYS_TIME_STATE_SYNCED. Epochs remain UTC; presentation uses the saved zone.
  */
 
 #ifndef SYS_TIME_H
@@ -61,8 +60,8 @@ typedef enum {
 /**
  * @brief Initialize the time service and seed the baseline clock.
  *
- * Fixes the system timezone to UTC and sets the clock to the later of the
- * firmware build date and the last-known time in NVS, leaving the state at
+ * Initializes the zone to UTC until preferences load and seeds the clock from
+ * NVS or the firmware build date, leaving the state at
  * @ref SYS_TIME_STATE_ESTIMATED. Safe to call once at boot.
  */
 void sys_time_init(void);
@@ -78,6 +77,7 @@ void sys_time_init(void);
  * @return
  *   - ESP_OK on success
  *   - ESP_ERR_INVALID_ARG if @p epoch is implausibly early
+ *   - ESP_ERR_INVALID_STATE if another clock update is in progress
  *   - ESP_FAIL if the clock could not be set
  *   - NVS error if the running clock changed but persistence failed
  */
@@ -101,6 +101,9 @@ time_t sys_time_now(void);
  * @return true if the value was formatted, false on a bad argument.
  */
 bool sys_time_format(char *out, size_t out_size, const char *fmt);
+
+/** Format user-visible time in the saved local zone; timestamps remain UTC. */
+bool sys_time_format_local(char *out, size_t out_size, const char *fmt);
 
 #ifdef __cplusplus
 }

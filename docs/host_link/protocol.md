@@ -25,6 +25,7 @@ identifiers (USB VID/PID, BLE UUIDs) are marked **TBD** and assigned during
 implementation; they don't affect the protocol shape.
 
 Related docs:
+- Regional clock / NTP contract (`0x17`): [system time](../sys_time/README.md#shared-time-protocol-0x17)
 - [`README.md`](./README.md) - unified host-link overview
 - [`../spi_bridge/README.md`](../spi_bridge/README.md) - P4 ↔ C5 architecture overview
 - `firmware_*/components/Service/spi_bridge/README.md` - command reference, session lifecycle, stream transport

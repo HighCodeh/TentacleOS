@@ -29,7 +29,7 @@ static const char *TAG = "TOS_LOOT";
 static void get_date_prefix(char *buf, size_t size) {
   time_t now = time(NULL);
   struct tm tm;
-  localtime_r(&now, &tm);
+  gmtime_r(&now, &tm);
 
   // If year is valid (RTC/NTP set), use YYYY-MM-DD
   if (tm.tm_year > 120) { // > 2020

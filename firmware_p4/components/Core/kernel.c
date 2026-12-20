@@ -49,6 +49,7 @@
 #include "storage_assets.h"
 #include "boot_report.h"
 #include "sys_time.h"
+#include "time_sync.h"
 #include "power_manager.h"
 #include "tos_first_boot.h"
 #include "tos_config.h"
@@ -299,6 +300,7 @@ esp_err_t kernel_init(void) {
   // Companion host link (USB CDC). Bridge must be up first (commands relay to C5).
   host_link_state_init();  // load toggle settings before the link comes up
   host_link_stream_init(); // streaming + heartbeat proxy state
+  boot_report_record("clock-sync", false, time_sync_start());
   host_link_init();
   host_link_cdc_init();
   // The relay log worker starts only when a transport is used.

@@ -1,7 +1,7 @@
 {
   "sources": {
-    "src/app.css": "ec737f0cf176d2799a49e1cbe3cbca4ff84edb07a2bc408e6dcf2e7d92f56d27",
-    "src/app.mjs": "d1588bfdd7f789b13a99c5856730daa6783ffb82f36f190455d6ffbe3863dbf5",
+    "src/app.css": "9193e464f56e67faf8e51e975d54b0e2f4738a77133516aa24190c1435d6f267",
+    "src/app.mjs": "c985ce4d4b7f4d9e5550e81494577fdebfdbfb5788367b0c006de704f074add7",
     "src/audio_spectrum.mjs": "e9cde5607fecd49aaece1a7d3b1aba13414b1c8e1c64b9356675c52f46a891fc",
     "src/badusb.mjs": "abddfca6062a96cf84c2682e2bad27cbdf44d054ae8c8a78564e6192419e49ba",
     "src/battery.mjs": "7b1d7b2f1016386cbb7a90aad895236288627ce5a1a9a415c4c39718d69785ad",
@@ -14,10 +14,10 @@
     "src/ble_tracker_dialog.mjs": "1b40c8e65f8d138cd4122790c8507aa1381ff25a9d8912c9cd3f0e017e831163",
     "src/bluetooth_config.mjs": "acad5b83b227348bbb703b7c0a25ed8f7f29a1903939df1272957b88f4d6891d",
     "src/c5_status.mjs": "64e565d52653e04f1e3556760c6cd9cdb8fb4bb7d645a5594fb29474fb6e8f9a",
-    "src/catalog.mjs": "4934b8d77db493938bccd181336482fe97e7d89b3787ae428817dfe989bd2a2e",
+    "src/catalog.mjs": "ae80d453d35959c14d5d63ee76f2a02ba7fb32da1a253ac7ce2381b31ffefaf3",
     "src/charge_limits.mjs": "9b4448a25bd32831fc368bdbbea43c6fe74f2d5e299c2e77bd9698cc9a4e656e",
     "src/checked_update.mjs": "af396eb62261944ac848e905d92e887ad6094d761d135fd05dda51c478ce8593",
-    "src/clock_settings.mjs": "a9c307e3725246bbe6b7d28e0ee542e2e946f4b583575de8004076c5643ed453",
+    "src/clock_settings.mjs": "045f1f90b6f68f1bea85b8271fbe548aa8675614e8212af61c5e91d635dcfed1",
     "src/confirmation.mjs": "57eb59fb9556e065140fd880bd726d243a5d6077518cf332111413ade8d525d1",
     "src/connection.mjs": "4ef8e89781665f4812362aac7dd52aa40d500abb95047131f9010f9930d690b3",
     "src/diagnostic_history.mjs": "e23ab432737499da52c67c7c35586ec396182ddc2d8f5f1c3ee850256eea7b62",
@@ -113,6 +113,7 @@
     "src/terminal_log.mjs": "d468fc0ff0af3e231317ecf881d319e66d30b1dbcf5145fd388f024b24a66ae6",
     "src/text_preview.mjs": "c96628120d6637d23572efc63cb565a6ae6723e5e5ab846a47312b2099658cf2",
     "src/themes.mjs": "9a558597fcf300ddd10224924004c7ab6a6b854f41b80fe813de3a63699b5867",
+    "src/time_preferences.mjs": "6fb3c374f0ccd8b57054dcc79a256c1593d7658e08fd5e294a1d18b8fd08169e",
     "src/usb_route.mjs": "657ed21784c02f6e4ca0e9a9b7c21901499db4452e61f1ee51e841eb057ddfe6",
     "src/video_cover.mjs": "2788eff7cba84609b9f93ee965bcc0986185d92cfc9235e199e270b99bb1243b",
     "src/video_info.mjs": "c1864a18d008f787693e0890e0f0b2aaf0bd8e55065910a4a2e0e421b96cca94",
@@ -125,11 +126,11 @@
     "src/wifi_sd_capture.mjs": "00edf8ebdd66463b4573100ba2d19cf62797ffb190b6640e39ea1e07550f2259",
     "package.json": "e0b756c2b9ef4242d3c9149c6962d064c06bf86576821d3ca71772b361442575",
     "package-lock.json": "e38a972d6166e256ff1ec1caa15239ef6b548c07a6aa7c8a2e77b23512de4635",
-    "build.mjs": "8b1b5507c184caea00ad4340d507b16401159b9388f877b0a621bde57731df5b"
+    "build.mjs": "541c66806357e37e18e472542955c45577dea44cd2d2b9ad2333993bf913f853"
   },
   "outputs": {
     "companion.html.gz": "bc6cfd316ccbe08ade78bb0dc0f2af6de8ce6711b2d54fbcecbfe4aa282ec34b",
-    "companion.css.gz": "a3438dffff25e1d5cb9717ab45bd6a611084543695360126d002f4cd6c8fc75d",
-    "companion.js.gz": "2bd95ab0ce3a6713b1ec35b0e687c8acfd90f091b73d0a2fb68a0484aad4ad5b"
+    "companion.css.gz": "fe34a70b1454de938d21dcc54458194d1f0bdc1c0c511c29e54d2d364c21687c",
+    "companion.js.gz": "5c47d2567e3c2283cb23734c54688fc8f9e7cc79d547f6601519718478f31224"
   }
 }

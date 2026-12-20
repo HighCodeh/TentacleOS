@@ -33,6 +33,8 @@ run_test() {
     test_failures=$((test_failures + 1))
   fi
 }
+run_test python3 "$repo/tools/highboy/tests/test_time_sync.py"
+run_test python3 "$repo/tools/host_link/test_clock_persistence.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_ports.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_both.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_visual.py"

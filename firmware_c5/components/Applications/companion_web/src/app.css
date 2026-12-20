@@ -329,3 +329,5 @@ h2,h3,.card strong,.panel-head,.selected-file,.picker-head{overflow-wrap:anywher
 .wifi-monitor-dialog .wifi-monitor-stats dd{margin:0;text-align:left;font-size:17px;line-height:1.4;color:var(--text);font-variant-numeric:tabular-nums}
 .wifi-monitor-dialog .dialog-actions{margin:0;padding-top:12px;border-top:1px solid var(--line);background:var(--panel)}
 @media(max-width:540px){.wifi-monitor-dialog{padding:16px}.wifi-monitor-dialog .wifi-monitor-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}.wifi-monitor-dialog .dialog-actions button{width:100%}}
+
+.clock-value { font-size: 1.6rem; font-variant-numeric: tabular-nums; color: var(--accent); overflow-wrap: anywhere; }

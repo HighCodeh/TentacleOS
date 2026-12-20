@@ -124,7 +124,7 @@ static void ui_release(void) {}
 static void msgbox_open(const char *icon,const char *message,const char *button,void *cb,void *ctx) {(void)icon;(void)message;(void)button;(void)cb;(void)ctx;}
 #define FAKE(name) static int name(void) {return ESP_OK;}
 FAKE(led_rgb_init) FAKE(led_signal_error) FAKE(console_service_init)
-FAKE(sys_time_init) FAKE(boot_report_capture_crash) FAKE(sys_shutdown_init) FAKE(power_manager_init)
+FAKE(time_sync_start) FAKE(sys_time_init) FAKE(boot_report_capture_crash) FAKE(sys_shutdown_init) FAKE(power_manager_init)
 FAKE(lf_rfid_init) FAKE(spi_init) FAKE(input_manager_init) FAKE(storage_assets_print_info)
 FAKE(battery_service_init) FAKE(config_sync_start) FAKE(buttons_init) FAKE(audio_i2s_init)
 FAKE(wifi_service_init)

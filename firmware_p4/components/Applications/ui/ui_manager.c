@@ -460,6 +460,8 @@ typedef void (*ui_close_fn_t)(void);
 
 static ui_close_fn_t screen_close_fn(screen_id_t s) {
   switch (s) {
+    case SCREEN_TIME:
+      return ui_time_close;
     case SCREEN_C5_UPDATE:
       return ui_c5_update_close;
     case SCREEN_C5_STATUS:

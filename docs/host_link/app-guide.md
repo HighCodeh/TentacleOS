@@ -183,10 +183,16 @@ in [`wifi-commands.md`](./wifi-commands.md) (WiFi, `0x01`),
 [`led-commands.md`](./led-commands.md) (LED, `0x0B`),
 [`badusb-commands.md`](./badusb-commands.md) (BadUSB, `0x0C`) and
 [`lora-commands.md`](./lora-commands.md) (LoRa config `0x0D` + chat `0x0E`). One
-reference tester, `tools/host_link/cli.py`, drives every group
+reference tester, `tools/host_link/cli.py`, drives the original groups
 (`system`/`wifi`/`bt`/`ir`/`subghz`/`audio`/`led`) over USB CDC.
 
 ---
+
+Date & time (`0x17`) uses the shared handlers over USB, BLE and WebUI. Implement
+the [clock contract](../sys_time/README.md#shared-time-protocol-0x17), including
+checked completion and permanent disconnect retirement. The embedded client
+implements this flow; this repository does not contain a separate mobile/desktop
+GUI implementation.
 
 ## 7. Streaming (sniffers, monitors)
 

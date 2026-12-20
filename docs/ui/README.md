@@ -36,6 +36,13 @@ close hook requests local cancellation and removes the refresh timer; the worker
 waits for the shared scan to finish before exiting. See the
 [current ESP SCAN behavior](../wifi/quick_scan.md).
 
+**Settings → Date & time** owns region, time zone, automatic NTP and manual UTC
+editing. Its live clock and saved preferences come from a copied service snapshot.
+BACK from region/zone/manual editing returns to the clock menu; BACK then returns
+to Settings, or the screen that opened it through a shortcut. The background
+clock service continues after the presentation timer is released. See
+[system time](../sys_time/README.md).
+
 Step-by-step process for adding a new screen (feature) to TentacleOS using the
 `ui_manager` architecture. Source of truth: `ui/ui_manager.c`,
 `ui/include/ui_manager.h`, `ui/include/ui_metrics.h`, `ui/include/ui_theme.h`,

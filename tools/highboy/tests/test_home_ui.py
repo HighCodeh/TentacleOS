@@ -102,7 +102,7 @@ static const lv_image_dsc_t art = {.header = {.magic=LV_IMAGE_HEADER_MAGIC,
 static const lv_image_dsc_t *assets_get(const char *path) {
   assert(!strncmp(path,"/assets/",8)); return has_art ? &art : NULL;
 }
-static bool sys_time_format(char *out, size_t size, const char *format) {
+static bool sys_time_format_local(char *out, size_t size, const char *format) {
   (void)format; snprintf(out,size,"Thu, 19 Nov 2026"); return true;
 }
 static int ui_screen_w(void) {return lv_display_get_horizontal_resolution(NULL);}

@@ -109,6 +109,7 @@ idf_component_register(SRCS
   "boot_sound/boot_sound.c"
   "muse/hb_muse_p4_service.c"
   "sys_time/sys_time.c"
+  "sys_time/time_sync.c"
   "power_manager/power_manager.c"
   "power_manager/power_sleep.c"
   "power_manager/power_manager_usb.c"
@@ -158,6 +159,7 @@ idf_component_register(SRCS
   "ota/ota_online.c"
 
   INCLUDE_DIRS
+  "${VERSION_META_DIR}"
     "rfid_store/include"
     "media_player/include"
   "subghz_capture/include"

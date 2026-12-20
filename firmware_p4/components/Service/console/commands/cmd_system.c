@@ -629,7 +629,7 @@ static int cmd_date(int argc, char **argv) {
     tm.tm_min = mi;
     tm.tm_sec = s;
 
-    esp_err_t err = sys_time_set(mktime(&tm), SYS_TIME_SOURCE_MANUAL);
+    esp_err_t err = sys_time_set(timegm(&tm), SYS_TIME_SOURCE_MANUAL);
     if (err != ESP_OK) {
       printf("Error: could not set time (%s)\n", esp_err_to_name(err));
       return 1;

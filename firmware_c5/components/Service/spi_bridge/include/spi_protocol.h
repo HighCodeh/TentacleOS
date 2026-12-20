@@ -231,6 +231,7 @@ typedef enum {
   SPI_CAT_RFID = 0x13,     // P4-local companion LF RFID capture
   SPI_CAT_MQTT = 0x14,     // C5-owned on-demand MQTT network bridge
   SPI_CAT_ETHERNET = 0x15, // USB Ethernet uplink carried by the P4
+  SPI_CAT_TIME = 0x17,     // Shared clock preferences and C5 SNTP
   SPI_CAT_SESSION = 0xFF
 } spi_cat_t;
 
@@ -247,6 +248,13 @@ typedef enum {
  * Each value packs its category (high byte) and op (low byte) via SPI_CMD().
  */
 typedef enum {
+  SPI_ID_TIME_STATUS = SPI_CMD(SPI_CAT_TIME, 0x01),
+  SPI_ID_TIME_SAVE = SPI_CMD(SPI_CAT_TIME, 0x02),
+  SPI_ID_TIME_SYNC = SPI_CMD(SPI_CAT_TIME, 0x03),
+  SPI_ID_TIME_CATALOG = SPI_CMD(SPI_CAT_TIME, 0x04),
+  SPI_ID_TIME_RELOAD = SPI_CMD(SPI_CAT_TIME, 0x05),
+  SPI_ID_TIME_NTP_CONFIG = SPI_CMD(SPI_CAT_TIME, 0x10),
+  SPI_ID_TIME_NTP_STATUS = SPI_CMD(SPI_CAT_TIME, 0x11),
   SPI_ID_ETHERNET_START = SPI_CMD(SPI_CAT_ETHERNET, 0x01),
   SPI_ID_ETHERNET_STOP = SPI_CMD(SPI_CAT_ETHERNET, 0x02),
   SPI_ID_ETHERNET_STATUS = SPI_CMD(SPI_CAT_ETHERNET, 0x03),
