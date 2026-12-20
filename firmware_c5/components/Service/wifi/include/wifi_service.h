@@ -75,6 +75,13 @@ void wifi_service_deinit(void);
  */
 void wifi_service_stop(void);
 
+/**
+ * @brief Stop the Evil Twin hotspot and restore the previous Wi-Fi state.
+ *
+ * @return ESP_OK when the hotspot was stopped and the previous state restored.
+ */
+esp_err_t wifi_service_stop_hotspot(void);
+
 /** @brief True while a capture (promiscuous sniffer) is running. */
 bool wifi_service_is_busy(void);
 
@@ -104,6 +111,15 @@ esp_err_t wifi_service_companion_ap_return(void);
  * @param new_ssid  SSID for the new access point.
  */
 void wifi_service_change_to_hotspot(const char *new_ssid);
+
+/**
+ * @brief Switch Wi-Fi to hotspot mode and optionally clone an AP BSSID.
+ *
+ * @param new_ssid  SSID for the new access point.
+ * @param bssid     AP MAC to clone, or NULL to retain the configured AP MAC.
+ * @return ESP_OK when the radio was started, or an ESP-IDF error.
+ */
+esp_err_t wifi_service_change_to_hotspot_with_bssid(const char *new_ssid, const uint8_t *bssid);
 
 /**
  * @brief Connect to an access point.

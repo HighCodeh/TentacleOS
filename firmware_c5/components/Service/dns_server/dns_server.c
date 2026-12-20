@@ -38,14 +38,17 @@ static const char *TAG = "DNS_SERVER";
 #define DNS_TASK_PRIORITY       SYS_PRIO_SERVICE_HI
 #define DNS_RECV_TIMEOUT_S      1
 #define DNS_STOP_TIMEOUT_MS     3000
+#define DNS_START_TIMEOUT_MS    3000
 #define DNS_RESPONSE_TTL        60
-#define DNS_FALLBACK_IP         "192.168.4.1"
+#define DNS_FALLBACK_IP         "172.0.0.1"
 #define DNS_MAX_DOMAIN_LEN      128
 #define DNS_MAX_LABEL_DEPTH     20
 #define DNS_FLAGS_AUTH_RESPONSE 0x8500
 #define DNS_FLAGS_NXDOMAIN      0x8503
+#define DNS_FLAG_QUERY_RESPONSE 0x8000
 #define DNS_COMPRESSION_PTR     0xC00C
 #define DNS_TYPE_A              1
+#define DNS_TYPE_ANY            255
 #define DNS_CLASS_IN            1
 #define DNS_IPV4_LEN            4
 
@@ -76,6 +79,9 @@ static TaskHandle_t s_task_handle = NULL;
 static atomic_bool s_is_running;
 static StaticSemaphore_t s_exit_storage;
 static SemaphoreHandle_t s_exit_sem;
+static StaticSemaphore_t s_ready_storage;
+static SemaphoreHandle_t s_ready_sem;
+static atomic_int s_start_error;
 
 static int parse_dns_name(uint8_t *buffer, int len, int offset, char *out_name, int out_len);
 static void send_dns_response(int sock,
@@ -97,23 +103,27 @@ static bool dns_is_https_probe_host(const char *name) {
     lower[i] = (char)tolower((unsigned char)name[i]);
   }
   lower[i] = '\0';
-  return strcmp(lower, "www.google.com") == 0;
+  return strcmp(lower, "www.google.com") == 0 || strcmp(lower, "play.googleapis.com") == 0;
 }
 
-void start_dns_server(void) {
+esp_err_t start_dns_server(void) {
   if (s_task_handle != NULL && !s_is_running)
     stop_dns_server();
   if (s_task_handle != NULL) {
     ESP_LOGW(TAG, "DNS server already running or stopping");
-    return;
+    return ESP_ERR_INVALID_STATE;
   }
   if (s_exit_sem == NULL)
     s_exit_sem = xSemaphoreCreateBinaryStatic(&s_exit_storage);
-  if (s_exit_sem == NULL) {
+  if (s_ready_sem == NULL)
+    s_ready_sem = xSemaphoreCreateBinaryStatic(&s_ready_storage);
+  if (s_exit_sem == NULL || s_ready_sem == NULL) {
     ESP_LOGE(TAG, "DNS completion semaphore allocation failed");
-    return;
+    return ESP_ERR_NO_MEM;
   }
   xSemaphoreTake(s_exit_sem, 0);
+  xSemaphoreTake(s_ready_sem, 0);
+  s_start_error = ESP_ERR_TIMEOUT;
   s_is_running = true;
   if (xTaskCreatePinnedToCoreWithCaps(dns_server_task,
                                       "dns_server",
@@ -125,20 +135,32 @@ void start_dns_server(void) {
                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
     s_is_running = false;
     ESP_LOGE(TAG, "DNS task allocation failed");
+    return ESP_ERR_NO_MEM;
   }
+
+  if (xSemaphoreTake(s_ready_sem, pdMS_TO_TICKS(DNS_START_TIMEOUT_MS)) != pdTRUE) {
+    ESP_LOGE(TAG, "DNS server startup timed out");
+    stop_dns_server();
+    return ESP_ERR_TIMEOUT;
+  }
+  esp_err_t err = s_start_error;
+  if (err != ESP_OK)
+    stop_dns_server();
+  return err;
 }
 
-void stop_dns_server(void) {
+esp_err_t stop_dns_server(void) {
   s_is_running = false;
   if (s_task_handle == NULL)
-    return;
+    return ESP_OK;
   if (xSemaphoreTake(s_exit_sem, pdMS_TO_TICKS(DNS_STOP_TIMEOUT_MS)) != pdTRUE) {
     ESP_LOGE(TAG, "DNS server is still stopping");
-    return;
+    return ESP_ERR_TIMEOUT;
   }
   vTaskDeleteWithCaps(s_task_handle);
   s_task_handle = NULL;
   ESP_LOGI(TAG, "DNS server stopped");
+  return ESP_OK;
 }
 
 static int parse_dns_name(uint8_t *buffer, int len, int offset, char *out_name, int out_len) {
@@ -250,12 +272,35 @@ static void send_dns_response(int sock,
          request_buf + sizeof(dns_server_header_t),
          question_full_len);
 
+  dns_server_question_tail_t question_tail;
+  memcpy(
+      &question_tail, request_buf + sizeof(dns_server_header_t) + qname_len, sizeof(question_tail));
+  uint16_t query_type = ntohs(question_tail.qtype);
+  uint16_t query_class = ntohs(question_tail.qclass);
+
   if (dns_is_https_probe_host(domain_name)) {
+    if (query_class != DNS_CLASS_IN || (query_type != DNS_TYPE_A && query_type != DNS_TYPE_ANY)) {
+      ESP_LOGI(TAG, "DNS query: %s type=%u -> NODATA", domain_name, query_type);
+      resp_hdr->flags = htons(DNS_FLAGS_AUTH_RESPONSE);
+      resp_hdr->ancount = 0;
+      int nodata_total_len = sizeof(dns_server_header_t) + question_full_len;
+      sendto(sock, response_buf, nodata_total_len, 0, (struct sockaddr *)client_addr, addr_len);
+      return;
+    }
     ESP_LOGI(TAG, "DNS query: %s -> NXDOMAIN (https-probe)", domain_name);
     resp_hdr->flags = htons(DNS_FLAGS_NXDOMAIN);
     resp_hdr->ancount = 0;
     int nx_total_len = sizeof(dns_server_header_t) + question_full_len;
     sendto(sock, response_buf, nx_total_len, 0, (struct sockaddr *)client_addr, addr_len);
+    return;
+  }
+
+  if (query_class != DNS_CLASS_IN || (query_type != DNS_TYPE_A && query_type != DNS_TYPE_ANY)) {
+    ESP_LOGI(TAG, "DNS query: %s type=%u -> NODATA", domain_name, query_type);
+    resp_hdr->flags = htons(DNS_FLAGS_AUTH_RESPONSE);
+    resp_hdr->ancount = 0;
+    int nodata_total_len = sizeof(dns_server_header_t) + question_full_len;
+    sendto(sock, response_buf, nodata_total_len, 0, (struct sockaddr *)client_addr, addr_len);
     return;
   }
 
@@ -278,6 +323,7 @@ static void send_dns_response(int sock,
 }
 
 static void dns_server_task(void *pvParameters) {
+  (void)pvParameters;
   uint8_t rx_buffer[DNS_BUF_SIZE];
   struct sockaddr_in server_addr;
   struct sockaddr_in client_addr;
@@ -308,6 +354,8 @@ static void dns_server_task(void *pvParameters) {
     goto cleanup;
   }
 
+  s_start_error = ESP_OK;
+  xSemaphoreGive(s_ready_sem);
   ESP_LOGI(TAG, "DNS server started on port %d", DNS_PORT);
 
   while (s_is_running) {
@@ -323,7 +371,7 @@ static void dns_server_task(void *pvParameters) {
       dns_server_header_t *header = (dns_server_header_t *)rx_buffer;
       uint16_t qdcount = ntohs(header->qdcount);
 
-      if ((header->flags & 0x8000) || qdcount == 0) {
+      if ((ntohs(header->flags) & DNS_FLAG_QUERY_RESPONSE) || qdcount != 1U) {
         continue;
       }
 
@@ -334,6 +382,8 @@ static void dns_server_task(void *pvParameters) {
 cleanup:
   if (sock >= 0)
     close(sock);
+  if (s_start_error != ESP_OK)
+    xSemaphoreGive(s_ready_sem);
   s_is_running = false;
   xSemaphoreGive(s_exit_sem);
   vTaskSuspend(NULL);

@@ -31,7 +31,15 @@ extern "C" {
  *
  * @param ssid  SSID to broadcast for the rogue access point.
  */
-void evil_twin_start_attack(const char *ssid);
+esp_err_t evil_twin_start_attack(const char *ssid);
+
+/**
+ * @brief Start an Evil Twin attack using an optional target BSSID.
+ *
+ * @param ssid  SSID for the fake AP. Must not be NULL.
+ * @param bssid Target AP BSSID, or NULL to use the C5 AP MAC.
+ */
+esp_err_t evil_twin_start_attack_with_bssid(const char *ssid, const uint8_t *bssid);
 
 /**
  * @brief Start an evil twin attack with a custom captive portal template.
@@ -39,7 +47,14 @@ void evil_twin_start_attack(const char *ssid);
  * @param ssid           SSID to broadcast for the rogue access point.
  * @param template_path  Path to the custom HTML template file.
  */
-void evil_twin_start_attack_with_template(const char *ssid, const char *template_path);
+esp_err_t evil_twin_start_attack_with_template(const char *ssid, const char *template_path);
+
+/**
+ * @brief Start an Evil Twin attack with a template and optional target BSSID.
+ */
+esp_err_t evil_twin_start_attack_with_template_bssid(const char *ssid,
+                                                     const char *template_path,
+                                                     const uint8_t *bssid);
 
 /**
  * @brief Start an evil twin attack on a background task (non-blocking).
@@ -51,7 +66,14 @@ void evil_twin_start_attack_with_template(const char *ssid, const char *template
  * @param ssid           SSID to broadcast for the rogue access point.
  * @param template_path  Custom portal template path, or NULL for the default.
  */
-void evil_twin_start_attack_async(const char *ssid, const char *template_path);
+esp_err_t evil_twin_start_attack_async(const char *ssid, const char *template_path);
+
+/**
+ * @brief Start an Evil Twin attack asynchronously using an optional target BSSID.
+ */
+esp_err_t evil_twin_start_attack_async_with_bssid(const char *ssid,
+                                                  const char *template_path,
+                                                  const uint8_t *bssid);
 
 /**
  * @brief Stop the evil twin attack and release resources.
@@ -59,24 +81,32 @@ void evil_twin_start_attack_async(const char *ssid, const char *template_path);
 void evil_twin_stop_attack(void);
 
 /**
- * @brief Reset the captured password state.
+ * @brief Reset temporary captive portal submissions.
  */
-void evil_twin_reset_capture(void);
+void evil_twin_reset_submissions(void);
 
 /**
- * @brief Check if a password has been captured.
- *
- * @return true if a password is available, false otherwise.
+ * @brief Return the number of temporary captive portal submissions.
  */
-bool evil_twin_has_password(void);
+size_t evil_twin_get_submission_count(void);
 
 /**
- * @brief Get the last captured password.
+ * @brief Copy a chunk of one temporary submission JSON object.
  *
- * @param[out] out  Buffer to store the password string.
- * @param len       Size of the output buffer.
+ * @param index       Zero-based submission index.
+ * @param offset      Byte offset within the JSON object.
+ * @param[out] out    Output buffer.
+ * @param capacity    Output buffer capacity.
+ * @param[out] out_len Number of bytes copied.
+ * @param[out] out_total_size Total JSON object size.
+ * @return ESP_OK on success, error code otherwise.
  */
-void evil_twin_get_last_password(char *out, size_t len);
+esp_err_t evil_twin_get_submission_chunk(size_t index,
+                                         size_t offset,
+                                         uint8_t *out,
+                                         size_t capacity,
+                                         size_t *out_len,
+                                         size_t *out_total_size);
 
 /**
  * @brief Begin receiving a captive portal login template over chunked transfer.

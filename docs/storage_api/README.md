@@ -157,8 +157,8 @@ On first boot, `tos_first_boot_setup()` creates the full directory tree on the S
 ├── ir/assets/         - IR remote files + universal remotes DB
 ├── wifi/
 │   ├── assets/        - OUI DB, wordlists
-│   ├── loot/          - handshakes/, pcaps/, deauth_logs/
-│   └── captive_portal/templates/  - Custom UTF-8 .html/.htm login and thank-you pages (<= 32 KiB)
+│   ├── loot/          - handshakes/, pcaps/, deauth_logs/, captive_portal/subs.json
+│   └── captive_portal/ - Template folders and portal data
 ├── ble/
 │   ├── assets/        - Company ID DB
 │   └── loot/          - Scan results
@@ -716,7 +716,7 @@ The storage system automatically creates a standard directory tree on initializa
 ├── backup/     - Backup files
 ├── certs/      - SSL/TLS certificates
 ├── scripts/    - Script files
-└── captive_portal/ - Captive portal files
+└── captive_portal/ - Captive portal files and template folders
 ```
 
 These directories are defined in `storage_dirs.h` and can be accessed via macros:

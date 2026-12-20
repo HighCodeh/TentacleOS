@@ -589,6 +589,8 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
       return ui_wifi_hotspot_stop;
     case SCREEN_WIFI_EVIL_TWIN:
       return ui_wifi_evil_twin_stop;
+    case SCREEN_WIFI_COMMON_PORTAL:
+      return ui_wifi_evil_twin_stop;
     case SCREEN_SCRIPTS:
       return ui_scripts_stop;
     case SCREEN_SUBGHZ_WATERFALL:
@@ -811,6 +813,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_wifi_packets_open;
     case SCREEN_WIFI_EVIL_TWIN:
       return ui_wifi_evil_twin_open;
+    case SCREEN_WIFI_COMMON_PORTAL:
+      return ui_wifi_common_portal_open;
     case SCREEN_COMPANION_PAIRING:
       return ui_companion_pairing_open;
     case SCREEN_BLE_SPAM_SELECT:
@@ -970,6 +974,7 @@ bool ui_screen_shows_chrome(screen_id_t s) {
     case SCREEN_WIFI_ATTACK_MENU:
     case SCREEN_WIFI_PACKETS_MENU:
     case SCREEN_WIFI_EVIL_TWIN:
+    case SCREEN_WIFI_COMMON_PORTAL:
     case SCREEN_WIFI_PORT_SCAN:
     case SCREEN_WIFI_PROBE_MON:
     case SCREEN_WIFI_TARGET_CLIENTS:

@@ -47,13 +47,19 @@ extern "C" {
 // of this header that drifted are caught at boot instead of silently misparsing frames.
 #define SPI_PROTOCOL_VERSION 2
 
-#define SPI_BT_SPAM_ITEM_LEN             32
-#define SPI_BT_SPAM_LIST_MAX             64
-#define SPI_WIFI_SNIFFER_FILENAME_MAX    96
-#define SPI_WIFI_EVIL_TWIN_TMPL_MAX_SIZE 65535U
-#define SPI_WIFI_EVIL_TWIN_TMPL_INDEX    0U
-#define SPI_WIFI_EVIL_TWIN_TMPL_THANKS   1U
-#define SPI_WIFI_EVIL_TWIN_TMPL_ALL      2U
+#define SPI_BT_SPAM_ITEM_LEN                    32
+#define SPI_BT_SPAM_LIST_MAX                    64
+#define SPI_WIFI_SNIFFER_FILENAME_MAX           96
+#define SPI_WIFI_EVIL_TWIN_TMPL_MAX_SIZE        65535U
+#define SPI_WIFI_EVIL_TWIN_TMPL_INDEX           0U
+#define SPI_WIFI_EVIL_TWIN_TMPL_THANKS          1U
+#define SPI_WIFI_EVIL_TWIN_TMPL_ALL             2U
+#define SPI_WIFI_EVIL_TWIN_PAYLOAD_VERSION      1U
+#define SPI_WIFI_EVIL_TWIN_BSSID_LEN            6U
+#define SPI_WIFI_EVIL_TWIN_SUBMISSION_META_SIZE 3U
+#define SPI_WIFI_EVIL_TWIN_SUBMISSION_CHUNK_MAX \
+  (SPI_MAX_PAYLOAD - SPI_RESP_STATUS_SIZE - SPI_WIFI_EVIL_TWIN_SUBMISSION_META_SIZE)
+#define SPI_WIFI_AP_CLIENT_MAX 8U
 
 // Special indices for SPI_ID_SYSTEM_DATA
 #define SPI_DATA_INDEX_COUNT        0xFFFF
@@ -456,8 +462,8 @@ typedef enum {
   SPI_ID_WIFI_PROBE_SAVE_FLASH = SPI_CMD(SPI_CAT_WIFI, 0x3F),
   SPI_ID_WIFI_PROBE_SAVE_SD = SPI_CMD(SPI_CAT_WIFI, 0x40),
   SPI_ID_WIFI_EVIL_TWIN_TEMPLATE = SPI_CMD(SPI_CAT_WIFI, 0x41),
-  SPI_ID_WIFI_EVIL_TWIN_HAS_PASSWORD = SPI_CMD(SPI_CAT_WIFI, 0x42),
-  SPI_ID_WIFI_EVIL_TWIN_GET_PASSWORD = SPI_CMD(SPI_CAT_WIFI, 0x43),
+  SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION_COUNT = SPI_CMD(SPI_CAT_WIFI, 0x42),
+  SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION = SPI_CMD(SPI_CAT_WIFI, 0x43),
   // P4-local SD capture, current AP/STA channel. START [filter u8] -> ticket u32.
   // Filters: 0 RAW (default), 1 beacon, 2 probe, 3 EAPOL, 4 PMKID.
   // STATUS/STOP: ticket u32 (empty STOP recovers lost START). 273-byte status.
@@ -465,7 +471,7 @@ typedef enum {
   SPI_ID_HOST_WIFI_CAPTURE_STATUS = SPI_CMD(SPI_CAT_WIFI, 0xB1),
   SPI_ID_HOST_WIFI_CAPTURE_STOP = SPI_CMD(SPI_CAT_WIFI, 0xB2),
   SPI_ID_HOST_WIFI_CAPTURE_DETAILS = SPI_CMD(SPI_CAT_WIFI, 0xB3), // ticket -> per-AP counters/files
-  SPI_ID_WIFI_EVIL_TWIN_RESET_CAPTURE = SPI_CMD(SPI_CAT_WIFI, 0x44),
+  SPI_ID_WIFI_EVIL_TWIN_RESET_SUBMISSIONS = SPI_CMD(SPI_CAT_WIFI, 0x44),
   SPI_ID_WIFI_CLIENT_SAVE_FLASH = SPI_CMD(SPI_CAT_WIFI, 0x45),
   SPI_ID_WIFI_CLIENT_SAVE_SD = SPI_CMD(SPI_CAT_WIFI, 0x46),
   SPI_ID_WIFI_AP_SAVE_FLASH = SPI_CMD(SPI_CAT_WIFI, 0x47),
@@ -493,6 +499,8 @@ typedef enum {
   SPI_ID_WIFI_UDP_SCAN_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x61),
   SPI_ID_WIFI_AP_STATUS =
       SPI_CMD(SPI_CAT_WIFI, 0x65), // version,len,channel,auth,max,hidden + SSID[32]
+  SPI_ID_WIFI_GET_AP_CLIENT_COUNT = SPI_CMD(SPI_CAT_WIFI, 0x66), // response: client count u8
+  SPI_ID_WIFI_GET_AP_CLIENTS = SPI_CMD(SPI_CAT_WIFI, 0x67), // response: count + MAC/RSSI records
   SPI_ID_WIFI_SAVED_LIST = SPI_CMD(SPI_CAT_WIFI, 0x62),   // offset u16 -> more,count,SSID[33]*count
   SPI_ID_WIFI_SAVED_FORGET = SPI_CMD(SPI_CAT_WIFI, 0x63), // SSID bytes -> ticket u32
   SPI_ID_WIFI_SAVED_FORGET_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x64), // ticket u32 -> pending,error
@@ -1427,6 +1435,12 @@ typedef struct {
   char ip_addr[16];
   uint8_t enabled;
 } __attribute__((packed)) spi_wifi_ap_config_t;
+
+/** @brief One currently connected AP station. */
+typedef struct {
+  uint8_t mac[6];
+  int8_t rssi;
+} __attribute__((packed)) spi_wifi_ap_client_t;
 
 /**
  * @brief Bluetooth device info response payload.

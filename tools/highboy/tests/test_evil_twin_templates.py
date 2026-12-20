@@ -17,18 +17,23 @@
 """Host tests for Evil Twin captive portal templates, encoding, and P4/C5 protocol logic."""
 
 from pathlib import Path
+import os
 import re
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+HOST_CC = os.environ.get("HIGHBOY_HOST_CC", "/usr/bin/cc")
 P4_HTML_DIR = ROOT / "firmware_p4/assets/html/captive_portal"
 C5_HTML_DIR = ROOT / "firmware_c5/assets/html/captive_portal"
 P4_PROTO = ROOT / "firmware_p4/components/Service/spi_bridge/include/spi_protocol.h"
 C5_PROTO = ROOT / "firmware_c5/components/Service/spi_bridge/include/spi_protocol.h"
 P4_EVIL_TWIN = ROOT / "firmware_p4/components/Applications/wifi/evil_twin.c"
 C5_EVIL_TWIN = ROOT / "firmware_c5/components/Applications/wifi/evil_twin.c"
+P4_EVIL_TWIN_UI = ROOT / "firmware_p4/components/Applications/ui/screens/wifi/wifi_evil_twin_ui.c"
+C5_WIFI_DISPATCHER = ROOT / "firmware_c5/components/Service/spi_bridge/wifi_dispatcher.c"
+C5_WIFI_SERVICE = ROOT / "firmware_c5/components/Service/wifi/wifi_service.c"
 
 STUB_HEADERS = {
     "esp_err.h": """
@@ -42,6 +47,7 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_INVALID_SIZE 0x104
 #define ESP_ERR_NOT_FOUND 0x105
+#define ESP_ERR_INVALID_RESPONSE 0x106
 #define ESP_ERR_TIMEOUT 0x107
 static inline const char *esp_err_to_name(esp_err_t e) { (void)e; return "err"; }
 """,
@@ -72,24 +78,36 @@ static inline void *heap_caps_calloc(size_t count, size_t size, uint32_t caps) {
   if (g_fail_psram) return NULL;
   return calloc(count, size);
 }
+static inline void heap_caps_free(void *ptr) { free(ptr); }
 """,
     "spi_protocol.h": """
 #pragma once
 #include <stdint.h>
 #define SPI_CAT_WIFI 0x01
 #define SPI_CMD(c, o) ((((uint16_t)(c)) << 8) | (uint16_t)(o))
+#define SPI_MAX_PAYLOAD 255U
+#define SPI_RESP_STATUS_SIZE 1U
 #define SPI_WIFI_EVIL_TWIN_TMPL_MAX_SIZE 65535U
 #define SPI_WIFI_EVIL_TWIN_TMPL_INDEX 0U
 #define SPI_WIFI_EVIL_TWIN_TMPL_THANKS 1U
 #define SPI_WIFI_EVIL_TWIN_TMPL_ALL 2U
+#define SPI_WIFI_EVIL_TWIN_PAYLOAD_VERSION 1U
+#define SPI_WIFI_EVIL_TWIN_BSSID_LEN 6U
+#define SPI_WIFI_EVIL_TWIN_SUBMISSION_META_SIZE 3U
+#define SPI_WIFI_EVIL_TWIN_SUBMISSION_CHUNK_MAX 251U
+#define SPI_WIFI_AP_CLIENT_MAX 8U
+typedef struct __attribute__((packed)) { uint8_t mac[6]; int8_t rssi; } spi_wifi_ap_client_t;
 typedef uint16_t spi_id_t;
-typedef struct { uint16_t id; uint8_t len; } spi_header_t;
+typedef struct { uint16_t id; uint8_t len; uint8_t length; } spi_header_t;
 enum {
   SPI_ID_WIFI_APP_EVIL_TWIN = SPI_CMD(SPI_CAT_WIFI, 0x26),
   SPI_ID_WIFI_EVIL_TWIN_TEMPLATE = SPI_CMD(SPI_CAT_WIFI, 0x41),
-  SPI_ID_WIFI_EVIL_TWIN_HAS_PASSWORD = SPI_CMD(SPI_CAT_WIFI, 0x42),
-  SPI_ID_WIFI_EVIL_TWIN_GET_PASSWORD = SPI_CMD(SPI_CAT_WIFI, 0x43),
-  SPI_ID_WIFI_EVIL_TWIN_RESET_CAPTURE = SPI_CMD(SPI_CAT_WIFI, 0x44),
+  SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION_COUNT = SPI_CMD(SPI_CAT_WIFI, 0x42),
+  SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION = SPI_CMD(SPI_CAT_WIFI, 0x43),
+  SPI_ID_WIFI_EVIL_TWIN_RESET_SUBMISSIONS = SPI_CMD(SPI_CAT_WIFI, 0x44),
+  SPI_ID_WIFI_GET_MAC = SPI_CMD(SPI_CAT_WIFI, 0x4E),
+  SPI_ID_WIFI_GET_AP_CLIENT_COUNT = SPI_CMD(SPI_CAT_WIFI, 0x66),
+  SPI_ID_WIFI_GET_AP_CLIENTS = SPI_CMD(SPI_CAT_WIFI, 0x67),
   SPI_ID_WIFI_EVIL_TWIN_TMPL_BEGIN = SPI_CMD(SPI_CAT_WIFI, 0xA0),
   SPI_ID_WIFI_EVIL_TWIN_TMPL_CHUNK = SPI_CMD(SPI_CAT_WIFI, 0xA1),
   SPI_ID_WIFI_EVIL_TWIN_TMPL_CLEAR = SPI_CMD(SPI_CAT_WIFI, 0xA2),
@@ -110,10 +128,13 @@ esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *payload, uint8_t l
 #include <stdint.h>
 #include "spi_protocol.h"
 #define SPI_SESSION_INVALID_ID 0
-static inline uint32_t spi_session_start(spi_id_t id, uint8_t *p, uint8_t l, void *a, void *b) {
-  (void)id; (void)p; (void)l; (void)a; (void)b; return 1;
-}
-static inline void spi_session_stop(uint32_t id) { (void)id; }
+uint32_t spi_session_start(spi_id_t id, const uint8_t *p, uint8_t l, void *a, void *b);
+esp_err_t spi_session_stop(uint32_t id);
+""",
+    "session_manager.h": """
+#pragma once
+#include "esp_err.h"
+static inline esp_err_t session_manager_stop_active(void) { return ESP_OK; }
 """,
     "led_control.h": """
 #pragma once
@@ -152,6 +173,8 @@ esp_err_t storage_write_string(const char *path, const char *data);
 #pragma once
 #define TOS_PATH_CAPTIVE "/tmp"
 #define TOS_PATH_CAPTIVE_TMPL "/tmp"
+#define TOS_PATH_WIFI_LOOT "/tmp/loot"
+#define TOS_PATH_WIFI_LOOT_CAPTIVE "/tmp/loot/captive_portal"
 """,
     "tos_flash_paths.h": """
 #pragma once
@@ -164,6 +187,7 @@ esp_err_t storage_write_string(const char *path, const char *data);
 #include <stdbool.h>
 typedef struct cJSON {
   int kind;
+  char *key;
   char *str;
   struct cJSON *child;
   struct cJSON *next;
@@ -173,6 +197,7 @@ cJSON *cJSON_CreateObject(void);
 cJSON *cJSON_AddStringToObject(cJSON *obj, const char *name, const char *val);
 void cJSON_AddItemToArray(cJSON *arr, cJSON *item);
 bool cJSON_IsArray(const cJSON *item);
+bool cJSON_IsObject(const cJSON *item);
 cJSON *cJSON_Parse(const char *str);
 char *cJSON_PrintUnformatted(const cJSON *item);
 void cJSON_Delete(cJSON *item);
@@ -207,6 +232,7 @@ typedef struct { int locked; } portMUX_TYPE;
 #define portENTER_CRITICAL(m) ((void)(m))
 #define portEXIT_CRITICAL(m) ((void)(m))
 #define pdTRUE 1
+#define pdPASS 1
 #define pdMS_TO_TICKS(ms) (ms)
 """,
     "freertos/semphr.h": """
@@ -238,9 +264,35 @@ static inline BaseType_t xTaskCreatePinnedToCore(void (*fn)(void *), const char 
 static inline void start_dns_server(void) {}
 static inline void stop_dns_server(void) {}
 """,
+    "captive_portal_service.h": """
+#pragma once
+#include "http_server_service.h"
+typedef struct {
+  const httpd_uri_t *routes;
+  size_t route_count;
+  httpd_handler_t portal_handler;
+  const char *portal_path;
+} captive_portal_service_config_t;
+static inline esp_err_t captive_portal_service_start(const captive_portal_service_config_t *config) {
+  if (config == NULL) return ESP_ERR_INVALID_ARG;
+  esp_err_t err = start_web_server();
+  if (err != ESP_OK) return err;
+  for (size_t index = 0; index < config->route_count; ++index) {
+    err = http_service_register_uri(&config->routes[index]);
+    if (err != ESP_OK) return err;
+  }
+  return http_service_register_404_handler(NULL);
+}
+static inline esp_err_t captive_portal_service_stop(void) { return stop_http_server(); }
+""",
     "wifi_service.h": """
 #pragma once
+#include <stdint.h>
 static inline void wifi_service_change_to_hotspot(const char *ssid) { (void)ssid; }
+static inline int wifi_service_change_to_hotspot_with_bssid(const char *ssid, const uint8_t *bssid) {
+  (void)ssid; (void)bssid; return 0;
+}
+static inline void wifi_service_stop_hotspot(void) {}
 """,
     "http_server_service.h": """
 #pragma once
@@ -255,6 +307,8 @@ static inline void wifi_service_change_to_hotspot(const char *ssid) { (void)ssid
 typedef enum {
   HTTP_STATUS_FORBIDDEN_403 = 403,
   HTTP_STATUS_NOT_FOUND_404 = 404,
+  HTTP_STATUS_BAD_REQUEST_400 = 400,
+  HTTP_STATUS_INTERNAL_ERROR_500 = 500,
 } http_status_t;
 typedef int httpd_err_code_t;
 typedef struct httpd_req {
@@ -294,6 +348,13 @@ COMMON_CJSON_STUB = """
 #include <stdio.h>
 #include "cJSON.h"
 
+static char *stub_strdup(const char *value) {
+  size_t length = strlen(value) + 1U;
+  char *copy = malloc(length);
+  if (copy) memcpy(copy, value, length);
+  return copy;
+}
+
 cJSON *cJSON_CreateArray(void) {
   cJSON *c = calloc(1, sizeof(*c));
   if (c) c->kind = 1;
@@ -305,11 +366,25 @@ cJSON *cJSON_CreateObject(void) {
   return c;
 }
 cJSON *cJSON_AddStringToObject(cJSON *obj, const char *name, const char *val) {
-  (void)name;
-  if (!obj || !val) return NULL;
-  free(obj->str);
-  obj->str = strdup(val);
-  return obj->str ? obj : NULL;
+  if (!obj || obj->kind != 2 || !name || !val) return NULL;
+  cJSON *field = calloc(1, sizeof(*field));
+  if (!field) return NULL;
+  field->kind = 3;
+  field->key = stub_strdup(name);
+  field->str = stub_strdup(val);
+  if (!field->key || !field->str) {
+    free(field->key);
+    free(field->str);
+    free(field);
+    return NULL;
+  }
+  if (!obj->child) obj->child = field;
+  else {
+    cJSON *cur = obj->child;
+    while (cur->next) cur = cur->next;
+    cur->next = field;
+  }
+  return field;
 }
 void cJSON_AddItemToArray(cJSON *arr, cJSON *item) {
   if (!arr || !item) return;
@@ -319,39 +394,76 @@ void cJSON_AddItemToArray(cJSON *arr, cJSON *item) {
   cur->next = item;
 }
 bool cJSON_IsArray(const cJSON *item) { return item && item->kind == 1; }
+bool cJSON_IsObject(const cJSON *item) { return item && item->kind == 2; }
 cJSON *cJSON_Parse(const char *str) {
-  if (!str || str[0] != '[') return NULL;
-  cJSON *arr = cJSON_CreateArray();
+  if (!str) return NULL;
   const char *p = str;
-  while ((p = strstr(p, "\\"password\\":\\"")) != NULL) {
-    p += strlen("\\"password\\":\\"");
-    const char *end = strchr(p, '"');
+  if (*p == '{') {
+    cJSON *obj = cJSON_CreateObject();
+    if (!obj) return NULL;
+    p++;
+    while ((p = strchr(p, '"')) != NULL) {
+      const char *key_end = strchr(p + 1, '"');
+      if (!key_end) break;
+      char key[128];
+      size_t key_len = (size_t)(key_end - p - 1);
+      if (key_len >= sizeof(key)) { cJSON_Delete(obj); return NULL; }
+      memcpy(key, p + 1, key_len);
+      key[key_len] = '\\0';
+      const char *value_start = strchr(key_end + 1, '"');
+      if (!value_start) break;
+      const char *value_end = strchr(value_start + 1, '"');
+      if (!value_end) break;
+      char value[2048];
+      size_t value_len = (size_t)(value_end - value_start - 1);
+      if (value_len >= sizeof(value)) { cJSON_Delete(obj); return NULL; }
+      memcpy(value, value_start + 1, value_len);
+      value[value_len] = '\\0';
+      if (!cJSON_AddStringToObject(obj, key, value)) { cJSON_Delete(obj); return NULL; }
+      p = value_end + 1;
+    }
+    return obj;
+  }
+  if (*p != '[') return NULL;
+  cJSON *arr = cJSON_CreateArray();
+  while ((p = strchr(p, '{')) != NULL) {
+    const char *end = strchr(p, '}');
     if (!end) break;
-    size_t n = (size_t)(end - p);
-    char *tmp = malloc(n + 1);
-    memcpy(tmp, p, n);
-    tmp[n] = '\\0';
-    cJSON *e = cJSON_CreateObject();
-    cJSON_AddStringToObject(e, "password", tmp);
-    cJSON_AddItemToArray(arr, e);
-    free(tmp);
+    size_t object_len = (size_t)(end - p + 1);
+    char *object = malloc(object_len + 1);
+    if (!object) { cJSON_Delete(arr); return NULL; }
+    memcpy(object, p, object_len);
+    object[object_len] = '\\0';
+    cJSON *entry = cJSON_Parse(object);
+    free(object);
+    if (!entry) { cJSON_Delete(arr); return NULL; }
+    cJSON_AddItemToArray(arr, entry);
     p = end + 1;
   }
   return arr;
 }
 char *cJSON_PrintUnformatted(const cJSON *item) {
-  if (!item || item->kind != 1) return NULL;
-  size_t cap = 4096;
+  if (!item || (item->kind != 1 && item->kind != 2)) return NULL;
+  size_t cap = 8192;
   char *out = malloc(cap);
   size_t pos = 0;
-  out[pos++] = '[';
+  out[pos++] = (item->kind == 1) ? '[' : '{';
   int first = 1;
   for (cJSON *c = item->child; c; c = c->next) {
     if (!first) out[pos++] = ',';
     first = 0;
-    pos += (size_t)snprintf(out + pos, cap - pos, "{\\"password\\":\\"%s\\"}", c->str ? c->str : "");
+    if (item->kind == 1 && c->kind == 2) {
+      char *entry = cJSON_PrintUnformatted(c);
+      if (!entry) { free(out); return NULL; }
+      pos += (size_t)snprintf(out + pos, cap - pos, "%s", entry);
+      free(entry);
+      continue;
+    }
+    if (item->kind == 2)
+      pos += (size_t)snprintf(out + pos, cap - pos, "\\"%s\\":", c->key ? c->key : "");
+    pos += (size_t)snprintf(out + pos, cap - pos, "\\"%s\\"", c->str ? c->str : "");
   }
-  out[pos++] = ']';
+  out[pos++] = (item->kind == 1) ? ']' : '}';
   out[pos] = '\\0';
   return out;
 }
@@ -359,6 +471,7 @@ void cJSON_Delete(cJSON *item) {
   while (item) {
     cJSON *next = item->next;
     cJSON_Delete(item->child);
+    free(item->key);
     free(item->str);
     free(item);
     item = next;
@@ -374,6 +487,7 @@ P4_HARNESS = COMMON_CJSON_STUB + """
 #include <sys/stat.h>
 #include "evil_twin.h"
 #include "spi_protocol.h"
+#include "spi_session.h"
 #include "storage_assets.h"
 #include "storage_impl.h"
 #include "storage_read.h"
@@ -394,6 +508,38 @@ static uint32_t s_last_timeout_ms = 0;
 static char s_saved_json[4096];
 static int s_write_should_fail = 0;
 static int s_file_has_data = 0;
+static int s_start_failures = 0;
+static int s_start_calls = 0;
+static int s_stop_failures = 0;
+static int s_stop_calls = 0;
+
+uint32_t spi_session_start(spi_id_t id,
+                           const uint8_t *payload,
+                           uint8_t len,
+                           void *on_stream,
+                           void *on_lost) {
+  (void)id;
+  (void)payload;
+  (void)len;
+  (void)on_stream;
+  (void)on_lost;
+  s_start_calls++;
+  if (s_start_failures > 0) {
+    s_start_failures--;
+    return SPI_SESSION_INVALID_ID;
+  }
+  return 1;
+}
+
+esp_err_t spi_session_stop(uint32_t id) {
+  (void)id;
+  s_stop_calls++;
+  if (s_stop_failures > 0) {
+    s_stop_failures--;
+    return ESP_ERR_TIMEOUT;
+  }
+  return ESP_OK;
+}
 
 esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *payload, uint8_t len,
                                   spi_header_t *out_hdr, uint8_t *out_payload,
@@ -422,9 +568,28 @@ esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *payload, uint8_t l
     s_clear_calls++;
     return ESP_OK;
   }
-  if (id == SPI_ID_WIFI_EVIL_TWIN_GET_PASSWORD) {
-    assert(out_payload != NULL && out_cap >= 4);
-    memcpy(out_payload, "pw1", 4);
+  if (id == SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION) {
+    const char *json = "{\\"first_name\\":\\"João\\",\\"birth_date\\":\\"1990-01-01\\"}";
+    size_t total = strlen(json);
+    size_t offset = (size_t)payload[1] | ((size_t)payload[2] << 8);
+    assert(payload[0] == 0 && offset < total && out_payload != NULL &&
+           out_cap >= total - offset + SPI_WIFI_EVIL_TWIN_SUBMISSION_META_SIZE);
+    out_payload[0] = (uint8_t)(total & 0xFFU);
+    out_payload[1] = (uint8_t)(total >> 8);
+    out_payload[2] = (uint8_t)(total - offset);
+    memcpy(out_payload + SPI_WIFI_EVIL_TWIN_SUBMISSION_META_SIZE, json + offset, total - offset);
+    if (out_hdr) out_hdr->length = (uint8_t)(SPI_WIFI_EVIL_TWIN_SUBMISSION_META_SIZE + total - offset);
+    return ESP_OK;
+  }
+  if (id == SPI_ID_WIFI_GET_AP_CLIENTS) {
+    spi_wifi_ap_client_t clients[2] = {
+        {{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01}, -42},
+        {{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x02}, -61},
+    };
+    assert(out_payload != NULL && out_cap >= 1U + sizeof(clients));
+    out_payload[0] = 2;
+    memcpy(out_payload + 1, clients, sizeof(clients));
+    if (out_hdr) out_hdr->length = (uint8_t)(1U + sizeof(clients));
     return ESP_OK;
   }
   return ESP_OK;
@@ -468,43 +633,51 @@ static void write_file(const char *dir, const char *name, const void *data, size
   fclose(f);
 }
 
+static void make_template(const char *root,
+                          const char *name,
+                          const char *file,
+                          const void *data,
+                          size_t len) {
+  char template_dir[512];
+  snprintf(template_dir, sizeof(template_dir), "%s/%s", root, name);
+  assert(mkdir(template_dir, 0755) == 0);
+  write_file(template_dir, file, data, len);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *dir = argv[1];
 
-  assert(evil_twin_is_template_name_valid("login.html"));
-  assert(evil_twin_is_template_name_valid("UPPER.HTML"));
-  assert(evil_twin_is_template_name_valid("simple.htm"));
-  assert(evil_twin_is_template_name_valid("caf\\xc3\\xa9.html"));
+  assert(evil_twin_is_template_name_valid("feijao"));
+  assert(evil_twin_is_template_name_valid("caf\\xc3\\xa9"));
+  assert(evil_twin_is_template_name_valid("template.v2"));
   assert(!evil_twin_is_template_name_valid(NULL));
   assert(!evil_twin_is_template_name_valid(""));
-  assert(!evil_twin_is_template_name_valid("arquivo.zip"));
-  assert(!evil_twin_is_template_name_valid("notes.txt"));
-  assert(!evil_twin_is_template_name_valid("login.html.zip"));
-  assert(!evil_twin_is_template_name_valid("login.html.bak"));
-  assert(!evil_twin_is_template_name_valid(".html"));
-  assert(!evil_twin_is_template_name_valid("._login.html"));
+  assert(!evil_twin_is_template_name_valid(".feijao"));
+  assert(!evil_twin_is_template_name_valid("._feijao"));
   assert(!evil_twin_is_template_name_valid(".DS_Store"));
-  assert(!evil_twin_is_template_name_valid("../login.html"));
-  assert(!evil_twin_is_template_name_valid("sub/login.html"));
-  assert(!evil_twin_is_template_name_valid("sub\\\\login.html"));
+  assert(!evil_twin_is_template_name_valid("../feijao"));
+  assert(!evil_twin_is_template_name_valid("sub/feijao"));
+  assert(!evil_twin_is_template_name_valid("sub\\\\feijao"));
 
-  write_file(dir, "zeta.html", "<h1>Zeta</h1>", 13);
-  write_file(dir, "cafe.html", "<h1>Caf\\xc3\\xa9</h1>", 14);
-  write_file(dir, "cafe_obrigado.html", "<h1>Obrigado</h1>", 17);
-  write_file(dir, "evil_twin_index.html", "<form></form>", 13);
-  write_file(dir, "evil_twin_thank_you.html", "<h1>OK</h1>", 11);
-  write_file(dir, "short.HTM", "<p>Hi</p>", 9);
-  write_file(dir, "arquivo.zip", "PK\\x03\\x04", 4);
-  write_file(dir, "readme.txt", "hello", 5);
-  write_file(dir, "._cafe.html", "junk", 4);
-  write_file(dir, "zero.html", "", 0);
-  write_file(dir, "binary.html", "abc\\0def", 7);
+  make_template(dir, "zeta", "index.html", "<h1>Zeta</h1>", 13);
+  make_template(dir, "cafe", "index.html", "<h1>Caf\\xc3\\xa9</h1>", 14);
+  char cafe_dir[512];
+  snprintf(cafe_dir, sizeof(cafe_dir), "%s/cafe", dir);
+  write_file(cafe_dir, "thank_you.html", "<h1>Obrigado</h1>", 17);
+  make_template(dir, "feijao", "index.html", "<form></form>", 13);
+  char feijao_dir[512];
+  snprintf(feijao_dir, sizeof(feijao_dir), "%s/feijao", dir);
+  write_file(feijao_dir, "thank_you.html", "<h1>OK</h1>", 11);
+  make_template(dir, "short", "index.html", "<p>Hi</p>", 9);
+  make_template(dir, "arquivo.zip", "index.html", "PK\\x03\\x04\\0", 5);
+  make_template(dir, "zero", "index.html", "", 0);
+  make_template(dir, "binary", "index.html", "abc\\0def", 7);
   /* Latin-1 "você" / "não" / "ç" must be rejected as invalid UTF-8 */
   const uint8_t latin1_voce[] = {'<', 'p', '>', 'v', 'o', 'c', 0xEA, '<', '/', 'p', '>'};
-  write_file(dir, "latin1_voce.html", latin1_voce, sizeof(latin1_voce));
+  make_template(dir, "latin1_voce", "index.html", latin1_voce, sizeof(latin1_voce));
   const uint8_t latin1_nao[] = {'n', 0xE3, 'o'};
-  write_file(dir, "latin1_nao.html", latin1_nao, sizeof(latin1_nao));
+  make_template(dir, "latin1_nao", "index.html", latin1_nao, sizeof(latin1_nao));
 
   /* Valid UTF-8 sequences and RFC 3629 edge rejections */
   const uint8_t valid_utf8_bom[] = {0xEF, 0xBB, 0xBF, 'o', 'k', 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x94, 0x90};
@@ -528,37 +701,35 @@ int main(int argc, char **argv) {
   memset(boundary_ok, 'a', sizeof(boundary_ok));
   boundary_ok[255] = 0xC3;
   boundary_ok[256] = 0xA7; /* 'ç' */
-  write_file(dir, "boundary_ok.html", boundary_ok, sizeof(boundary_ok));
+  make_template(dir, "boundary_ok", "index.html", boundary_ok, sizeof(boundary_ok));
   uint8_t boundary_bad[260];
   memset(boundary_bad, 'a', sizeof(boundary_bad));
   boundary_bad[255] = 0xC3;
   boundary_bad[256] = 0x61; /* invalid continuation */
-  write_file(dir, "boundary_bad.html", boundary_bad, sizeof(boundary_bad));
+  make_template(dir, "boundary_bad", "index.html", boundary_bad, sizeof(boundary_bad));
 
   char huge[65536];
   memset(huge, 'a', sizeof(huge));
-  write_file(dir, "huge.html", huge, sizeof(huge));
-
-  char subdir[512];
-  snprintf(subdir, sizeof(subdir), "%s/folder.html", dir);
-  assert(mkdir(subdir, 0755) == 0);
+  make_template(dir, "huge", "index.html", huge, sizeof(huge));
+  char missing_index[512];
+  snprintf(missing_index, sizeof(missing_index), "%s/missing_index", dir);
+  assert(mkdir(missing_index, 0755) == 0);
 
   /* Sorted full list + truncation returns alphabetically first entries */
   evil_twin_template_catalog_t full_cat;
   assert(evil_twin_catalog_load(dir, &full_cat) == ESP_OK);
-  assert(full_cat.count == 7);
+  assert(full_cat.count == 5);
   assert(!full_cat.is_truncated);
-  assert(full_cat.skipped_html_count == 6); /* zero, binary, latin1_voce, latin1_nao, boundary_bad, huge */
-  assert(strcmp(full_cat.names[0], "boundary_ok.html") == 0);
-  assert(strcmp(full_cat.names[1], "cafe.html") == 0);
-  assert(strcmp(full_cat.names[2], "cafe_obrigado.html") == 0);
-  assert(strcmp(full_cat.names[3], "evil_twin_index.html") == 0);
-  assert(strcmp(full_cat.names[4], "evil_twin_thank_you.html") == 0);
-  assert(strcmp(full_cat.names[5], "short.HTM") == 0);
-  assert(strcmp(full_cat.names[6], "zeta.html") == 0);
-  assert(evil_twin_find_paired_thanks("cafe.html", full_cat.names, full_cat.count) == 2);
-  assert(evil_twin_find_paired_thanks("evil_twin_index.html", full_cat.names, full_cat.count) == 4);
-  assert(evil_twin_find_paired_thanks("zeta.html", full_cat.names, full_cat.count) == -1);
+  assert(full_cat.skipped_template_count == 8); /* arquivo, zero, binary, two Latin-1, boundary_bad, huge, missing index */
+  assert(strcmp(full_cat.names[0], "boundary_ok") == 0);
+  assert(strcmp(full_cat.names[1], "cafe") == 0);
+  assert(strcmp(full_cat.names[2], "feijao") == 0);
+  assert(strcmp(full_cat.names[3], "short") == 0);
+  assert(strcmp(full_cat.names[4], "zeta") == 0);
+  assert(full_cat.has_thanks[0] == false);
+  assert(full_cat.has_thanks[1] == true);
+  assert(full_cat.has_thanks[2] == true);
+  assert(full_cat.has_thanks[4] == false);
   evil_twin_catalog_free(&full_cat);
 
   /* Truncated capacity retains the alphabetically first 3 entries, regardless of readdir order */
@@ -566,9 +737,9 @@ int main(int argc, char **argv) {
   assert(evil_twin_catalog_load_cap(dir, 3, &small_cat) == ESP_OK);
   assert(small_cat.count == 3);
   assert(small_cat.is_truncated);
-  assert(strcmp(small_cat.names[0], "boundary_ok.html") == 0);
-  assert(strcmp(small_cat.names[1], "cafe.html") == 0);
-  assert(strcmp(small_cat.names[2], "cafe_obrigado.html") == 0);
+  assert(strcmp(small_cat.names[0], "boundary_ok") == 0);
+  assert(strcmp(small_cat.names[1], "cafe") == 0);
+  assert(strcmp(small_cat.names[2], "feijao") == 0);
   evil_twin_catalog_free(&small_cat);
 
   /* 25-file pagination dir created in reverse alphabetical order */
@@ -577,24 +748,24 @@ int main(int argc, char **argv) {
   assert(mkdir(paged_dir, 0755) == 0);
   for (int i = 24; i >= 0; --i) {
     char nm[32];
-    snprintf(nm, sizeof(nm), "tpl_%02d.html", i);
-    write_file(paged_dir, nm, "<p>ok</p>", 9);
+    snprintf(nm, sizeof(nm), "tpl_%02d", i);
+    make_template(paged_dir, nm, "index.html", "<p>ok</p>", 9);
   }
   evil_twin_template_catalog_t paged_cat;
   assert(evil_twin_catalog_load(paged_dir, &paged_cat) == ESP_OK);
   assert(paged_cat.count == 25);
   assert(!paged_cat.is_truncated);
-  assert(strcmp(paged_cat.names[0], "tpl_00.html") == 0);
-  assert(strcmp(paged_cat.names[19], "tpl_19.html") == 0);
-  assert(strcmp(paged_cat.names[24], "tpl_24.html") == 0);
+  assert(strcmp(paged_cat.names[0], "tpl_00") == 0);
+  assert(strcmp(paged_cat.names[19], "tpl_19") == 0);
+  assert(strcmp(paged_cat.names[24], "tpl_24") == 0);
   evil_twin_catalog_free(&paged_cat);
 
   char first5[5][EVIL_TWIN_TMPL_NAME_MAX];
   size_t count = 0;
   assert(evil_twin_list_templates(paged_dir, first5, 5, &count) == ESP_OK);
   assert(count == 5);
-  assert(strcmp(first5[0], "tpl_00.html") == 0);
-  assert(strcmp(first5[4], "tpl_04.html") == 0);
+  assert(strcmp(first5[0], "tpl_00") == 0);
+  assert(strcmp(first5[4], "tpl_04") == 0);
 
   /* PSRAM failure returns ESP_ERR_NO_MEM cleanly */
   g_fail_psram = 1;
@@ -631,21 +802,46 @@ int main(int argc, char **argv) {
   assert(!evil_twin_upload_template_slot(full, SPI_WIFI_EVIL_TWIN_TMPL_INDEX));
   assert(!evil_twin_upload_template_slot(full, 2));
 
-  char pw[64];
-  evil_twin_get_last_password(pw, sizeof(pw));
-  assert(strcmp(pw, "pw1") == 0);
+  char submission[EVIL_TWIN_SUBMISSION_JSON_MAX];
+  assert(evil_twin_get_submission(0, submission, sizeof(submission)) == ESP_OK);
+  assert(strstr(submission, "first_name") != NULL);
   assert(s_last_timeout_ms >= 1000);
+
+  evil_twin_hotspot_client_t clients[2] = {0};
+  size_t client_count = 0;
+  assert(evil_twin_get_hotspot_clients(clients, 2, &client_count) == ESP_OK);
+  assert(client_count == 2);
+  assert(clients[0].mac[5] == 0x01 && clients[0].rssi == -42);
+  assert(clients[1].mac[5] == 0x02 && clients[1].rssi == -61);
 
   g_led_info_calls = 0;
   g_led_error_calls = 0;
-  assert(evil_twin_save_password("caf\\xc3\\xa9") == ESP_OK);
+  assert(evil_twin_save_submission("{\\"first_name\\":\\"caf\\xc3\\xa9\\",\\"last_name\\":\\"Silva\\"}") == ESP_OK);
   assert(g_led_info_calls == 1 && g_led_error_calls == 0);
-  assert(evil_twin_save_password("segunda") == ESP_OK);
+  assert(evil_twin_save_submission("{\\"first_name\\":\\"segunda\\",\\"birth_date\\":\\"2000-02-02\\"}") == ESP_OK);
   assert(strstr(s_saved_json, "caf\\xc3\\xa9") != NULL);
   assert(strstr(s_saved_json, "segunda") != NULL);
   s_write_should_fail = 1;
-  assert(evil_twin_save_password("falha") != ESP_OK);
+  assert(evil_twin_save_submission("{\\"first_name\\":\\"falha\\"}") != ESP_OK);
   assert(g_led_error_calls == 1);
+
+  s_start_failures = 2;
+  s_start_calls = 0;
+  evil_twin_start_attack("TestAP");
+  assert(s_start_calls == 3);
+  s_stop_failures = 1;
+  s_stop_calls = 0;
+  evil_twin_stop_attack();
+  assert(s_stop_calls == 2);
+  evil_twin_start_attack("TestAP");
+  s_stop_failures = 3;
+  s_stop_calls = 0;
+  g_led_error_calls = 0;
+  evil_twin_stop_attack();
+  assert(s_stop_calls == 3);
+  assert(g_led_error_calls == 1);
+  s_stop_failures = 0;
+  evil_twin_stop_attack();
 
   return 0;
 }
@@ -760,18 +956,18 @@ int main(void) {
   evil_twin_start_attack("TestAP");
   httpd_handler_t get_root = find_handler("/", HTTP_GET);
   httpd_handler_t post_submit = find_handler("/submit", HTTP_POST);
-  httpd_handler_t get_pw = find_handler("/passwords", HTTP_GET);
+  httpd_handler_t get_subs = find_handler("/subs", HTTP_GET);
 
   httpd_req_t req = {.uri = "/", .method = HTTP_GET};
   assert(get_root(&req) == ESP_OK);
   assert(strcmp(s_resp_type, "text/html; charset=utf-8") == 0);
   assert(strcmp(s_resp_body, s_flash_index) == 0);
 
-  req = (httpd_req_t){.uri = "/passwords", .method = HTTP_GET};
-  assert(get_pw(&req) == ESP_FAIL);
+  req = (httpd_req_t){.uri = "/subs", .method = HTTP_GET};
+  assert(get_subs(&req) == ESP_FAIL);
   s_allow_loopback = true;
-  req = (httpd_req_t){.uri = "/passwords", .method = HTTP_GET};
-  assert(get_pw(&req) == ESP_OK);
+  req = (httpd_req_t){.uri = "/subs", .method = HTTP_GET};
+  assert(get_subs(&req) == ESP_OK);
   assert(strcmp(s_resp_type, "application/json; charset=utf-8") == 0);
   assert(strcmp(s_resp_body, "[]") == 0);
 
@@ -802,26 +998,27 @@ int main(void) {
   assert(strcmp(s_resp_type, "text/html; charset=utf-8") == 0);
   assert(strcmp(s_resp_body, custom_index) == 0);
 
-  const char *body = "password=caf%C3%A9+forte%21";
+  const char *body = "first_name=Jo%C3%A3o&last_name=Silva&birth_date=1990-01-01";
   req = (httpd_req_t){.uri = "/submit", .method = HTTP_POST, .content_len = strlen(body), .body = body};
   assert(post_submit(&req) == ESP_OK);
   assert(strcmp(s_resp_type, "text/html; charset=utf-8") == 0);
-  assert(strcmp(s_resp_body, custom_thanks) == 0);
+  assert(strncmp(s_resp_body, custom_thanks, strlen(custom_thanks)) == 0);
+  assert(strstr(s_resp_body, "window.close()") != NULL);
 
-  assert(evil_twin_has_password());
-  char last[64];
-  evil_twin_get_last_password(last, sizeof(last));
-  assert(strcmp(last, "caf\\xc3\\xa9 forte!") == 0);
+  assert(evil_twin_get_submission_count() == 1);
 
-  req = (httpd_req_t){.uri = "/passwords", .method = HTTP_GET};
-  assert(get_pw(&req) == ESP_OK);
+  req = (httpd_req_t){.uri = "/subs", .method = HTTP_GET};
+  assert(get_subs(&req) == ESP_OK);
   assert(strcmp(s_resp_type, "application/json; charset=utf-8") == 0);
-  assert(strcmp(s_resp_body, "[{\\"password\\":\\"caf\\xc3\\xa9 forte!\\"}]") == 0);
+  assert(strstr(s_resp_body, "\\"first_name\\":\\"Jo") != NULL);
+  assert(strstr(s_resp_body, "\\"last_name\\":\\"Silva\\"") != NULL);
 
   assert(evil_twin_tmpl_clear(SPI_WIFI_EVIL_TWIN_TMPL_THANKS) == ESP_OK);
   req = (httpd_req_t){.uri = "/submit", .method = HTTP_POST, .content_len = strlen(body), .body = body};
   assert(post_submit(&req) == ESP_OK);
-  assert(strcmp(s_resp_body, s_flash_thanks) == 0);
+  assert(strncmp(s_resp_body, s_flash_thanks, strlen(s_flash_thanks)) == 0);
+  assert(strstr(s_resp_body, "window.close()") != NULL);
+  assert(evil_twin_get_submission_count() == 2);
 
   const char *script_template = "<script src=\\\"https://example.com/app.js\\\"></script>";
   assert(evil_twin_tmpl_begin_slot((uint16_t)strlen(script_template),
@@ -829,10 +1026,10 @@ int main(void) {
   assert(evil_twin_tmpl_chunk((const uint8_t *)script_template, (uint8_t)strlen(script_template)) ==
          ESP_OK);
 
-  evil_twin_reset_capture();
-  assert(!evil_twin_has_password());
-  req = (httpd_req_t){.uri = "/passwords", .method = HTTP_GET};
-  assert(get_pw(&req) == ESP_OK);
+  evil_twin_reset_submissions();
+  assert(evil_twin_get_submission_count() == 0);
+  req = (httpd_req_t){.uri = "/subs", .method = HTTP_GET};
+  assert(get_subs(&req) == ESP_OK);
   assert(strcmp(s_resp_body, "[]") == 0);
 
   evil_twin_stop_attack();
@@ -870,13 +1067,15 @@ class EvilTwinTemplatesTest(unittest.TestCase):
         self.assertIn('action="/submit"', text)
         self.assertIn('method="post"', text)
         self.assertIn('name="password"', text)
+        self.assertIn('type="password"', text)
+        self.assertNotIn('name="first_name"', text)
         self.assertIn("Conecte-se à rede", text)
       else:
         self.assertIn("Você está conectado à internet.", text)
 
   def test_spi_protocol_evil_twin_parity(self):
     pattern = re.compile(
-        r"^(#define\s+SPI_(?:PROTOCOL_VERSION|WIFI_EVIL_TWIN_TMPL_[A-Z_]+)\s+.*|"
+        r"^(#define\s+SPI_(?:PROTOCOL_VERSION|WIFI_EVIL_TWIN_(?:TMPL_[A-Z_]+|PAYLOAD_VERSION|BSSID_LEN))\s+.*|"
         r"\s*SPI_ID_WIFI_EVIL_TWIN_[A-Z_]+\s*=.*)$",
         re.MULTILINE,
     )
@@ -885,6 +1084,54 @@ class EvilTwinTemplatesTest(unittest.TestCase):
     self.assertEqual(p4_lines, c5_lines)
     self.assertIn("#define SPI_PROTOCOL_VERSION 2", p4_lines)
     self.assertTrue(any("SPI_ID_WIFI_EVIL_TWIN_TMPL_CLEAR" in line for line in p4_lines))
+
+  def test_submission_body_does_not_use_httpd_stack_for_large_body(self):
+    c5_source = C5_EVIL_TWIN.read_text(encoding="utf-8")
+    self.assertIn("heap_caps_malloc(expected + 1U", c5_source)
+    self.assertNotIn("char buf[POST_BODY_MAX]", c5_source)
+
+  def test_live_scan_selection_stops_c5_and_clones_bssid(self):
+    ui_source = P4_EVIL_TWIN_UI.read_text(encoding="utf-8")
+    p4_source = P4_EVIL_TWIN.read_text(encoding="utf-8")
+    c5_source = C5_EVIL_TWIN.read_text(encoding="utf-8")
+    dispatcher_source = C5_WIFI_DISPATCHER.read_text(encoding="utf-8")
+    wifi_source = C5_WIFI_SERVICE.read_text(encoding="utf-8")
+
+    self.assertIn("wifi_live_scan_ui_set_connect_action(evil_twin_ap_selected, NULL)", ui_source)
+    self.assertIn("evil_twin_start_attack_with_bssid(s_target_ssid, s_is_common_portal ? NULL : s_target_bssid)",
+                  ui_source)
+    self.assertIn("s_is_common_portal ? NULL : s_target_bssid", ui_source)
+    self.assertIn('keyboard_open_config(&(keyboard_config_t){.title = "Common Portal AP name"', ui_source)
+    self.assertIn("void ui_wifi_common_portal_open(void)", ui_source)
+    self.assertIn("build_attack_dashboard", ui_source)
+    self.assertIn("DEVICES CONNECTED", ui_source)
+    self.assertIn("LV_SCROLLBAR_MODE_ON", ui_source)
+    self.assertIn("ui_scroll_move(s_dashboard_body", ui_source)
+    self.assertIn('lv_label_set_text_fmt(s_clients_label, "%u"', ui_source)
+    self.assertNotIn("s_hotspot_clients[index].mac", ui_source)
+    self.assertNotIn("s_hotspot_clients[index].rssi", ui_source)
+    self.assertIn("evil_twin_get_hotspot_clients", p4_source)
+    self.assertIn("s_preview_text", ui_source)
+    self.assertIn("SPI_WIFI_EVIL_TWIN_PAYLOAD_VERSION", p4_source)
+    self.assertIn("evil_twin_get_hotspot_client_count", p4_source)
+    self.assertIn("evil_twin_start_attack_async_with_bssid", dispatcher_source)
+    self.assertIn("session_manager_stop_active", c5_source)
+    self.assertIn("THANK_YOU_AUTO_CLOSE_SCRIPT", c5_source)
+    self.assertIn("window.close()", c5_source)
+    self.assertIn('config.max_uri_handlers = HTTP_SERVICE_MAX_URI_HANDLERS',
+                  (ROOT / "firmware_c5/components/Service/http_server/http_server_service.c").read_text(
+                      encoding="utf-8"))
+    self.assertIn("SPI_ID_WIFI_GET_AP_CLIENT_COUNT", dispatcher_source)
+    self.assertIn("SPI_ID_WIFI_GET_AP_CLIENTS", dispatcher_source)
+    self.assertIn("wifi_service_stop_hotspot();", c5_source)
+    self.assertIn("s_hotspot_previous_mode", wifi_source)
+    self.assertIn("esp_wifi_set_mode(s_hotspot_previous_mode)", wifi_source)
+    self.assertIn("esp_wifi_set_mac(WIFI_IF_AP, bssid)", wifi_source)
+    self.assertIn("restore_ap_mac();", wifi_source)
+    self.assertIn("HOTSPOT_DRIVER_MAX_CONNECTION", wifi_source)
+    self.assertIn("s_hotspot_queue_enabled", wifi_source)
+    self.assertIn("record_hotspot_client", wifi_source)
+    self.assertIn("esp_wifi_deauth_sta", wifi_source)
 
   def test_p4_evil_twin_c_with_asan(self):
     with tempfile.TemporaryDirectory() as tmp:
@@ -897,7 +1144,7 @@ class EvilTwinTemplatesTest(unittest.TestCase):
       harness.write_text(P4_HARNESS, encoding="utf-8")
       binary = tmp_path / "p4_test"
       cmd = [
-          "clang",
+          HOST_CC,
           "-std=c11",
           "-Wall",
           "-Wextra",
@@ -926,7 +1173,7 @@ class EvilTwinTemplatesTest(unittest.TestCase):
       harness.write_text(C5_HARNESS, encoding="utf-8")
       binary = tmp_path / "c5_test"
       cmd = [
-          "clang",
+          HOST_CC,
           "-std=c11",
           "-Wall",
           "-Wextra",

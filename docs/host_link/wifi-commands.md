@@ -101,13 +101,15 @@ GET_IP_INFO. Disconnect uplink only disconnects STA, keeping the local AP usable
 | `0x18` | `WIFI_SET_ENABLED` | `[enabled u8]` | none | immediate |
 | `0x19` | `WIFI_SET_AP_PASSWORD` | `password` (0..64 bytes) | none | immediate |
 | `0x1A` | `WIFI_SET_AP_MAX_CONN` | `[max_conn u8]` | none | immediate |
-| `0x1B` | `WIFI_SET_AP_IP` | `ip` string (0..15 bytes, e.g. `"192.168.4.1"`) | none | immediate |
+| `0x1B` | `WIFI_SET_AP_IP` | `ip` string (0..15 bytes, e.g. `"172.0.0.1"`) | none | immediate |
 | `0x1C` | `WIFI_PROMISC_START` | none | none | immediate |
 | `0x1D` | `WIFI_PROMISC_STOP` | none | none | immediate |
 | `0x1E` | `WIFI_CH_HOP_START` | none | none | immediate |
 | `0x1F` | `WIFI_CH_HOP_STOP` | none | none | immediate |
 | `0x4E` | `WIFI_GET_MAC` | optional `[iface u8]` (`0`=STA default, `1`=AP) | `mac[6]` | immediate |
 | `0x4F` | `WIFI_GET_IP_INFO` | optional `[iface u8]` (`0`=STA default, `1`=AP) | `spi_wifi_ip_info_t` (§5) | immediate |
+| `0x66` | `WIFI_GET_AP_CLIENT_COUNT` | none | `[count u8]` | immediate |
+| `0x67` | `WIFI_GET_AP_CLIENTS` | none | `[count u8][spi_wifi_ap_client_t[count]]` | immediate |
 
 `WIFI_CONNECT`: the firmware requires at least 32 bytes (the SSID field). Send exactly 32 bytes to request saved credentials, or exactly 96 bytes with a
 zero-padded 64-byte password field. To explicitly connect to an open network,
@@ -136,7 +138,7 @@ close/disconnect; a later response cannot report success in a different session.
 | `0x23` | `WIFI_APP_DEAUTHER` | `bssid[6]` + `client[6]` + `[type u8]` + optional `[channel u8]` (13 bytes min, 14 with channel) | `[session_id u32]` | session |
 | `0x24` | `WIFI_APP_FLOOD` | `[type u8]`(`0`=auth,`1`=assoc,`2`=probe) + `bssid[6]` + optional `[channel u8]` (7 min, 8 with channel) | `[session_id u32]` | session |
 | `0x25` | `WIFI_APP_SNIFFER` | optional `[type u8][channel u8][monitor u8]` (0 args = RAW, hop all channels) | `[session_id u32]` | session + stream (§4) |
-| `0x26` | `WIFI_APP_EVIL_TWIN` | `ssid` (1..32 bytes) | `[session_id u32]` | session |
+| `0x26` | `WIFI_APP_EVIL_TWIN` | legacy `ssid` (1..32 bytes), or `[version u8][ssid_len u8][ssid][bssid 6 bytes]` | `[session_id u32]` | session |
 | `0x27` | `WIFI_APP_DEAUTH_DET` | none | `[session_id u32]` | session + stream |
 | `0x28` | `WIFI_APP_PROBE_MON` | none | `[session_id u32]` | session; rows via data pipe -> `probe_monitor_record_t` (§5) |
 | `0x29` | `WIFI_APP_SIGNAL_MON` | `bssid[6]` + `[target_channel u8]` (7 bytes) | `[session_id u32]` | session + stream |
@@ -198,9 +200,9 @@ header).
 | op | name | request payload | response |
 |----|------|-----------------|----------|
 | `0x41` | `WIFI_EVIL_TWIN_TEMPLATE` | `[ssid_len u8]` + `ssid[ssid_len]` + `[template_len u8]` + `template_path[template_len]` | none |
-| `0x42` | `WIFI_EVIL_TWIN_HAS_PASSWORD` | none | `[has u8]` |
-| `0x43` | `WIFI_EVIL_TWIN_GET_PASSWORD` | none | captured password, NUL-terminated |
-| `0x44` | `WIFI_EVIL_TWIN_RESET_CAPTURE` | none | none |
+| `0x42` | `WIFI_EVIL_TWIN_GET_SUBMISSION_COUNT` | none | `[count u8]` temporary submissions in C5 PSRAM |
+| `0x43` | `WIFI_EVIL_TWIN_GET_SUBMISSION` | `[index u8][offset u16]` | `[total_len u16][chunk_len u8][chunk bytes]` |
+| `0x44` | `WIFI_EVIL_TWIN_RESET_SUBMISSIONS` | none | none |
 | `0xA0` | `WIFI_EVIL_TWIN_TMPL_BEGIN` | `[total_size u16]` or `[total_size u16][slot u8]` (`0` = login/index, `1` = thank-you; max `65535` bytes) | none |
 | `0xA1` | `WIFI_EVIL_TWIN_TMPL_CHUNK` | raw HTML chunk bytes appended to the slot selected by the last `TMPL_BEGIN` | none |
 | `0xA2` | `WIFI_EVIL_TWIN_TMPL_CLEAR` | optional `[slot u8]` (`0` = login/index, `1` = thank-you, `2`/omitted = both) | none |
@@ -216,19 +218,39 @@ complete upload as strict RFC 3629 UTF-8 without embedded NUL bytes before
 making the slot available; an invalid final upload is rejected and the slot is
 discarded.
 
-Custom HTML files on the P4 microSD go under `/sdcard/wifi/captive_portal/templates/`
-and must be non-empty strict UTF-8 (RFC 3629) `.html` or `.htm` files (<= 64 KiB,
-no hidden/dot prefix, no NUL bytes). Non-HTML files (e.g. `.zip`, images,
-dotfiles) and non-UTF-8 files (e.g. Latin-1/Windows-1252) are ignored. The
-P4 catalog retains up to 1024 alphabetically first valid files in PSRAM and
-exposes truncation/skipped counts to the native paginated picker. Names may use
-up to 127 UTF-8 bytes (the UI ellipsizes long display labels). Only the login and
-thank-you pages are customizable; the C5 HTTP
-server always serves HTML with `Content-Type: text/html; charset=utf-8`,
-decodes `application/x-www-form-urlencoded` `POST /submit` (`password` field,
-including `+` and `%XX` UTF-8 escapes), and keeps the default `GET /passwords`
-JSON endpoint (`application/json; charset=utf-8`, loopback-only, RAM-only on C5). Captured
-passwords are persisted by P4 to `/sdcard/wifi/captive_portal/passwords.json`.
+Custom templates on the P4 microSD go under
+`/sdcard/wifi/captive_portal/templates/<template>/`. Each template must contain
+a non-empty strict UTF-8 (RFC 3629) `index.html` (<= 64 KiB, no NUL bytes); a
+valid `thank_you.html` in the same folder is optional. The picker lists the
+alphabetically sorted folder name, not the individual files. Hidden/path-like
+folders and invalid files are ignored. The P4 catalog retains up to 1024
+alphabetically first valid folders in PSRAM and exposes truncation/skipped counts
+to the native paginated picker. Folder names may use up to 127 UTF-8 bytes (the
+UI ellipsizes long display labels). Only the login and thank-you pages are
+customizable; the embedded default login still submits a field named
+`password`, but custom pages may submit any number of named controls. The C5
+HTTP server always serves HTML with `Content-Type: text/html; charset=utf-8`,
+decodes all named fields from `application/x-www-form-urlencoded` `POST /submit`
+(including `+` and `%XX` UTF-8 escapes), and stores their values as strings in
+the JSON object. It exposes the temporary `GET /subs` JSON endpoint
+(`application/json; charset=utf-8`, loopback-only, RAM-only on C5). P4 persists
+each JSON object by appending it to
+`/sdcard/wifi/loot/captive_portal/subs.json`.
+
+Example custom form:
+
+```html
+<form action="/submit" method="post" accept-charset="UTF-8">
+  <input name="first_name" type="text">
+  <input name="birth_date" type="date">
+  <input name="password" type="password">
+  <button type="submit">Enviar</button>
+</form>
+```
+
+The submitted values are stored as one JSON object, for example
+`{"first_name":"Ana","birth_date":"1990-01-01","password":"exemplo"}`;
+subsequent submissions are appended to the array in `subs.json`.
 
 While the embedded WebUI owns the Highboy AP, `0x26`, `0x41` and `0xA0`–`0xA2`
 return `BUSY` because starting a captive portal replaces that AP.
@@ -318,10 +340,17 @@ not a cached browser preset; the configured channel is not a spectrum measuremen
 The adapter allocates its SDK configuration snapshot in PSRAM and releases it
 before returning. Allocation/driver failures return ERROR instead of fabricated
 settings. WebUI shows these values with the existing AP IPv4/MAC information.
+`WIFI_GET_AP_CLIENT_COUNT` (`0x66`) returns the current station count for the
+active AP as one byte; failures return ERROR rather than a fabricated count.
 It does not restart Wi-Fi. Changes to AP credentials, enabled state or address
 remain blocked while the WebUI owns the AP because the native save path stops
 and restarts the shared radio. A deferred, acknowledged apply workflow remains
 necessary for remote editing.
+
+`WIFI_GET_AP_CLIENTS` (`0x67`) returns up to eight current AP stations. Each
+`spi_wifi_ap_client_t` is packed as `mac[6]` followed by signed RSSI in dBm.
+The first byte is the number of records; the response contains no password or
+other station payload. It does not restart Wi-Fi.
 
 `tools/host_link/test_hotspot_status.py` exercises the actual C adapter with
 ASan/UBSan, including full-length SSIDs, credential exclusion, output bounds and

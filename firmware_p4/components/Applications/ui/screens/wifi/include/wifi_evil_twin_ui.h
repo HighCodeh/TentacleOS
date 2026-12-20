@@ -26,6 +26,11 @@ extern "C" {
 void ui_wifi_evil_twin_open(void);
 
 /**
+ * @brief Open the Wi-Fi common captive portal screen.
+ */
+void ui_wifi_common_portal_open(void);
+
+/**
  * @brief Stop any active evil-twin scan or captive portal session.
  */
 void ui_wifi_evil_twin_stop(void);

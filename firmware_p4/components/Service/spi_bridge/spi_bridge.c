@@ -197,13 +197,20 @@ static esp_err_t transport_send_frame(const uint8_t *frame, size_t frame_size, i
                      s_transaction);
   const spi_header_t *header = (const spi_header_t *)frame;
   spi_id_t command = spi_header_cmd(header);
-  s_can_retry_request = SPI_CMD_CAT(command) == SPI_CAT_ETHERNET || command == SPI_ID_HOST_TX ||
-                        command == SPI_ID_HOST_STATUS || command == SPI_ID_HOST_WEB_STATUS ||
-                        command == SPI_ID_HOST_WEB_TX || command == SPI_ID_HOST_WEB_RX ||
-                        command == SPI_ID_SYSTEM_STATUS || command == SPI_ID_SYSTEM_PING ||
-                        command == SPI_ID_SYSTEM_STREAM || command == SPI_ID_WIFI_SCAN_STATUS ||
-                        command == SPI_ID_BOARD_NEGOTIATE || command == SPI_ID_BOARD_STATE ||
-                        command == SPI_ID_BOARD_SET;
+  s_can_retry_request =
+      SPI_CMD_CAT(command) == SPI_CAT_ETHERNET || command == SPI_ID_HOST_TX ||
+      command == SPI_ID_HOST_STATUS || command == SPI_ID_HOST_WEB_STATUS ||
+      command == SPI_ID_HOST_WEB_TX || command == SPI_ID_HOST_WEB_RX ||
+      command == SPI_ID_SYSTEM_STATUS || command == SPI_ID_SYSTEM_PING ||
+      command == SPI_ID_SYSTEM_STREAM || command == SPI_ID_WIFI_SCAN_STATUS ||
+      command == SPI_ID_WIFI_APP_EVIL_TWIN || command == SPI_ID_WIFI_EVIL_TWIN_TEMPLATE ||
+      command == SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION_COUNT ||
+      command == SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION ||
+      command == SPI_ID_WIFI_EVIL_TWIN_RESET_SUBMISSIONS ||
+      command == SPI_ID_WIFI_GET_AP_CLIENT_COUNT || command == SPI_ID_WIFI_GET_AP_CLIENTS ||
+      command == SPI_ID_WIFI_EVIL_TWIN_TMPL_BEGIN || command == SPI_ID_WIFI_EVIL_TWIN_TMPL_CHUNK ||
+      command == SPI_ID_WIFI_EVIL_TWIN_TMPL_CLEAR || command == SPI_ID_BOARD_NEGOTIATE ||
+      command == SPI_ID_BOARD_STATE || command == SPI_ID_BOARD_SET;
   s_cached_request_size = frame_size + SPI_TRANSPORT_HEADER_SIZE;
   if (s_can_retry_request)
     memcpy(s_cached_request, s_wire_tx, s_cached_request_size);

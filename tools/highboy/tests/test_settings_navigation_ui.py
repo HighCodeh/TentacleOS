@@ -182,10 +182,22 @@ int main(void){
   }
   key(INPUT_BTN_BACK);assert(s_view==WIFI_VIEW_MAIN);
   menu_component_select(&s_menu,4);key(INPUT_BTN_OK);assert(s_view==WIFI_VIEW_TESTS);
-  for(unsigned i=0;i<GROUPS[WIFI_VIEW_TESTS].count;i++){
-   menu_component_select(&s_menu,i);key(INPUT_BTN_OK);assert(last_screen==TEST_ITEMS[i].target);
-   from_screen=last_screen;ui_wifi_menu_open();assert(s_view==WIFI_VIEW_TESTS);
-  }
+  menu_component_select(&s_menu,0);key(INPUT_BTN_OK);
+  assert(s_view==WIFI_VIEW_CAPTIVE_PORTAL);
+  assert(GROUPS[WIFI_VIEW_CAPTIVE_PORTAL].count==2);
+  menu_component_select(&s_menu,0);key(INPUT_BTN_OK);
+  assert(last_screen==SCREEN_WIFI_EVIL_TWIN);
+  from_screen=last_screen;ui_wifi_menu_open();assert(s_view==WIFI_VIEW_CAPTIVE_PORTAL);
+  key(INPUT_BTN_BACK);assert(s_view==WIFI_VIEW_TESTS);
+  menu_component_select(&s_menu,0);key(INPUT_BTN_OK);
+  assert(s_view==WIFI_VIEW_CAPTIVE_PORTAL);
+  menu_component_select(&s_menu,1);key(INPUT_BTN_OK);
+  assert(last_screen==SCREEN_WIFI_COMMON_PORTAL);
+  from_screen=last_screen;ui_wifi_menu_open();assert(s_view==WIFI_VIEW_CAPTIVE_PORTAL);
+  key(INPUT_BTN_BACK);assert(s_view==WIFI_VIEW_TESTS);
+  menu_component_select(&s_menu,1);key(INPUT_BTN_OK);
+  assert(last_screen==SCREEN_WIFI_ATTACK_MENU);
+  from_screen=last_screen;ui_wifi_menu_open();assert(s_view==WIFI_VIEW_TESTS);
   key(INPUT_BTN_BACK);key(INPUT_BTN_BACK);assert(last_screen==SCREEN_MENU);
  }
  from_screen=SCREEN_WIFI_HANDSHAKE;packet_build_list_view();

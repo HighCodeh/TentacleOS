@@ -87,6 +87,11 @@ a retry under the previous session. Host fault-injection tests cover lost
 requests, delayed replies, expired cache and peer reboot. This does not establish
 the cause of intermittent hardware delivery failures or replace hardware testing.
 
+Evil Twin start, capture, and template commands use the same exact-request retry.
+The C5 transport cache returns a duplicate response without redispatching the
+operation, so a lost response does not leave the P4 reporting a failed start or
+template transfer when the C5 already accepted it.
+
 ## V2.03 pin ownership
 
 Bridge pins are unchanged. There is no IRQ connection: C5 defaults to POLL,
@@ -842,9 +847,9 @@ in [`../host_link/protocol.md`](../host_link/protocol.md).
 | `SPI_ID_WIFI_PROBE_SAVE_FLASH` | `0x3F` | `0x013F` |
 | `SPI_ID_WIFI_PROBE_SAVE_SD` | `0x40` | `0x0140` |
 | `SPI_ID_WIFI_EVIL_TWIN_TEMPLATE` | `0x41` | `0x0141` |
-| `SPI_ID_WIFI_EVIL_TWIN_HAS_PASSWORD` | `0x42` | `0x0142` |
-| `SPI_ID_WIFI_EVIL_TWIN_GET_PASSWORD` | `0x43` | `0x0143` |
-| `SPI_ID_WIFI_EVIL_TWIN_RESET_CAPTURE` | `0x44` | `0x0144` |
+| `SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION_COUNT` | `0x42` | `0x0142` |
+| `SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION` | `0x43` | `0x0143` |
+| `SPI_ID_WIFI_EVIL_TWIN_RESET_SUBMISSIONS` | `0x44` | `0x0144` |
 | `SPI_ID_WIFI_CLIENT_SAVE_FLASH` | `0x45` | `0x0145` |
 | `SPI_ID_WIFI_CLIENT_SAVE_SD` | `0x46` | `0x0146` |
 | `SPI_ID_WIFI_AP_SAVE_FLASH` | `0x47` | `0x0147` |
@@ -862,6 +867,8 @@ in [`../host_link/protocol.md`](../host_link/protocol.md).
 | `SPI_ID_WIFI_PORT_SCAN_STOP` | `0x4D` | `0x014D` |
 | `SPI_ID_WIFI_GET_MAC` | `0x4E` | `0x014E` |
 | `SPI_ID_WIFI_GET_IP_INFO` | `0x4F` | `0x014F` |
+| `SPI_ID_WIFI_GET_AP_CLIENT_COUNT` | `0x66` | `0x0166` |
+| `SPI_ID_WIFI_GET_AP_CLIENTS` | `0x67` | `0x0167` |
 | `SPI_ID_WIFI_EVIL_TWIN_TMPL_BEGIN` | `0xA0` | `0x01A0` |
 | `SPI_ID_WIFI_EVIL_TWIN_TMPL_CHUNK` | `0xA1` | `0x01A1` |
 | `SPI_ID_WIFI_EVIL_TWIN_TMPL_CLEAR` | `0xA2` | `0x01A2` |

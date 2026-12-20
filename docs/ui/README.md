@@ -121,7 +121,9 @@ P4 restart, C5 update/status/boot/recovery and UART bridge controls.
 The Wi-Fi root offers Connect to network, Hotspot, Scan & Recon,
 Packet capture and Authorized tests. Recon groups surveys, channel/signal analysis,
 client/probe/target observation, deauth detection, port scanning and wardriving.
-Authorized tests contains Evil Twin and Deauth & frame tests.
+Authorized tests contains Captive Portal and Deauth & frame tests. Captive Portal
+contains Evil Twin and Common Portal. Common Portal asks for the SSID to advertise
+and starts the captive portal without cloning a target BSSID.
 Handshake capture lives in Packet capture, alongside raw/beacon/EAPOL PCAP modes;
 separate section labels distinguish live monitoring from capture to SD.
 These are navigation changes only; radio operations retain their existing behavior.

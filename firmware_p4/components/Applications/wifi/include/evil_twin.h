@@ -26,9 +26,17 @@ extern "C" {
 
 #include "esp_err.h"
 
-#define EVIL_TWIN_TMPL_NAME_MAX 128U
-#define EVIL_TWIN_MAX_TEMPLATES 19U
-#define EVIL_TWIN_CATALOG_MAX   1024U
+#define EVIL_TWIN_TMPL_NAME_MAX       128U
+#define EVIL_TWIN_MAX_TEMPLATES       19U
+#define EVIL_TWIN_CATALOG_MAX         1024U
+#define EVIL_TWIN_SUBMISSION_JSON_MAX 2048U
+#define EVIL_TWIN_HOTSPOT_CLIENT_MAX  8U
+
+/** @brief One station currently connected to the captive-portal AP. */
+typedef struct {
+  uint8_t mac[6];
+  int8_t rssi;
+} evil_twin_hotspot_client_t;
 
 typedef bool (*evil_twin_catalog_cancel_cb_t)(void *context);
 
@@ -44,9 +52,10 @@ typedef struct {
  */
 typedef struct {
   char (*names)[EVIL_TWIN_TMPL_NAME_MAX];
+  bool *has_thanks;
   size_t count;
   size_t capacity;
-  size_t skipped_html_count;
+  size_t skipped_template_count;
   bool is_truncated;
 } evil_twin_template_catalog_t;
 
@@ -56,6 +65,14 @@ typedef struct {
  * @param ssid  SSID for the fake AP. Must not be NULL.
  */
 void evil_twin_start_attack(const char *ssid);
+
+/**
+ * @brief Start an Evil Twin attack using an optional target BSSID.
+ *
+ * @param ssid  SSID for the fake AP. Must not be NULL.
+ * @param bssid Target AP BSSID, or NULL to use the C5 AP MAC.
+ */
+void evil_twin_start_attack_with_bssid(const char *ssid, const uint8_t *bssid);
 
 /**
  * @brief Start an Evil Twin attack with a custom captive portal template.
@@ -71,30 +88,62 @@ void evil_twin_start_attack_with_template(const char *ssid, const char *template
 void evil_twin_stop_attack(void);
 
 /**
- * @brief Reset the captured password state.
+ * @brief Reset the temporary captive portal submissions on the C5.
  */
-void evil_twin_reset_capture(void);
+void evil_twin_reset_submissions(void);
 
 /**
- * @brief Check if a password has been captured.
- *
- * @return true if a password is available, false otherwise.
+ * @brief Return the number of temporary submissions held by the C5.
  */
-bool evil_twin_has_password(void);
+size_t evil_twin_get_submission_count(void);
 
 /**
- * @brief Get the last captured password.
+ * @brief Fetch one submission as a JSON object from the C5.
  *
- * @param[out] out_buf  Buffer to store the password string.
+ * @param index         Zero-based submission index.
+ * @param[out] out_buf  Buffer to store the JSON object.
  * @param len           Size of the output buffer.
+ * @return ESP_OK on success, error code otherwise.
  */
-void evil_twin_get_last_password(char *out_buf, size_t len);
+esp_err_t evil_twin_get_submission(size_t index, char *out_buf, size_t len);
 
 /**
- * @brief Check whether a filename is a valid custom HTML template name.
+ * @brief Return whether the captive-portal session has an active SPI session.
+ */
+bool evil_twin_is_hotspot_active(void);
+
+/**
+ * @brief Read the current C5 access-point MAC address.
  *
- * Rejects hidden files (leading dot), path separators, control characters,
- * and extensions other than .html or .htm (case-insensitive).
+ * @param[out] out_mac Six-byte AP MAC address.
+ * @return ESP_OK on success, error code otherwise.
+ */
+esp_err_t evil_twin_get_hotspot_mac(uint8_t out_mac[6]);
+
+/**
+ * @brief Read the number of stations currently connected to the C5 AP.
+ *
+ * @param[out] out_count Connected station count.
+ * @return ESP_OK on success, error code otherwise.
+ */
+esp_err_t evil_twin_get_hotspot_client_count(uint8_t *out_count);
+
+/**
+ * @brief Read the current hotspot stations, including MAC address and RSSI.
+ *
+ * @param[out] out_clients Destination array.
+ * @param capacity Number of entries available in out_clients.
+ * @param[out] out_count Number of entries written.
+ * @return ESP_OK on success, error code otherwise.
+ */
+esp_err_t evil_twin_get_hotspot_clients(evil_twin_hotspot_client_t out_clients[],
+                                        size_t capacity,
+                                        size_t *out_count);
+
+/**
+ * @brief Check whether a custom template directory name is valid.
+ *
+ * Rejects hidden names (leading dot), path separators, and control characters.
  *
  * @param name  Basename to validate.
  * @return true if valid, false otherwise.
@@ -120,9 +169,11 @@ bool evil_twin_is_valid_utf8(const uint8_t *data, size_t len);
 bool evil_twin_is_template_file_valid(const char *path, size_t *out_size);
 
 /**
- * @brief Load all valid custom HTML templates (up to EVIL_TWIN_CATALOG_MAX) sorted alphabetically.
+ * @brief Load all valid custom template directories sorted alphabetically.
  *
- * Allocates the name buffer in PSRAM. If more than EVIL_TWIN_CATALOG_MAX valid files
+ * A valid directory contains a UTF-8 index.html file. If present, a valid
+ * UTF-8 thank_you.html file is exposed through has_thanks. If more than
+ * EVIL_TWIN_CATALOG_MAX valid directories
  * exist, retains the alphabetically first EVIL_TWIN_CATALOG_MAX entries and sets
  * out_catalog->is_truncated to true. Caller must release with evil_twin_catalog_free().
  *
@@ -158,7 +209,7 @@ esp_err_t evil_twin_catalog_load_with_options(const evil_twin_catalog_options_t 
 void evil_twin_catalog_free(evil_twin_template_catalog_t *catalog);
 
 /**
- * @brief List the alphabetically first valid custom HTML template filenames.
+ * @brief List the alphabetically first valid custom template directory names.
  *
  * Scans and sorts the directory before copying up to max_count entries.
  *
@@ -172,21 +223,6 @@ esp_err_t evil_twin_list_templates(const char *dir_path,
                                    char out_names[][EVIL_TWIN_TMPL_NAME_MAX],
                                    size_t max_count,
                                    size_t *out_count);
-
-/**
- * @brief Find a matching thank-you HTML filename for the selected login template.
- *
- * Matches <stem>_thank_you.*, <stem>_thanks.*, or <stem>_obrigado.*
- * (also stripping a trailing _index suffix from <stem>).
- *
- * @param index_name  Selected login template basename.
- * @param names       Sorted array of available template basenames.
- * @param count       Number of entries in names.
- * @return Index into names[] if a paired file is found, or -1 otherwise.
- */
-int evil_twin_find_paired_thanks(const char *index_name,
-                                 const char names[][EVIL_TWIN_TMPL_NAME_MAX],
-                                 size_t count);
 
 /**
  * @brief Upload a custom login HTML template to the C5 over SPI.
@@ -214,12 +250,12 @@ bool evil_twin_upload_template_slot(const char *path, uint8_t slot);
 bool evil_twin_clear_templates(uint8_t slot);
 
 /**
- * @brief Save a captured password to the SD card as JSON.
+ * @brief Append a captive portal submission JSON object to the SD card.
  *
- * @param password  Password string to save. Must not be NULL or empty.
+ * @param submission_json  JSON object containing submitted fields.
  * @return ESP_OK on verified save, error code otherwise.
  */
-esp_err_t evil_twin_save_password(const char *password);
+esp_err_t evil_twin_save_submission(const char *submission_json);
 
 #ifdef __cplusplus
 }

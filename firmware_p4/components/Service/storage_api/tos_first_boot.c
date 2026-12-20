@@ -67,6 +67,7 @@ static const char *const FIRST_BOOT_DIRS[] = {
     TOS_PATH_WIFI_LOOT_HS,
     TOS_PATH_WIFI_LOOT_PCAPS,
     TOS_PATH_WIFI_LOOT_DEAUTH,
+    TOS_PATH_WIFI_LOOT_CAPTIVE,
 
     // BLE & LoRa loot
     TOS_PATH_BLE_LOOT,
@@ -78,6 +79,7 @@ static const char *const FIRST_BOOT_DIRS[] = {
     // Captive portal
     TOS_PATH_CAPTIVE,
     TOS_PATH_CAPTIVE_TMPL,
+    TOS_PATH_CAPTIVE_TMPL "/default",
 
     // Config
     TOS_PATH_CONFIG_DIR,
@@ -265,13 +267,9 @@ typedef struct {
 
 static const asset_copy_t FIRST_BOOT_ASSETS[] = {
     // Captive portal HTML templates
-    {FLASH_CAPTIVE_TEMPLATES "/evil_twin_index.html",
-     TOS_PATH_CAPTIVE_TMPL "/evil_twin_index.html"},
+    {FLASH_CAPTIVE_TEMPLATES "/evil_twin_index.html", TOS_PATH_CAPTIVE_TMPL "/default/index.html"},
     {FLASH_CAPTIVE_TEMPLATES "/evil_twin_thank_you.html",
-     TOS_PATH_CAPTIVE_TMPL "/evil_twin_thank_you.html"},
-
-    // Captive portal passwords
-    {FLASH_MOUNT "/storage/captive_portal/passwords.json", TOS_PATH_CAPTIVE "/passwords.json"},
+     TOS_PATH_CAPTIVE_TMPL "/default/thank_you.html"},
 
     // BadUSB example scripts
     {FLASH_STORAGE_BADUSB "/rickroll.txt", TOS_PATH_BADUSB_ASSETS "/rickroll.txt"},

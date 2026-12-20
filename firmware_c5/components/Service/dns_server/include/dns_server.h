@@ -20,18 +20,25 @@
 extern "C" {
 #endif
 
+#include "esp_err.h"
+
 /**
  * @brief Start the captive-portal DNS server task.
  *
- * Listens on UDP port 53 and responds to all A-record queries with
- * the AP interface IP address. Used for evil twin captive portal.
+ * Listens on UDP port 53 and responds to A/ANY queries with the AP interface
+ * IP address. Other record types receive an empty successful answer instead
+ * of an invalid IPv4 record.
+ *
+ * @return ESP_OK when the socket is bound and ready.
  */
-void start_dns_server(void);
+esp_err_t start_dns_server(void);
 
 /**
  * @brief Stop the DNS server task.
+ *
+ * @return ESP_OK after the task releases its socket.
  */
-void stop_dns_server(void);
+esp_err_t stop_dns_server(void);
 
 #ifdef __cplusplus
 }
