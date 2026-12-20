@@ -29,7 +29,7 @@ sources instead of maintaining another copy of the entire development manual.
 | --- | --- |
 | [tentacleos-architecture](../../.agents/skills/tentacleos-architecture/SKILL.md) | Module responsibilities, component placement, small APIs and dependencies. |
 | [tentacleos-ui](../../.agents/skills/tentacleos-ui/SKILL.md) | Native design, live data, input, scrolling, themes, navigation and inspected LVGL renders. |
-| [tentacleos-runtime](../../.agents/skills/tentacleos-runtime/SKILL.md) | PSRAM/internal memory, bounded buffers, task priorities/cores, stack budgets and measurements. |
+| [tentacleos-runtime](../../.agents/skills/tentacleos-runtime/SKILL.md) | PSRAM/internal memory, bounded buffers/work, task priorities/cores, UI/monitor/idle progress, stack budgets and measurements. |
 | [tentacleos-lifecycle](../../.agents/skills/tentacleos-lifecycle/SKILL.md) | Initialization, owner identity, cancellation, confirmed stop, retained cleanup and reentry. |
 | [tentacleos-power](../../.agents/skills/tentacleos-power/SKILL.md) | Power leases, background activity, dimming and sleep/wake guards. |
 | [tentacleos-storage](../../.agents/skills/tentacleos-storage/SKILL.md) | Checked save/load, interrupted writes, mount ownership and diagnostic feedback. |

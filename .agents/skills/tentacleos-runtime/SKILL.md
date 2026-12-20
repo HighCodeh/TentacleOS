@@ -67,6 +67,30 @@ Do not perform filesystem, transport or peripheral waits while holding the LVGL
 lock. Avoid starvation: `taskYIELD()` does not let lower-priority ready tasks run
 while the yielding task remains the highest-priority runnable task.
 
+Review concurrency for every new or changed long-running path, including library
+calls reached during startup and cleanup. Identify the calling task/core, CPU-bound
+work, locks, maximum uninterrupted work and the tasks that must keep progressing.
+On P4, move expensive work out of the UI task into the existing owner worker on
+the appropriate core; on C5, account for its single core. A separate worker or
+second core alone does not establish responsiveness: shared locks and continuous
+CPU work can still stall UI consumers, the monitor or an idle task watched by WDT.
+
+Break CPU-bound work into bounded batches with actual blocking checkpoints that
+let lower-priority tasks run and observe cancellation. Check the SDK/library's
+behavior instead of assuming an asynchronous API or internal yield. Preserve
+the operation's result and security parameters when adapting its scheduling.
+Never delay, scan a task stack, perform bulk work or call a potentially blocking
+library while holding a spinlock/critical section; collect outside, then publish
+the small snapshot under the lock. Add regression coverage for status reads and
+cancel/close while initialization is still running, as well as steady state.
+
+Use the existing UART/Host Link diagnostics when hardware access is authorized:
+record reset reason, task/core/priority, UI heartbeat, idle/monitor progress and
+stack/heap headroom during the slowest operation. A live animation alone or a host
+thread test does not prove both cores satisfy their watchdog deadlines. Keep
+unverified on-device scheduling explicit; see the
+[measurement procedure](references/memory-stack.md).
+
 Size stacks from actual call paths and measured minimum headroom with margin,
 including error/logging paths, rather than repeatedly guessing larger values.
 Do not suppress watchdogs or monitoring to hide a stall.

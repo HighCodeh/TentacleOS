@@ -74,6 +74,15 @@ activity, error/logging bursts, slow consumers, cancellation and resource
 contention. Validate margin against the actual monitor thresholds and the
 subsystem's worst case; a watermark from an idle task is insufficient.
 
+For a stall/reset, collect the existing reset/crash report before repeating the
+operation. Map each long initialization/library call to its core, priority and
+locks. Measure the largest interval without a blocking checkpoint, continued UI
+and status updates, monitor execution and idle-task progress on each watched
+core. Include close/cancel during startup, not only after READY. P4's two cores
+do not prevent a core-0 worker from starving a lower-priority monitor or IDLE0.
+After changing scheduling, repeat the same workload with unchanged watchdog
+limits and verify persistence and output equivalence as well as responsiveness.
+
 ## Validate failure before claiming improvement
 
 Inject each relevant allocation/task/queue/timer failure. Assert no dependent

@@ -48,7 +48,7 @@ Choose the meaningful scenarios for the change:
 | Bounds/parser | Empty/min/max/over-limit, truncation, invalid fields, integer overflow and sliced buffers where relevant. |
 | Acquisition | Failure at each allocation/task/timer/driver step; no dependent start after failure. |
 | Lifecycle | Cancel/close at asynchronous boundaries, delayed callbacks, stop failure/retry, repeated entry and connection replacement. |
-| Concurrency | Controlled interleavings, ownership contention, queue saturation, lock failure and bounded waits. |
+| Concurrency | Controlled interleavings, ownership contention, queue saturation, lock failure, bounded work/checkpoints and status/cancellation during startup. Verify UI, monitor and watched idle-task progress on hardware where available. |
 | Persistence | Short I/O, flush/close errors, interrupted replacement and unchanged confirmed state on failure. |
 | UI | Real widget input, focus, scrolling, live updates, return destination and restored context; inspected renders. |
 
