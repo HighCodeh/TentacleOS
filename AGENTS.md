@@ -53,8 +53,40 @@ testing and build. Combine them when responsibilities overlap; do not load every
 skill or expand the task merely because a skill exists. Their focused procedures
 complement these instructions and canonical subsystem documents.
 
+Before adding automation, consult the catalog's
+[existing tools](docs/agent_skills/README.md#existing-tools-and-their-limits),
+the affected subsystem documentation and its registered runners. Reuse or extend
+the existing scripts, services and test fixtures when they cover the need. A new
+runner, wrapper, service or integration needs a concrete missing capability;
+do not create a second workflow merely to expose an operation already available.
+
 Clients with repository skill support may discover them automatically. Otherwise,
 read the linked files directly; do not assume that metadata alone loads a skill.
+
+## Communication and skill visibility
+
+Use the user's language. At the start of implementation or review, name the
+skills selected for the task and briefly explain what each contributes. Use the
+exact skill names and link their `SKILL.md` files when useful. Read the selected
+instructions before applying them; being listed as available does not mean a
+skill was used. If another skill becomes relevant during the work, announce it
+when first applying it. Announce each skill once per task, not before every
+command, and do not load unrelated skills merely to produce an announcement.
+
+Keep progress updates short and concrete: what was learned or changed, any
+material blocker, and what the next check will establish. Explain decisions that
+affect the requested result; summarize routine tool activity instead of narrating
+each command. Continue authorized work without asking the user to approve the
+skill selection or routine next steps.
+
+Lead the final response with the actual result and its effect for the user.
+Summarize validation with the checks performed and their outcomes; include
+commands, file links or reviewed renders when they help assess the result.
+Keep failures and pending work visible, with their reasons and remaining steps;
+distinguish a check that passed, failed or was not run. Match detail to the size
+of the change: a small task needs a brief answer, while complex work may need
+more explanation. Avoid repetitive skill lists, raw log dumps and a rigid report
+template for every task. These presentation rules apply across all skills.
 
 ## Build & Flash
 
@@ -220,6 +252,40 @@ require interactive selection. Hardware-only acceptance remains separate and
 must be reported as unverified when unavailable, with the required follow-up.
 At completion, identify the tests run, results and remaining coverage limitations.
 
+## Change impact and dependent updates — mandatory
+
+A requested change includes the updates needed to keep its consumers and
+documentation consistent. Perform those updates in the same task without
+waiting for a separate request to update callers, Companion or docs. Keep this
+work limited to actual consequences of the change; unrelated refactors remain
+out of scope. This rule applies across all repository skills.
+
+Before changing a component's API, behavior, name, location or navigation, trace
+its producers and consumers. Search symbols, paths, IDs and call sites with `rg`
+and inspect the actual call chains, dispatch tables and registries; a literal
+name search alone may miss indirect consumers. Identify affected interfaces,
+services, client adapters, tests, assets and build registration.
+
+Update affected declarations, callers, includes, configuration/schema consumers,
+routes, menus and return destinations together. Check native UI, embedded WebUI
+and BLE/USB Companion under the parity requirements below. A presentation rename
+or menu move does not by itself justify renaming wire operations or changing
+persisted IDs; preserve compatibility or provide an explicit migration when the
+requested behavior requires a contract change.
+
+Update the canonical documents under `docs/` for the changed component and its
+affected consumers, including API examples, navigation maps, protocol contracts
+and delivery instructions where relevant. Maintain existing sections, index
+entries and in-tree pointers according to the documentation rules below. Code
+and documentation must describe the same current behavior.
+
+Before finishing, search for stale references, explain intentionally retained
+compatibility aliases, and run the affected producer and consumer regressions
+under the existing test/build rules. Do not update a mock alone while leaving
+its production consumer stale. If a dependent client or module is unavailable,
+report the exact missing access or implementation and required follow-up;
+do not claim complete parity from the parts that were accessible.
+
 ## Companion feature parity — mandatory
 
 Whenever a user-facing firmware feature is added or changed, maintain parity in
@@ -376,7 +442,9 @@ Key points an agent must not miss:
 - **Comments**: only a short, pertinent WHY when it is non-obvious. No multi-line rationale dumps, no restating what the code does, no banner/dashed-line section separators.
 - **Task priority and core** come from `sys_prio.h` (`Drivers/sys_prio/include`); always pin with `xTaskCreatePinnedToCore`. UI/render on core 1, radios on core 0. See Concurrency in `CODING_STANDARDS.md`.
 - **`spi_protocol.h` has two hand-maintained copies** (`firmware_p4` and `firmware_c5`). Any change to one (ops, structs, version) MUST be mirrored to the other in the same commit: they are one shared contract, kept aligned by the runtime version check. Even P4-local ops are reserved in both to avoid future collisions.
-- **Only change what was explicitly asked for** — do not add unsolicited refactors or improvements.
+- **Only change what was explicitly asked for** — include the necessary
+  [dependent updates](#change-impact-and-dependent-updates--mandatory), but do
+  not add unsolicited refactors or improvements.
 
 ## Hook Setup
 

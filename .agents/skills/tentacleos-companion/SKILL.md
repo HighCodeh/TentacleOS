@@ -34,11 +34,25 @@ settings, input validation, results, live progress, errors, cancel/stop and
 cleanup. Identify the existing shared service and firmware handler for each.
 A menu entry or a browser-only endpoint is not parity.
 
+Apply the shared [dependent-update rule](../../../AGENTS.md#change-impact-and-dependent-updates--mandatory)
+without waiting for a separate Companion request. A hierarchy change such as
+`BadUSB > functions` to `HID > BadUSB > functions` requires checking client
+catalogs, routes, breadcrumbs, Back destinations and their lifecycle tests.
+Preserve existing command IDs when only presentation changes, and update the
+affected native/client navigation and command documentation in `docs/`.
+
 Use shared services and Host Link contracts rather than duplicating feature
 logic per transport. The embedded UI is served by Highboy's HTTP server; a local
 development website does not establish embedded asset delivery. If client code
 is unavailable, identify it explicitly and distinguish implemented firmware
 support from client work still missing.
+
+Check the existing command documents and client adapters before adding a new
+endpoint or polling worker. For example,
+[diagnostics](../../../docs/host_link/diagnostics-commands.md) already exposes
+bounded heap, boot and crash information. Reuse that contract for those fields;
+document and implement genuinely missing fields through the shared service and
+supported transports instead of inventing browser-only telemetry.
 
 ## Preserve the wire and lifetime
 

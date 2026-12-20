@@ -26,6 +26,12 @@ and the affected subsystem's document in the [index](../../../docs/README.md)
 before choosing a location or API. Follow the existing contract; resolve a
 documentation/source mismatch explicitly.
 
+Use the existing [contract checker](../../../tools/highboy/check_contracts.py)
+for its registered structural checks, including paired headers and component
+roots. It does not analyze the complete dependency graph: inspect callers,
+CMake dependencies and ownership across the changed path as well. Do not add a
+second checker for a rule the existing one already enforces.
+
 ## Place responsibilities
 
 | Root | Responsibility |
@@ -55,12 +61,16 @@ move every existing application algorithm into Service.
   make them smaller.
 - Keep components under the four roots. Review CMake dependencies, exported
   headers and cycles; do not resolve a cycle by exposing private globals.
-- A move includes source registration, includes, runners and documentation links
-  in the same change. Preserve third-party boundaries and generated-file rules.
+- Apply the shared [change-impact rule](../../../AGENTS.md#change-impact-and-dependent-updates--mandatory):
+  trace changed interfaces through callers and registries, then update dependent
+  modules, tests and canonical `docs/` sections in the same task. A move also
+  includes source registration, exported includes and documentation links.
+  Preserve third-party boundaries and generated-file rules.
 - For user-facing changes, also apply
   [Companion parity](../tentacleos-companion/SKILL.md). For owned asynchronous
   resources, apply [lifecycle](../tentacleos-lifecycle/SKILL.md).
 
-Before finishing, trace success and failure through the actual call chain.
+Before finishing, trace success and failure through the actual call chain,
+including affected consumers; check for stale symbols, paths and API examples.
 Explain the chosen boundary and any justified exception. Keep the review scoped
 to the requested change; unrelated architectural cleanup is not a prerequisite.

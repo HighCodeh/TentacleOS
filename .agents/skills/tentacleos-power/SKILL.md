@@ -46,6 +46,12 @@ ownership APIs; a screen must not independently invent a sleep policy.
 
 ## Validate transitions
 
+Start from the existing [power-policy runner](../../../tools/power_policy/test_power_policy.py)
+and [sleep runner](../../../tools/power_policy/test_sleep.py), or the affected
+driver's registered fixture. Extend the relevant production path instead of
+creating a separate model of sleep policy. Select scenarios for the actual
+change and keep their registration in the common test gate.
+
 Exercise active → idle → sleep → wake and cancellation at intermediate stages.
 Inject acquisition, flush, handshake and hardware-release failures; confirm
 balanced holds, correct unwind and reentry without duplicate workers.

@@ -76,12 +76,61 @@ Skills preserve requested design ambition and existing product scope. A simple
 screen still needs readable layout, usable controls and correct navigation;
 an elaborate screen must not be reduced to a debug mockup.
 
+The shared [change-impact rule](../../AGENTS.md#change-impact-and-dependent-updates--mandatory)
+makes dependent updates part of the original task across all skills. Trace a
+changed API, path, behavior or menu through its consumers; update affected
+modules, Companion adapters, tests and canonical documents in `docs/` together.
+No separate request to update callers or documentation is needed. Preserve
+compatible IDs/contracts and report inaccessible client code explicitly;
+unrelated refactoring is not part of this propagation.
+
 Every request to commit includes modular organization by default; no separate
 request to split commits is necessary. Group related implementation, tests and
 documentation together, including synchronized P4/C5 contracts. Separate
 independent changes while keeping intermediate revisions coherent. One
 indivisible change can remain one commit; creating this guidance does not itself
 request a commit.
+
+## How the agent presents its work
+
+The shared [communication rules](../../AGENTS.md#communication-and-skill-visibility)
+apply to every skill. Skill names are announced with their purpose when first
+used; progress and final responses stay proportional to the task. For example,
+when a screen change needs both layout and lifecycle work:
+
+> Vou usar **tentacleos-ui** para o layout e a navegação, e
+> **tentacleos-lifecycle** para garantir o encerramento dos recursos ao sair.
+
+This announces the intended work; the agent must read those skills before
+applying them. Later updates report concrete findings and the next check. The
+final response leads with the result, summarizes actual validation and identifies
+remaining work. This is a common communication convention, not a tenth skill or
+proof that a client loaded the instructions; discovery remains client-dependent.
+
+Skill announcements belong in the conversation. `agents/openai.yaml` supplies
+skill metadata; it does not by itself configure the client's native activity or
+compaction indicator. Do not claim that indicator support was installed or
+verified without testing the relevant client integration.
+
+## Existing tools and their limits
+
+Start with the affected canonical document in the [documentation index](../README.md)
+and trace its implementation and consumers. These entrypoints already support
+the development workflow; inspect and reuse them before proposing new tooling.
+
+| Need | Existing entrypoint | What still needs checking |
+| --- | --- | --- |
+| Complete tests and firmware build | [tools/build.sh](../../tools/build.sh) with `--test`; [aggregate gate](../../tools/highboy/test_all.command) | The gate collects the registered suites and their logs. A pass does not establish physical hardware behavior. |
+| Test dependencies and standalone fixtures | [host setup](../highboy/README.md#host-regression-tests), `./tools/setup.sh --tests`, [test environment](../../tools/highboy/test_environment.sh) | The aggregate selects the prepared test Python automatically. Standalone fixtures may need that environment; the compiler must still target the host. |
+| Native layout, input and renders | [UI suite](../../tools/highboy/test_ui.command) and [visual procedure](../../.agents/skills/tentacleos-ui/references/visual-validation.md) | Extend a production-screen fixture where coverage is missing. This is not a universal screen simulator or a replacement for image inspection. |
+| Structural and paired contracts | [check_contracts.py](../../tools/highboy/check_contracts.py) | It checks defined protocol, architecture-root, partition and memory rules; it does not trace every dependency or prove Companion parity. |
+| Runtime evidence | [system monitor](../sys_monitor/README.md) and [Host Link diagnostics](../host_link/diagnostics-commands.md) | Reuse the existing measurements. Heap snapshots do not provide per-task stack headroom, and host tests do not measure target memory or timing. |
+
+Extend the closest registered runner for an uncovered scenario. Add a new runner
+only when a distinct fixture or subsystem warrants it, and register it in the
+same gate. Existing logs, exit-status handling, transport adapters and resource
+owners should remain the common path. A new wrapper or MCP is not a prerequisite
+for agents to use the repository's scripts and documentation.
 
 ## Evidence and maintenance
 

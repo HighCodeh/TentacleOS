@@ -25,6 +25,12 @@ Read the affected subsystem's [canonical contract](../../../docs/README.md) and
 the [screen lifecycle rules](../../../AGENTS.md). Model the operation's lifetime
 before editing individual stop calls.
 
+Locate the production start/stop entrypoints, owner state, screen close hooks
+and existing regression fixture first. Extend the current lifecycle contract;
+adding a second cleanup worker or state manager can leave two owners competing
+over the same resource. Test the real owner transitions rather than a parallel
+test-only state machine.
+
 ## Establish the owner and completion contract
 
 For each resource, record who creates it, who may use it, what confirms quiescence

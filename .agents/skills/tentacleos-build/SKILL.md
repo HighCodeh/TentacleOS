@@ -48,6 +48,10 @@ A failing suite blocks compilation. Investigate and report it; do not drop
 evidence. Distinguish expected diagnostics inside negative tests from their exit
 status. Read the per-suite logs and final aggregate summary.
 
+Reuse the [aggregate runner](../../../tools/highboy/test_all.command) for suite
+collection, logging and failure propagation; do not introduce an alternate gate
+or require agents to reproduce its suite list manually.
+
 ## Prepare dependencies without bypassing the gate
 
 The gate selects the prepared project test Python environment automatically.
@@ -56,6 +60,12 @@ do not replace the firmware's IDF Python environment. Confirm a native host
 compiler is compiling host fixtures, especially when IDF tools are on PATH.
 A RISC-V compiler/header path in a host ASan test is an environment problem to
 investigate, not a reason to disable C diagnostics.
+
+For a standalone fixture, reuse
+[test_environment.sh](../../../tools/highboy/test_environment.sh) in a Bash
+subshell when its dependencies require the project test environment. The
+aggregate already sources it. Selecting Python does not verify the compiler
+target or provision every system library; follow the host setup requirements.
 
 Native UI tests need the pinned LVGL sources already resolved. If absent,
 prepare dependencies with the documented Component Manager / IDF configuration

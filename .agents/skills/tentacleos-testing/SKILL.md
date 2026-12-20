@@ -27,6 +27,12 @@ Every new firmware C function or changed behavior needs executable coverage.
 Public behavior may exercise several functions; one file per function is not
 required.
 
+Find the affected subsystem's runner in the registration files below before
+creating one. Extend an existing production-code fixture for missing scenarios;
+add a new runner when the behavior needs a distinct fixture, not one runner per
+function. Reuse the existing test environment, dependency checks and aggregate
+reporting instead of maintaining a parallel test framework.
+
 ## Test the behavior that can fail
 
 Start from an observable contract or reproduced bug. Compile/call production

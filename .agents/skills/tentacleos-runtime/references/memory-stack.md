@@ -50,6 +50,14 @@ transfers. A host heap cannot validate those properties.
 
 ## Measure the stressed lifetime
 
+The existing [Host Link diagnostics](../../../../docs/host_link/diagnostics-commands.md)
+provides heap free/minimum/largest-block fields and boot/crash reports. It does
+not report each task's stack headroom. Use the target's
+[system monitor](../../../../docs/sys_monitor/README.md) and supported task APIs
+for stack evidence, verifying units and task identity. A historical minimum
+watermark is not the current unused stack; do not infer stack safety from a heap
+snapshot or add a duplicate telemetry worker to obtain existing fields.
+
 Use existing diagnostics/monitoring and resource APIs, keeping sampling bounded.
 Record internal free memory, minimum free memory, largest allocatable internal
 block, PSRAM usage, task stack size/minimum headroom, queue high-water levels and

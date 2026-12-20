@@ -26,6 +26,11 @@ Read [Storage API](../../../docs/storage_api/README.md),
 format. Read [FatFS](../../../docs/fatfs/README.md) only when changing that
 integration. Use existing checked writers and configuration workers.
 
+Trace the affected reader/writer, its completion status and existing registered
+tests before adding persistence code. Extend the shared implementation and its
+failure fixtures; a new screen or Companion consumer should not introduce its
+own save worker, mount owner or retry policy for an existing configuration.
+
 ## Preserve data and truthful state
 
 Distinguish a missing optional file/key from malformed data, missing media,

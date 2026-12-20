@@ -71,6 +71,11 @@ illustrates snapshots and scroll assertions.
 For a concrete BACK/selection regression, see the
 [navigation fixture](../../../../tools/highboy/tests/test_settings_navigation_ui.py).
 
+Extend an existing fixture when it already covers the screen. If no fixture
+can exercise the changed path, add a bounded one using the same LVGL build and
+register it in the UI suite. Implement only the missing platform fakes and
+assertions; a new renderer or general simulation framework is not required.
+
 Do not reproduce the layout in unrelated HTML, draw a mock image, or replace the
 screen's own navigation/cleanup logic with a fake and then claim it was tested.
 Identify any source extraction or stubs and the behavior they leave untested.

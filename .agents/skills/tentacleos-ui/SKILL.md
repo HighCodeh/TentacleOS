@@ -28,6 +28,11 @@ and screen lifecycle. Read
 [visual and flow validation](references/visual-validation.md) when changing a
 screen or shared component.
 
+Find the existing screen builder and closest registered LVGL fixture before
+adding layout helpers or a simulator. Extend those paths to exercise the changed
+production screen; a shared-component render alone cannot validate its
+navigation, state or cleanup.
+
 ## Define the experience before the widgets
 
 Respect the requested level of design: a simple interface remains simple; a

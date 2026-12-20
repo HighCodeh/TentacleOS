@@ -28,6 +28,11 @@ Read [memory rules](../../../AGENTS.md),
 For changed budgets or stack placement, use the
 [measurement procedure](references/memory-stack.md).
 
+Locate the existing worker, allocator, admission API and diagnostic source before
+adding new tasks or instrumentation. Reuse their bounded snapshots and reporting;
+a new monitoring loop must cover a measured gap rather than duplicate
+`sys_monitor` or the existing Host Link diagnostics.
+
 ## Make a resource budget
 
 Inventory buffers, tables, queues, task stacks/control blocks and synchronization
