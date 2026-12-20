@@ -66,7 +66,17 @@ Format version 1 uses a 64-byte authenticated header, 96 fixed records of 1036
 bytes and a 16-byte AES-256-GCM tag. The header carries the version, generation,
 16-byte salt and fresh random 12-byte nonce. PBKDF2-HMAC-SHA-256 (210000 iterations)
 derives the 32-byte vault key. PSA supplies the cryptographic primitives and RNG;
-no time-based key generation is used. The capacity is shared by OTP entries,
+no time-based key generation is used. PBKDF2 uses the same 210000 SHA-256 HMAC
+rounds and one 32-byte output block as the original SDK derivation. The service
+executes at most 64 HMAC rounds between checkpoints, blocks for one RTOS tick
+outside locks and checks cancellation before/after the delay. This lets the
+core-0 monitor and idle task run while core 1 renders. The SDK's monolithic
+PBKDF2 call does not provide these checkpoints; splitting the standard derivation
+preserves existing vault keys and file format. Cancellation at a derivation
+checkpoint wipes the partial key and releases SD/power ownership before any
+new vault write, without publishing READY. Stack-watermark scanning likewise
+happens outside the shared spinlock.
+The capacity is shared by OTP entries,
 resident FIDO credentials, FIDO PIN metadata and counters; it is not 96 passkeys
 plus 96 OTP accounts. Credentials are encrypted at rest but available to the
 owned worker while unlocked; this is not secure-element isolation.
@@ -183,6 +193,17 @@ macros and report queue functions. Registered LVGL tests render the production
 screen in both orientations and multiple themes, checking navigation, live codes,
 physical confirmation and cleanup. Browser tests exercise real client code with
 fake transport/DOM, not hardware.
+
+The core runner also compares the cooperative derivation with the original SDK
+PBKDF2 output for short, block-sized and maximum vault passwords, counts every
+round/checkpoint and injects cancellation, HMAC failure and truncated output.
+It verifies that cancelled create/unlock releases storage without replacing
+saved data. Worker fixtures pause initialization at checkpoints while another
+thread queries status or requests cancellation/disconnect, expire the controller
+lease and reject a late READY publication. They also reject blocking checkpoints
+or stack scans inside a critical section. These deterministic fixtures do not
+measure physical scheduling latency; on-device scheduling requires validation
+with the normal watchdog configuration.
 
 ### Browser emulation without the Highboy
 

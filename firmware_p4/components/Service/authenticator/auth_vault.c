@@ -74,10 +74,19 @@ static bool valid_kind(uint32_t kind);
 static esp_err_t save(auth_vault_t *vault);
 
 esp_err_t auth_vault_open(const char *password, bool is_create, auth_vault_t **out_vault) {
+  return auth_vault_open_with_progress(password, is_create, NULL, out_vault);
+}
+
+esp_err_t auth_vault_open_with_progress(const char *password,
+                                        bool is_create,
+                                        const auth_crypto_progress_t *progress,
+                                        auth_vault_t **out_vault) {
   if (out_vault == NULL)
     return ESP_ERR_INVALID_ARG;
   *out_vault = NULL;
   if (password == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (progress != NULL && progress->checkpoint == NULL)
     return ESP_ERR_INVALID_ARG;
   size_t password_size = strnlen(password, AUTH_VAULT_PASSWORD_MAX + 1);
   if (password_size < AUTH_VAULT_PASSWORD_MIN || password_size > AUTH_VAULT_PASSWORD_MAX)
@@ -115,9 +124,11 @@ esp_err_t auth_vault_open(const char *password, bool is_create, auth_vault_t **o
       result = result == ESP_OK ? ESP_ERR_INVALID_VERSION : result;
       goto cleanup;
     }
-    result = auth_crypto_derive((auth_crypto_span_t){(const uint8_t *)password, password_size},
-                                buffer + VAULT_SALT_OFFSET,
-                                vault->key);
+    result = auth_crypto_derive_with_progress(
+        (auth_crypto_span_t){(const uint8_t *)password, password_size},
+        buffer + VAULT_SALT_OFFSET,
+        progress,
+        vault->key);
     if (result != ESP_OK)
       goto cleanup;
     result = crypt_file(vault, buffer, false);
@@ -157,8 +168,11 @@ esp_err_t auth_vault_open(const char *password, bool is_create, auth_vault_t **o
       result = ESP_FAIL;
       goto cleanup;
     }
-    result = auth_crypto_derive(
-        (auth_crypto_span_t){(const uint8_t *)password, password_size}, vault->salt, vault->key);
+    result = auth_crypto_derive_with_progress(
+        (auth_crypto_span_t){(const uint8_t *)password, password_size},
+        vault->salt,
+        progress,
+        vault->key);
     if (result == ESP_OK)
       result = save(vault);
     if (result != ESP_OK)

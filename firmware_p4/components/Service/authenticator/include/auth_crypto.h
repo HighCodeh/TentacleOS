@@ -29,6 +29,7 @@ extern "C" {
 #define AUTH_CRYPTO_DIGEST_MAX     64U
 #define AUTH_CRYPTO_SALT_SIZE      16U
 #define AUTH_CRYPTO_KDF_ITERATIONS 210000U
+#define AUTH_CRYPTO_KDF_BATCH      64U
 
 typedef struct {
   const uint8_t *data;
@@ -40,6 +41,13 @@ typedef struct {
   psa_algorithm_t hash;
 } auth_crypto_mac_t;
 
+typedef esp_err_t (*auth_crypto_progress_cb_t)(void *context);
+
+typedef struct {
+  auth_crypto_progress_cb_t checkpoint;
+  void *context;
+} auth_crypto_progress_t;
+
 esp_err_t auth_crypto_mac(const auth_crypto_mac_t *params,
                           auth_crypto_span_t input,
                           uint8_t out_digest[AUTH_CRYPTO_DIGEST_MAX],
@@ -47,6 +55,10 @@ esp_err_t auth_crypto_mac(const auth_crypto_mac_t *params,
 esp_err_t auth_crypto_derive(auth_crypto_span_t password,
                              const uint8_t salt[AUTH_CRYPTO_SALT_SIZE],
                              uint8_t out_key[AUTH_CRYPTO_KEY_SIZE]);
+esp_err_t auth_crypto_derive_with_progress(auth_crypto_span_t password,
+                                           const uint8_t salt[AUTH_CRYPTO_SALT_SIZE],
+                                           const auth_crypto_progress_t *progress,
+                                           uint8_t out_key[AUTH_CRYPTO_KEY_SIZE]);
 void auth_crypto_wipe(void *data, size_t size);
 
 #ifdef __cplusplus

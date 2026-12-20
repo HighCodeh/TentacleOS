@@ -59,9 +59,10 @@ int psa_crypto_init(void);
   write("freertos/FreeRTOS.h", """#include <pthread.h>
 #include <stdint.h>
 typedef pthread_mutex_t portMUX_TYPE;
+extern _Thread_local unsigned fixture_critical_depth;
 #define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
-#define portENTER_CRITICAL(p) assert(pthread_mutex_lock(p)==0)
-#define portEXIT_CRITICAL(p) assert(pthread_mutex_unlock(p)==0)
+#define portENTER_CRITICAL(p) do { assert(pthread_mutex_lock(p)==0); ++fixture_critical_depth; } while(0)
+#define portEXIT_CRITICAL(p) do { assert(fixture_critical_depth); --fixture_critical_depth; assert(pthread_mutex_unlock(p)==0); } while(0)
 #define pdPASS 1
 #define pdMS_TO_TICKS(ms) (ms)
 typedef void *TaskHandle_t;

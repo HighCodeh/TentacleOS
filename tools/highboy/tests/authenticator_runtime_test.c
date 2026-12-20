@@ -43,6 +43,9 @@ static auth_fido_presence_t presence_result;
 static uint32_t last_id;
 static char added_uri[AUTH_SERVICE_TEXT_MAX+1];
 static int fake_vault,fake_fido;
+_Thread_local unsigned fixture_critical_depth;
+static unsigned opening_steps=1,opening_checkpoints,ready_notifications;
+static bool cancel_on_open_return;
 
 const char *esp_err_to_name(esp_err_t error){(void)error;return "fixture";}
 int64_t esp_timer_get_time(void){return atomic_load(&now_us);}
@@ -54,20 +57,28 @@ int xTaskCreatePinnedToCore(void (*fn)(void *),const char *name,unsigned stack,v
  assert(!pthread_create(&thread,NULL,task_entry,arg));return pdPASS;
 }
 void vTaskDelay(unsigned ticks){
- assert(ticks==10||ticks==100);atomic_fetch_add(&now_us,(long long)ticks*1000);
+ assert(!fixture_critical_depth&&(ticks==1||ticks==10||ticks==100));atomic_fetch_add(&now_us,(long long)ticks*1000);
  assert(!pthread_mutex_lock(&step_lock));++iterations;assert(!pthread_cond_broadcast(&step_condition));
  while(!permits)assert(!pthread_cond_wait(&step_condition,&step_lock));--permits;
  assert(!pthread_mutex_unlock(&step_lock));
 }
 void vTaskDelete(TaskHandle_t task){assert(!task);pthread_mutex_lock(&step_lock);done=true;pthread_cond_broadcast(&step_condition);pthread_mutex_unlock(&step_lock);pthread_exit(NULL);}
-unsigned uxTaskGetStackHighWaterMark(TaskHandle_t task){assert(!task);return 4096;}
+unsigned uxTaskGetStackHighWaterMark(TaskHandle_t task){assert(!task&&!fixture_critical_depth);return 4096;}
 void *heap_caps_calloc(size_t n,size_t size,unsigned caps){assert(caps==3);return fail_heap?NULL:calloc(n,size);}
 void auth_crypto_wipe(void *p,size_t n){memset(p,0,n);}
 int psa_crypto_init(void){return PSA_SUCCESS;}
-void led_signal_info(void){} void led_signal_warning(void){} void led_signal_error(void){}
+void led_signal_info(void){if(s_snapshot.phase==AUTH_SERVICE_READY)++ready_notifications;} void led_signal_warning(void){} void led_signal_error(void){}
 esp_err_t power_manager_no_sleep_acquire(void){if(power_error)return power_error;++power_holds;return ESP_OK;}
 esp_err_t power_manager_no_sleep_release(void){assert(power_holds);if(release_errors){--release_errors;return ESP_FAIL;}--power_holds;return ESP_OK;}
-esp_err_t auth_vault_open(const char *password,bool create,auth_vault_t **out){assert(password&&!strcmp(password,"password1"));(void)create;if(open_error)return open_error;++vaults;*out=(void *)&fake_vault;return ESP_OK;}
+esp_err_t auth_vault_open_with_progress(const char *password,bool create,const auth_crypto_progress_t *progress,auth_vault_t **out){
+ assert(password&&!strcmp(password,"password1")&&progress&&progress->checkpoint&&!fixture_critical_depth);
+ (void)create;if(open_error)return open_error;opening_checkpoints=0;
+ for(unsigned index=0;index<opening_steps;++index){
+  ++opening_checkpoints;esp_err_t result=progress->checkpoint(progress->context);if(result!=ESP_OK)return result;
+ }
+ if(cancel_on_open_return)assert(auth_service_close(auth_service_ticket())==ESP_OK);
+ ++vaults;*out=(void *)&fake_vault;return ESP_OK;
+}
 void auth_vault_close(auth_vault_t *vault){if(vault){assert(vault==(void *)&fake_vault&&vaults);--vaults;++closes;}}
 esp_err_t auth_accounts_next(auth_vault_t *vault,uint32_t after,auth_accounts_entry_t *out){assert(vault);memset(out,0,sizeof(*out));if(!has_account||after>=4)return ESP_ERR_NOT_FOUND;*out=(auth_accounts_entry_t){.id=4,.type=AUTH_OTP_TOTP,.digits=6,.period=30};strcpy(out->label,"fixture");return ESP_OK;}
 esp_err_t auth_accounts_add(auth_vault_t *vault,const char *uri,uint32_t *id){assert(vault);++adds;strcpy(added_uri,uri);*id=4;return account_error;}
@@ -93,7 +104,7 @@ bool host_link_is_usb_transport(void){return usb_transport;}
 static void settle(void){pthread_mutex_lock(&step_lock);while(!iterations&&!done)pthread_cond_wait(&step_condition,&step_lock);pthread_mutex_unlock(&step_lock);}
 static void step(void){pthread_mutex_lock(&step_lock);assert(!done);unsigned target=iterations+1;++permits;pthread_cond_broadcast(&step_condition);while(iterations<target&&!done)pthread_cond_wait(&step_condition,&step_lock);pthread_mutex_unlock(&step_lock);}
 static auth_service_snapshot_t view(uint32_t ticket){auth_service_snapshot_t value;assert(auth_service_snapshot(ticket,&value)==ESP_OK);return value;}
-static uint32_t start(auth_service_owner_t owner){uint32_t ticket=0;assert(auth_service_open(owner,"password1",false,&ticket)==ESP_OK&&ticket);settle();assert(view(ticket).phase==AUTH_SERVICE_READY);return ticket;}
+static uint32_t start(auth_service_owner_t owner){uint32_t ticket=0;assert(auth_service_open(owner,"password1",false,&ticket)==ESP_OK&&ticket);settle();for(unsigned index=0;!done&&view(ticket).phase==AUTH_SERVICE_OPENING;++index){assert(index<opening_steps);step();}assert(view(ticket).phase==AUTH_SERVICE_READY);return ticket;}
 static void finish(uint32_t ticket){assert(auth_service_close(ticket)==ESP_OK);while(!done)step();assert(!pthread_join(thread,NULL));assert(view(ticket).phase==AUTH_SERVICE_LOCKED&&!power_holds&&!grants&&!usbs&&!vaults);assert(!auth_service_ticket());}
 static void packet(uint32_t cid,uint8_t command,const uint8_t *data,size_t size){assert(size<=57);rx_count=1;rx_offset=0;ctaphid_create_init_packet(&incoming[0],cid,command,size);memcpy(incoming[0].pkt.init.payload,data,size);}
 int main(void){
@@ -106,6 +117,26 @@ int main(void){
   assert(auth_service_open(AUTH_SERVICE_NATIVE,"password1",false,&ticket)==ESP_OK);settle();assert(done);pthread_join(thread,NULL);
   assert(!auth_service_ticket()&&!power_holds&&!vaults);power_error=open_error=ESP_OK;
  }
+ opening_steps=4;
+ for(unsigned owner=AUTH_SERVICE_NATIVE;owner<AUTH_SERVICE_OWNER_COUNT;++owner){
+  unsigned ready_before=ready_notifications;
+  assert(auth_service_open(owner,"password1",false,&ticket)==ESP_OK);settle();
+  assert(view(ticket).phase==AUTH_SERVICE_OPENING&&view(ticket).is_busy&&opening_checkpoints==1);
+  assert(auth_service_open(owner,"password1",false,&other)==ESP_ERR_INVALID_STATE);
+  assert(auth_service_submit(ticket,AUTH_SERVICE_HOTP,4,NULL)==ESP_ERR_INVALID_STATE);
+  if(owner==AUTH_SERVICE_NATIVE)assert(auth_service_close(ticket)==ESP_OK);else auth_service_disconnect();
+  step();assert(done);pthread_join(thread,NULL);
+  assert(!auth_service_ticket()&&!power_holds&&!vaults&&opening_checkpoints==1&&ready_notifications==ready_before);
+ }
+ assert(auth_service_open(AUTH_SERVICE_COMPANION,"password1",false,&ticket)==ESP_OK);settle();
+ atomic_fetch_add(&now_us,31000000);step();assert(done);pthread_join(thread,NULL);
+ assert(!auth_service_ticket()&&!power_holds&&!vaults&&opening_checkpoints==1);
+ cancel_on_open_return=true;unsigned ready_before=ready_notifications;
+ assert(auth_service_open(AUTH_SERVICE_NATIVE,"password1",false,&ticket)==ESP_OK);settle();
+ while(!done)step();pthread_join(thread,NULL);
+ assert(!auth_service_ticket()&&!power_holds&&!vaults&&ready_notifications==ready_before);
+ cancel_on_open_return=false;
+ ticket=start(AUTH_SERVICE_NATIVE);assert(opening_checkpoints==opening_steps);finish(ticket);opening_steps=1;
  ticket=start(AUTH_SERVICE_NATIVE);assert(auth_service_open(AUTH_SERVICE_NATIVE,"password1",false,&other)==ESP_ERR_INVALID_STATE);
  assert(auth_service_snapshot(ticket+1,&value)==ESP_ERR_INVALID_STATE&&value.ticket==0);
  char uri[]="copied URI";assert(auth_service_submit(ticket,AUTH_SERVICE_ADD,0,uri)==ESP_OK);memset(uri,'X',sizeof(uri)-1);
@@ -139,7 +170,7 @@ int main(void){
  atomic_fetch_add(&now_us,31000000);assert(auth_service_peek(ticket,&value)==ESP_OK);step();assert(done);pthread_join(thread,NULL);assert(!auth_service_ticket());
  uint8_t request[10]={0};memcpy(request+1,"password1",9);uint8_t output[436];uint16_t length;
  assert(host_auth_handle(SPI_ID_AUTH_OPEN,request,sizeof(request),output,3,&length)==SPI_STATUS_INVALID_ARG&&!auth_service_ticket());
- assert(host_auth_handle(SPI_ID_AUTH_OPEN,request,sizeof(request),output,sizeof(output),&length)==SPI_STATUS_OK&&length==4);memcpy(&ticket,output,4);settle();
+ assert(host_auth_handle(SPI_ID_AUTH_OPEN,request,sizeof(request),output,sizeof(output),&length)==SPI_STATUS_OK&&length==4);memcpy(&ticket,output,4);settle();step();
  uint8_t control[9]={0};memcpy(control,&ticket,4);control[4]=AUTH_SERVICE_PASSKEY_START;usb_transport=true;
  assert(host_auth_handle(SPI_ID_AUTH_CONTROL,control,9,output,sizeof(output),&length)==SPI_STATUS_UNSUPPORTED&&!usbs);
  assert(host_auth_handle(SPI_ID_AUTH_STATUS,control,4,output,sizeof(output),&length)==SPI_STATUS_OK&&(output[4]&32));usb_transport=false;

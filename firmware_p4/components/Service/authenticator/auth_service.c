@@ -89,6 +89,7 @@ static auth_service_snapshot_t s_snapshot;
 static void worker(void *argument);
 static uint32_t now_ms(void *context);
 static bool cancelled(auth_service_context_t *context);
+static esp_err_t opening_checkpoint(void *argument);
 static esp_err_t start_usb(auth_service_context_t *context);
 static esp_err_t stop_usb(auth_service_context_t *context);
 static void pump_usb(auth_service_context_t *context);
@@ -291,20 +292,33 @@ static void finish_operation(esp_err_t result) {
     led_signal_warning();
   }
 }
+static esp_err_t opening_checkpoint(void *argument) {
+  auth_service_context_t *context = argument;
+  if (cancelled(context))
+    return ESP_ERR_INVALID_STATE;
+  vTaskDelay(1);
+  return cancelled(context) ? ESP_ERR_INVALID_STATE : ESP_OK;
+}
 static void worker(void *argument) {
   auth_service_context_t *context = argument;
+  const auth_crypto_progress_t progress = {.checkpoint = opening_checkpoint, .context = context};
   esp_err_t result = power_manager_no_sleep_acquire();
   context->has_power = result == ESP_OK;
   if (result == ESP_OK && psa_crypto_init() != PSA_SUCCESS)
     result = ESP_FAIL;
   if (result == ESP_OK && !cancelled(context))
-    result = auth_vault_open(context->working.text, context->is_create, &context->vault);
+    result = auth_vault_open_with_progress(
+        context->working.text, context->is_create, &progress, &context->vault);
   auth_crypto_wipe(&context->working, sizeof(context->working));
   if (result != ESP_OK || context->vault == NULL)
     goto cleanup;
   portENTER_CRITICAL(&s_lock);
-  s_snapshot.phase = AUTH_SERVICE_READY;
+  bool is_cancelled = context->is_cancelled;
+  if (!is_cancelled)
+    s_snapshot.phase = AUTH_SERVICE_READY;
   portEXIT_CRITICAL(&s_lock);
+  if (is_cancelled)
+    goto cleanup;
   finish_operation(ESP_OK);
   ESP_LOGI(TAG, "Authenticator vault ready");
   led_signal_info();
@@ -388,8 +402,9 @@ static void worker(void *argument) {
         break;
       }
     }
+    uint32_t stack_min_bytes = uxTaskGetStackHighWaterMark(NULL);
     portENTER_CRITICAL(&s_lock);
-    s_snapshot.stack_min_bytes = uxTaskGetStackHighWaterMark(NULL);
+    s_snapshot.stack_min_bytes = stack_min_bytes;
     portEXIT_CRITICAL(&s_lock);
     vTaskDelay(pdMS_TO_TICKS(POLL_MS));
   }

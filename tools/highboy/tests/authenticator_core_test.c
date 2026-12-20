@@ -29,6 +29,85 @@
 
 static unsigned allocations, fail_allocation, leases;
 static bool mounted = true, fail_write;
+static uint32_t mac_calls, fail_mac_call, short_mac_call;
+static uint32_t checkpoint_calls, cancel_checkpoint;
+
+psa_status_t fixture_mac_compute(psa_key_id_t key, psa_algorithm_t algorithm,
+ const uint8_t *input, size_t input_size, uint8_t *output, size_t capacity, size_t *written) {
+  ++mac_calls;
+  if (mac_calls == fail_mac_call)
+    return PSA_ERROR_GENERIC_ERROR;
+  psa_status_t status = psa_mac_compute(key, algorithm, input, input_size, output, capacity, written);
+  if (status == PSA_SUCCESS && mac_calls == short_mac_call)
+    --*written;
+  return status;
+}
+
+static esp_err_t checkpoint(void *context) {
+  assert(context == &checkpoint_calls);
+  ++checkpoint_calls;
+  assert(mac_calls <= (checkpoint_calls - 1) * AUTH_CRYPTO_KDF_BATCH);
+  return checkpoint_calls == cancel_checkpoint ? ESP_ERR_INVALID_STATE : ESP_OK;
+}
+
+static void derived_key_cases(void) {
+  uint8_t password[AUTH_VAULT_PASSWORD_MAX], salt[AUTH_CRYPTO_SALT_SIZE];
+  uint8_t expected[AUTH_CRYPTO_KEY_SIZE], actual[AUTH_CRYPTO_KEY_SIZE];
+  const auth_crypto_progress_t progress = {.checkpoint = checkpoint, .context = &checkpoint_calls};
+  const size_t sizes[] = {AUTH_VAULT_PASSWORD_MIN, AUTH_CRYPTO_DIGEST_MAX, sizeof(password)};
+  for (size_t index = 0; index < sizeof(password); ++index)
+    password[index] = (uint8_t)index;
+  for (size_t index = 0; index < sizeof(salt); ++index)
+    salt[index] = (uint8_t)index;
+  const auth_crypto_span_t valid_password = {password, sizeof(password)};
+  const auth_crypto_progress_t invalid_progress = {0};
+  assert(auth_crypto_derive_with_progress(valid_password, salt, &invalid_progress, actual) == ESP_ERR_INVALID_ARG);
+  assert(auth_crypto_derive_with_progress(valid_password, NULL, &progress, actual) == ESP_ERR_INVALID_ARG);
+  assert(auth_crypto_derive_with_progress(valid_password, salt, &progress, NULL) == ESP_ERR_INVALID_ARG);
+  assert(auth_crypto_derive_with_progress((auth_crypto_span_t){0}, salt, &progress, actual) == ESP_ERR_INVALID_ARG);
+  for (size_t index = 0; index < sizeof(sizes) / sizeof(sizes[0]); ++index) {
+    psa_key_derivation_operation_t reference = PSA_KEY_DERIVATION_OPERATION_INIT;
+    assert(psa_key_derivation_setup(&reference, PSA_ALG_PBKDF2_HMAC(PSA_ALG_SHA_256)) == PSA_SUCCESS);
+    assert(psa_key_derivation_input_integer(&reference, PSA_KEY_DERIVATION_INPUT_COST, AUTH_CRYPTO_KDF_ITERATIONS) == PSA_SUCCESS);
+    assert(psa_key_derivation_input_bytes(&reference, PSA_KEY_DERIVATION_INPUT_SALT, salt, sizeof(salt)) == PSA_SUCCESS);
+    assert(psa_key_derivation_input_bytes(&reference, PSA_KEY_DERIVATION_INPUT_PASSWORD, password, sizes[index]) == PSA_SUCCESS);
+    assert(psa_key_derivation_output_bytes(&reference, expected, sizeof(expected)) == PSA_SUCCESS);
+    assert(psa_key_derivation_abort(&reference) == PSA_SUCCESS);
+    mac_calls = checkpoint_calls = 0;
+    assert(auth_crypto_derive_with_progress((auth_crypto_span_t){password, sizes[index]}, salt, &progress, actual) == ESP_OK);
+    assert(!memcmp(expected, actual, sizeof(actual)) && mac_calls == AUTH_CRYPTO_KDF_ITERATIONS);
+    assert(checkpoint_calls == 1 + (AUTH_CRYPTO_KDF_ITERATIONS + AUTH_CRYPTO_KDF_BATCH - 1) / AUTH_CRYPTO_KDF_BATCH);
+    assert(auth_crypto_derive((auth_crypto_span_t){password, sizes[index]}, salt, actual) == ESP_OK);
+    assert(!memcmp(expected, actual, sizeof(actual)));
+  }
+  const uint32_t checkpoints[] = {1, 2, 1 + (AUTH_CRYPTO_KDF_ITERATIONS + AUTH_CRYPTO_KDF_BATCH - 1) / AUTH_CRYPTO_KDF_BATCH};
+  for (size_t index = 0; index < sizeof(checkpoints) / sizeof(checkpoints[0]); ++index) {
+    cancel_checkpoint = checkpoints[index];
+    mac_calls = checkpoint_calls = 0;
+    memset(actual, 0xa5, sizeof(actual));
+    assert(auth_crypto_derive_with_progress((auth_crypto_span_t){password, sizeof(password)}, salt, &progress, actual) == ESP_ERR_INVALID_STATE);
+    assert(checkpoint_calls == cancel_checkpoint);
+    for (size_t byte = 0; byte < sizeof(actual); ++byte)
+      assert(actual[byte] == 0);
+  }
+  cancel_checkpoint = 0;
+  const uint32_t failures[] = {1, AUTH_CRYPTO_KDF_BATCH, AUTH_CRYPTO_KDF_BATCH + 1, AUTH_CRYPTO_KDF_ITERATIONS};
+  for (size_t index = 0; index < sizeof(failures) / sizeof(failures[0]); ++index) {
+    mac_calls = checkpoint_calls = 0;
+    fail_mac_call = failures[index];
+    assert(auth_crypto_derive_with_progress((auth_crypto_span_t){password, sizeof(password)}, salt, &progress, actual) == ESP_FAIL);
+    for (size_t byte = 0; byte < sizeof(actual); ++byte)
+      assert(actual[byte] == 0);
+  }
+  fail_mac_call = 0;
+  mac_calls = checkpoint_calls = 0;
+  short_mac_call = 1;
+  assert(auth_crypto_derive_with_progress((auth_crypto_span_t){password, sizeof(password)}, salt, &progress, actual) == ESP_FAIL);
+  for (size_t byte = 0; byte < sizeof(actual); ++byte)
+    assert(actual[byte] == 0);
+  short_mac_call = 0;
+  puts("PASS: cooperative PBKDF2 matches original SDK output, keeps all iterations, bounds checkpoints, cancels before/during/after derivation and wipes failed output");
+}
 
 void *heap_caps_malloc(size_t size, unsigned caps) {
   assert(caps == 3);
@@ -107,6 +186,8 @@ static void uri_cases(void) {
 static void vault_cases(void) {
   auth_vault_t *v = NULL;
   const char *password = "test passphrase for SD persistence";
+  const auth_crypto_progress_t invalid_progress = {0};
+  assert(auth_vault_open_with_progress(password, true, &invalid_progress, &v) == ESP_ERR_INVALID_ARG && !v && leases == 0);
   mounted = false;
   assert(auth_vault_open(password, true, &v) != ESP_OK && v == NULL && leases == 0);
   mounted = true;
@@ -115,6 +196,12 @@ static void vault_cases(void) {
     assert(auth_vault_open(password, true, &v) != ESP_OK && v == NULL && leases == 0);
   }
   fail_allocation = 0;
+  const auth_crypto_progress_t progress = {.checkpoint = checkpoint, .context = &checkpoint_calls};
+  mac_calls = checkpoint_calls = 0; cancel_checkpoint = 2;
+  assert(auth_vault_open_with_progress(password, true, &progress, &v) == ESP_ERR_INVALID_STATE && !v && leases == 0);
+  assert(access(AUTH_VAULT_DIRECTORY "/vault0.bin", F_OK) != 0);
+  assert(access(AUTH_VAULT_DIRECTORY "/vault1.bin", F_OK) != 0);
+  cancel_checkpoint = 0;
   assert(auth_vault_open(password, true, &v) == ESP_OK && leases == 1);
   uint32_t totp, hotp;
   assert(auth_accounts_add(v, "otpauth://totp/alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8", &totp) == ESP_OK);
@@ -128,6 +215,9 @@ static void vault_cases(void) {
   assert(strcmp(code, "755224") == 0);
   auth_vault_close(v); v = NULL;
   assert(leases == 0);
+  mac_calls = checkpoint_calls = 0; cancel_checkpoint = 2;
+  assert(auth_vault_open_with_progress(password, false, &progress, &v) == ESP_ERR_INVALID_STATE && !v && leases == 0);
+  cancel_checkpoint = 0;
   assert(auth_vault_open("wrong password", false, &v) != ESP_OK && v == NULL && leases == 0);
   assert(auth_vault_open(password, true, &v) != ESP_OK && v == NULL && leases == 0);
   assert(auth_vault_open(password, false, &v) == ESP_OK);
@@ -208,7 +298,7 @@ static void fido_server(bool is_create) {
 int main(int argc, char **argv) {
   assert(psa_crypto_init() == PSA_SUCCESS);
   if (argc > 1) { fido_server(argc < 3 || strcmp(argv[2], "existing") != 0); return 0; }
-  otp_vectors(); uri_cases(); vault_cases();
+  derived_key_cases(); otp_vectors(); uri_cases(); vault_cases();
   puts("PASS: real PSA RFC4226/6238, bounded URI, encrypted SD reload, checked HOTP counter, time gate, allocation/write failures and corruption refusal");
   return 0;
 }

@@ -210,6 +210,8 @@ def main():
         for name in ("auth_crypto", "auth_otp", "auth_vault", "auth_accounts", "auth_fido"):
             obj = work / (name + ".o")
             extra = ["-Dstorage_write_atomic=fixture_write_atomic"] if name == "auth_vault" else []
+            if name == "auth_crypto":
+                extra += ["-Dpsa_mac_compute=fixture_mac_compute"]
             run([*base, *extra, "-c", str(service / "authenticator" / (name + ".c")), "-o", str(obj)])
             objects.append(str(obj))
         upstream_sources = sorted((upstream / "core").glob("*.c"))

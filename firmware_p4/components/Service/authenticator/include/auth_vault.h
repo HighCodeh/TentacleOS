@@ -21,6 +21,8 @@
 #include <stdint.h>
 #include "esp_err.h"
 
+#include "auth_crypto.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -47,6 +49,10 @@ typedef struct {
 } auth_vault_item_t;
 
 esp_err_t auth_vault_open(const char *password, bool is_create, auth_vault_t **out_vault);
+esp_err_t auth_vault_open_with_progress(const char *password,
+                                        bool is_create,
+                                        const auth_crypto_progress_t *progress,
+                                        auth_vault_t **out_vault);
 void auth_vault_close(auth_vault_t *vault);
 esp_err_t auth_vault_find(auth_vault_t *vault, auth_vault_item_t *item);
 esp_err_t auth_vault_write(auth_vault_t *vault, auth_vault_item_t *item);
