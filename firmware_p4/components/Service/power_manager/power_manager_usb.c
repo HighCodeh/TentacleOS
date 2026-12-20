@@ -26,8 +26,10 @@
 #include "tusb.h"
 
 #include "power_manager.h"
+#include "tusb_desc.h"
 
 void tud_mount_cb(void) {
+  busb_device_mounted();
   power_manager_set_usb_suspended(false);
 }
 

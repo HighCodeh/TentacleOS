@@ -202,8 +202,60 @@ saved data. Worker fixtures pause initialization at checkpoints while another
 thread queries status or requests cancellation/disconnect, expire the controller
 lease and reject a late READY publication. They also reject blocking checkpoints
 or stack scans inside a critical section. These deterministic fixtures do not
-measure physical scheduling latency; on-device scheduling requires validation
-with the normal watchdog configuration.
+measure physical scheduling latency; the physical results below cover the tested
+image and scenarios with the normal watchdog configuration.
+
+### Physical validation 2026-12-20
+
+Highboy V2.03, P4 image ELF SHA-256
+`d51c4c53331c4e880e43b97dc47fa5b8400669b6d4c61b8474d8d5582aca6f86`,
+tested through the CP2105 UART and native USB on macOS after a user-performed
+flash. The boot-reported ELF hash prefix matched the local canonical build.
+The five-second watchdog and both watched idle tasks remained enabled.
+
+- Native create completed in 19.09 seconds; single-slot unlock took about
+  19 seconds. Reading both saved generations took about 36–37 seconds, including
+  with Wi-Fi connected. UART UI/task queries remained responsive; no watchdog
+  reset occurred during these operations. BACK cancelled opening, retired the
+  worker and allowed reopening with the existing vault intact.
+- A synthetic HOTP account matched an independent Python HMAC reference, then
+  survived a requested software reboot and produced the next persisted counter.
+  The synthetic account was deleted afterward; the encrypted vault was retained.
+- Connecting with the existing saved Wi-Fi credential allowed SNTP synchronization
+  through C5. A synthetic TOTP account matched independent Python HMAC results in
+  consecutive 30-second periods while the same native screen stayed open, then
+  was deleted. The configured South America / America/Sao_Paulo display zone was
+  preserved; no manual clock value was substituted for NTP. A later reboot and
+  Wi-Fi reconnect also synchronized automatically without selecting Synchronize
+  now. Final state: Wi-Fi connected, clock synchronized, vault locked, USB
+  authenticator stopped and all synthetic OTP/FIDO accounts and the test PIN
+  removed.
+- Real USB `CAFE:4006` GetInfo, PIN protocol v2 setup, resident registration,
+  allow-list login and discoverable login passed using `python-fido2` against
+  the physical firmware. An independent local RP verified packed attestation,
+  assertions, challenges, UP/UV and increasing counters. The user approved each
+  request with the physical button. This was not a browser/OS credential dialog
+  or a named public service.
+- After a controlled reboot, the temporary FIDO PIN still authenticated and
+  credential management reported the one saved resident credential. A physically
+  approved CTAP reset cleared that test credential and PIN; GetInfo confirmed
+  the PIN was unset. The vault password and encrypted vault were retained.
+- The authenticator's measured minimum free stack after the FIDO paths was
+  11836 bytes of its 16384-byte allocation; LVGL reported 9852 bytes free and the
+  system monitor 2136 bytes after the network/TOTP round. Closing retired the
+  authenticator worker and its bulk allocations. The shared TinyUSB task remains
+  installed after first use, so post-USB internal heap is not expected to equal
+  the pre-install baseline.
+
+A second USB activation on this image returned to Locked before enumeration.
+The new driver regression reproduces the stale TinyUSB mounted flag across soft
+disconnect: the subsequent bus reset was interpreted as loss of the new session.
+The correction drains old callbacks and requires a fresh SET_CONFIGURATION mount
+generation. Descriptor/queue tests with ASan/UBSan, real power callbacks and the
+canonical P4 compiler syntax check pass; the old predicate fails that regression.
+This later correction is **not** in the image tested above and still requires a
+new build/flash and repeated physical start/stop acceptance. The locked screen's
+generic vault-open error does not distinguish this USB-session failure.
 
 ### Browser emulation without the Highboy
 
@@ -240,8 +292,8 @@ public service's acceptance policy. See the
 and [Chrome virtual authenticator documentation](https://developer.chrome.com/docs/devtools/webauthn)
 for that distinction.
 
-Hardware acceptance remains required: host OS/browser USB enumeration and PIN
-management, physical input/mux disconnects, SD removal/power loss, runtime heap
-and stack margin, latency, interoperability and actual paired firmware build/size.
+Remaining acceptance includes the corrected USB warm reentry, native browser/OS
+credential dialogs and named services, other host systems, SD removal/power loss,
+additional runtime/latency stress and the updated paired firmware build/size.
 No separate desktop/mobile client is identified for this scope. There is no
 certification result.

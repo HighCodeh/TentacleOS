@@ -339,5 +339,20 @@ latches overflow and is detached under its critical section before wipe/free;
 callbacks arriving after retirement cannot reuse it. Close is idempotent and a
 failed role lock retains the profile/ring. USB Companion cannot start this profile
 because re-enumeration would destroy its controlling connection; the shared
-handler returns unsupported before touching hardware. Physical USB acceptance
-and electrical timing still need on-device validation.
+handler returns unsupported before touching hardware.
+
+Opening an installed profile disconnects and drains admitted USB callbacks before
+publishing its queue and recording the mount generation. The production
+`tud_mount_cb()` forwards SET_CONFIGURATION completion to `busb_device_mounted()`
+as well as notifying power management. Connection status requires a mount newer
+than the profile's opening and the current TinyUSB mounted state. TinyUSB soft
+disconnect does not clear its old configuration immediately; trusting that stale
+flag made the next bus reset look like an unplug and closed a reopened vault.
+Drain failure frees only the new queue and restores the previous profile.
+
+`test_usb_descriptors.py` exercises actual descriptor/queue functions and power
+callbacks, stale mounted state across repeated starts, a delayed old mount,
+fresh configuration, suspend/resume/unmount and drain failure. It fails with the
+previous connection predicate. The first physical macOS registration and both
+login modes passed on 2026-12-20; the warm-reentry correction still needs flashing
+and repetition on the device. See [hardware evidence](../authenticator/README.md#physical-validation-2026-12-20).

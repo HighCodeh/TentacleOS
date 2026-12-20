@@ -67,11 +67,15 @@ typedef int esp_err_t;
 #define USB_ROLE_WAIT_MS 10
 static const char *TAG="fixture";
 static bool s_teardown_failed,fail_lock,fail_heap,held,mounted,ready;
+static bool fail_drain,late_mount,power_suspended;
+static unsigned drains;
 static bool role_lock(unsigned ticks){assert(ticks==10&&!held);if(fail_lock)return false;held=true;return true;}
 static void role_unlock(void){assert(held);held=false;}
 static bool busb_host_owned(void){return false;}
 static bool busb_device_acquire(void){return role_lock(10);}
 static void busb_device_release(void){role_unlock();}
+void busb_device_mounted(void);
+esp_err_t busb_device_quiesce(void){assert(held);++drains;if(late_mount){busb_device_mounted();late_mount=false;}return fail_drain?ESP_ERR_TIMEOUT:ESP_OK;}
 static void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps){assert(caps==3);return fail_heap?NULL:calloc(n,bytes);}
 bool tud_mounted(void){return mounted;}
 bool tud_hid_n_ready(uint8_t n){assert(n==0);return ready;}
@@ -84,6 +88,8 @@ bool tud_connect(void) { connects++; return true; }
 static void vTaskDelay(int ticks) { assert(ticks == BUSB_REENUM_DELAY_MS); }
 bool busb_voice_is_exposed(void) { return false; }
 """ + lifecycle + auth_callback + auth_driver + r"""
+static void power_manager_set_usb_suspended(bool suspended){power_suspended=suspended;}
+""" + (ROOT / "firmware_p4/components/Service/power_manager/power_manager_usb.c").read_text().replace('#include "power_manager.h"', '').replace('#include "tusb_desc.h"', '') + r"""
 static void check(const uint8_t *data, int type, int interfaces, int bulk_size, int hid) {
   const tusb_desc_configuration_t *cfg=(const tusb_desc_configuration_t *)data;
   assert(cfg->bDescriptorType==type && cfg->bNumInterfaces==interfaces);
@@ -131,7 +137,10 @@ int main(void) {
   assert(!s_msc_exposed && !s_hid_exposed);
   assert(connects==4 && disconnects==4);
   fail_heap=true;assert(busb_auth_open()==ESP_ERR_NO_MEM&&!s_auth_ring&&!s_auth_exposed);fail_heap=false;
+  fail_drain=true;assert(busb_auth_open()==ESP_ERR_TIMEOUT&&!s_auth_ring&&!s_auth_exposed&&!held);fail_drain=false;
+  mounted=true;late_mount=true;
   assert(busb_auth_open()==ESP_OK&&s_auth_ring&&s_auth_exposed);assert(busb_auth_open()==ESP_ERR_INVALID_STATE);
+  bool connected=true;assert(busb_auth_connection(&connected)==ESP_OK&&!connected&&!late_mount&&drains==2);
   assert(busb_set_hid_exposed(true)==ESP_ERR_INVALID_STATE);
   uint8_t packet[64],copy[64];memset(packet,42,sizeof(packet));
   tud_hid_set_report_cb(1,0,HID_REPORT_TYPE_OUTPUT,packet,64);assert(busb_auth_receive(copy)==ESP_ERR_NOT_FOUND);
@@ -140,14 +149,25 @@ int main(void) {
   tud_hid_set_report_cb(0,0,HID_REPORT_TYPE_OUTPUT,packet,64);memset(packet,43,64);assert(busb_auth_receive(copy)==ESP_OK&&copy[0]==42);
   for(unsigned i=0;i<8;i++)tud_hid_set_report_cb(0,0,HID_REPORT_TYPE_OUTPUT,packet,64);
   tud_hid_set_report_cb(0,0,HID_REPORT_TYPE_OUTPUT,packet,64);assert(busb_auth_receive(copy)==ESP_ERR_NO_MEM);
-  bool connected=false;mounted=true;assert(busb_auth_connection(&connected)==ESP_OK&&connected);
+  mounted=false;assert(busb_auth_connection(&connected)==ESP_OK&&!connected);
+  mounted=true;tud_mount_cb();assert(!power_suspended);assert(busb_auth_connection(&connected)==ESP_OK&&connected);
   fail_lock=true;assert(busb_auth_connection(&connected)==ESP_ERR_TIMEOUT&&!connected);fail_lock=false;
   assert(busb_auth_connection(NULL)==ESP_ERR_INVALID_ARG);
   assert(busb_auth_send(packet)==ESP_ERR_TIMEOUT);ready=true;assert(busb_auth_send(packet)==ESP_OK);
   fail_lock=true;assert(busb_auth_close()==ESP_ERR_TIMEOUT&&s_auth_ring&&s_auth_exposed);fail_lock=false;
   assert(busb_auth_close()==ESP_OK&&!s_auth_ring&&!s_auth_exposed);assert(busb_auth_close()==ESP_OK);
   tud_hid_set_report_cb(0,0,HID_REPORT_TYPE_OUTPUT,packet,64);assert(busb_auth_receive(copy)==ESP_ERR_INVALID_STATE);
-  assert(busb_auth_open()==ESP_OK&&busb_auth_receive(copy)==ESP_ERR_NOT_FOUND);assert(busb_auth_close()==ESP_OK);
+  for(unsigned pass=0;pass<3;pass++){
+    mounted=true;
+    assert(busb_auth_open()==ESP_OK&&busb_auth_receive(copy)==ESP_ERR_NOT_FOUND);
+    assert(busb_auth_connection(&connected)==ESP_OK&&!connected);
+    mounted=false;assert(busb_auth_connection(&connected)==ESP_OK&&!connected);
+    mounted=true;tud_mount_cb();assert(busb_auth_connection(&connected)==ESP_OK&&connected);
+    tud_suspend_cb(false);assert(power_suspended);tud_resume_cb();assert(!power_suspended);
+    mounted=false;tud_umount_cb();assert(power_suspended);
+    assert(busb_auth_connection(&connected)==ESP_OK&&!connected);
+    assert(busb_auth_close()==ESP_OK);
+  }
   assert(!tud_descriptor_configuration_cb(1) && !tud_descriptor_other_speed_configuration_cb(1));
   return 0;
 }
@@ -157,4 +177,4 @@ int main(void) {
                     "-I", str(work), "-I", str(ROOT / "firmware_p4/managed_components/espressif__tinyusb/src"),
                     str(work / "test.c"), "-o", str(work / "test")], check=True)
     subprocess.run([str(work / "test")], check=True)
-print("PASS: USB FS/HS/Other Speed, FIDO IN/OUT descriptors and PID, queue copies/bounds, allocation, retained teardown, late callback and restart")
+print("PASS: USB FS/HS/Other Speed, FIDO IN/OUT descriptors and PID, queue bounds, allocation/drain failures, retained teardown, fresh mount after restart and real power callbacks")

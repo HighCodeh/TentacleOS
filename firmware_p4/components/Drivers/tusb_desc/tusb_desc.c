@@ -137,6 +137,8 @@ static const uint8_t s_desc_auth_report[] = {0x06, 0xd0, 0xf1, 0x09, 0x01, 0xa1,
 static const uint8_t s_desc_auth_hs[] = {AUTH_CDC_BLOCK(CDC_EP_SIZE_HS)};
 static const uint8_t s_desc_auth_fs[] = {AUTH_CDC_BLOCK(CDC_EP_SIZE_FS)};
 static atomic_bool s_auth_exposed;
+static atomic_uint s_mount_generation;
+static unsigned s_auth_mount_generation;
 static portMUX_TYPE s_auth_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t *s_auth_ring;
 static unsigned s_auth_head, s_auth_tail, s_auth_count;
@@ -732,6 +734,10 @@ void busb_set_msc_exposed(bool exposed) {
 }
 
 // The authenticator worker owns this profile until confirmed close.
+void busb_device_mounted(void) {
+  atomic_fetch_add(&s_mount_generation, 1);
+}
+
 esp_err_t busb_auth_open(void) {
   if (!role_lock(pdMS_TO_TICKS(USB_ROLE_WAIT_MS)))
     return ESP_ERR_TIMEOUT;
@@ -749,7 +755,14 @@ esp_err_t busb_auth_open(void) {
   if (s_installed) {
     tud_disconnect();
     vTaskDelay(pdMS_TO_TICKS(BUSB_REENUM_DELAY_MS));
+    result = busb_device_quiesce();
+    if (result != ESP_OK) {
+      free(ring);
+      tud_connect();
+      goto cleanup;
+    }
   }
+  s_auth_mount_generation = atomic_load(&s_mount_generation);
   portENTER_CRITICAL(&s_auth_lock);
   s_auth_ring = ring;
   s_auth_head = s_auth_tail = s_auth_count = 0;
@@ -829,7 +842,8 @@ esp_err_t busb_auth_connection(bool *out_connected) {
     return ESP_ERR_TIMEOUT;
   esp_err_t result = s_auth_exposed ? ESP_OK : ESP_ERR_INVALID_STATE;
   if (result == ESP_OK)
-    *out_connected = tud_mounted();
+    // Soft disconnect leaves TinyUSB's old configuration set until the next bus reset.
+    *out_connected = atomic_load(&s_mount_generation) != s_auth_mount_generation && tud_mounted();
   busb_device_release();
   return result;
 }

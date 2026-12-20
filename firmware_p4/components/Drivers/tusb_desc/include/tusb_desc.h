@@ -68,6 +68,8 @@ bool busb_host_claim(void);
 bool busb_device_acquire(void);
 // Drain device callbacks if installed; safe across an ongoing role transition.
 esp_err_t busb_device_quiesce(void);
+// Called only by the TinyUSB SET_CONFIGURATION completion callback.
+void busb_device_mounted(void);
 void busb_device_release(void);
 typedef esp_err_t (*busb_device_cleanup_cb_t)(void);
 // Register with a device lease held; callback runs after USB task teardown.
