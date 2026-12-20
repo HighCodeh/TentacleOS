@@ -45,6 +45,12 @@ Embedded firmware for the High Boy platform (ESP32-S3/P4/C5). Dual-firmware arch
 
 ## Build & Flash
 
+For firmware changes, the default validation build includes the complete offline
+test gate: `./tools/build.sh --test`, or `./tools/build.sh p4 --test` /
+`./tools/build.sh c5 --test` when only that target is affected. Investigate and
+report a failed gate; do not remove `--test` to work around it. Documentation-only
+changes require the relevant documentation checks, not a firmware build.
+
 Use only `firmware_p4/build` and `firmware_c5/build` for regular firmware builds.
 Do not create per-feature or per-profile build directories or select binaries by
 modification time. Reconfigure the same `build` directory when changing profiles.
@@ -60,14 +66,14 @@ ESP-IDF v6.1 is the pinned version. Source the environment before any build comm
 Full paired build (C5 then P4):
 
 ```bash
-./tools/build.sh
+./tools/build.sh --test
 ```
 
 Build a single target:
 
 ```bash
-cd firmware_c5 && idf.py -DIDF_TARGET=esp32c5 build
-cd firmware_p4 && idf.py -DIDF_TARGET=esp32p4 build
+./tools/build.sh c5 --test
+./tools/build.sh p4 --test
 ```
 
 Update an installed P4 (C5 is not programmed):
