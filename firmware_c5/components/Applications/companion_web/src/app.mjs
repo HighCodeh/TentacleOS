@@ -156,9 +156,9 @@ function render(){
   loraPositionEditor?.dispose();loraPositionEditor=null;
   meshcorePositionEditor?.dispose();meshcorePositionEditor=null;
   const current=navigation.find(([id])=>id===page);
-  $('#page-title').textContent=current?.[1]||(page==='update'?'Firmware update':'Highboy');
-  $('#page-subtitle').textContent=page==='home'?'Overview and quick actions':'Control your device from one place';
-  for(const button of document.querySelectorAll('nav button'))button.classList.toggle('selected',button.dataset.page===page);
+  $('#page-title').textContent=current?.[1]||(page==='update'?'Firmware update':page==='badusb'?'BadUSB':'Highboy');
+  $('#page-subtitle').textContent=page==='home'?'Overview and quick actions':page==='badusb'?'HID / BadUSB':'Control your device from one place';
+  for(const button of document.querySelectorAll('nav button'))button.classList.toggle('selected',button.dataset.page===(page==='badusb'?'usb':page));
   const content=$('#content');
   if(page==='home'){
     content.innerHTML=`<div class="cards">${[['wifi','Wi-Fi','wifi-state','Radio state from C5'],['bluetooth','Bluetooth','ble-state','Radio state from C5'],['radio','Device','device-state','Authenticated Companion'],['folder','Storage','storage-state','Waiting for a card query']].map(([glyph,title,id,caption])=>`<section class="card">${icon(glyph)}<h3>${title}</h3><strong id="${id}">—</strong><small${id==='storage-state'?' id="storage-detail"':''}>${caption}</small>${id==='storage-state'?'<progress id="storage-usage" max="100" value="0" hidden aria-label="microSD space used"></progress>':''}</section>`).join('')}</div><div class="grid">${panel('Quick actions','Your most-used tools, a click away',`<div class="actions">${action('wifi','wifi','Wi-Fi tools')}${action('bluetooth','bluetooth','Bluetooth')}${action('radio','subghz','Sub-GHz')}${action('folder','folder','File manager')}${action('screen','screen','Remote screen')}${action('terminal','terminal','Terminal')}</div>`)}${panel('Recent activity','Events from this browser session','<ul class="activity" id="activity"></ul>')}${panel('Device information','Live firmware information','<dl class="details"><div><dt>P4 firmware</dt><dd id="p4-version">—</dd></div><div><dt>C5 firmware</dt><dd id="c5-version">—</dd></div><div><dt>Connection</dt><dd id="detail-connection">—</dd></div><div><dt>Battery</dt><dd id="detail-battery">—</dd></div></dl>')}${panel('Make it yours','Manage your Highboy',`<div class="actions">${action('settings','settings','Settings')}${action('update','update','Firmware')}${action('folder','folder','Saved captures')}</div>`)}</div>`;
@@ -170,7 +170,8 @@ function render(){
   else if(page==='wifi'||page==='bluetooth')renderRadioScan();
   else if(page==='screen')renderScreen();
   else if(['nfc','rfid','infrared','subghz'].includes(page))renderRadioTools();
-  else if(page==='usb')renderBadUSB();
+  else if(page==='usb')renderHID();
+  else if(page==='badusb')renderBadUSB();
   else if(page==='scripts')renderScripts();
   else if(page==='player')renderPlayer();
   else if(page==='gpio')renderGpio();
@@ -208,7 +209,7 @@ async function refresh(){
     if(page==='home')await storageSummary.refresh();
     if(!current())return;
     if(page==='update')await readUpdate();
-    if(page==='usb')await readScriptStatus();
+    if(page==='badusb')await readScriptStatus();
     if(page==='scripts')await readLuaStatus(true);
     if(page==='player')await readPlayerStatus();
     if(page==='dev'){await readDiagnostics();if(page==='dev')await readDeveloperBattery();}
@@ -649,11 +650,14 @@ async function readBattery(){
   ['Reading age',data.age===0xffffffff?'Unknown':`${(data.age/1000).toFixed(1)} s${data.valid?'':' · unavailable / stale'}`]];
  list.replaceChildren();for(const [label,value] of rows){const row=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;row.append(dt,dd);list.append(row);}
 }
+function renderHID(){
+  $('#content').innerHTML=panel('HID','Input devices',`<div class="actions">${action('usb','badusb','BadUSB')}</div>`);
+}
 function renderBadUSB(){
   let selectedFile=null;
-  $('#content').innerHTML=panel('BadUSB / Bluetooth HID','Run an existing DuckyScript from your Highboy',`<form id="script-form" class="form"><label>DuckyScript<input id="script-path" readonly placeholder="Choose a file from Highboy"></label><div class="toolbar"><button type="button" id="badusb-pick">Browse scripts</button><button type="button" id="badusb-review" disabled>Review script</button></div><label>Output<select id="script-output"><option value="0">USB HID</option><option value="1">Bluetooth HID</option></select></label><label>Keyboard layout<select id="script-layout">${keyboardLayouts.map(([id,name])=>`<option value="${id}">${name}</option>`).join('')}</select></label><p class="muted">The script types on the computer paired or connected to Highboy. Review the selected script here before running it.</p><div class="toolbar"><button class="primary" type="submit">Run script</button><button type="button" id="script-stop">Stop script</button><button type="button" id="script-refresh">Refresh status</button><button type="button" id="mouse-open">Remote mouse</button></div><p id="script-status" role="status">Ready</p></form>`);
+  $('#content').innerHTML=panel('BadUSB','Run an existing DuckyScript from your Highboy',`<div class="toolbar"><button data-page="usb">← HID</button></div><form id="script-form" class="form"><label>DuckyScript<input id="script-path" readonly placeholder="Choose a file from Highboy"></label><div class="toolbar"><button type="button" id="badusb-pick">Browse scripts</button><button type="button" id="badusb-review" disabled>Review script</button></div><label>Output<select id="script-output"><option value="0">USB HID</option><option value="1">Bluetooth HID</option></select></label><label>Keyboard layout<select id="script-layout">${keyboardLayouts.map(([id,name])=>`<option value="${id}">${name}</option>`).join('')}</select></label><p class="muted">The script types on the computer paired or connected to Highboy. Review the selected script here before running it.</p><div class="toolbar"><button class="primary" type="submit">Run script</button><button type="button" id="script-stop">Stop script</button><button type="button" id="script-refresh">Refresh status</button><button type="button" id="mouse-open">Remote mouse</button></div><p id="script-status" role="status">Ready</p></form>`);
   const form=$('#script-form'),epoch=connectionEpoch;
-  const current=()=>link.connected&&connectionEpoch===epoch&&page==='usb'&&$('#script-form')===form;
+  const current=()=>link.connected&&connectionEpoch===epoch&&page==='badusb'&&$('#script-form')===form;
   $('#badusb-pick').onclick=()=>run(async()=>{if(!current())return;const file=await pickFile(link,{title:'Choose DuckyScript',root:'/sdcard',extensions:['.txt'],sources:[{root:'/sdcard',label:'microSD'},{root:'/assets/storage/bad_usb_scripts',label:'Built-in scripts'}]});if(file&&current()){selectedFile=file;$('#script-path').value=file.path;$('#badusb-review').disabled=false;}});
   $('#badusb-review').onclick=()=>run(async()=>{if(current()&&selectedFile)await previewTextFile(link,selectedFile);});
   $('#script-form').onsubmit=event=>{event.preventDefault();void run(async()=>{
@@ -670,7 +674,7 @@ function renderBadUSB(){
 }
 async function readScriptStatus(){
   const status=$('#script-status'),form=$('#script-form'),epoch=connectionEpoch;
-  const current=()=>link.connected&&page==='usb'&&connectionEpoch===epoch&&$('#script-status')===status&&$('#script-form')===form;
+  const current=()=>link.connected&&page==='badusb'&&connectionEpoch===epoch&&$('#script-status')===status&&$('#script-form')===form;
   if(!status||!form||!current())return;
   let data;try{data=await link.command(12,0x12);}catch(error){if(current())throw error;return;}
   if(!current())return;

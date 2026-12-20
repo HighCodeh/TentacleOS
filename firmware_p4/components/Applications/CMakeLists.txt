@@ -89,6 +89,7 @@ idf_component_register(SRCS
   "ui/screens/imu/include"
   "ui/screens/gpio/include"
   "ui/screens/haptic/include"
+  "ui/screens/hid/include"
   "ui/screens/home/include"
   "ui/components/wallpaper/include"
   "ui/screens/infrared/include"

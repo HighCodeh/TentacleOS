@@ -166,6 +166,7 @@
 #include "sd_health_ui.h"
 #include "usb_mouse_ui.h"
 #include "badusb_menu_ui.h"
+#include "hid_menu_ui.h"
 #include "gpio_ui.h"
 #include "files_ui.h"
 #include "wifi_attack_ui.h"
@@ -801,6 +802,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_beacon_spam_open;
     case SCREEN_RFID_MENU:
       return ui_rfid_menu_open;
+    case SCREEN_HID_MENU:
+      return hid_menu_ui_open;
     case SCREEN_BADUSB_MENU:
       return ui_badusb_menu_open;
     case SCREEN_GPIO:

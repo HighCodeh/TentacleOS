@@ -70,6 +70,7 @@ static const char *icon_for_screen(screen_id_t s) {
       return "/assets/icons/cell_tower.bin";
     case SCREEN_LORA_CHAT:
       return "/assets/icons/router.bin";
+    case SCREEN_HID_MENU:
     case SCREEN_BADUSB_MENU:
       return "/assets/icons/usb.bin";
     case SCREEN_GPIO:

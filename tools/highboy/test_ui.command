@@ -94,6 +94,7 @@ run_test python3 "$repo/tools/highboy/tests/test_micrec_layout_ui.py" "$ui_test_
 run_test python3 "$repo/tools/highboy/tests/test_ux_flows.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_saved_capture_flows.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_home_ui.py" "$ui_test_dir"
+run_test python3 "$repo/tools/highboy/tests/test_hid_navigation_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/ota/test_update_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_dropdown_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_battery_layout.py" "$ui_test_dir"

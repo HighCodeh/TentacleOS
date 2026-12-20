@@ -25,6 +25,14 @@ This component implements a modular HID injection tool capable of emulating keyb
 - **Dependencies:** `tinyusb`, `tusb_desc`, `storage_api`, `freertos`
 - **Transport:** USB HID via TinyUSB, or Bluetooth HID (HOGP on the C5)
 
+The native entry path is **coverflow → HID → BadUSB → functions**. BACK from
+BadUSB's function list returns to HID, then to the selected coverflow category.
+Internal BadUSB pages and USB mouse continue returning to the function list.
+HID is a passive themed submenu with button and touch navigation; it starts no
+HID operation. The embedded WebUI uses the same HID → BadUSB hierarchy.
+The presentation change does not change script execution or the shared
+[Companion command contract](../host_link/badusb-commands.md).
+
 ## Architecture
 
 ```

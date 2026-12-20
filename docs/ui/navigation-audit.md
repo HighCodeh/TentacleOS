@@ -63,7 +63,11 @@ screen intact. Host regressions cover address reuse and ordinary delayed teardow
 - IR saved signals retain command → file → protocol → IR root levels. Remote
   controllers return to device selection. IR library navigation is managed by its
   own builder rather than a separate registered route.
-- RFID, BadUSB, Files and LoRa chat use internal view state for nested pages;
+- HID contains BadUSB; its BACK returns to the selected coverflow category.
+  BadUSB internal pages return to its functions, whose BACK returns to HID.
+  USB mouse returns to BadUSB. HID preserves the old category ID for Home favorites;
+  the new BadUSB route is appended, so other persisted screen IDs do not shift.
+- RFID, Files and LoRa chat use internal view state for nested pages;
   their root exits remain Menu. Audio/image/video callers explicitly set `s_return`.
 - Games return to Games; Developer diagnostics return to Developer. Native app
   launchers hand control to the separate app-screen lifecycle.
@@ -239,6 +243,7 @@ not a list of validated hardware behaviors.
 | `SCREEN_SUBGHZ_BRUTE` | [ui_subghz_brute_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_brute_ui.c) | `ui_subghz_brute_stop` |
 | `SCREEN_BLE_BEACON_SPAM` | [ui_beacon_spam_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_beacon_ui.c) | `ui_beacon_spam_stop` |
 | `SCREEN_RFID_MENU` | [ui_rfid_menu_open](../../firmware_p4/components/Applications/ui/screens/rfid/rfid_menu_ui.c) | `ui_rfid_menu_stop` |
+| `SCREEN_HID_MENU` | [hid_menu_ui_open](../../firmware_p4/components/Applications/ui/screens/hid/hid_menu_ui.c) | None (passive menu) |
 | `SCREEN_BADUSB_MENU` | [ui_badusb_menu_open](../../firmware_p4/components/Applications/ui/screens/badusb/badusb_menu_ui.c) | None |
 | `SCREEN_GPIO` | [ui_gpio_open](../../firmware_p4/components/Applications/ui/screens/gpio/gpio_ui.c) | `ui_gpio_close` |
 | `SCREEN_FILES` | [ui_files_open](../../firmware_p4/components/Applications/ui/screens/files/files_ui.c) | `ui_files_close` |

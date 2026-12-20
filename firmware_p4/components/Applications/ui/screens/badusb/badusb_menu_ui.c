@@ -1035,7 +1035,7 @@ static void input_view_list(const input_event_t *ev, bool press, bool nav) {
       break;
     case INPUT_BTN_BACK:
       if (press)
-        ui_switch_screen(SCREEN_MENU);
+        ui_switch_screen(SCREEN_HID_MENU);
       break;
     default:
       break;

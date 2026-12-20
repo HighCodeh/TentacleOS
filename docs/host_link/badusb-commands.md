@@ -22,6 +22,14 @@ Byte-level contract for the **BadUSB category** (`category = 0x0C`,
 P4, never relayed to the C5. Read [`app-guide.md`](./app-guide.md) first.
 Responses are `[status u8]`.
 
+Native navigation and the embedded WebUI group these controls under
+**HID → BadUSB**. HID is a presentation category; it introduces no new wire
+category or operation. Existing BLE/USB adapters continue using `0x0C` and the
+same payloads. The WebUI retains its `usb` parent route and uses `badusb` for the
+child; its parent return retires pending child-view responses. External Companion
+clients must mirror this grouping in their own navigation; their UI is not
+implemented by this repository's embedded WebUI.
+
 | op | name | request | response |
 |----|------|---------|----------|
 | `0x10` | `BADUSB_RUN` | `[target u8]? path` (optional transport byte, then the Ducky script path) | none (`BUSY` if a run is already in progress) |

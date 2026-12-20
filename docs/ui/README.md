@@ -972,6 +972,21 @@ Game Boy, Doom and external app discovery retain their existing behavior.
 
 ## Coverflow navigation timing
 
+The main coverflow and its independent preview show the selected category name
+between the navigation arrows, without pagination dots below it. The former
+BadUSB category is **HID**. Its only child is **BadUSB**, containing the existing
+functions. BACK follows functions → HID → coverflow; BadUSB's internal pages
+still return to its function list, and the USB mouse returns to BadUSB.
+The coverflow selection survives the round trip. HID reuses the former category's
+screen ID so existing Home favorites continue to open the category; BadUSB uses
+an appended screen ID, leaving other IDs unchanged.
+
+The native HID entry uses the shared themed menu and is passive: opening it does
+not start a script, scan files, or acquire USB/BLE resources. Button and touch
+activation require the current screen; allocation failure keeps BACK available.
+The WebUI mirrors HID → BadUSB with an explicit return to HID. The Host Link
+BadUSB category/opcodes remain unchanged for HTTP, BLE and USB clients.
+
 Main menu, theme selection and IR remote selection use `ui_carousel_slot` and
 shared five-slot poses. Main menu/preview retain the larger profile, while theme
 and IR share the compact profile; IR glyph scaling remains specific to its art.
@@ -1002,7 +1017,7 @@ handle before navigation; a guarded DELETE callback is an idempotent fallback.
 This permits cache eviction without letting an old root release a new preload. Allocation or decoding failure releases the pins
 and retains on-demand loading. Rapid navigation to a not-yet-preloaded image can
 still require a synchronous load. Display DMA buffers and the separate coverflow
-preview are unchanged.
+preview decoder ownership are unaffected.
 
 Built-in Coverflow icons (including side views and previews) follow
 `icon_coverflow`; shared bases retain `border_accent`. The theme palette adapter
@@ -1673,6 +1688,19 @@ status overlays are inspectable as well as the active root.
 
 
 ## Repeatable host regression checks
+
+`test_hid_navigation_ui.py`, registered in `tools/highboy/test_ui.command`, compiles
+the production coverflow, independent preview, HID screen, menu and chrome with
+real LVGL and ASan/UBSan. It checks both display orientations and built-in theme
+palettes, label/row bounds, absence of pagination widgets, button/touch/BACK,
+legacy favorite IDs, no empty-list scrolling, allocation failures and repeated
+or delayed teardown. The original PNG artwork and production perspective transform
+supply render inputs; the hardware status header and service inputs are explicit
+fixtures. Renders are written to `<host-build-directory>/hid-navigation/`.
+The fixture uses Pillow and NumPy from the aggregate test dependency environment.
+It does not prove physical display timing, hardware input, or external Companion
+client presentation. WebUI `hid_navigation.test.mjs` covers the matching parent/
+child routes and retired responses using the production render/navigation code.
 
 After resolving the pinned P4 dependencies with `bash tools/build.sh p4`, install
 `tools/highboy/tests/requirements-ui.txt` and run

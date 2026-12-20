@@ -30,7 +30,6 @@
 #include "header_ui.h"
 #include "home_ui.h"
 #include "lv_port_indev.h"
-#include "page_dots_ui.h"
 #include "st7789.h"
 #include "tos_config.h"
 #include "haptic.h"
@@ -54,7 +53,6 @@ static const char *TAG = "UI_MENU";
 #define FONT_PATH            "A:assets/fonts/Inter.bin"
 #define ICON_CENTER_OFFSET_Y (-10)
 #define LABEL_OFFSET_Y       (-40)
-#define DOTS_OFFSET_Y        (-20)
 #define FAV_BADGE_Y          34
 #define FAV_ACCENT           0xF5B13D
 #define FAV_HINT_DIM         0x6D7A75
@@ -130,14 +128,14 @@ static menu_ui_item_t s_menu_data[] = {
      {NULL},
      {NULL},
      SCREEN_LORA_CHAT},
-    {"BADUSB",
+    {"HID",
      {"/assets/frames/usb_frame_0.bin",
       "/assets/frames/usb_frame_1.bin",
       "/assets/frames/usb_frame_2.bin"},
      BASE_FRAMES,
      {NULL},
      {NULL},
-     SCREEN_BADUSB_MENU},
+     SCREEN_HID_MENU},
     {"GPIO",
      {"/assets/frames/gpios_frame_0.bin",
       "/assets/frames/gpios_frame_1.bin",
@@ -195,7 +193,6 @@ static lv_obj_t *s_label = NULL;
 static lv_obj_t *s_fav_badge = NULL;
 static lv_obj_t *s_base_imgs[MENU_ITEM_COUNT];
 static lv_obj_t *s_icon_imgs[MENU_ITEM_COUNT];
-static page_dots_t s_page_dots;
 static uint8_t s_selected = 0;
 static lv_font_t *s_font = NULL;
 static lv_timer_t *s_preload_timer;
@@ -221,24 +218,12 @@ struct menu_ui_preview {
   lv_image_dsc_t *base_dscs[MENU_ITEM_COUNT][MENU_ITEM_FRAME_COUNT];
   lv_image_decoder_dsc_t decoded[UI_CAROUSEL_SLOTS * 2];
   unsigned decoded_count;
-  page_dots_t dots;
   char label_text[96];
 };
 
 static void preview_close_decoders(menu_ui_preview_t *preview) {
   while (preview->decoded_count != 0)
     lv_image_decoder_close(&preview->decoded[--preview->decoded_count]);
-}
-
-static void preview_static_dots(page_dots_t *dots, unsigned selected) {
-  /* page_dots_set applies its native final sizes immediately to hidden dots.
-   * Remove creation
-   * animations and hide first: no animation timer survives. */
-  for (int i = 0; i < dots->total; ++i) {
-    lv_anim_delete(dots->dots[i], NULL);
-    lv_obj_add_flag(dots->dots[i], LV_OBJ_FLAG_HIDDEN);
-  }
-  page_dots_set(dots, (int)selected);
 }
 
 void menu_ui_preview_destroy(menu_ui_preview_t *preview) {
@@ -270,7 +255,6 @@ bool menu_ui_preview_select(menu_ui_preview_t *preview, unsigned index) {
                                : (fav ? "OK open | hold unpin" : "OK open | hold favorite"));
   lv_obj_set_style_text_color(
       preview->badge, fav ? lv_color_hex(FAV_ACCENT) : current_theme.text_secondary, 0);
-  preview_static_dots(&preview->dots, index);
 
   for (unsigned slot = 0; slot < UI_CAROUSEL_SLOTS; ++slot) {
     unsigned item = (index + MENU_ITEM_COUNT + slot - UI_CAROUSEL_CENTER) % MENU_ITEM_COUNT;
@@ -360,13 +344,6 @@ menu_ui_preview_t *menu_ui_preview_create(void) {
   lv_obj_set_style_text_font(preview->label, &lv_font_montserrat_14, 0);
   lv_obj_align(preview->badge, LV_ALIGN_TOP_MID, 0, FAV_BADGE_Y);
   lv_obj_set_style_text_font(preview->badge, &lv_font_montserrat_12, 0);
-  preview->dots =
-      page_dots_create(preview->root, MENU_ITEM_COUNT, LV_ALIGN_BOTTOM_MID, 0, DOTS_OFFSET_Y);
-  if (preview->dots.container == NULL)
-    goto failed;
-  for (int i = 0; i < preview->dots.total; ++i)
-    if (preview->dots.dots[i] == NULL)
-      goto failed;
   if (!menu_ui_preview_select(preview, 0))
     goto failed;
   return preview;
@@ -538,8 +515,6 @@ static void update_view(bool anim) {
     lv_anim_set_exec_cb(&a, anim_set_opa_cb);
     lv_anim_start(&a);
   }
-
-  page_dots_set(&s_page_dots, s_selected);
 
   for (size_t i = 0; i < MENU_ITEM_COUNT; i++)
     place_item(i, anim);
@@ -741,8 +716,6 @@ void ui_menu_open(void) {
   s_fav_badge = lv_label_create(s_screen);
   lv_obj_align(s_fav_badge, LV_ALIGN_TOP_MID, 0, FAV_BADGE_Y);
   lv_obj_set_style_text_font(s_fav_badge, &lv_font_montserrat_12, 0);
-
-  s_page_dots = page_dots_create(s_screen, MENU_ITEM_COUNT, LV_ALIGN_BOTTOM_MID, 0, DOTS_OFFSET_Y);
 
   update_view(false);
   start_preload();
