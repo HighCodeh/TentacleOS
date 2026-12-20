@@ -78,6 +78,15 @@ Offline tests must not open real devices, transmit RF, flash or ask for port
 selection. Required missing dependencies are a failure, not a silent skip.
 Keep tests deterministic and their fixtures bounded and licensed.
 
+Use the existing [workspace helper](../../../tools/highboy/test_workspace.py)
+for standalone commands: `python3 tools/highboy/test_workspace.py -- COMMAND ...`.
+The aggregate and shell suite entrypoints already use it. Python/Node temporary
+APIs inherit its private directory under `/tmp`; shell `mktemp` calls need an
+explicit `"$TMPDIR/name.XXXXXX"` template on macOS as well as Linux/WSL. Avoid
+retaining compiler trees or creating another cleanup wrapper. Explicit artifact
+paths remain caller-owned; use the UI helper's `--renders` for image review.
+See [platform and cleanup rules](../../../docs/highboy/README.md#test-temporary-files).
+
 For firmware delivery use [build](../tentacleos-build/SKILL.md); for native UI
 use [visual validation](../tentacleos-ui/references/visual-validation.md).
 Report commands, actual results, explicit mocks and unresolved hardware coverage.

@@ -16,7 +16,9 @@
 
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-TMP_SDR="$(mktemp -d)"
+source "$ROOT/tools/highboy/test_workspace.sh"
+test_workspace_enter "$0" "$@"
+TMP_SDR="$(mktemp -d "$TMPDIR/highboy-sdr.XXXXXX")"
 trap 'rm -rf "$TMP_SDR"' EXIT
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$ROOT/firmware_p4/components/Service/sdr_spectrum/include" "$ROOT/tools/sdr_spectrum/test_fft.c" "$ROOT/firmware_p4/components/Service/sdr_spectrum/sdr_fft.c" -lm -o "$TMP_SDR/fft"
 "$TMP_SDR/fft"

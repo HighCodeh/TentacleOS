@@ -14,11 +14,14 @@
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 from pathlib import Path
-import sys, subprocess, tempfile
+import os, sys, subprocess
 source=Path(__file__).resolve().parents[3]
+if len(sys.argv)==1:
+ os.execv(sys.executable,[sys.executable,str(source/'tools/highboy/ui_test_workspace.py'),
+                         '--',sys.executable,str(Path(__file__).resolve()),'{workspace}'])
 notice_source=(source/'firmware_p4/components/Applications/ui/components/keyboard/keyboard_ui.c').read_text().split('#include',1)[0]
 NOTICE='\n'.join(line.removeprefix('// ').removeprefix('//') for line in notice_source.splitlines())
-base=Path(sys.argv[1]) if len(sys.argv)>1 else Path(tempfile.mkdtemp(prefix='highboy-keyboard-'))
+base=Path(sys.argv[1])
 base.mkdir(exist_ok=True,parents=True)
 def write(name,text):
  p=base/name;p.parent.mkdir(exist_ok=True,parents=True)

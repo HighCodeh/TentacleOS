@@ -1704,11 +1704,17 @@ child routes and retired responses using the production render/navigation code.
 
 After resolving the pinned P4 dependencies with `bash tools/build.sh p4`, install
 `tools/highboy/tests/requirements-ui.txt` and run
-`bash tools/highboy/test_ui.command /tmp/highboy-ui-host`. This builds the native
+`bash tools/highboy/test_ui.command`. This builds the native
 LVGL fixture once, then checks the keyboard, capture naming and Diagnostics,
 Home layout/navigation/lifecycle and transparent NFC guidance. The P4 CI build
 runs the same sequence. Host card events and graphics are fixtures; physical RF
 acceptance remains a separate device check.
+
+The default runner removes its temporary compilation directory after completion
+or failure. Use `--renders /absolute/new-directory` to retain only the images for
+review. An explicit positional host-build directory remains caller-owned and
+retained for reuse. See [temporary-file lifecycle](../highboy/README.md#ui-test-temporary-files)
+for interruption, export and platform limits.
 
 `bash tools/highboy/test.command` also runs the prototype battery/LED, radio,
 NFC, storage and screen-lifecycle regressions. `test_saved_capture_flows.py` checks

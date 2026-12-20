@@ -17,6 +17,8 @@
 # Public-source host tests only; no device or account access.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$repo/tools/highboy/test_workspace.sh"
+test_workspace_enter "$0" "$@"
 source "$repo/tools/highboy/test_colors.sh"
 test_failures=0
 failed_groups=()
@@ -35,6 +37,8 @@ run_test python3 "$repo/tools/highboy/tests/test_flash_ports.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_both.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_visual.py"
 run_test python3 "$repo/tools/ci/test_host_test_runner.py"
+run_test python3 "$repo/tools/ci/test_ui_workspace.py"
+run_test python3 "$repo/tools/ci/test_test_workspace.py"
 run_test python3 "$repo/tools/ci/test_build_gate.py"
 run_test python3 "$repo/tools/ci/test_test_dependencies.py"
 run_test python3 "$repo/tools/ci/test_test_colors.py"

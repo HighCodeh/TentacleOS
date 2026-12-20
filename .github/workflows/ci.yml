@@ -60,7 +60,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Test commit validation
-        run: node --test tools/ci/test_commitlint.mjs
+        run: python3 tools/highboy/test_workspace.py -- node --test tools/ci/test_commitlint.mjs
 
       - name: Validate incoming commits
         env:
@@ -105,7 +105,7 @@ jobs:
         run: |
           source "$IDF_PATH/export.sh" >/dev/null
           python3 -m pip install -r tools/highboy/tests/requirements-ui.txt
-          bash tools/highboy/test_ui.command /tmp/highboy-ui-host
+          bash tools/highboy/test_ui.command
 
       - name: Check internal RAM budget and critical compiler policies
         shell: bash
@@ -119,14 +119,14 @@ jobs:
         shell: bash
         run: |
           source "$IDF_PATH/export.sh" >/dev/null
-          python tools/fatfs/test_fatfs.py --idf "$IDF_PATH"
+          python tools/highboy/test_workspace.py -- python tools/fatfs/test_fatfs.py --idf "$IDF_PATH"
 
       - name: Test checked SDMMC multi-sector writes
         if: matrix.target == 'p4'
         shell: bash
         run: |
           source "$IDF_PATH/export.sh" >/dev/null
-          python tools/sdmmc/test_sdmmc.py --idf "$IDF_PATH"
+          python tools/highboy/test_workspace.py -- python tools/sdmmc/test_sdmmc.py --idf "$IDF_PATH"
 
       - name: Test public PSA crypto with the pinned SDK source
         if: matrix.target == 'p4'
@@ -134,13 +134,13 @@ jobs:
         run: |
           source "$IDF_PATH/export.sh" >/dev/null
           python -m pip install -r tools/crypto/requirements.txt
-          python tools/crypto/test_psa.py --idf "$IDF_PATH"
+          python tools/highboy/test_workspace.py -- python tools/crypto/test_psa.py --idf "$IDF_PATH"
 
       - name: Test UART line editing with the pinned SDK source
         if: matrix.target == 'p4'
         shell: bash
         run: |
-          python tools/console/test_console.py --idf "$IDF_PATH" \
+          python tools/highboy/test_workspace.py -- python tools/console/test_console.py --idf "$IDF_PATH" \
             --build firmware_p4/build
 
       - name: Build isolated factory-security review and test real image crypto
@@ -152,7 +152,7 @@ jobs:
             --idf "$IDF_PATH" --python "$IDF_PYTHON_ENV_PATH/bin/python" \
             --tools "${IDF_TOOLS_PATH:-$HOME/.espressif}" \
             --baseline "firmware_${{ matrix.target }}/build" --out "$review"
-          python tools/highboy/test_security_images.py "$review"
+          python tools/highboy/test_workspace.py -- python tools/highboy/test_security_images.py "$review"
 
       - name: Upload factory-security review evidence
         uses: actions/upload-artifact@v4
@@ -221,13 +221,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsdl2-dev
 
-      - name: Configure
-        run: cmake -B build -S tools/hle -DHLE_BUILD_INTERACTIVE=OFF
+      - name: Configure, build and run tests in a disposable workspace
+        run: |
+          python3 tools/highboy/test_workspace.py -- bash -euo pipefail -c '
+            cmake -B "$TMPDIR/build" -S tools/hle -DHLE_BUILD_INTERACTIVE=OFF
+            cmake --build "$TMPDIR/build" --target hle_tests -j"$(nproc)"
+            "$TMPDIR/build/hle_tests"
+          '
         env:
           SDL_VIDEODRIVER: dummy
-
-      - name: Build tests
-        run: cmake --build build --target hle_tests -j$(nproc)
-
-      - name: Run tests
-        run: ./build/hle_tests

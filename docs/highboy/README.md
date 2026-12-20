@@ -109,6 +109,91 @@ maintenance completion, OTA online snapshots and recorder buffer retirement.
 They exercise screen teardown and allocation failures with mocked services;
 passing them does not demonstrate hardware radio, audio or OTA operation.
 
+### Test temporary files
+
+The aggregate gate and the Host, UI, SDR and RTL-SDR shell runners use the shared
+`tools/highboy/test_workspace.py` lifecycle. Each outer invocation owns a unique
+directory beneath `/tmp`; nested shell runners reuse it. Its child processes
+receive `TMPDIR`, `TMP` and `TEMP` pointing to that directory, so Python
+`tempfile`, Node `os.tmpdir()` and their compiler subprocesses use the same
+temporary workspace. Shell tests pass an explicit template to `mktemp`, since
+macOS `mktemp -d` without a template can ignore the inherited `TMPDIR`.
+The caller's shell environment and canonical firmware build directories are not
+changed. Workspaces are removed on success, failure and handled interruption.
+
+| Host | Temporary root |
+| --- | --- |
+| Linux | `/tmp`, regardless of inherited `TMPDIR`, `TMP` or `TEMP`. |
+| macOS | `/tmp` (resolves to `/private/tmp`), instead of `/var/folders/.../T`. |
+| Windows | Run the Bash/POSIX toolchain inside WSL; its Linux `/tmp` is used. Native PowerShell, CMD, MSYS and Cygwin execution is not supported by this runner. |
+
+For an individual Python, Node or shell fixture, use the same helper rather than
+invoking the fixture directly with the OS's default temporary-file settings:
+
+```sh
+python3 tools/highboy/test_workspace.py -- python3 tools/sdmmc/test_sdmmc.py --idf "$IDF_PATH"
+python3 tools/highboy/test_workspace.py -- node --test tools/ci/test_commitlint.mjs
+```
+
+The helper executes the supplied command without changing its working directory,
+arguments or exit status. Optional `{workspace}` arguments expand to the owned
+directory. Explicit output/build paths still belong to the caller. CI uses the
+same helper for standalone tests, including the HLE host build; factory review
+outputs remain separate for artifact upload. It does not install dependencies.
+
+The aggregate retains small plain-text suite logs in a separate
+`/tmp/highboy-test-logs.*` directory and prints its location even when tests fail.
+These logs survive workspace cleanup for diagnosis. Meta-tests delete their own
+fake logs instead of accumulating empty directories. No runner sweeps unrelated
+or earlier runs' directories. The common-workspace regression checks Python,
+Node and shell paths, failure cleanup, nested ownership and unsupported-platform
+errors; UI lifecycle regressions also exercise signals, child processes and
+concurrent runs. Host-platform branches exercised with mocks are not native
+Windows/WSL acceptance evidence.
+
+### UI test temporary files
+
+The default `tools/highboy/test_ui.command` invocation (including through
+`tools/build.sh --test`) owns a unique `/tmp/highboy-ui.*` directory and removes
+it after success, failure or a handled interruption. `ui_test_workspace.py`
+uses the shared workspace lifecycle and adds selective render export. It creates
+Python's `TemporaryDirectory` beneath `/tmp`, regardless of
+the inherited `TMPDIR`, `TMP` or `TEMP`; on macOS `/tmp` resolves to `/private/tmp`
+instead of the per-user `/var/folders/.../T` location. The existing
+Bash/POSIX UI toolchain runs on macOS/Linux; use WSL on Windows. Native Windows
+execution of the complete UI toolchain is not claimed.
+
+To retain images for inspection without retaining the LVGL compiler objects:
+
+```sh
+bash tools/highboy/test_ui.command --renders /absolute/new-render-directory
+```
+
+The destination must not already exist. PNG, PPM, PGM and BMP renders and their
+license notices are copied with relative paths preserved, also when a test
+fails. Build/stub directories and symlinks are excluded. Export errors fail the
+command while still cleaning its temporary workspace. Suite text logs remain in
+the separate printed `highboy-test-logs.*` directory for failure diagnosis.
+
+An explicit positional host-build directory retains its existing behavior:
+`bash tools/highboy/test_ui.command /absolute/retained-host-build`. It is owned
+by the caller, can be reused and is never automatically deleted. For individual
+fixtures, use the same workspace helper and a `{workspace}` command argument;
+see the [visual validation procedure](../../.agents/skills/tentacleos-ui/references/visual-validation.md).
+
+On interruption the helper signals its isolated child process group, waits for
+termination and then removes only its own workspace. Concurrent runs use
+different directories. A forced kill of the helper itself, power loss or OS
+crash cannot execute cleanup. Using `/tmp` also makes leftovers eligible for
+the system's boot/temporary-file cleanup, but its policy depends on the OS and
+distribution configuration; the runner does not alter that policy. Previously
+accumulated directories are not swept or removed automatically. The registered
+`tools/ci/test_ui_workspace.py` regression uses fake suite commands to check
+cleanup, failure propagation, export boundaries, interruption and concurrent
+ownership without running firmware functions.
+
+### Test dependency environment
+
 Prepare a Python environment explicitly; the runner does not install packages or
 silently skip missing dependencies. `./tools/setup.sh --tests` installs the Python
 test requirements into `.git/highboy-tools/tests` (the shared Git directory in
@@ -127,7 +212,7 @@ python -m pip install -r tools/host_link/requirements.txt -r tools/dependencies/
 python -m pip install pypng lz4 Pillow numpy
 export PKG_CONFIG_PATH="$(brew --prefix libsodium)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 PYTHONDONTWRITEBYTECODE=1 bash tools/highboy/test.command
-python3 tools/sdmmc/test_sdmmc.py --idf "$HOME/esp/v6.1/esp-idf"
+python3 tools/highboy/test_workspace.py -- python3 tools/sdmmc/test_sdmmc.py --idf "$HOME/esp/v6.1/esp-idf"
 ```
 
 The explicit pkg-config paths matter when MacPorts' `pkg-config` precedes

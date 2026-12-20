@@ -18,15 +18,20 @@
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 source "$repo/tools/highboy/test_colors.sh"
-if [ "$#" -gt 1 ]; then
-  echo 'Usage: test_ui.command [host-build-directory]' >&2
+if [ "$#" -eq 0 ] || [ "${1:-}" = '--renders' ]; then
+  exec python3 "$repo/tools/highboy/ui_test_workspace.py" "$@" -- bash "$0" '{workspace}'
+fi
+if [ "$#" -gt 1 ] || [ -z "${1:-}" ] || [[ "$1" = -* ]]; then
+  echo 'Usage: test_ui.command [--renders NEW-DIRECTORY | retained-host-build-directory]' >&2
   exit 2
 fi
+source "$repo/tools/highboy/test_workspace.sh"
+test_workspace_enter "$0" "$@"
 if [ ! -f "$repo/firmware_p4/managed_components/lvgl__lvgl/CMakeLists.txt" ]; then
   echo 'Build P4 first to resolve its pinned LVGL dependency.' >&2
   exit 2
 fi
-ui_test_dir="${1:-$(mktemp -d "${TMPDIR:-/tmp}/highboy-ui.XXXXXX")}"
+ui_test_dir="$1"
 mkdir -p "$ui_test_dir"
 failures=0
 failed_groups=()
@@ -120,7 +125,7 @@ run_test python3 "$repo/tools/highboy/tests/test_wifi_signal_locator_ui.py" "$ui
 run_test python3 "$repo/tools/highboy/tests/test_lora_nodes_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_lora_configs_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_lora_notifications_ui.py" "$ui_test_dir"
-printf 'UI host evidence: %s\n' "$ui_test_dir"
+printf 'UI host output: %s\n' "$ui_test_dir"
 
 run_test python3 "$repo/tools/wallpaper/test_png.py" "$ui_test_dir"
 if [ "$failures" -ne 0 ]; then

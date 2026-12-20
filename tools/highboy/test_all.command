@@ -17,13 +17,15 @@
 # All registered offline suites; never use hardware acceptance scripts here.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$repo/tools/highboy/test_workspace.sh"
+test_workspace_enter "$0" "$@"
 source "$repo/tools/highboy/test_colors.sh"
 source "$repo/tools/highboy/test_environment.sh"
 python3 "$repo/tools/highboy/test_dependencies.py"
 failures=0
 failed_suites=()
 suite_results=()
-suite_log_dir="$(mktemp -d "${TMPDIR:-/tmp}/highboy-test-logs.XXXXXX")"
+suite_log_dir="$(mktemp -d /tmp/highboy-test-logs.XXXXXX)"
 printf 'Test logs: %s\n' "$suite_log_dir"
 run_suite() {
   local name="$1"

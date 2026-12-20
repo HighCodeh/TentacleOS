@@ -76,6 +76,16 @@ passing firmware build.
 
 Use only `firmware_c5/build` and `firmware_p4/build` for regular firmware
 builds; reconfigure them when needed. Temporary host-test directories are separate.
+Use the shared test workspace lifecycle for standalone Python/Node/shell tests;
+the aggregate and suite entrypoints already apply it. Request UI `--renders`
+with a new explicit destination when images need review. Do not retain complete
+temporary LVGL builds by default or rely on the OS to remove them at reboot.
+The helper creates test workspaces under `/tmp` on macOS/Linux/WSL and sets the
+child temporary environment independently of macOS's inherited per-user `TMPDIR`.
+Use `python3 tools/highboy/test_workspace.py -- COMMAND ...` for non-UI fixtures;
+the UI helper shares its lifecycle and adds render export. Suite diagnostic logs
+remain separately under `/tmp`. Windows runs this toolchain through WSL.
+See [temporary-file lifecycle](../../../docs/highboy/README.md#test-temporary-files).
 Keep IDF Component Manager enabled, pinned dependencies, C5 memory policy and RAM
 budgets. Change defaults/manifests rather than generated sdkconfig, dependency
 copies or build output. Preserve the separate factory-security workflow.

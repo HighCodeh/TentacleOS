@@ -36,12 +36,23 @@ selection out of the caller's IDF environment:
 (
   set -eu
   source tools/highboy/test_environment.sh
-  ui_host_dir="$(mktemp -d "${TMPDIR:-/tmp}/tentacleos-ui.XXXXXX")"
-  python3 tools/highboy/tests/test_keyboard_ui.py "$ui_host_dir"
-  python3 tools/highboy/tests/test_ui_components.py "$ui_host_dir"
-  printf 'Renders: %s/shared-components/files-*.ppm\n' "$ui_host_dir"
+  python3 tools/highboy/ui_test_workspace.py --renders "$HOME/highboy-ui-renders" -- \
+    bash -c 'set -eu
+      python3 tools/highboy/tests/test_keyboard_ui.py "$1"
+      python3 tools/highboy/tests/test_ui_components.py "$1"' ui-tests '{workspace}'
 )
 ```
+
+Use a new, explicit render destination; the helper refuses to overwrite an
+existing directory. It retains images and license notices there, removes the
+temporary compiler output after completion/error/interruption, and preserves
+the command's failure status. The disposable build lives in `/tmp/highboy-ui.*`,
+including on macOS, instead of following its per-user `TMPDIR`. Omit `--renders` when no image inspection is
+needed. Do not leave standalone `mkdtemp`/`mktemp` build trees behind or rely on
+OS reboot cleanup. Reuse this helper for individual fixtures; when an explicitly
+retained host-build directory is necessary, report its path and ownership.
+The full UI suite accepts the same `--renders NEW-DIRECTORY` option. See
+[workspace lifecycle](../../../../docs/highboy/README.md#ui-test-temporary-files).
 
 The first runner builds real LVGL and exercises the production keyboard with
 explicit platform stubs. The second compiles production shared list, scroll,
