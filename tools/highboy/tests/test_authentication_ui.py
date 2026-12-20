@@ -41,6 +41,7 @@ for name in ("st7789.h", "assets_manager.h", "led_control.h", "ui_manager.h", "h
 write("esp_err.h", """typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
+#define ESP_FAIL -1
 #define ESP_ERR_INVALID_ARG 0x102
 #define ESP_ERR_NO_MEM 0x101
 #define ESP_ERR_INVALID_STATE 0x103
@@ -95,7 +96,7 @@ static unsigned errors,transitions,opens,submits,closes,confirmations;
 static bool fail_open,keyboard_visible;
 static sys_time_state_t clock_state=SYS_TIME_STATE_SYNCED;
 static uint32_t physical_press;
-static uint32_t active_ticket;
+static uint32_t active_ticket,last_id;
 static screen_id_t return_screen;
 static auth_service_snapshot_t device_state;
 static auth_service_op_t last_operation;
@@ -130,7 +131,7 @@ esp_err_t auth_service_open(auth_service_owner_t owner,const char *password,bool
 esp_err_t auth_service_snapshot(uint32_t ticket,auth_service_snapshot_t *out){if(ticket!=device_state.ticket)return ESP_ERR_INVALID_STATE;*out=device_state;return ESP_OK;}
 esp_err_t auth_service_peek(uint32_t ticket,auth_service_snapshot_t *out){return auth_service_snapshot(ticket,out);}
 esp_err_t auth_service_submit(uint32_t ticket,auth_service_op_t operation,uint32_t id,const char *text){
- assert(ticket==active_ticket);(void)id;(void)text;++submits;last_operation=operation;device_state.operation=operation;device_state.is_busy=true;return ESP_OK;
+ assert(ticket==active_ticket);assert(!device_state.is_busy);last_id=id;(void)text;++submits;last_operation=operation;device_state.operation=operation;device_state.is_busy=true;return ESP_OK;
 }
 esp_err_t auth_service_close(uint32_t ticket){assert(ticket==device_state.ticket);closes++;device_state.phase=AUTH_SERVICE_CLOSING;device_state.is_busy=true;return ESP_OK;}
 esp_err_t auth_service_confirm(uint32_t ticket,uint32_t presence,bool allow){
@@ -208,10 +209,10 @@ palettes = list(json.loads((ROOT / "firmware_p4/assets/config/screen/screen_them
 code += "ui_theme_t palettes[]={" + ",".join("{" + ",".join(f".{key}=lv_color_hex({value})" for key,value in theme.items() if key!="icon_coverflow") + ",.text_secondary=lv_color_hex(0x999999)}" for theme in palettes[:2]) + "};\n"
 code += r"""
  for(unsigned wide=0;wide<2;wide++)for(unsigned palette=0;palette<3;palette++){
-  lv_display_set_resolution(display,wide?320:240,wide?240:320);current_theme=palettes[palette%2];
+  lv_display_set_resolution(display,wide?320:240,wide?240:320);current_theme=palettes[palette%2];current_theme.screen_base=lv_color_black();current_theme.bg_primary=lv_color_black();
   if(palette==2){current_theme.screen_base=lv_color_hex(0xf4f6fa);current_theme.bg_primary=lv_color_hex(0xffffff);
    current_theme.bg_secondary=lv_color_hex(0xe5eafa);current_theme.bg_item_top=lv_color_hex(0xffffff);current_theme.bg_item_bot=lv_color_hex(0xe5eafa);
-   current_theme.text_main=lv_color_hex(0x101828);current_theme.text_secondary=lv_color_hex(0x344054);current_theme.border_accent=lv_color_hex(0x344caa);}
+   current_theme.text_main=lv_color_hex(0x101828);current_theme.text_secondary=lv_color_hex(0x344054);current_theme.border_accent=lv_color_hex(0x344caa);current_theme.border_selected=lv_color_hex(0x007c45);}
 
   active_ticket=0;device_state=(auth_service_snapshot_t){0};current_screen=SCREEN_AUTHENTICATION;authentication_ui_open();
   assert(s_is_ready&&s_page==PAGE_LOCKED);snapshot("locked",wide,palette);inside(s_menu.footer,s_screen);
@@ -223,9 +224,47 @@ code += r"""
   ready();strcpy(device_state.code,"654321");device_state.remaining_seconds=20;refresh(s_timer);assert(!strcmp(lv_label_get_text(s_value),"654321"));
   ready();clock_state=SYS_TIME_STATE_ESTIMATED;unsigned prior_requests=submits;lv_tick_inc(2000);refresh(s_timer);assert(submits==prior_requests);
   clock_state=SYS_TIME_STATE_SYNCED;refresh(s_timer);assert(submits==prior_requests+1&&last_operation==AUTH_SERVICE_CODE);
-  ready();device_state.entry.type=AUTH_OTP_HOTP;refresh(s_timer);choose(1);assert(last_operation==AUTH_SERVICE_HOTP);
-  ready();choose(2);assert(s_page==PAGE_DELETE);key(INPUT_BTN_BACK);assert(s_page==PAGE_ACCOUNTS);
-  key(INPUT_BTN_BACK);assert(s_page==PAGE_MAIN);choose(2);assert(s_page==PAGE_PASSKEYS);choose(0);assert(last_operation==AUTH_SERVICE_PASSKEY_START);
+  unsigned navigation_before=submits;
+  key(INPUT_BTN_RIGHT);key(INPUT_BTN_LEFT);assert(submits==navigation_before&&s_pending_navigation==AUTH_SERVICE_PREVIOUS);
+  ready();refresh(s_timer);assert(submits==navigation_before+1&&last_operation==AUTH_SERVICE_PREVIOUS&&last_id==4);
+  ready();device_state.error=ESP_ERR_NOT_FOUND;device_state.entry.id=0;refresh(s_timer);
+  assert(last_operation==AUTH_SERVICE_PREVIOUS&&last_id==0&&submits==navigation_before+2);
+  ready();device_state.entry.id=96;device_state.entry.type=AUTH_OTP_HOTP;strcpy(device_state.entry.label,"Last account");refresh(s_timer);
+  assert(s_selected_id==96&&s_menu.item_count==3);snapshot("previous",wide,palette);
+  inside(s_previous_account,lv_obj_get_parent(s_previous_account));inside(s_next_account,lv_obj_get_parent(s_next_account));
+  key(INPUT_BTN_RIGHT);assert(last_operation==AUTH_SERVICE_NEXT&&last_id==96);
+  ready();device_state.error=ESP_ERR_NOT_FOUND;device_state.entry.id=0;refresh(s_timer);assert(last_id==0&&last_operation==AUTH_SERVICE_NEXT);
+  ready();device_state.entry.id=4;refresh(s_timer);
+  lv_obj_send_event(s_previous_account,LV_EVENT_SHORT_CLICKED,NULL);assert(last_operation==AUTH_SERVICE_PREVIOUS&&last_id==4);
+  ready();device_state.entry.id=2;refresh(s_timer);
+  lv_obj_send_event(s_next_account,LV_EVENT_SHORT_CLICKED,NULL);assert(last_operation==AUTH_SERVICE_NEXT&&last_id==2);
+  ready();device_state.entry.id=4;refresh(s_timer);
+  input_event_t repeat={INPUT_ACTION_REPEAT,INPUT_BTN_RIGHT};navigation_before=submits;handler(&repeat,NULL);assert(submits==navigation_before);
+  ready();device_state.entry.id=0;device_state.error=ESP_ERR_NOT_FOUND;s_after_id=0;refresh(s_timer);snapshot("empty",wide,palette);
+  assert(submits==navigation_before&&s_selected_id==0);
+  ready();device_state.entry.id=4;device_state.entry.type=AUTH_OTP_HOTP;refresh(s_timer);choose(0);assert(last_operation==AUTH_SERVICE_HOTP);
+  ready();refresh(s_timer);choose(1);assert(s_page==PAGE_DELETE);key(INPUT_BTN_BACK);assert(s_page==PAGE_ACCOUNTS);
+  device_state.is_busy=true;key(INPUT_BTN_LEFT);assert(s_pending_navigation==AUTH_SERVICE_PREVIOUS);navigation_before=submits;
+  key(INPUT_BTN_BACK);assert(s_page==PAGE_MAIN&&!s_pending_navigation);ready();refresh(s_timer);assert(submits==navigation_before);choose(2);assert(s_page==PAGE_PASSKEYS&&s_menu.item_count==0);snapshot("usb-stopped",wide,palette);
+  assert(lv_color_eq(lv_obj_get_style_text_color(s_value,0),ui_semantic_on_surface(UI_COL_DANGER,current_theme.bg_item_top)));
+  inside(lv_obj_get_parent(s_title),s_menu.items_cont);inside(s_value,lv_obj_get_parent(s_value));inside(s_detail,lv_obj_get_parent(s_detail));
+  key(INPUT_BTN_OK);assert(last_operation==AUTH_SERVICE_PASSKEY_START);unsigned usb_requests=submits;key(INPUT_BTN_OK);assert(submits==usb_requests);
+  key(INPUT_BTN_BACK);assert(s_page==PAGE_PASSKEYS&&s_usb_stop_requested);
+  ready();device_state.is_passkey=true;refresh(s_timer);assert(last_operation==AUTH_SERVICE_PASSKEY_STOP&&submits==usb_requests+1);
+  ready();device_state.is_passkey=false;refresh(s_timer);assert(!strcmp(lv_label_get_text(s_value),"Stopped"));
+  lv_obj_send_event(s_usb_toggle,LV_EVENT_SHORT_CLICKED,NULL);assert(last_operation==AUTH_SERVICE_PASSKEY_START);
+  ready();device_state.is_passkey=true;refresh(s_timer);snapshot("usb-waiting",wide,palette);
+  assert(!strcmp(lv_label_get_text(s_usb_connection),"Waiting for USB"));
+  assert(lv_color_eq(lv_obj_get_style_text_color(s_value,0),ui_semantic_on_surface(UI_COL_SUCCESS,current_theme.bg_item_top)));
+  device_state.is_connected=true;refresh(s_timer);snapshot("usb-connected",wide,palette);
+  assert(!strcmp(lv_label_get_text(s_usb_connection),"USB connected"));
+  if(palette==2)assert(lv_color_luminance(lv_obj_get_style_text_color(s_value,0))<128);
+  else assert(lv_color_eq(lv_obj_get_style_text_color(s_value,0),lv_color_hex(UI_COL_SUCCESS)));
+  lv_obj_send_event(s_usb_toggle,LV_EVENT_SHORT_CLICKED,NULL);assert(last_operation==AUTH_SERVICE_PASSKEY_STOP);
+  ready();device_state.error=ESP_FAIL;refresh(s_timer);assert(!lv_obj_has_state(s_usb_toggle,LV_STATE_DISABLED));assert(!strcmp(lv_label_get_text(s_value),"USB error"));snapshot("usb-error",wide,palette);
+  key(INPUT_BTN_OK);assert(last_operation==AUTH_SERVICE_PASSKEY_STOP);
+  ready();device_state.is_passkey=false;device_state.is_connected=false;refresh(s_timer);
+  key(INPUT_BTN_OK);assert(last_operation==AUTH_SERVICE_PASSKEY_START);
   ready();device_state.is_passkey=true;device_state.is_presence=true;device_state.presence_ticket=3;strcpy(device_state.relying_party,"accounts.example.test");refresh(s_timer);assert(s_page==PAGE_PRESENCE);
   snapshot("presence",wide,palette);unsigned before=confirmations;lv_tick_inc(500);menu_component_select(&s_menu,1);lv_obj_send_event(s_menu.items[1],LV_EVENT_SHORT_CLICKED,NULL);assert(confirmations==before);
   ++physical_press;key(INPUT_BTN_OK);assert(confirmations==before+1&&decision);refresh(s_timer);assert(s_page==PAGE_PASSKEYS);

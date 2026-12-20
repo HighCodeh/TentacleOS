@@ -77,6 +77,30 @@ auth_accounts_next(auth_vault_t *vault, uint32_t after, auth_accounts_entry_t *o
   return result;
 }
 
+esp_err_t
+auth_accounts_previous(auth_vault_t *vault, uint32_t before, auth_accounts_entry_t *out_entry) {
+  if (out_entry == NULL)
+    return ESP_ERR_INVALID_ARG;
+  memset(out_entry, 0, sizeof(*out_entry));
+  if (before > AUTH_VAULT_RECORD_COUNT)
+    return ESP_ERR_INVALID_ARG;
+  auth_vault_item_t item = {.kind = AUTH_VAULT_KIND_OTP};
+  uint32_t previous = 0;
+  for (uint32_t index = 0; index < AUTH_VAULT_RECORD_COUNT; ++index) {
+    esp_err_t result = auth_vault_find(vault, &item);
+    if (result == ESP_ERR_NOT_FOUND)
+      break;
+    if (result != ESP_OK)
+      return result;
+    if (before != 0 && item.id >= before)
+      break;
+    previous = item.id;
+  }
+  if (previous == 0)
+    return ESP_ERR_NOT_FOUND;
+  return auth_accounts_next(vault, previous - 1, out_entry);
+}
+
 esp_err_t auth_accounts_code(auth_vault_t *vault,
                              uint32_t id,
                              uint64_t utc_seconds,

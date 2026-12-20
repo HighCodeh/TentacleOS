@@ -42,6 +42,24 @@ Authentication; reopening the vault requires its password. TOTP uses UTC, never
 the selected display time zone. HOTP and random passkey generation do not depend
 on synchronized time. See [system time](../sys_time/README.md).
 
+In **TOTP / HOTP accounts**, LEFT selects the previous account and RIGHT the next,
+wrapping at both ends. The small arrows beside the account name provide the same
+actions by touch; there is no separate Next account menu row. The footer shows
+`L/R Codes`. Navigation never advances a HOTP counter. One pending direction is
+coalesced while a service request is in flight, then retired on BACK or screen
+replacement. Empty lists do not repeatedly wrap. The Companion has Previous and
+Next controls using the same service and stable record IDs.
+
+**FIDO2 / Passkeys** is a status view with one USB toggle: physical OK or tapping
+the USB symbol starts/stops the authenticator. The footer changes between Start,
+Stop and Wait. Green Active distinguishes Waiting for USB from USB connected;
+red Stopped means the profile is inactive, and amber identifies pending work.
+Failures remain visible with Stop available for cleanup. BACK during startup
+waits for admission before requesting Stop; BACK while active stops it and keeps
+the status view, and BACK after confirmed stop returns to Authentication.
+Physical approval remains a separate prompt; starting USB never approves a
+registration or login. The Companion also uses one checked toggle and live status.
+
 The native screen refreshes at 200 ms, requests TOTP at most once a second and
 shows remaining validity. HOTP is generated only by an explicit action. Entry
 labels and issuer are bounded UTF-8; add accepts an `otpauth://` URI. The browser
@@ -152,9 +170,13 @@ is deliberately no remote physical-confirmation opcode.
 | `04 CLOSE` | ticket `u32`, or empty to retire an uncertain open | snapshot; keep polling until LOCKED |
 
 CONTROL operations: NEXT=1 (ID is the previous cursor), ADD=2 (URI up to 1024
-bytes), CODE=3 (TOTP), HOTP=4 (advance), DELETE=5, PASSKEY_START=6, PASSKEY_STOP=7.
-Only ADD accepts text. NEXT returns NOT_FOUND (`0x105`) at the end; the client may
-explicitly restart at zero. Other requests are not replayed on failure.
+bytes), CODE=3 (TOTP), HOTP=4 (advance), DELETE=5, PASSKEY_START=6, PASSKEY_STOP=7,
+PREVIOUS=8 (ID is the exclusive upper cursor; zero selects the last OTP entry).
+IDs are bounded to 0..96. Only ADD accepts text. NEXT/PREVIOUS return NOT_FOUND
+(`0x105`) at the respective boundary; the client may retry that navigation once
+with cursor zero. An empty list is not retried. Record gaps and FIDO records are
+skipped. Other requests are not replayed on failure. Existing operation IDs and
+the snapshot size are unchanged; older firmware rejects PREVIOUS explicitly.
 
 | Snapshot offset | Format / meaning |
 | --- | --- |
@@ -191,8 +213,15 @@ exercises the actual worker, CTAPHID and Host Link with explicit RTOS, USB and
 storage fixtures. `test_usb_descriptors.py` checks actual TinyUSB descriptor
 macros and report queue functions. Registered LVGL tests render the production
 screen in both orientations and multiple themes, checking navigation, live codes,
-physical confirmation and cleanup. Browser tests exercise real client code with
-fake transport/DOM, not hardware.
+physical confirmation and cleanup. Coverage also includes previous/next cursors,
+empty and single-account boundaries, navigation during code refresh, touch,
+BACK retirement, USB toggle/deferred Stop and live connection state. Theme fixtures
+include configurable selection borders and menus without selection chevrons.
+Browser tests exercise real client code with fake transport/DOM, not hardware.
+These UI changes require a P4 application update; Companion changes are embedded
+in the C5 application. No vault format, credentials or counter migration is needed.
+The latest UI/selection changes have host validation only, pending full gated
+firmware builds and a user-performed flash before physical acceptance.
 
 The core runner also compares the cooperative derivation with the original SDK
 PBKDF2 output for short, block-sized and maximum vault passwords, counts every

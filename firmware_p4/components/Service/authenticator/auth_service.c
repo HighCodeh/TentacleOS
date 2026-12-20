@@ -167,7 +167,7 @@ esp_err_t auth_service_open(auth_service_owner_t owner,
 
 esp_err_t
 auth_service_submit(uint32_t ticket, auth_service_op_t operation, uint32_t id, const char *text) {
-  if (operation == 0 || operation >= AUTH_SERVICE_OP_COUNT ||
+  if (operation == 0 || operation >= AUTH_SERVICE_OP_COUNT || id > AUTH_VAULT_RECORD_COUNT ||
       (operation == AUTH_SERVICE_ADD && text == NULL))
     return ESP_ERR_INVALID_ARG;
   size_t size = text == NULL ? 0 : strnlen(text, AUTH_SERVICE_TEXT_MAX + 1);
@@ -338,6 +338,9 @@ static void worker(void *argument) {
       switch (context->working.operation) {
         case AUTH_SERVICE_NEXT:
           result = auth_accounts_next(context->vault, id, &entry);
+          break;
+        case AUTH_SERVICE_PREVIOUS:
+          result = auth_accounts_previous(context->vault, id, &entry);
           break;
         case AUTH_SERVICE_ADD:
           result = auth_accounts_add(context->vault, context->working.text, &id);

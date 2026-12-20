@@ -34,6 +34,9 @@ typedef struct {
 
 esp_err_t auth_accounts_add(auth_vault_t *vault, const char *uri, uint32_t *out_id);
 esp_err_t auth_accounts_next(auth_vault_t *vault, uint32_t after, auth_accounts_entry_t *out_entry);
+/** Find the preceding OTP entry; before=0 selects the last entry. */
+esp_err_t
+auth_accounts_previous(auth_vault_t *vault, uint32_t before, auth_accounts_entry_t *out_entry);
 esp_err_t auth_accounts_code(auth_vault_t *vault,
                              uint32_t id,
                              uint64_t utc_seconds,

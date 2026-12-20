@@ -333,3 +333,5 @@ h2,h3,.card strong,.panel-head,.selected-file,.picker-head{overflow-wrap:anywher
 .clock-value { font-size: 1.6rem; font-variant-numeric: tabular-nums; color: var(--accent); overflow-wrap: anywhere; }
 
 .auth-code-card{padding:1rem;border:1px solid var(--line);border-radius:12px;text-align:center;margin-bottom:1rem}.auth-code-card output{display:block;letter-spacing:.12em;margin:.4rem 0}.auth-code-card progress{display:block;width:100%;margin:.5rem 0}.auth-dialog section+section{margin-top:1rem}
+
+.auth-usb-card{padding:1.25rem;border:1px solid var(--line);border-radius:12px;text-align:center}.auth-usb-card h3{font-size:1.7rem;margin:.5rem 0}.auth-usb-active{color:var(--good)}.auth-usb-stopped{color:var(--bad)}.auth-usb-pending{color:var(--muted)}

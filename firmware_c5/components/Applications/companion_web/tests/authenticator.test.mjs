@@ -28,7 +28,7 @@ function source(handler){const link=new EventTarget();link.connected=true;link.c
 function device(options={}){let revision=0,operation=0;return source(async(op,payload)=>{if(op===1)return Uint8Array.of(7,0,0,0);if(op===4)return status({phase:0});if(op===3){operation=payload[4];revision++;}return status({revision,operation,...options});});}
 test('authenticator validates exact wire, UTF-8, secret-free metadata and sliced responses',()=>{
  const b=status({id:4,code:'123456'}),large=new Uint8Array(450);large.set(b,3);assert.equal(parseAuthenticator(large.subarray(3,439)).entry.label,'<account>');
- for(const change of [b=>b[0]=2,b=>b[1]=4,b=>b[2]=4,b=>b[3]=8,b=>b[4]=128,b=>b[6]=1,b=>b[41]=9,b=>b[42]=255,b=>b[435]=1,b=>b[8]=0]){const bytes=b.slice();change(bytes);assert.throws(()=>parseAuthenticator(bytes));}
+ for(const change of [b=>b[0]=2,b=>b[1]=4,b=>b[2]=4,b=>b[3]=9,b=>b[4]=128,b=>b[6]=1,b=>b[41]=9,b=>b[42]=255,b=>b[435]=1,b=>b[8]=0]){const bytes=b.slice();change(bytes);assert.throws(()=>parseAuthenticator(bytes));}
  assert.throws(()=>parseAuthenticator(b.subarray(1)));assert.throws(()=>parseAuthenticator(status({flags:8,presence:1})));
 });
 test('vault opens explicitly, wipes copied password and closes with checked cleanup',async()=>{
@@ -83,11 +83,11 @@ test('authentication dialog opens passively, clears password and renders account
  const previous=globalThis.document,body=new Element();globalThis.document={body,createElement:()=>new Element()};const link=device({id:4});
  try{const done=showAuthenticator(link),dialog=body.children[0];assert.equal(link.calls.length,0);dialog.querySelector('[data-password]').value='password1';const open=dialog.querySelector('[data-open]').onclick();assert.equal(dialog.querySelector('[data-password]').value,'');await open;assert.equal(dialog.querySelector('[data-label]').textContent,'<account>');await dialog.querySelector('[data-close]').onclick();await done;assert.ok(dialog.removed);}finally{globalThis.document=previous;}
 });
-test('account navigation cancels deletion confirmation even when it selects the same ID',async()=>{
+for(const direction of ['previous','next'])test('account '+direction+' cancels deletion confirmation even when it selects the same ID',async()=>{
  const previous=globalThis.document,body=new Element();globalThis.document={body,createElement:()=>new Element()};const link=device({id:4});
  try{const done=showAuthenticator(link),dialog=body.children[0],get=name=>dialog.querySelector('[data-'+name+']');
   get('password').value='password1';await get('open').onclick();get('delete').onclick();
-  await get('next').onclick();get('delete').onclick();
+  await get(direction).onclick();get('delete').onclick();
   assert.equal(link.calls.filter(([op,payload])=>op===3&&payload[4]===ops.delete).length,0);
   await get('delete').onclick();assert.equal(link.calls.filter(([op,payload])=>op===3&&payload[4]===ops.delete).length,1);
   await get('close').onclick();await done;
@@ -113,5 +113,63 @@ test('TOTP polling waits for synchronized time and a closed vault never reports 
   assert.equal(link.calls.filter(([op])=>op===3).length,1);
   locked=true;await dialog.querySelector('[data-refresh]').onclick();assert.equal(dialog.querySelector('[data-status]').textContent,'Vault locked');
   await dialog.querySelector('[data-close]').onclick();await done;
+ }finally{globalThis.document=previous;}
+});
+
+for(const direction of ['previous','next'])for(const id of [0,4])test(direction+' wraps once and empty lists send one read, initial ID '+id,async()=>{
+ const previous=globalThis.document,body=new Element();globalThis.document={body,createElement:()=>new Element()};
+ let revision=0;const link=source((op,payload)=>{
+  if(op===1)return Uint8Array.of(7,0,0,0);if(op===4)return status({phase:0});
+  if(op===3){revision++;assert.equal(payload[4],ops[direction]);const cursor=new DataView(payload.buffer,payload.byteOffset).getUint32(5,true);
+   assert.equal(cursor,revision===1?id:0);return status({operation:ops[direction],revision,error:revision===1?0x105:0,id:revision===1?0:96});}
+  return status({id});
+ });
+ try{const done=showAuthenticator(link),dialog=body.children[0],get=name=>dialog.querySelector('[data-'+name+']');
+  get('password').value='password1';await get('open').onclick();await get(direction).onclick();
+  assert.equal(link.calls.filter(([op])=>op===3).length,id?2:1);
+  await get('close').onclick();await done;
+ }finally{globalThis.document=previous;}
+});
+for(const direction of ['previous','next'])for(const retirement of ['close','disconnect'])test(direction+' drains pending navigation without wrapping after '+retirement,async()=>{
+ const previous=globalThis.document,body=new Element();globalThis.document={body,createElement:()=>new Element()};let release;
+ const link=source(op=>op===1?Uint8Array.of(7,0,0,0):op===3?new Promise(resolve=>release=resolve):status({phase:op===4?0:2,id:4}));
+ try{const done=showAuthenticator(link),dialog=body.children[0],get=name=>dialog.querySelector('[data-'+name+']');
+  get('password').value='password1';await get('open').onclick();const pending=get(direction).onclick();await turn();
+  await get(direction).onclick();assert.equal(link.calls.filter(([op])=>op===3).length,1);
+  if(retirement==='disconnect')link.dispatchEvent(new Event('disconnected'));else void get('close').onclick();
+  await turn();assert.ok(!dialog.removed);release(status({operation:ops[direction],revision:1,error:0x105}));
+  await pending;await done;assert.equal(link.calls.filter(([op])=>op===3).length,1);assert.ok(dialog.removed);
+ }finally{globalThis.document=previous;}
+});
+test('USB has one checked toggle, live connection state and no duplicate pending start',async()=>{
+ const previous=globalThis.document,body=new Element();globalThis.document={body,createElement:()=>new Element()};
+ let release,operation=0,revision=0,flags=0;const link=source((op,payload)=>{
+  if(op===1)return Uint8Array.of(7,0,0,0);if(op===4)return status({phase:0});
+  if(op===3){operation=payload[4];revision++;if(operation===ops.start)return new Promise(resolve=>release=()=>{flags=2;resolve(status({operation,revision,flags}));});flags=0;}
+  return status({operation,revision,flags});
+ });
+ try{const done=showAuthenticator(link),dialog=body.children[0],get=name=>dialog.querySelector('[data-'+name+']');
+  get('password').value='password1';await get('open').onclick();assert.equal(get('usb-state').textContent,'Stopped');
+  const pending=get('toggle').onclick();await turn();await get('toggle').onclick();assert.equal(link.calls.filter(([op])=>op===3).length,1);
+  release();await pending;assert.equal(get('usb-state').textContent,'Active');assert.equal(get('toggle').textContent,'Stop USB');
+  flags=6;await get('refresh').onclick();assert.match(get('fido').textContent,/USB connected/);
+  await get('toggle').onclick();assert.equal(operation,ops.stop);assert.equal(get('usb-state').textContent,'Stopped');
+  await get('close').onclick();await done;
+ }finally{globalThis.document=previous;}
+});
+
+test('failed USB stop stays uncertain until refresh and offers only cleanup retry',async()=>{
+ const previous=globalThis.document,body=new Element();globalThis.document={body,createElement:()=>new Element()};
+ let error=0,revision=0,operation=0,flags=2;const link=source((op,payload)=>{
+  if(op===1)return Uint8Array.of(7,0,0,0);if(op===4)return status({phase:0});
+  if(op===3){operation=payload[4];assert.equal(operation,ops.stop);revision++;error=revision===1?0x103:0;if(!error)flags=0;}
+  return status({operation,revision,error,flags});
+ });
+ try{const done=showAuthenticator(link),dialog=body.children[0],get=name=>dialog.querySelector('[data-'+name+']');
+  get('password').value='password1';await get('open').onclick();await get('toggle').onclick();
+  assert.equal(get('usb-state').textContent,'Status unavailable');assert.ok(get('toggle').disabled);
+  await get('refresh').onclick();assert.equal(get('usb-state').textContent,'USB error');assert.equal(get('toggle').textContent,'Stop USB');
+  await get('toggle').onclick();assert.equal(get('usb-state').textContent,'Stopped');assert.equal(revision,2);
+  await get('close').onclick();await done;
  }finally{globalThis.document=previous;}
 });

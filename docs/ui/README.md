@@ -37,7 +37,14 @@ waits for the shared scan to finish before exiting. See the
 [current ESP SCAN behavior](../wifi/quick_scan.md).
 
 **HID → Authentication** uses the shared themed menu/chrome for vault creation,
-one-time accounts and USB passkeys. The screen closes its poll timer and requests
+one-time accounts and USB passkeys. LEFT/RIGHT (or the small touch arrows beside
+the account name) select previous/next accounts with wrap; the footer labels them
+Codes and there is no Next account action row. Passkeys use a full status card
+with one OK/touch USB toggle, red Stopped, green Active and amber pending state.
+USB connected and waiting for USB are distinct states. Semantic status hues use
+`ui_semantic_on_surface` to retain contrast on light cards. BACK during startup waits
+before stopping; active BACK stops, and stopped BACK returns to Authentication.
+The screen closes its poll timer and requests
 vault cleanup before leaving; a Companion-owned vault is not closed by an observer.
 Physical confirmation also works as an owned overlay on the existing Companion
 screen. The confirmation dialog sizes itself to its content and rejects allocation

@@ -16,6 +16,8 @@
 #ifndef UI_SEMANTIC_H
 #define UI_SEMANTIC_H
 
+#include "lvgl.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -52,6 +54,17 @@ extern "C" {
 /** @brief QR symbols retain scanner contrast under every theme, including SD themes. */
 #define UI_COL_QR_DARK  UI_COL_BLACK
 #define UI_COL_QR_LIGHT UI_COL_WHITE
+
+#define UI_COL_LIGHT_SURFACE_MIN   128
+#define UI_COL_LIGHT_SURFACE_SHADE 128
+
+/** Preserve status hue while keeping it readable on a light card. */
+static inline lv_color_t ui_semantic_on_surface(uint32_t rgb, lv_color_t surface) {
+  lv_color_t color = lv_color_hex(rgb);
+  return lv_color_luminance(surface) >= UI_COL_LIGHT_SURFACE_MIN
+             ? lv_color_darken(color, UI_COL_LIGHT_SURFACE_SHADE)
+             : color;
+}
 
 #ifdef __cplusplus
 }

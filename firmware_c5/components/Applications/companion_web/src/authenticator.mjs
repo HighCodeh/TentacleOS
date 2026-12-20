@@ -19,11 +19,11 @@ const LOCKED=0,READY=2,STATUS_SIZE=436,MAX_POLLS=600,POLL_MS=100;
 const PASSWORD_MIN=8,PASSWORD_MAX=128,URI_MAX=1024;
 const encoder=new TextEncoder(),decoder=new TextDecoder('utf-8',{fatal:true});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export const authOperations=Object.freeze({next:1,add:2,code:3,hotp:4,delete:5,start:6,stop:7});
+export const authOperations=Object.freeze({next:1,add:2,code:3,hotp:4,delete:5,start:6,stop:7,previous:8});
 function u32(number){const bytes=new Uint8Array(4);new DataView(bytes.buffer).setUint32(0,number,true);return bytes;}
 function string(bytes){const end=bytes.indexOf(0);if(end<0||bytes.subarray(end).some(v=>v))throw Error('Malformed authenticator text.');const value=decoder.decode(bytes.subarray(0,end));if(/[\x00-\x1f\x7f]/.test(value))throw Error('Invalid authenticator text.');return value;}
 export function parseAuthenticator(bytes){
- if(!(bytes instanceof Uint8Array)||bytes.length!==STATUS_SIZE||bytes[0]!==1||bytes[1]>3||bytes[2]>1||bytes[3]>7||bytes[4]&~127||bytes[5]||bytes[6]||bytes[7]||bytes[435])throw Error('Invalid authenticator status.');
+ if(!(bytes instanceof Uint8Array)||bytes.length!==STATUS_SIZE||bytes[0]!==1||bytes[1]>3||bytes[2]>1||bytes[3]>authOperations.previous||bytes[4]&~127||bytes[5]||bytes[6]||bytes[7]||bytes[435])throw Error('Invalid authenticator status.');
  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
  const value={phase:bytes[1],owner:bytes[2],operation:bytes[3],busy:!!(bytes[4]&1),passkey:!!(bytes[4]&2),connected:!!(bytes[4]&4),presence:!!(bytes[4]&8),reset:!!(bytes[4]&16),usbConflict:!!(bytes[4]&32),timeSynchronized:!!(bytes[4]&64),
   ticket:view.getUint32(8,true),revision:view.getUint32(12,true),error:view.getInt32(16,true),presenceTicket:view.getUint32(20,true),remaining:view.getUint32(24,true),stackMinimum:view.getUint32(28,true),
@@ -76,7 +76,7 @@ export class AuthenticatorSession{
    if(state.phase!==READY)throw Error('Vault is no longer ready. Lock to finish cleanup.');
    if(!state.busy){
     if(state.operation!==operation||state.revision===before.revision)throw Error('Authenticator operation was not confirmed. Refresh before retrying.');
-    if(state.error!==0&&!(operation===1&&state.error===0x105))throw Error('Authenticator operation failed ('+state.error+').');
+    if(state.error!==0&&!([authOperations.next,authOperations.previous].includes(operation)&&state.error===0x105))throw Error('Authenticator operation failed ('+state.error+').');
     return state;
    }
    await this.wait(POLL_MS);state=await this.readStatus();
@@ -105,19 +105,21 @@ export class AuthenticatorSession{
 
 export async function showAuthenticator(link,options={}){
  const session=new AuthenticatorSession(link,options),dialog=document.createElement('dialog');dialog.className='editor-dialog auth-dialog';
- dialog.innerHTML='<div class="panel-head"><div><h2>Authentication</h2><p>TOTP · HOTP · FIDO2 passkeys</p></div></div><section data-unlock class="form"><p>Your encrypted vault stays on the microSD across firmware updates. Keep its password and a backup of the card.</p><label>Vault password<input data-password type="password" maxlength="128" autocomplete="off"></label><label class="check"><input data-create type="checkbox"> Create a new vault (never overwrites an existing vault)</label><label data-repeat-label hidden>Repeat password<input data-repeat type="password" maxlength="128" autocomplete="off"></label><button data-open class="primary">Unlock vault</button></section><section data-accounts hidden><div class="auth-code-card"><small data-issuer></small><h3 data-label>Choose an account</h3><output data-code class="clock-value">—</output><progress data-period max="30" value="0"></progress><small data-code-state></small></div><div class="toolbar"><button data-next>Next account</button><button data-hotp disabled>Generate HOTP</button><button data-delete disabled>Delete selected…</button></div><label>Account setup URI<input data-uri type="password" maxlength="1024" autocomplete="off" placeholder="otpauth://totp/…"></label><button data-add>Add account</button></section><section data-passkeys hidden><h3>USB passkeys</h3><p data-fido>Start explicitly, then connect Highboy to the computer.</p><div class="toolbar"><button data-start>Start USB authenticator</button><button data-stop disabled>Stop USB authenticator</button></div><p class="notice">The computer manages the FIDO2 PIN. Each presence request requires the physical OK button on Highboy.</p></section><p data-status role="status">Vault locked</p><div class="dialog-actions"><button data-refresh disabled>Refresh</button><button data-time>Date & time settings</button><button data-close>Close</button></div>';
+ dialog.innerHTML='<div class="panel-head"><div><h2>Authentication</h2><p>TOTP · HOTP · FIDO2 passkeys</p></div></div><section data-unlock class="form"><p>Your encrypted vault stays on the microSD across firmware updates. Keep its password and a backup of the card.</p><label>Vault password<input data-password type="password" maxlength="128" autocomplete="off"></label><label class="check"><input data-create type="checkbox"> Create a new vault (never overwrites an existing vault)</label><label data-repeat-label hidden>Repeat password<input data-repeat type="password" maxlength="128" autocomplete="off"></label><button data-open class="primary">Unlock vault</button></section><section data-accounts hidden><div class="auth-code-card"><small data-issuer></small><h3 data-label>Choose an account</h3><output data-code class="clock-value">—</output><progress data-period max="30" value="0"></progress><small data-code-state></small></div><div class="toolbar"><button data-previous>Previous account</button><button data-next>Next account</button><button data-hotp disabled>Generate HOTP</button><button data-delete disabled>Delete selected…</button></div><label>Account setup URI<input data-uri type="password" maxlength="1024" autocomplete="off" placeholder="otpauth://totp/…"></label><button data-add>Add account</button></section><section data-passkeys hidden><div class="auth-usb-card"><small>FIDO2 / WebAuthn</small><h3 data-usb-state>Stopped</h3><p data-fido>Start explicitly, then connect Highboy to the computer.</p><button data-toggle class="primary">Start USB</button></div><p class="notice">The computer manages the FIDO2 PIN. Each presence request requires the physical OK button on Highboy.</p></section><p data-status role="status">Vault locked</p><div class="dialog-actions"><button data-refresh disabled>Refresh</button><button data-time>Date & time settings</button><button data-close>Close</button></div>';
  const $=s=>dialog.querySelector(s);let busy=false,closing=false,disposed=false,timer,finish,intent,lastCodeAt=0,deleteId=0;
  const done=new Promise(resolve=>finish=resolve);
  function clearInputs(){for(const field of ['password','repeat','uri'])$('[data-'+field+']').value='';}
  function cancelDelete(){deleteId=0;$('[data-delete]').textContent='Delete selected…';}
+ function usbError(state){return !!state?.error&&[authOperations.start,authOperations.stop].includes(state.operation);}
+ function usbCleanup(state){return state?.passkey||usbError(state);}
  function controls(){
   const state=session.state,ready=state?.phase===READY&&!state.busy&&!busy&&!closing;
   for(const field of ['open','password','repeat','create'])$('[data-'+field+']').disabled=busy||closing||session.needsCleanup;
-  for(const field of ['next','add','uri'])$('[data-'+field+']').disabled=!ready||state.passkey;
+  for(const field of ['previous','next','add','uri'])$('[data-'+field+']').disabled=!ready||state.passkey;
   $('[data-hotp]').disabled=!ready||state.passkey||!state.entry.id||state.entry.type!==1;
   $('[data-delete]').disabled=!ready||state.passkey||!state.entry.id;
-  $('[data-start]').disabled=!ready||state.passkey||state.usbConflict;
-  $('[data-stop]').disabled=!ready||!state.passkey;
+  $('[data-toggle]').disabled=!ready||(!state.passkey&&state.usbConflict);
+  $('[data-toggle]').textContent=busy||state?.busy?'Please wait…':usbCleanup(state)?'Stop USB':'Start USB';
   $('[data-refresh]').disabled=busy||closing||!session.ticket;
   $('[data-time]').disabled=busy||closing;
  }
@@ -130,12 +132,14 @@ export async function showAuthenticator(link,options={}){
   $('[data-label]').textContent=state.entry.label||'No account selected';$('[data-issuer]').textContent=state.entry.issuer;
   $('[data-code]').textContent=state.code||'—';$('[data-period]').max=state.entry.period||30;$('[data-period]').value=state.remaining;
   $('[data-code-state]').textContent=state.entry.id?(state.entry.type===1?'Generate advances and saves the HOTP counter.':!state.timeSynchronized?'TOTP requires a synchronized UTC clock.':state.code?'Expires in '+state.remaining+' seconds':'Clock synchronized · waiting for the next code.'):'Add an account using its setup URI.';
-  $('[data-fido]').textContent=state.presence?(state.reset?'Reset requested: confirm on Highboy.':'Confirm on Highboy: '+(state.relyingParty||'USB passkey request')):state.usbConflict?'Companion is using USB. Start passkeys from Highboy, BLE or the WebUI.':state.passkey?(state.connected?'USB connected · waiting for a request':'USB authenticator active · connect a computer'):'Stopped · ES256 / P-256 passkeys';
+  $('[data-usb-state]').textContent=state.busy?'Updating USB…':usbError(state)?'USB error':state.passkey?'Active':'Stopped';
+  $('[data-usb-state]').className=state.busy?'auth-usb-pending':!usbError(state)&&state.passkey?'auth-usb-active':'auth-usb-stopped';
+  $("[data-fido]").textContent=usbError(state)?'USB action failed. Stop to release the connection.':state.presence?(state.reset?'Reset requested: confirm on Highboy.':'Confirm on Highboy: '+(state.relyingParty||'USB passkey request')):state.usbConflict?'Companion is using USB. Start passkeys from Highboy, BLE or the WebUI.':state.passkey?(state.connected?'USB connected · waiting for a request':'USB authenticator active · connect a computer'):'Stopped · ES256 / P-256 passkeys';
  }
  async function perform(work,message=''){
   if(busy||closing)return;busy=true;clearTimeout(timer);controls();
   try{const state=await work();if(!closing){paint(state);const failed=state?.error&&state.error!==0x105;$('[data-status]').textContent=failed?'Authenticator error ('+state.error+').':message||(['Vault locked','Opening vault…','Vault ready','Locking vault…'][state?.phase]||'Waiting for vault status');if(failed)$('[data-status]').classList.add('error');else $('[data-status]').classList.remove('error');}}
-  catch(error){cancelDelete();if(!closing){$('[data-status]').textContent=error.message;$('[data-status]').classList.add('error');$('[data-code]').textContent='—';}}
+  catch(error){cancelDelete();if(!closing){$('[data-status]').textContent=error.message;$('[data-status]').classList.add('error');$("[data-code]").textContent='—';$('[data-usb-state]').textContent='Status unavailable';$('[data-usb-state]').className='auth-usb-pending';$('[data-fido]').textContent='Refresh to confirm the USB state before another action.';}}
   finally{busy=false;controls();if(!closing&&session.ticket&&session.state?.phase!==LOCKED)timer=setTimeout(poll,500);}
  }
  async function poll(){
@@ -154,11 +158,15 @@ export async function showAuthenticator(link,options={}){
  dialog.addEventListener('close',()=>{if(!disposed){void close();return;}clearTimeout(timer);clearInputs();link.removeEventListener?.('disconnected',disconnected);dialog.remove();finish(intent);});
  $('[data-create]').onchange=()=>{if(!busy&&!closing){const create=$('[data-create]').checked;$('[data-repeat-label]').hidden=!create;$('[data-open]').textContent=create?'Create vault':'Unlock vault';}};
  $('[data-open]').onclick=()=>{const password=$('[data-password]').value,create=$('[data-create]').checked;if(create&&password!==$('[data-repeat]').value){$('[data-status]').textContent='Passwords do not match.';clearInputs();return;}clearInputs();return perform(()=>session.open(password,create));};
- $('[data-next]').onclick=()=>{cancelDelete();return perform(async()=>{let state=await session.operate(authOperations.next,session.state.entry.id);if(state?.error===0x105)state=await session.operate(authOperations.next);return state;});};
+ for(const direction of ['previous','next'])$('[data-'+direction+']').onclick=()=>{cancelDelete();return perform(async()=>{
+  const id=session.state.entry.id;let state=await session.operate(authOperations[direction],id);
+  if(state?.error===0x105&&id!==0&&!closing)state=await session.operate(authOperations[direction]);
+  return state;
+ });};
  $('[data-add]').onclick=()=>{cancelDelete();const uri=$('[data-uri]').value;$('[data-uri]').value='';return perform(()=>session.operate(authOperations.add,0,uri),'Account saved.');};
  $('[data-hotp]').onclick=()=>perform(()=>session.operate(authOperations.hotp,session.state.entry.id));
  $('[data-delete]').onclick=()=>{if(busy||closing||!session.state?.entry.id)return;const id=session.state.entry.id;if(deleteId!==id){deleteId=id;$('[data-delete]').textContent='Confirm delete selected';return;}deleteId=0;$('[data-delete]').textContent='Delete selected…';return perform(()=>session.operate(authOperations.delete,id),'Account deleted.');};
- $('[data-start]').onclick=()=>perform(()=>session.operate(authOperations.start));$('[data-stop]').onclick=()=>perform(()=>session.operate(authOperations.stop));
+ $("[data-toggle]").onclick=()=>perform(()=>session.operate(usbCleanup(session.state)?authOperations.stop:authOperations.start));
  $('[data-refresh]').onclick=()=>perform(()=>session.read());$('[data-close]').onclick=close;
  $('[data-time]').onclick=()=>{if(!busy&&!closing){intent='time';void close();}};
  document.body.append(dialog);dialog.showModal();controls();$('[data-password]').focus();return done;

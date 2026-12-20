@@ -38,13 +38,19 @@
 #include "ui_feedback.h"
 #include "ui_manager.h"
 #include "ui_theme.h"
+#include "ui_semantic.h"
+#include "ui_metrics.h"
 
-#define AUTH_ICON         "/assets/icons/usb.bin"
-#define REFRESH_MS        200U
-#define CODE_REFRESH_US   INT64_C(1000000)
-#define CARD_PADDING      10
-#define CARD_GAP          6
-#define PRESENCE_GUARD_US INT64_C(400000)
+#define AUTH_ICON           "/assets/icons/usb.bin"
+#define REFRESH_MS          200U
+#define CODE_REFRESH_US     INT64_C(1000000)
+#define CARD_PADDING        10
+#define CARD_GAP            6
+#define ACCOUNT_BUTTON_SIZE 24
+#define ACCOUNT_WIDE_GAP    3
+#define USB_ICON_SIZE       48
+#define USB_STATUS_UNKNOWN  UINT8_MAX
+#define PRESENCE_GUARD_US   INT64_C(400000)
 
 typedef enum {
   PAGE_LOCKED,
@@ -76,6 +82,14 @@ static lv_obj_t *s_title;
 static lv_obj_t *s_value;
 static lv_obj_t *s_detail;
 static lv_obj_t *s_progress;
+static lv_obj_t *s_previous_account;
+static lv_obj_t *s_next_account;
+static lv_obj_t *s_usb_toggle;
+static lv_obj_t *s_usb_connection;
+static lv_obj_t *s_usb_icon;
+static uint8_t s_usb_status;
+static bool s_usb_stop_requested;
+static auth_service_op_t s_pending_navigation;
 static uint32_t s_generation;
 static uint32_t s_ticket;
 static uint32_t s_presence_ticket;
@@ -102,6 +116,8 @@ static void edit(auth_ui_edit_t mode);
 static void leave(screen_id_t destination);
 static esp_err_t submit(auth_service_op_t operation, uint32_t id, const char *text);
 static void report(esp_err_t result);
+static void move_account(auth_service_op_t operation);
+static void update_passkey(void);
 
 void authentication_ui_open(void) {
   s_ticket = auth_service_ticket();
@@ -120,6 +136,7 @@ void authentication_ui_open(void) {
 
 void authentication_ui_close(void) {
   s_is_ready = false;
+  s_pending_navigation = 0;
   ++s_generation;
   if (s_timer != NULL) {
     lv_timer_delete(s_timer);
@@ -155,6 +172,13 @@ static bool action(const char *text) {
 
 static void build(auth_ui_page_t page) {
   s_is_ready = false;
+  s_pending_navigation = 0;
+  s_previous_account = NULL;
+  s_next_account = NULL;
+  s_usb_toggle = NULL;
+  s_usb_connection = NULL;
+  s_usb_status = USB_STATUS_UNKNOWN;
+  s_usb_stop_requested = false;
   ++s_generation;
   if (s_timer != NULL) {
     lv_timer_delete(s_timer);
@@ -223,22 +247,108 @@ static void build(auth_ui_page_t page) {
                  action("FIDO2 / Passkeys") && action("Date & time settings") &&
                  action("Lock vault");
       break;
-    case PAGE_ACCOUNTS:
+    case PAGE_ACCOUNTS: {
+      if (ui_screen_w() > ui_screen_h()) {
+        lv_obj_set_style_pad_all(card, CARD_GAP, 0);
+        lv_obj_set_style_pad_row(card, ACCOUNT_WIDE_GAP, 0);
+        lv_obj_set_style_text_font(s_detail, &lv_font_montserrat_12, 0);
+      }
+      lv_obj_t *navigation = lv_obj_create(card);
+      if (navigation == NULL)
+        goto failure;
+      lv_obj_remove_style_all(navigation);
+      lv_obj_remove_flag(navigation, LV_OBJ_FLAG_SCROLLABLE);
+      lv_obj_set_size(navigation, LV_PCT(100), ACCOUNT_BUTTON_SIZE);
+      lv_obj_move_to_index(navigation, 0);
+      lv_obj_set_flex_flow(navigation, LV_FLEX_FLOW_ROW);
+      lv_obj_set_flex_align(
+          navigation, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+      lv_obj_set_style_pad_column(navigation, CARD_GAP, 0);
+      const char *names[] = {LV_SYMBOL_LEFT, LV_SYMBOL_RIGHT};
+      lv_obj_t **buttons[] = {&s_previous_account, &s_next_account};
+      for (size_t index = 0; index < sizeof(buttons) / sizeof(buttons[0]); ++index) {
+        *buttons[index] = lv_button_create(navigation);
+        if (*buttons[index] == NULL)
+          goto failure;
+        lv_obj_remove_style_all(*buttons[index]);
+        lv_obj_set_size(*buttons[index], ACCOUNT_BUTTON_SIZE, ACCOUNT_BUTTON_SIZE);
+        control_skin_surface_init(*buttons[index], ACCOUNT_BUTTON_SIZE);
+        lv_obj_t *arrow = label(*buttons[index], names[index], &lv_font_montserrat_14);
+        if (arrow == NULL || lv_obj_add_event_cb(*buttons[index],
+                                                 clicked,
+                                                 LV_EVENT_SHORT_CLICKED,
+                                                 (void *)(uintptr_t)s_generation) == NULL)
+          goto failure;
+        lv_obj_set_style_text_align(arrow, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_center(arrow);
+      }
+      lv_obj_set_parent(s_title, navigation);
+      lv_obj_move_to_index(s_title, 1);
+      lv_obj_set_width(s_title, 0);
+      lv_obj_set_height(s_title, lv_font_get_line_height(&lv_font_montserrat_14));
+      lv_obj_set_flex_grow(s_title, 1);
+      lv_label_set_long_mode(s_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
+      lv_obj_set_style_text_align(s_title, LV_TEXT_ALIGN_CENTER, 0);
+    }
       s_progress = lv_bar_create(card);
       if (s_progress == NULL)
         goto failure;
       lv_obj_set_size(s_progress, LV_PCT(100), CARD_GAP);
       lv_obj_set_style_bg_color(s_progress, current_theme.bg_secondary, LV_PART_MAIN);
       lv_obj_set_style_bg_color(s_progress, current_theme.border_accent, LV_PART_INDICATOR);
-      complete = action("Next account") && action("Generate HOTP code") &&
-                 action("Delete account...") && action("Date & time settings");
+      complete = action("Generate HOTP code") && action("Delete account...") &&
+                 action("Date & time settings");
       break;
     case PAGE_PASSKEYS:
+      lv_obj_update_layout(s_menu.items_cont);
+      lv_obj_set_height(card, lv_obj_get_content_height(s_menu.items_cont));
+      lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
       lv_label_set_text(s_title, "FIDO2 / WebAuthn");
-      lv_label_set_text(s_value, "Passkeys");
-      lv_label_set_text(
-          s_detail, "Connect Highboy to the computer's USB port. Confirm requests on this screen.");
-      complete = action("Start USB authenticator") && action("Stop USB authenticator");
+      lv_obj_set_style_text_align(s_title, LV_TEXT_ALIGN_CENTER, 0);
+      {
+        lv_obj_t *hero = lv_obj_create(card);
+        if (hero == NULL)
+          goto failure;
+        lv_obj_remove_style_all(hero);
+        lv_obj_remove_flag(hero, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(hero, LV_PCT(100), USB_ICON_SIZE);
+        lv_obj_set_flex_flow(hero, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(hero, CARD_PADDING, 0);
+        lv_obj_move_to_index(hero, 1);
+        s_usb_toggle = lv_button_create(hero);
+        if (s_usb_toggle == NULL)
+          goto failure;
+        lv_obj_remove_style_all(s_usb_toggle);
+        lv_obj_set_size(s_usb_toggle, USB_ICON_SIZE, USB_ICON_SIZE);
+        control_skin_surface_init(s_usb_toggle, USB_ICON_SIZE);
+        lv_obj_set_style_radius(s_usb_toggle, LV_RADIUS_CIRCLE, 0);
+        s_usb_icon = label(s_usb_toggle, LV_SYMBOL_USB, value_font);
+        if (s_usb_icon == NULL || lv_obj_add_event_cb(s_usb_toggle,
+                                                      clicked,
+                                                      LV_EVENT_SHORT_CLICKED,
+                                                      (void *)(uintptr_t)s_generation) == NULL)
+          goto failure;
+        lv_obj_set_style_text_align(s_usb_icon, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_center(s_usb_icon);
+        lv_obj_t *status = lv_obj_create(hero);
+        if (status == NULL)
+          goto failure;
+        lv_obj_remove_style_all(status);
+        lv_obj_remove_flag(status, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(status, 0, LV_PCT(100));
+        lv_obj_set_flex_grow(status, 1);
+        lv_obj_set_flex_flow(status, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(
+            status, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_parent(s_value, status);
+        s_usb_connection = label(status, "USB disconnected", &lv_font_montserrat_12);
+        if (s_usb_connection == NULL)
+          goto failure;
+        lv_obj_set_style_text_color(s_usb_connection, current_theme.text_secondary, 0);
+      }
+      lv_obj_set_style_text_font(s_detail, &lv_font_montserrat_12, 0);
+      lv_obj_set_style_text_align(s_detail, LV_TEXT_ALIGN_CENTER, 0);
+      complete = true;
       break;
     case PAGE_PRESENCE:
       lv_label_set_text(s_title, s_state.is_reset ? "Reset authenticator?" : "Press physical OK");
@@ -268,7 +378,10 @@ static void build(auth_ui_page_t page) {
   }
   if (!complete)
     goto failure;
-  menu_component_set_hint(&s_menu, "OK Select   BACK");
+  menu_component_set_hint(
+      &s_menu, page == PAGE_ACCOUNTS ? "L/R Codes   OK Select   BACK" : "OK Select   BACK");
+  if (page == PAGE_PASSKEYS)
+    update_passkey();
   menu_component_select(&s_menu, 0);
   lv_obj_update_layout(root);
   lv_obj_scroll_to_y(s_menu.items_cont, 0, LV_ANIM_OFF);
@@ -373,33 +486,36 @@ static void refresh(lv_timer_t *timer) {
     return;
   }
   if (s_page == PAGE_PASSKEYS) {
-    lv_obj_set_state(s_menu.items[0], LV_STATE_DISABLED, s_state.is_passkey);
-    lv_obj_set_state(s_menu.items[1], LV_STATE_DISABLED, !s_state.is_passkey);
-    lv_label_set_text(s_detail,
-                      s_state.is_busy ? "Updating USB connection..."
-                      : s_state.is_passkey
-                          ? (s_state.is_connected ? "USB connected. Waiting for a passkey request."
-                                                  : "USB authenticator active. Connect a USB host.")
-                      : s_state.error != ESP_OK
-                          ? "USB request failed. Stop to release the connection."
-                          : "Start explicitly, then connect the computer. PIN setup is managed by "
-                            "its FIDO2 client.");
+    if (s_usb_stop_requested && !s_state.is_busy) {
+      s_usb_stop_requested = false;
+      if (s_state.is_passkey || s_state.error != ESP_OK)
+        activate(0);
+    }
+    update_passkey();
   }
   if (s_page != PAGE_ACCOUNTS)
     return;
   if (s_state.revision != s_seen_revision) {
     s_seen_revision = s_state.revision;
-    if (s_state.operation == AUTH_SERVICE_NEXT && s_state.error == ESP_ERR_NOT_FOUND &&
-        s_after_id != 0) {
+    if ((s_state.operation == AUTH_SERVICE_NEXT || s_state.operation == AUTH_SERVICE_PREVIOUS) &&
+        s_state.error == ESP_ERR_NOT_FOUND && s_after_id != 0) {
       s_after_id = 0;
-      (void)submit(AUTH_SERVICE_NEXT, 0, NULL);
+      (void)submit(s_state.operation, 0, NULL);
       return;
     }
   }
-  lv_obj_set_state(s_menu.items[1],
+  if (s_pending_navigation != 0 && !s_state.is_busy && !s_state.is_passkey) {
+    auth_service_op_t operation = s_pending_navigation;
+    s_pending_navigation = 0;
+    s_after_id = s_state.entry.id;
+    s_next_code = 0;
+    (void)submit(operation, s_after_id, NULL);
+    return;
+  }
+  lv_obj_set_state(s_menu.items[0],
                    LV_STATE_DISABLED,
-                   s_state.entry.id == 0 || s_state.entry.type != AUTH_OTP_HOTP);
-  lv_obj_set_state(s_menu.items[2], LV_STATE_DISABLED, s_state.entry.id == 0);
+                   s_state.is_busy || s_state.entry.id == 0 || s_state.entry.type != AUTH_OTP_HOTP);
+  lv_obj_set_state(s_menu.items[1], LV_STATE_DISABLED, s_state.is_busy || s_state.entry.id == 0);
   if (s_state.entry.id == 0) {
     s_selected_id = 0;
     lv_label_set_text(s_title, "One-time accounts");
@@ -456,6 +572,53 @@ static esp_err_t submit(auth_service_op_t operation, uint32_t id, const char *te
   esp_err_t result = auth_service_submit(s_ticket, operation, id, text);
   report(result);
   return result;
+}
+
+static void move_account(auth_service_op_t operation) {
+  if (s_page != PAGE_ACCOUNTS || !s_is_owner || s_is_leaving)
+    return;
+  s_pending_navigation = operation;
+  refresh(s_timer);
+}
+
+static void update_passkey(void) {
+  bool is_failed = s_state.error != ESP_OK && (s_state.operation == AUTH_SERVICE_PASSKEY_START ||
+                                               s_state.operation == AUTH_SERVICE_PASSKEY_STOP);
+  uint8_t status = (s_state.is_passkey ? 1 : 0) | (s_state.is_busy ? 2 : 0) |
+                   (s_state.is_connected ? 4 : 0) | (is_failed ? 8 : 0);
+  if (s_usb_status == status)
+    return;
+  s_usb_status = status;
+  lv_color_t color = ui_semantic_on_surface(s_state.is_busy                    ? UI_COL_WARNING
+                                            : !is_failed && s_state.is_passkey ? UI_COL_SUCCESS
+                                                                               : UI_COL_DANGER,
+                                            current_theme.bg_item_top);
+  lv_obj_set_style_text_color(s_value, color, 0);
+  lv_obj_set_style_text_color(s_usb_icon, color, 0);
+  lv_obj_set_style_border_color(s_usb_toggle, color, 0);
+  lv_obj_set_state(s_usb_toggle, LV_STATE_DISABLED, s_state.is_busy);
+  lv_label_set_text(
+      s_value,
+      s_state.is_busy ? (s_state.operation == AUTH_SERVICE_PASSKEY_START ? "Starting" : "Stopping")
+      : is_failed     ? "USB error"
+      : s_state.is_passkey ? "Active"
+                           : "Stopped");
+  lv_label_set_text(s_usb_connection,
+                    is_failed ? "Stop to recover"
+                    : s_state.is_passkey
+                        ? (s_state.is_connected ? "USB connected" : "Waiting for USB")
+                        : "USB inactive");
+  lv_label_set_text(s_detail,
+                    s_state.is_busy ? "Waiting for USB to finish."
+                    : is_failed     ? "USB action failed. Try Stop to release the connection."
+                    : s_state.is_passkey
+                        ? (s_state.is_connected ? "Ready for sign-in. Confirm requests on Highboy."
+                                                : "Connect Highboy to your computer's USB port.")
+                        : "Press OK to use Highboy as a USB security key.");
+  menu_component_set_hint(&s_menu,
+                          s_state.is_busy                   ? "OK Wait   BACK"
+                          : s_state.is_passkey || is_failed ? "OK Stop   BACK"
+                                                            : "OK Start   BACK");
 }
 
 static void edit(auth_ui_edit_t mode) {
@@ -559,23 +722,27 @@ static void activate(int selection) {
       else
         leave(selection == 3 ? SCREEN_TIME : SCREEN_HID_MENU);
     } else if (s_page == PAGE_ACCOUNTS) {
-      if (selection == 0) {
-        s_after_id = s_state.entry.id;
-        (void)submit(AUTH_SERVICE_NEXT, s_after_id, NULL);
-      } else if (selection == 1 && s_state.entry.type == AUTH_OTP_HOTP && s_selected_id != 0)
+      if (selection == 0 && s_state.entry.type == AUTH_OTP_HOTP && s_selected_id != 0)
         (void)submit(AUTH_SERVICE_HOTP, s_selected_id, NULL);
-      else if (selection == 2 && s_selected_id != 0)
+      else if (selection == 1 && s_selected_id != 0)
         build(PAGE_DELETE);
-      else if (selection == 3)
+      else if (selection == 2)
         leave(SCREEN_TIME);
     } else if (s_page == PAGE_DELETE) {
       if (selection == 1)
         (void)submit(AUTH_SERVICE_DELETE, s_selected_id, NULL);
       build(PAGE_ACCOUNTS);
     } else if (s_page == PAGE_PASSKEYS) {
-      if ((selection == 0 && !s_state.is_passkey) || (selection == 1 && s_state.is_passkey))
-        (void)submit(
-            selection == 0 ? AUTH_SERVICE_PASSKEY_START : AUTH_SERVICE_PASSKEY_STOP, 0, NULL);
+      bool is_failed =
+          s_state.error != ESP_OK && (s_state.operation == AUTH_SERVICE_PASSKEY_START ||
+                                      s_state.operation == AUTH_SERVICE_PASSKEY_STOP);
+      auth_service_op_t operation =
+          s_state.is_passkey || is_failed ? AUTH_SERVICE_PASSKEY_STOP : AUTH_SERVICE_PASSKEY_START;
+      if (submit(operation, 0, NULL) == ESP_OK) {
+        s_state.is_busy = true;
+        s_state.operation = operation;
+        update_passkey();
+      }
     }
   }
 }
@@ -599,8 +766,10 @@ static void input(const input_event_t *event, void *context) {
       build(PAGE_ACCOUNTS);
     else if (!s_is_ready || s_page == PAGE_LOCKED || s_page == PAGE_MAIN || !s_is_owner)
       leave(SCREEN_HID_MENU);
+    else if (s_page == PAGE_PASSKEYS && s_state.is_busy)
+      s_usb_stop_requested = true;
     else if (s_page == PAGE_PASSKEYS && s_state.is_passkey)
-      (void)submit(AUTH_SERVICE_PASSKEY_STOP, 0, NULL);
+      activate(0);
     else
       build(PAGE_MAIN);
     return;
@@ -609,6 +778,8 @@ static void input(const input_event_t *event, void *context) {
     return;
   if (press && event->button == INPUT_BTN_OK)
     activate(menu_component_get_selected(&s_menu));
+  else if (press && (event->button == INPUT_BTN_LEFT || event->button == INPUT_BTN_RIGHT))
+    move_account(event->button == INPUT_BTN_LEFT ? AUTH_SERVICE_PREVIOUS : AUTH_SERVICE_NEXT);
   else if (press || event->action == INPUT_ACTION_REPEAT) {
     if (event->button == INPUT_BTN_DOWN)
       menu_component_next(&s_menu);
@@ -622,6 +793,16 @@ static void clicked(lv_event_t *event) {
       s_screen != lv_screen_active() || ui_current_screen() != SCREEN_AUTHENTICATION ||
       keyboard_is_open())
     return;
+  if (lv_event_get_target(event) == s_usb_toggle) {
+    activate(0);
+    return;
+  }
+  if (lv_event_get_target(event) == s_previous_account ||
+      lv_event_get_target(event) == s_next_account) {
+    move_account(lv_event_get_target(event) == s_previous_account ? AUTH_SERVICE_PREVIOUS
+                                                                  : AUTH_SERVICE_NEXT);
+    return;
+  }
   for (int index = 0; index < s_menu.item_count; ++index) {
     if (lv_event_get_target(event) == s_menu.items[index]) {
       menu_component_select(&s_menu, index);

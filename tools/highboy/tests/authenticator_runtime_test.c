@@ -81,6 +81,10 @@ esp_err_t auth_vault_open_with_progress(const char *password,bool create,const a
 }
 void auth_vault_close(auth_vault_t *vault){if(vault){assert(vault==(void *)&fake_vault&&vaults);--vaults;++closes;}}
 esp_err_t auth_accounts_next(auth_vault_t *vault,uint32_t after,auth_accounts_entry_t *out){assert(vault);memset(out,0,sizeof(*out));if(!has_account||after>=4)return ESP_ERR_NOT_FOUND;*out=(auth_accounts_entry_t){.id=4,.type=AUTH_OTP_TOTP,.digits=6,.period=30};strcpy(out->label,"fixture");return ESP_OK;}
+esp_err_t auth_accounts_previous(auth_vault_t *vault,uint32_t before,auth_accounts_entry_t *out){
+ last_id=before;memset(out,0,sizeof(*out));if(before!=0&&before<=4)return ESP_ERR_NOT_FOUND;
+ return auth_accounts_next(vault,0,out);
+}
 esp_err_t auth_accounts_add(auth_vault_t *vault,const char *uri,uint32_t *id){assert(vault);++adds;strcpy(added_uri,uri);*id=4;return account_error;}
 esp_err_t auth_accounts_delete(auth_vault_t *vault,uint32_t id){assert(vault&&id==4);has_account=false;return ESP_OK;}
 esp_err_t auth_accounts_code(auth_vault_t *vault,uint32_t id,uint64_t utc,bool synced,bool advance,char *out,uint32_t *left){assert(vault&&id==4&&utc==1900000000&&synced);last_id=id;if(advance)++hotps;if(account_error)return account_error;strcpy(out,"123456");*left=20;return ESP_OK;}
@@ -143,6 +147,9 @@ int main(void){
  assert(auth_service_submit(ticket,AUTH_SERVICE_ADD,0,uri)==ESP_ERR_INVALID_STATE);step();assert(adds==1&&!strcmp(added_uri,"copied URI")&&view(ticket).entry.id==4);
  assert(auth_service_submit(ticket,AUTH_SERVICE_HOTP,4,NULL)==ESP_OK);step();assert(hotps==1&&last_id==4&&!strcmp(view(ticket).code,"123456"));
  account_error=ESP_FAIL;assert(auth_service_submit(ticket,AUTH_SERVICE_HOTP,4,NULL)==ESP_OK);step();assert(hotps==2&&view(ticket).code[0]==0&&view(ticket).error==ESP_FAIL);account_error=ESP_OK;
+ assert(auth_service_submit(ticket,AUTH_SERVICE_PREVIOUS,0,NULL)==ESP_OK);step();assert(last_id==0&&view(ticket).entry.id==4&&view(ticket).operation==AUTH_SERVICE_PREVIOUS);
+ assert(auth_service_submit(ticket,AUTH_SERVICE_PREVIOUS,4,NULL)==ESP_OK);step();assert(last_id==4&&view(ticket).entry.id==0&&view(ticket).error==ESP_ERR_NOT_FOUND);
+ assert(auth_service_submit(ticket,AUTH_SERVICE_PREVIOUS,AUTH_VAULT_RECORD_COUNT+1,NULL)==ESP_ERR_INVALID_ARG);
  for(unsigned fault=0;fault<3;fault++){
   if(fault==0)grant_error=ESP_FAIL;if(fault==1)usb_error=ESP_FAIL;if(fault==2)mux_error=ESP_FAIL;
   assert(auth_service_submit(ticket,AUTH_SERVICE_PASSKEY_START,0,NULL)==ESP_OK);step();assert(view(ticket).error==ESP_FAIL&&!usbs&&!grants&&!native_route);
@@ -171,7 +178,10 @@ int main(void){
  uint8_t request[10]={0};memcpy(request+1,"password1",9);uint8_t output[436];uint16_t length;
  assert(host_auth_handle(SPI_ID_AUTH_OPEN,request,sizeof(request),output,3,&length)==SPI_STATUS_INVALID_ARG&&!auth_service_ticket());
  assert(host_auth_handle(SPI_ID_AUTH_OPEN,request,sizeof(request),output,sizeof(output),&length)==SPI_STATUS_OK&&length==4);memcpy(&ticket,output,4);settle();step();
- uint8_t control[9]={0};memcpy(control,&ticket,4);control[4]=AUTH_SERVICE_PASSKEY_START;usb_transport=true;
+ uint8_t control[9]={0};memcpy(control,&ticket,4);control[4]=AUTH_SERVICE_PREVIOUS;
+ assert(host_auth_handle(SPI_ID_AUTH_CONTROL,control,9,output,sizeof(output),&length)==SPI_STATUS_OK);step();
+ assert(view(ticket).operation==AUTH_SERVICE_PREVIOUS&&view(ticket).entry.id==4&&last_id==0);
+ control[4]=AUTH_SERVICE_PASSKEY_START;usb_transport=true;
  assert(host_auth_handle(SPI_ID_AUTH_CONTROL,control,9,output,sizeof(output),&length)==SPI_STATUS_UNSUPPORTED&&!usbs);
  assert(host_auth_handle(SPI_ID_AUTH_STATUS,control,4,output,sizeof(output),&length)==SPI_STATUS_OK&&(output[4]&32));usb_transport=false;
  assert(host_auth_handle(SPI_ID_AUTH_CONTROL,control,9,output,435,&length)==SPI_STATUS_INVALID_ARG&&!usbs);

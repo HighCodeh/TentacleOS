@@ -29,6 +29,8 @@ own state contracts; a route ID is not necessarily a single visual page.
 
 | Entry path | BACK behavior after correction |
 |---|---|
+| HID → Authentication → Accounts | Returns to Authentication, retiring any queued LEFT/RIGHT account switch. Delete confirmation BACK returns to the selected account without a mutation. |
+| HID → Authentication → Passkeys | During startup, requests Stop after admission. While active, stops and stays in the status view. After confirmed stop, returns to Authentication. |
 | Developer → Apps | Returns to Developer, not the coverflow root. |
 | Settings → Interface → Theme | Returns to Interface; direct Settings → Theme still returns to Settings. |
 | Settings → Audio & Haptics → tool | Returns to Audio & Haptics, retaining that submenu rather than skipping to Settings root. |
