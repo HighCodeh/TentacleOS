@@ -1,0 +1,65 @@
+---
+name: tentacleos-companion
+description: Maintain TentacleOS feature parity across native UI, embedded WebUI and BLE/USB Companion, including P4/C5 wire contracts. Use when user-facing behavior or shared protocol handlers change.
+---
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
+# TentacleOS Companion parity
+
+Read [Host Link](../../../docs/host_link/README.md),
+[protocol](../../../docs/host_link/protocol.md),
+[client integration](../../../docs/host_link/app-guide.md) and the relevant
+command document. Before changing build/protocol paths, read
+[High Boy integration](../../../docs/highboy/README.md).
+
+## Map the complete feature
+
+Create a compact matrix for native UI, embedded WebUI, BLE and USB: action,
+settings, input validation, results, live progress, errors, cancel/stop and
+cleanup. Identify the existing shared service and firmware handler for each.
+A menu entry or a browser-only endpoint is not parity.
+
+Use shared services and Host Link contracts rather than duplicating feature
+logic per transport. The embedded UI is served by Highboy's HTTP server; a local
+development website does not establish embedded asset delivery. If client code
+is unavailable, identify it explicitly and distinguish implemented firmware
+support from client work still missing.
+
+## Preserve the wire and lifetime
+
+- Mirror operation IDs, structures and versions in both P4/C5
+  `spi_protocol.h` copies, including reserved P4-local operations.
+- Specify byte order, lengths, signedness, units, capacities, capability gates,
+  status transitions and compatibility with older peers. Validate malformed and
+  truncated replies before publishing state.
+- Keep authentication and permission enforcement on firmware handlers; clients
+  consume the existing authenticated transport.
+- Treat service snapshots as authoritative. Do not infer cleanup, persistence or
+  hardware success from a local boolean or request acknowledgement.
+- Bind pending work to connection/operation generations. Drain in-flight calls
+  and retire listeners/timers on close/disconnect. Never replay a side-effecting
+  command after uncertain acknowledgement or into a replacement connection.
+- Expose unsupported/busy with a reason where an operation cannot be supported;
+  do not substitute success or hide unfinished implementation.
+
+Validate native and client behavior against the same contract, including sliced
+buffers, limits, late responses, cancellation and reentry. Use
+[lifecycle](../tentacleos-lifecycle/SKILL.md) and
+[testing](../tentacleos-testing/SKILL.md) for resource and runner coverage.
+Update subsystem/command documentation and state which app, assets and chips
+need updating using [build](../tentacleos-build/SKILL.md).

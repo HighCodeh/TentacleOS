@@ -43,6 +43,19 @@ The device this firmware runs on is named **Highboy** or **High Boy**; both name
 
 Embedded firmware for the High Boy platform (ESP32-S3/P4/C5). Dual-firmware architecture: ESP32-C5 is the co-processor and ESP32-P4 is the master. This integrated profile builds separate applications; flashing P4 does not program C5.
 
+## Repository skills
+
+For implementation or review, consult the
+[TentacleOS skills catalog](docs/agent_skills/README.md) and read the relevant
+`SKILL.md` files under `.agents/skills/`. Select by the actual change: architecture,
+native UI, runtime memory/tasks, lifecycle, power, storage, Companion parity,
+testing and build. Combine them when responsibilities overlap; do not load every
+skill or expand the task merely because a skill exists. Their focused procedures
+complement these instructions and canonical subsystem documents.
+
+Clients with repository skill support may discover them automatically. Otherwise,
+read the linked files directly; do not assume that metadata alone loads a skill.
+
 ## Build & Flash
 
 For firmware changes, the default validation build includes the complete offline

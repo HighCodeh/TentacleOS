@@ -24,6 +24,7 @@ below; in-tree READMEs point to it.
 ## Start here
 
 - [Build and development](highboy/README.md)
+- [AI contributor skills](agent_skills/README.md)
 - [Application updates](highboy/APP_UPDATE.md)
 - [Release packaging](highboy/RELEASE.md)
 - [Board pin mapping](pins/README.md)
@@ -35,6 +36,7 @@ below; in-tree READMEs point to it.
 
 | Component | Documentation |
 | --- | --- |
+| `agent_skills` | [README.md](agent_skills/README.md) - Modular AI contributor workflows and validation |
 | `wallpaper` | [README.md](wallpaper/README.md) - Home backgrounds and sleep lifecycle |
 | `subghz_capture` | [README.md](subghz_capture/README.md) - copied RMT acquisition queue |
 | `rf_audio` | [README.md](rf_audio/README.md) - native RF audio receiver |
