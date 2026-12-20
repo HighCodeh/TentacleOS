@@ -17,6 +17,7 @@
 # Host LVGL fixtures; no device is accessed.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$repo/tools/highboy/test_colors.sh"
 if [ "$#" -gt 1 ]; then
   echo 'Usage: test_ui.command [host-build-directory]' >&2
   exit 2
@@ -28,9 +29,15 @@ fi
 ui_test_dir="${1:-$(mktemp -d "${TMPDIR:-/tmp}/highboy-ui.XXXXXX")}"
 mkdir -p "$ui_test_dir"
 failures=0
+failed_groups=()
 run_test() {
-  if ! "$@"; then
-    printf 'FAILED UI test: %s\n' "$*" >&2
+  test_print info '\nRUN: %s\n' "$*"
+  if "$@"; then
+    test_print pass 'PASS group: %s\n' "$*"
+  else
+    local status=$?
+    test_print fail 'FAILED UI test: %s (exit=%s)\n' "$*" "$status" >&2
+    failed_groups+=("$* (exit=$status)")
     failures=$((failures + 1))
   fi
 }
@@ -116,6 +123,8 @@ printf 'UI host evidence: %s\n' "$ui_test_dir"
 
 run_test python3 "$repo/tools/wallpaper/test_png.py" "$ui_test_dir"
 if [ "$failures" -ne 0 ]; then
+  printf "Failed groups:\n" >&2
+  printf "  %s\n" "${failed_groups[@]}" >&2
   printf '%s UI test group(s) failed.\n' "$failures" >&2
   exit 1
 fi

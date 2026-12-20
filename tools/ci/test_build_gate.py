@@ -60,12 +60,17 @@ with tempfile.TemporaryDirectory(prefix="highboy-suite-gate-") as directory:
     script = work / "tools/highboy/test_all.command"
     script.parent.mkdir(parents=True)
     shutil.copy2(ROOT / "tools/highboy/test_all.command", script)
+    shutil.copy2(ROOT / "tools/highboy/test_colors.sh", script.parent / "test_colors.sh")
+    shutil.copy2(ROOT / "tools/highboy/test_environment.sh", script.parent / "test_environment.sh")
     binary = work / "bin"
     binary.mkdir()
     for name in ("bash", "python3", "node"):
         shim = binary / name
         shim.write_text('''#!/bin/bash
+if [ "$1" = "-u" ]; then shift; fi
 case "$1" in
+  */test_output.py) cat; exit "${TEST_DISPLAY_FAILURE:-0}" ;;
+  */test_dependencies.py) suite=Dependencies ;;
   */test.command) suite=Host ;;
   */test_ui.command) suite=UI ;;
   */test_sdmmc.py) suite=SDMMC ;;
@@ -76,13 +81,38 @@ printf '%s\\n' "$suite" >> "$GATE_LOG"
 if [ "$suite" = "$FAILED_SUITE" ]; then exit 9; fi
 ''')
         shim.chmod(0o755)
-    for failure in ("", "Host", "UI", "WebUI", "SDMMC"):
+    tee = binary / "tee"
+    tee.write_text('#!/bin/bash\n/usr/bin/tee "$@"\nexit "${TEST_TEE_FAILURE:-0}"\n')
+    tee.chmod(0o755)
+    for failure in ("", "Dependencies", "Host", "UI", "WebUI", "SDMMC"):
         log = work / (failure or "success")
         env = {**os.environ, "PATH": str(binary)+os.pathsep+os.environ["PATH"],
                "HIGHBOY_P4_IDF_PATH": "/fake/sdk", "GATE_LOG": str(log),
                "FAILED_SUITE": failure}
         result = subprocess.run(["/bin/bash", str(script)], env=env,
                                 capture_output=True, text=True, timeout=30)
-        assert result.returncode == (1 if failure else 0), result.stderr
-        assert log.read_text().splitlines() == ["Host", "UI", "WebUI", "SDMMC"]
-print("PASS: each offline suite failure blocks the build after collecting all suite results")
+        assert result.returncode == (9 if failure == "Dependencies" else 1 if failure else 0), result.stderr
+        expected = ["Dependencies"] if failure == "Dependencies" else ["Dependencies", "Host", "UI", "WebUI", "SDMMC"]
+        assert log.read_text().splitlines() == expected
+        assert ("All registered offline test suites passed." in result.stdout) == (not failure)
+        if failure and failure != "Dependencies":
+            summary = result.stdout.split("Offline test summary:", 1)[1]
+            assert f"FAIL: {failure}" in summary
+            assert "Full logs:" in summary
+        elif not failure:
+            assert "FAIL:" not in result.stdout
+    env.update({"FAILED_SUITE": "", "TEST_TEE_FAILURE": "7", "GATE_LOG": str(work / "logging-failure")})
+    result = subprocess.run(["/bin/bash", str(script)], env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1
+    assert "4 test suite(s) failed" in result.stderr
+    assert "test exit=0, log exit=7" in result.stdout
+    assert "All registered offline test suites passed." not in result.stdout
+    env.update({"TEST_TEE_FAILURE": "0", "TEST_DISPLAY_FAILURE": "8", "GATE_LOG": str(work / "display-failure")})
+    result = subprocess.run(["/bin/bash", str(script)], env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1
+    assert "4 test suite(s) failed" in result.stderr
+    assert "test exit=0, log exit=0, display exit=8" in result.stdout
+    assert "All registered offline test suites passed." not in result.stdout
+print("PASS: suite and log-write failures block the build and remain visible in the final summary")

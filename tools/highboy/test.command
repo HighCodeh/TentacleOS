@@ -17,19 +17,27 @@
 # Public-source host tests only; no device or account access.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$repo/tools/highboy/test_colors.sh"
 test_failures=0
+failed_groups=()
 run_test() {
+  test_print info '\nRUN: %s\n' "$*"
   if "$@"; then
-    return 0
+    test_print pass 'PASS group: %s\n' "$*"
+  else
+    local status=$?
+    test_print fail 'FAILED host test group: %s (exit=%s)\n' "$*" "$status" >&2
+    failed_groups+=("$* (exit=$status)")
+    test_failures=$((test_failures + 1))
   fi
-  printf 'FAILED host test group: %s\n' "$*" >&2
-  test_failures=$((test_failures + 1))
 }
 run_test python3 "$repo/tools/highboy/tests/test_flash_ports.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_both.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_visual.py"
 run_test python3 "$repo/tools/ci/test_host_test_runner.py"
 run_test python3 "$repo/tools/ci/test_build_gate.py"
+run_test python3 "$repo/tools/ci/test_test_dependencies.py"
+run_test python3 "$repo/tools/ci/test_test_colors.py"
 run_test python3 "$repo/tools/console/test_paths.py"
 run_test python3 "$repo/tools/console/test_editor.py"
 run_test python3 "$repo/tools/storage_ui/test_storage_ui.py"
@@ -144,6 +152,7 @@ run_test python3 "$repo/tools/bluetooth/test_screen_cleanup.py"
 run_test python3 "$repo/tools/highboy/tests/test_gps_nmea.py"
 run_test python3 "$repo/tools/highboy/tests/test_hotspot_ui.py"
 run_test python3 "$repo/tools/highboy/tests/test_evil_twin_templates.py"
+run_test python3 "$repo/tools/highboy/tests/test_captive_portal_service.py"
 run_test python3 "$repo/tools/highboy/tests/test_port_scanner.py"
 run_test python3 "$repo/tools/highboy/tests/test_tcp_port_scan.py"
 run_test python3 "$repo/tools/highboy/tests/test_wifi_host_probe.py"
@@ -186,6 +195,8 @@ run_test python3 "$repo/tools/nfc_api/test_transparent.py"
 run_test node --test "$repo/tools/highboy/tests/test_usb_msc.mjs" \
   "$repo/tools/highboy/tests/test_doom_dma.mjs"
 if [ "$test_failures" -ne 0 ]; then
+  printf "Failed groups:\n" >&2
+  printf "  %s\n" "${failed_groups[@]}" >&2
   printf '%s host test group(s) failed.\n' "$test_failures" >&2
   exit 1
 fi

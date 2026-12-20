@@ -72,6 +72,7 @@ typedef int esp_err_t;
 #define WIFI_AUTH_OPEN 0
 #define WIFI_AUTH_WPA2_PSK 3
 #define WIFI_IF_STA 0
+#define AP_MAC_LEN 6
 #define WIFI_EVENT 1
 #define IP_EVENT 2
 #define WIFI_EVENT_AP_STACONNECTED 1
@@ -80,7 +81,8 @@ typedef int esp_err_t;
 #define IP_EVENT_AP_STAIPASSIGNED 4
 #define IP_EVENT_STA_GOT_IP 5
 typedef int esp_event_base_t;
-typedef struct { uint8_t mac[6]; } wifi_event_ap_staconnected_t;
+typedef struct { uint8_t mac[6]; uint8_t aid; } wifi_event_ap_staconnected_t;
+typedef struct { uint8_t mac[6]; uint8_t aid; } wifi_event_ap_stadisconnected_t;
 typedef struct { uint16_t reason; } wifi_event_sta_disconnected_t;
 typedef struct { struct {char ssid[32], password[64]; struct {int authmode;} threshold;
  struct {bool capable, required;} pmf_cfg; int sae_pwe_h2e;} sta;} wifi_config_t;
@@ -361,6 +363,17 @@ static int xQueueReceive(QueueHandle_t queue,void *item,unsigned wait) {
  memcpy(item,queue_items,sizeof(wifi_service_known_network_t));queued--;
  memmove(queue_items,queue_items+sizeof(wifi_service_known_network_t),queued*sizeof(wifi_service_known_network_t));
  return pdTRUE;
+}
+static bool s_hotspot_queue_enabled;
+static bool record_hotspot_client(const uint8_t mac[AP_MAC_LEN],
+                                  uint16_t aid,
+                                  uint8_t oldest_mac[AP_MAC_LEN],
+                                  uint16_t *out_oldest_aid) {
+ (void)mac;(void)aid;(void)oldest_mac;(void)out_oldest_aid;return false;
+}
+static void remove_hotspot_client(const uint8_t mac[AP_MAC_LEN]) { (void)mac; }
+static void evict_hotspot_client(const uint8_t mac[AP_MAC_LEN], uint16_t aid) {
+ (void)mac;(void)aid;
 }
 '''
 worker_state = c5[c5.index('typedef struct {\n  char ssid[SSID_MAX_LEN + 1];'):c5.index('static wifi_ap_record_t *s_stored_aps')]

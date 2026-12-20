@@ -77,16 +77,30 @@ WebUI unit tests and the SDK SDMMC regression before invoking IDF or compiling
 firmware. Any failing suite or missing dependency blocks compilation (nonzero
 exit); existing build artifacts are left untouched and must not be mistaken for
 a fresh build. Without `--test`, the existing build behavior is unchanged.
-Tests use the caller's Python/Node/native compiler environment; activate the test
-venv below first. UI/image tests additionally require `pypng`, `lz4`, `Pillow`
+Tests automatically use the project's `.git/highboy-tools/tests` Python environment
+when prepared by setup; otherwise they validate the caller's Python environment
+(for example in CI). Node and native tools are resolved from PATH. UI/image tests additionally require `pypng`, `lz4`, `Pillow`
 and `numpy`. UI tests require the pinned LVGL dependency already resolved; a
-fresh checkout must prepare dependencies first. No test dependency is installed
-silently. Hardware acceptance, RF transmissions, device flashing and unregistered
+fresh checkout must prepare dependencies first. The gate checks Python imports, native libraries through `pkg-config`, and build
+tools before starting suites. Homebrew library prefixes are exposed automatically
+without replacing explicit `PKG_CONFIG_PATH` entries. Missing dependencies stop
+the gate immediately and identify the Python interpreter in use. No test
+dependency is installed silently. Hardware acceptance, RF transmissions, device flashing and unregistered
 experimental/app scripts are not part of this offline gate.
 
 
 `tools/highboy/test.command` runs every registered group and returns nonzero if
-any group fails. Groups include compiled production code with SDK/HAL fixtures,
+any group fails. Each group prints its command before running and its exit status
+on failure. Some negative tests deliberately print path, allocation or I/O errors;
+the assertions and process exit status determine success, not the word "error".
+The full gate saves one log per suite in a unique temporary directory, prints
+PASS/FAIL for every suite at the end and repeats failed Host/UI group names.
+Live terminal output highlights RUN in cyan, PASS in green, failures in red and
+warnings in yellow. The per-suite logs stay plain text. Redirected output,
+`TERM=dumb` and a nonempty `NO_COLOR` disable colors. These colors describe test
+status; expected error messages inside negative tests do not become test failures.
+SDMMC runs last by design; a failure reported after it can originate in an earlier
+suite. Log-write failures also block the build. Groups include compiled production code with SDK/HAL fixtures,
 static contracts and JavaScript tests; this is not a hardware coverage percentage.
 The shared-scroll regression targets `ui_scroll.c`, not the removed custom menu
 scrollbar. Real LVGL layout checks remain separate in `test_ui_components.py`.
@@ -96,7 +110,14 @@ They exercise screen teardown and allocation failures with mocked services;
 passing them does not demonstrate hardware radio, audio or OTA operation.
 
 Prepare a Python environment explicitly; the runner does not install packages or
-silently skip missing dependencies. On macOS with Homebrew:
+silently skip missing dependencies. `./tools/setup.sh --tests` installs the Python
+test requirements into `.git/highboy-tools/tests` (the shared Git directory in
+worktrees). It checks native libraries but does not install system packages.
+`./tools/build.sh --test` selects that environment automatically, even with another
+venv active. This only affects the test subprocess; it does not alter the calling
+shell or the firmware build’s IDF environment. No manual `source` is required. Port-selection tests isolate noninteractive input explicitly, so running
+from a real terminal never requires choosing a mocked serial port.
+On macOS with Homebrew:
 
 ```sh
 brew install libsodium openssl@3 pkg-config
