@@ -18,7 +18,7 @@
 
 #define WIFI_HOTSPOT_PRESET_SSID        "HighBoy_AP"
 #define WIFI_HOTSPOT_PRESET_PASSWORD    ""
-#define WIFI_HOTSPOT_PRESET_IP          "192.168.4.1"
+#define WIFI_HOTSPOT_PRESET_IP          "172.0.0.1"
 #define WIFI_HOTSPOT_PRESET_MAX_CLIENTS 8
 
 #endif

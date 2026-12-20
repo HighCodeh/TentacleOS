@@ -17,11 +17,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {encodeHotspotPreset,parseHotspotPreset,saveHotspotPreset} from '../src/hotspot.mjs';
-const config={ssid:'Highboy',passwordMode:0,maxClients:4,ip:'192.168.4.1'};
+const config={ssid:'Highboy',passwordMode:0,maxClients:4,ip:'172.0.0.1'};
 test('Hotspot preserves credentials explicitly and validates byte lengths',()=>{
- assert.deepEqual(Array.from(encodeHotspotPreset(config).slice(0,5)),[0,4,7,0,11]);
+ assert.deepEqual(Array.from(encodeHotspotPreset(config).slice(0,5)),[0,4,7,0,9]);
  for(const update of [{ssid:'é'.repeat(17)},{password:'secret'},{passwordMode:1,password:'short'},{maxClients:9},{ip:'1.2.3.999'},{ssid:'A\0B'}])assert.throws(()=>encodeHotspotPreset({...config,...update}));
- const data=new Uint8Array(53);data.set([1,7,4,1,1]);data.set(new TextEncoder().encode('192.168.4.1'),5);data.set(new TextEncoder().encode('Highboy'),21);assert.deepEqual(parseHotspotPreset(data),{ssid:'Highboy',maxClients:4,hasPassword:true,enabled:true,ip:'192.168.4.1'});data[1]=33;assert.throws(()=>parseHotspotPreset(data));
+ const data=new Uint8Array(53);data.set([1,7,4,1,1]);data.set(new TextEncoder().encode('172.0.0.1'),5);data.set(new TextEncoder().encode('Highboy'),21);assert.deepEqual(parseHotspotPreset(data),{ssid:'Highboy',maxClients:4,hasPassword:true,enabled:true,ip:'172.0.0.1'});data[1]=33;assert.throws(()=>parseHotspotPreset(data));
 });
 test('Hotspot save waits for persistence and never retries the mutation',async()=>{
  const calls=[];let polls=0;const link={command:async(_,op)=>{calls.push(op);return op===0x78?Uint8Array.of(1,0,0,0):Uint8Array.of(Number(++polls===1),0,0,0,0,0);}};

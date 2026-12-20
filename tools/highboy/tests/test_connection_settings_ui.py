@@ -54,6 +54,11 @@ write("freertos/FreeRTOS.h", """typedef int portMUX_TYPE;
 """)
 write("esp_log.h", "#define ESP_LOGI(tag, ...) ((void)(tag))\n#define ESP_LOGE(tag, ...) ((void)(tag))\n")
 write("esp_attr.h", "#define EXT_RAM_BSS_ATTR\n")
+write("esp_netif.h", """#include <stdint.h>
+#include "esp_err.h"
+typedef struct { uint32_t addr; } esp_ip4_addr_t;
+esp_err_t esp_netif_str_to_ip4(const char *text, esp_ip4_addr_t *out);
+""")
 code = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -112,6 +117,7 @@ static void notify(int type, const char *message) { (void)type; (void)message; +
 """
 code += r"""
 #include "connection_settings.h"
+#include "esp_netif.h"
 #include "keyboard_ui.h"
 static connection_settings_status_t mock_status;
 static tos_config_wifi_t mock_wifi;
@@ -144,6 +150,14 @@ esp_err_t connection_settings_request_ble(const tos_config_ble_t *config) {
   assert(!mock_status.is_busy); ++requests; mock_ble = *config;
   mock_status.is_busy = true; mock_status.kind = CONNECTION_SETTINGS_BLE; return ESP_OK;
 }
+esp_err_t esp_netif_str_to_ip4(const char *text, esp_ip4_addr_t *out) {
+  unsigned a, b, c, d;
+  if (sscanf(text, "%u.%u.%u.%u", &a, &b, &c, &d) != 4 ||
+      a > 255 || b > 255 || c > 255 || d > 255)
+    return ESP_ERR_INVALID_ARG;
+  out->addr = 1;
+  return ESP_OK;
+}
 static lv_obj_t *ui_chrome_screen_create(void) {
   lv_obj_t *root = lv_obj_create(NULL);
   lv_obj_set_style_bg_color(root, current_theme.screen_base, 0);
@@ -169,7 +183,8 @@ static void send(int button) {
 }
 static void check_layout(void) {
   lv_obj_update_layout(s_screen);
-  assert(s_menu.item_count == CONNECTION_RADIO_COUNT);
+  unsigned expected = s_kind == CONNECTION_SETTINGS_WIFI ? CONNECTION_RADIO_COUNT : CONNECTION_RADIO_COUNT - 1;
+  assert(s_menu.item_count == expected);
   lv_obj_t *labels[] = {s_menu.items[s_menu.selected], s_menu.hint_label};
   lv_obj_scroll_to_view(s_menu.items[s_menu.selected], LV_ANIM_OFF);
   lv_obj_update_layout(s_screen);
@@ -211,7 +226,14 @@ int main(void) {
       mock_wifi = (tos_config_wifi_t){.enabled=false, .ap={.ssid="Highboy", .password="original", .max_conn=8}};
       mock_ble = (tos_config_ble_t){.name="Highboy",.max_conn=3,.advertising=true};
       ui_connection_radio_wifi_open(); check_layout();
-      unsigned before = requests; send(INPUT_BTN_OK); assert(s_wifi.enabled && !mock_wifi.enabled);
+      assert(strstr(lv_label_get_text(s_menu.val_labels[CONNECTION_RADIO_GATEWAY]), "172.0.0.1"));
+      select_row(CONNECTION_RADIO_GATEWAY); send(INPUT_BTN_RIGHT);
+      assert(s_gateway_mode == 1U && !strcmp(s_wifi.ap.ip_addr, "192.168.4.1"));
+      send(INPUT_BTN_RIGHT); assert(s_gateway_mode == 2U);
+      send(INPUT_BTN_OK); assert(editor.max_chars == 15); set_text("10.0.0.1");
+      assert(!strcmp(s_wifi.ap.ip_addr, "10.0.0.1")); check_layout();
+      select_row(CONNECTION_RADIO_POWER); unsigned before = requests; send(INPUT_BTN_OK);
+      assert(s_wifi.enabled && !mock_wifi.enabled);
       select_row(CONNECTION_RADIO_LIMIT); send(INPUT_BTN_RIGHT); assert(s_wifi.ap.max_conn == 1);
       send(INPUT_BTN_LEFT); assert(s_wifi.ap.max_conn == 8);
       select_row(CONNECTION_RADIO_NAME); send(INPUT_BTN_OK);

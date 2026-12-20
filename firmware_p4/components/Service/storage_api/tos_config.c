@@ -53,7 +53,7 @@ tos_config_wifi_t g_config_wifi = {
         {
             .ssid = "TentacleOS",
             .password = "12345678",
-            .ip_addr = "192.168.4.1",
+            .ip_addr = "172.0.0.1",
             .max_conn = 4,
             .enabled = true,
         },

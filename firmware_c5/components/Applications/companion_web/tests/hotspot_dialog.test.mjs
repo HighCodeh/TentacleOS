@@ -36,7 +36,7 @@ function fixture(command){
  return {body,timers,link,restore(){Object.assign(globalThis,old);}};
 }
 const settle=async()=>{await turn();await turn();};
-function info(){const data=new Uint8Array(53);data.set([1,7,4,1,1]);data.set(new TextEncoder().encode('192.168.4.1'),5);data.set(new TextEncoder().encode('Highboy'),21);return data;}
+function info(){const data=new Uint8Array(53);data.set([1,7,4,1,1]);data.set(new TextEncoder().encode('172.0.0.1'),5);data.set(new TextEncoder().encode('Highboy'),21);return data;}
 test('Hotspot form reads saved preferences and confirms persistence before success',async()=>{
  let saved;const calls=[],env=fixture(async(_,op,data)=>{calls.push(op);if(op===0x77)return info();if(op===0x78){saved=data;return Uint8Array.of(1,0,0,0);}return new Uint8Array(6);});
  try{const done=showHotspotSettings(env.link),dialog=env.body.children[0];await settle();assert.deepEqual(calls,[0x77]);assert.equal(dialog.querySelector('[data-password]').disabled,true);assert.equal(dialog.querySelector('[data-ssid]').value,'Highboy');dialog.querySelector('form').onsubmit({preventDefault(){}});await settle();assert.deepEqual(calls,[0x77,0x78,0x79]);assert.equal(saved[0],0);assert.equal(saved[3],0);assert.match(dialog.querySelector('[data-status]').textContent,/Saved. Restart/);dialog.querySelector('[data-close]').onclick();await done;}finally{env.restore();}

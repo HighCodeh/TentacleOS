@@ -22,7 +22,10 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 The root contains Connect to network, Hotspot, Scan & Recon,
 Packet capture and Authorized tests. Scan & Recon groups network surveys, ESP
 scan, channel analysis, signal location, client/target/probe observation, deauth
-monitoring, port scanning and GPS wardriving. Authorized tests contains Evil Twin and Deauth & frame tests. Packet capture
+monitoring, port scanning and GPS wardriving. Authorized tests contains Captive
+Portal and Deauth & frame tests. Captive Portal contains Evil Twin and Common
+Portal. Common Portal asks for the SSID to advertise and starts the same captive
+portal without cloning a target BSSID. Packet capture
 contains Handshake capture and raw/beacon/EAPOL PCAP modes, with separate sections
 for live monitoring and capture to SD. BACK returns to the owning group, preserving its selection.
 SSID notebook stores editable names, not saved connection credentials. Previously
@@ -42,35 +45,112 @@ on BACK and contains no external-network connection shortcut.
 
 ## Evil Twin captive portal templates
 
+Captive-portal infrastructure is owned by the C5 `Service/wifi/captive_portal`
+service. Applications provide their HTTP routes and portal-page handler; the
+service owns DHCP option 114, the UDP DNS listener, HTTP probe routing and the
+start/stop lifecycle. DNS returns the AP address only for `A`/`ANY` queries and
+returns an empty successful answer for other record types, so `AAAA` and HTTPS
+record probes are not answered with an invalid IPv4 record. The Android HTTPS
+probe names `www.google.com` and `play.googleapis.com` receive NXDOMAIN so a
+failed TLS connection to the AP cannot suppress the cleartext probe. The portal
+temporarily uses `172.0.0.1` as its AP gateway and restores the configured AP
+address when it stops. Known Android, Windows, Firefox and Apple probe paths
+are registered explicitly: paths such as `/generate_204`, `/connecttest.txt`
+and `/ncsi.txt` return an HTTP 302 to the portal, while
+`/hotspot-detect.html` returns a 200 HTML meta-refresh. The service also registers
+`/.well-known/captive-portal`, returns the Android Captive Portal API JSON, and
+advertises that API URL through DHCP option 114. HTTPS for external probe
+domains is not intercepted because the firmware has no certificate for those
+names. Unknown probe paths are matched using the same fallback markers as Bruce
+(`detectportal`, `connecttest`, `success`, `generate`, `msftconnecttest`,
+`clients3.google.com`, `ncsi`, `nmcheck`, `gnome`, `ubuntu`, `canonical`,
+`networkcheck` and `hotspot`) and receive the same HTTP 302 response.
+
+The AP browser is live: select a visible network directly in the standard scan
+screen with OK; the selected SSID and BSSID are passed to C5. C5 clones that
+BSSID for the portal AP and restores the previous AP mode, configuration and
+MAC when the portal stops, including when leaving the screen, so later scans
+can use the radio again.
+
+Common Portal uses the same captive-portal and template flow without a target
+network. Its screen asks for the SSID to advertise, and C5 starts the AP with
+that name while retaining its configured AP MAC; no scanned SSID or BSSID is
+used.
+
+While either temporary portal is active, the P4 dashboard shows the number of
+connected stations and keeps the detailed station records internal to the
+service. The C5 maintains a FIFO of temporary portal stations with a logical
+limit of four. It configures the AP
+driver for one additional association so a new station can be observed; when
+the logical limit is exceeded, the oldest station is deauthenticated and the
+new station keeps its place. This queue policy is disabled when the portal
+stops and does not change the normal configured hotspot.
+
 The Evil Twin screen (`SCREEN_WIFI_EVIL_TWIN`) lets the user choose between:
 
 - **Default (C5 Flash):** fixed responsive UTF-8 HTML templates bundled in C5 flash
   (`firmware_c5/assets/html/captive_portal/evil_twin_index.html` and
   `evil_twin_thank_you.html`, mirrored in `firmware_p4/assets/html/captive_portal/`
   for first-boot SD provisioning).
-- **Custom (microSD):** standalone UTF-8 `.html` or `.htm` files placed in
-  `/sdcard/wifi/captive_portal/templates/` (`TOS_PATH_CAPTIVE_TMPL`). Non-HTML
-  files (e.g., `.zip`, images), dotfiles/macOS `._*` metadata, directories,
-  empty files, files over 64 KiB, binary files containing NUL bytes and
-  non-UTF-8 files (e.g., Latin-1/Windows-1252) are filtered out via streaming
-  RFC 3629 UTF-8 validation. The screen scans the directory asynchronously on a
-  worker task (`Loading templates...`, cancellable with BACK; the worker checks
-  cancellation between directory entries and SD read chunks), loads up to 1024
-  valid entries in PSRAM retaining the alphabetically first ones if truncated,
-  reports skipped invalid `.html`/`.htm` files, and paginates with LEFT/RIGHT
-  (19 entries per page). Users pick the login HTML first and then either a
-  custom thank-you HTML (paired `*_thank_you`, `*_thanks` or `*_obrigado` files
-  are preselected, jumping to their page) or the C5 flash default.
+- **Custom (microSD):** template folders are placed in
+  `/sdcard/wifi/captive_portal/templates/` (`TOS_PATH_CAPTIVE_TMPL`), for
+  example `feijao/index.html` and `feijao/thank_you.html`. The picker displays
+  only the folder name (`feijao`). A folder is listed when its `index.html` is
+  a non-empty, valid UTF-8 file no larger than 64 KiB; `thank_you.html` is
+  optional and is used only when it passes the same validation. Hidden folders,
+  path-like names, invalid or missing index files, binary files containing NUL
+  bytes and non-UTF-8 files (e.g., Latin-1/Windows-1252) are filtered out via
+  streaming RFC 3629 UTF-8 validation. The screen scans the directory
+  asynchronously on a worker task (`Loading templates...`, cancellable with
+  BACK; the worker checks cancellation between directory entries and SD read
+  chunks), loads up to 1024 valid folders in PSRAM retaining the alphabetically
+  first ones if truncated, reports skipped invalid templates, and paginates
+  with LEFT/RIGHT (19 entries per page). Users choose the folder's custom
+  `thank_you.html` or the C5 flash default after selecting the template.
 
 Custom pages only replace the login (`GET /`) and thank-you (`POST /submit`
-response) screens. A custom login page submits `POST /submit` with a `password`
-field (`application/x-www-form-urlencoded`, URL-decoded including UTF-8
-sequences). P4 validates files before upload, and C5 repeats strict UTF-8/NUL
-validation when the complete upload arrives. The HTTP server always replies with
-`text/html; charset=utf-8` for
-portal pages and `application/json; charset=utf-8` for the fixed `GET /passwords`
-endpoint (loopback-only; in-RAM capture list on C5; P4 pulls captured passwords over SPI and
-persists them to `/sdcard/wifi/captive_portal/passwords.json`).
+response) screens. The embedded default login keeps the `password` field, while
+a custom page may submit any number of named controls through `POST /submit`
+(`application/x-www-form-urlencoded`, URL-decoded including UTF-8 sequences).
+Text, password, date and other browser input types arrive as string values; the
+control's `name` becomes the JSON property. There is no password-only schema.
+The C5 stores each complete submission temporarily in PSRAM as a JSON object.
+`GET /subs` returns the temporary submissions as a JSON array and is
+loopback-only. P4 pulls each submission over SPI and appends it to
+`/sdcard/wifi/loot/captive_portal/subs.json`, preserving earlier submissions. P4
+validates files before upload, and C5 repeats strict UTF-8/NUL validation when
+the complete upload arrives. The HTTP server always replies with
+`text/html; charset=utf-8` for portal pages and
+`application/json; charset=utf-8` for `/subs`.
+After the thank-you response is shown, the portal requests that its captive
+browser window close after three seconds. The operating system may ignore this
+request when the window was not opened by script.
+
+For example, a custom `index.html` can submit several fields in one request:
+
+```html
+<form action="/submit" method="post" accept-charset="UTF-8">
+  <input name="first_name" type="text" required>
+  <input name="last_name" type="text" required>
+  <input name="birth_date" type="date" required>
+  <input name="password" type="password" required>
+  <button type="submit">Continuar</button>
+</form>
+```
+
+The resulting entry in `subs.json` is an object such as:
+
+```json
+{
+  "first_name": "Ana",
+  "last_name": "Silva",
+  "birth_date": "1990-01-01",
+  "password": "exemplo"
+}
+```
+
+Add another field by adding another control with a unique `name`; its value is
+stored in the same object. Multiple submissions are appended to the JSON array.
 See [the wire contract](../host_link/wifi-commands.md#evil-twin-portal-template-upload).
 
 ## Capture while Companion owns the AP
@@ -657,7 +737,9 @@ hopping, and JSON config persistence directly on the esp-idf Wi-Fi driver.
 - **Initialization/Deinitialization:** NVS, Netif, default event loop + handlers,
   and the Wi-Fi driver, brought up in `WIFI_MODE_APSTA`.
 - **Access Point (AP):** Configurable SSID, password, max connections, custom
-  static IP (default `192.168.4.1`), DHCP server.
+  static IP (default `172.0.0.1`), DHCP server. Settings → Connections → Wi-Fi
+  exposes exactly three gateway choices: `172.0.0.1`, `192.168.4.1` and
+  `Custom` (with an IPv4 editor).
 - **Scanning:** Active scan storing up to `WIFI_SCAN_LIST_SIZE` results.
 - **Station (STA):** Joins external networks.
 - **Promiscuous Mode / Channel Hopping:** Low-level capture plus a background task
@@ -1240,7 +1322,7 @@ it off before following this menu path.
 
 The Hotspot screen and USB Ethernet sharing use the shared firmware preset in
 `firmware_p4/components/Service/wifi/include/wifi_hotspot_preset.h`. Its current
-values are `HighBoy_AP`, open authentication, `192.168.4.1` and eight clients.
+values are `HighBoy_AP`, open authentication, `172.0.0.1` and eight clients.
 See [Ethernet sharing](../ethernet_share/README.md) for application and persistence.
 
 ## CPU buffer memory placement

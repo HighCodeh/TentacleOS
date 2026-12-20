@@ -19,6 +19,7 @@
 #include <stdio.h>
 
 #include "esp_attr.h"
+#include "esp_netif.h"
 #include "esp_log.h"
 
 #include "connection_settings.h"
@@ -29,9 +30,12 @@
 #include "ui_chrome.h"
 #include "ui_manager.h"
 
-#define SETTINGS_REFRESH_MS    100
-#define SETTINGS_NUMBER_LENGTH 4
-#define SETTINGS_SSID_LENGTH   32
+#define SETTINGS_REFRESH_MS      100
+#define SETTINGS_NUMBER_LENGTH   4
+#define SETTINGS_SSID_LENGTH     32
+#define SETTINGS_GATEWAY_LENGTH  15
+#define SETTINGS_GATEWAY_DEFAULT "172.0.0.1"
+#define SETTINGS_GATEWAY_LEGACY  "192.168.4.1"
 
 static const char *TAG = "CONNECTION_RADIO_UI";
 
@@ -40,6 +44,7 @@ typedef enum {
   CONNECTION_RADIO_NAME,
   CONNECTION_RADIO_LIMIT,
   CONNECTION_RADIO_OPTION,
+  CONNECTION_RADIO_GATEWAY,
   CONNECTION_RADIO_STATUS,
   CONNECTION_RADIO_COUNT
 } connection_radio_row_t;
@@ -55,6 +60,7 @@ static bool s_is_open;
 static bool s_is_dirty;
 static bool s_exit_requested;
 static bool s_has_result;
+static unsigned s_gateway_mode;
 static uint32_t s_revision;
 static const char *s_result;
 
@@ -66,6 +72,9 @@ static void edit_text(connection_radio_row_t row);
 static void submitted(const char *text, void *context);
 static void changed(void);
 static bool save_changes(void);
+static unsigned gateway_mode_from_ip(const char *ip_addr);
+static void set_gateway_mode(unsigned mode);
+static void edit_gateway(void);
 
 void ui_connection_radio_wifi_open(void) {
   open(CONNECTION_SETTINGS_WIFI);
@@ -102,6 +111,9 @@ static void open(connection_settings_kind_t kind) {
   s_exit_requested = false;
   s_has_result = false;
   connection_settings_get_config(&s_wifi, &s_ble);
+  if (s_wifi.ap.ip_addr[0] == '\0')
+    snprintf(s_wifi.ap.ip_addr, sizeof(s_wifi.ap.ip_addr), "%s", SETTINGS_GATEWAY_DEFAULT);
+  s_gateway_mode = gateway_mode_from_ip(s_wifi.ap.ip_addr);
   connection_settings_status_t status;
   connection_settings_get_status(&status);
   s_revision = status.has_result && status.kind == kind ? status.revision - 1 : status.revision;
@@ -125,10 +137,12 @@ static void open(connection_settings_kind_t kind) {
     menu_component_add_selector(&s_menu, NULL, "Password", "");
   else
     menu_component_add_toggle(&s_menu, NULL, "Visible", s_ble.advertising);
+  if (is_wifi)
+    menu_component_add_selector(&s_menu, NULL, "Gateway", SETTINGS_GATEWAY_DEFAULT);
   lv_obj_t *status_row = menu_component_add_item(&s_menu, NULL, "Saved settings");
   s_status_label = status_row != NULL ? lv_obj_get_child(status_row, 0) : NULL;
-  if (s_menu.screen == NULL || s_menu.item_count != CONNECTION_RADIO_COUNT ||
-      s_status_label == NULL)
+  unsigned expected_items = is_wifi ? CONNECTION_RADIO_COUNT : CONNECTION_RADIO_COUNT - 1U;
+  if (s_menu.screen == NULL || s_menu.item_count != expected_items || s_status_label == NULL)
     goto cleanup;
   lv_obj_add_event_cb(s_screen, deleted, LV_EVENT_DELETE, NULL);
   s_timer = lv_timer_create(refresh, SETTINGS_REFRESH_MS, NULL);
@@ -197,7 +211,12 @@ static void refresh(lv_timer_t *timer) {
   if (is_wifi)
     menu_component_set_selector_value(
         &s_menu, CONNECTION_RADIO_OPTION, s_wifi.ap.password[0] ? "********" : "Open network");
-  else
+  if (is_wifi) {
+    const char *gateway = s_gateway_mode == 0U   ? SETTINGS_GATEWAY_DEFAULT
+                          : s_gateway_mode == 1U ? SETTINGS_GATEWAY_LEGACY
+                                                 : "Custom";
+    menu_component_set_selector_value(&s_menu, CONNECTION_RADIO_GATEWAY, gateway);
+  } else
     menu_component_set_toggle(&s_menu, CONNECTION_RADIO_OPTION, s_ble.advertising);
   bool radio_change = s_is_dirty && (!actual.is_known || desired != is_on);
   const char *text = status.is_busy ? "Applying..."
@@ -239,9 +258,16 @@ static void submitted(const char *text, void *context) {
   connection_radio_row_t row = (connection_radio_row_t)(intptr_t)context;
   size_t length = strlen(text);
   bool is_password = row == CONNECTION_RADIO_OPTION;
+  bool is_gateway = row == CONNECTION_RADIO_GATEWAY;
   size_t maximum = is_password                          ? CONNECTION_SETTINGS_PASSWORD_MAX
+                   : is_gateway                         ? SETTINGS_GATEWAY_LENGTH
                    : s_kind == CONNECTION_SETTINGS_WIFI ? SETTINGS_SSID_LENGTH
                                                         : CONNECTION_SETTINGS_NAME_MAX;
+  esp_ip4_addr_t gateway_ip;
+  if (is_gateway && (esp_netif_str_to_ip4(text, &gateway_ip) != ESP_OK || length == 0)) {
+    notify(NOTIFY_WARNING, "Gateway must be a valid IPv4 address");
+    return;
+  }
   if (length > maximum || (!is_password && length == 0) ||
       (is_password && length != 0 && length < CONNECTION_SETTINGS_PASSWORD_MIN)) {
     notify(NOTIFY_WARNING,
@@ -249,9 +275,12 @@ static void submitted(const char *text, void *context) {
     return;
   }
   char *destination = is_password                          ? s_wifi.ap.password
+                      : is_gateway                         ? s_wifi.ap.ip_addr
                       : s_kind == CONNECTION_SETTINGS_WIFI ? s_wifi.ap.ssid
                                                            : s_ble.name;
   memcpy(destination, text, length + 1);
+  if (is_gateway)
+    s_gateway_mode = 2U;
   changed();
 }
 
@@ -272,6 +301,34 @@ static void edit_text(connection_radio_row_t row) {
       .mode = is_password ? KEYBOARD_PASSWORD : KEYBOARD_TEXT,
   };
   keyboard_open_config(&editor, submitted, (void *)(intptr_t)row);
+}
+
+static unsigned gateway_mode_from_ip(const char *ip_addr) {
+  if (ip_addr != NULL && strcmp(ip_addr, SETTINGS_GATEWAY_LEGACY) == 0)
+    return 1U;
+  if (ip_addr == NULL || ip_addr[0] == '\0' || strcmp(ip_addr, SETTINGS_GATEWAY_DEFAULT) == 0)
+    return 0U;
+  return 2U;
+}
+
+static void set_gateway_mode(unsigned mode) {
+  s_gateway_mode = mode;
+  if (mode == 0U)
+    snprintf(s_wifi.ap.ip_addr, sizeof(s_wifi.ap.ip_addr), "%s", SETTINGS_GATEWAY_DEFAULT);
+  else if (mode == 1U)
+    snprintf(s_wifi.ap.ip_addr, sizeof(s_wifi.ap.ip_addr), "%s", SETTINGS_GATEWAY_LEGACY);
+  changed();
+}
+
+static void edit_gateway(void) {
+  keyboard_config_t editor = {
+      .title = "Hotspot gateway IPv4",
+      .initial = s_wifi.ap.ip_addr[0] != '\0' ? s_wifi.ap.ip_addr : SETTINGS_GATEWAY_DEFAULT,
+      .max_chars = SETTINGS_GATEWAY_LENGTH,
+      .min_chars = 7,
+      .mode = KEYBOARD_TEXT,
+  };
+  keyboard_open_config(&editor, submitted, (void *)(intptr_t)CONNECTION_RADIO_GATEWAY);
 }
 
 static void input(const input_event_t *event, void *context) {
@@ -335,6 +392,13 @@ static void input(const input_event_t *event, void *context) {
     } else if (selected == CONNECTION_RADIO_OPTION && !is_wifi && is_change) {
       s_ble.advertising = !s_ble.advertising;
       changed();
+    } else if (selected == CONNECTION_RADIO_GATEWAY && is_wifi && is_change) {
+      if (is_ok)
+        edit_gateway();
+      else {
+        unsigned next = (s_gateway_mode + (event->button == INPUT_BTN_RIGHT ? 1U : 2U)) % 3U;
+        set_gateway_mode(next);
+      }
     } else if ((selected == CONNECTION_RADIO_NAME ||
                 (selected == CONNECTION_RADIO_OPTION && is_wifi)) &&
                is_ok) {
