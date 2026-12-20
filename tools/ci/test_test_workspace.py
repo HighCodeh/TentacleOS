@@ -51,6 +51,7 @@ class TestWorkspaces(unittest.TestCase):
                             "TMP": str(self.foreign), "TEMP": str(self.foreign),
                             "WORKSPACE_REPORT": str(self.report)}
         self.environment.pop("HIGHBOY_TEST_WORKSPACE", None)
+        self.environment.pop("HIGHBOY_TEST_STOP_GRACE", None)
 
     def execute(self, command, expected=0):
         result = subprocess.run([sys.executable, str(MANAGER), "--", *command],
@@ -207,6 +208,71 @@ sys.exit(subprocess.call([sys.executable,sys.argv[1],'--',sys.executable,'-c',
             with self.assertRaises(PermissionError):
                 manager.run(["unused"])
             spawn.assert_not_called()
+
+    def test_nested_owner_obeys_parent_stop_budget(self):
+        code = """
+import json,os,signal,sys,time
+from pathlib import Path
+signal.signal(signal.SIGTERM,signal.SIG_IGN)
+signal.signal(signal.SIGINT,signal.SIG_IGN)
+report=Path(sys.argv[2])
+ready=report.with_suffix('.ready')
+ready.write_text(json.dumps({'workspace':sys.argv[1],'group':os.getpgrp()}))
+ready.replace(report)
+time.sleep(60)
+"""
+        bridge = """
+import runpy,sys
+from pathlib import Path
+sys.path.insert(0,str(Path(sys.argv[1]).parent))
+import test_workspace
+test_workspace.STOP_TIMEOUT *= 2
+sys.argv=[sys.argv[1],'--',sys.executable,'-c',sys.argv[2],chr(123)+'workspace}',sys.argv[3]]
+runpy.run_path(sys.argv[0],run_name='__main__')
+"""
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=signum):
+                self.report.unlink(missing_ok=True)
+                process = subprocess.Popen([sys.executable, str(MANAGER), "--", sys.executable,
+                    "-c", bridge, str(ROOT / "tools/highboy/ui_test_workspace.py"), code, str(self.report)],
+                    env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                completed = False
+                try:
+                    deadline = time.monotonic() + 10
+                    while not self.report.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue(self.report.exists(), "Nested child did not start")
+                    report = json.loads(self.report.read_text())
+                    process.send_signal(signum)
+                    output, errors = process.communicate(timeout=12)
+                    completed = True
+                    self.assertEqual(process.returncode, 128 + signum, output + errors)
+                    self.assertIn("Temporary UI workspace removed.", output)
+                    self.assertIn("Temporary test workspace removed.", output)
+                    self.assertFalse(Path(report["workspace"]).exists())
+                    self.assertEqual(self.sentinel.read_text(), "caller-owned")
+                finally:
+                    if not completed:
+                        if self.report.exists():
+                            report = json.loads(self.report.read_text())
+                            try:
+                                os.killpg(report["group"], signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            shutil.rmtree(report["workspace"], ignore_errors=True)
+                        if process.poll() is None:
+                            process.terminate()
+                        process.communicate(timeout=15)
+
+    def test_invalid_stop_budget_does_not_allocate_or_launch(self):
+        for value in ("0", "-1", "nan", "inf", "6", "invalid"):
+            with self.subTest(value=value), patch.dict(os.environ, {manager.STOP_GRACE_ENV: value}), \
+                 patch.object(manager.tempfile, "TemporaryDirectory") as allocate, \
+                 patch.object(manager.subprocess, "Popen") as spawn:
+                with self.assertRaises(ValueError):
+                    manager.run(["unused"])
+                allocate.assert_not_called()
+                spawn.assert_not_called()
 
     def test_unsupported_platform_explains_wsl_before_any_allocation(self):
         for platform in ("win32", "cygwin"):

@@ -183,7 +183,13 @@ see the [visual validation procedure](../../.agents/skills/tentacleos-ui/referen
 
 On interruption the helper signals its isolated child process group, waits for
 termination and then removes only its own workspace. Concurrent runs use
-different directories. A forced kill of the helper itself, power loss or OS
+different directories. Nested helpers inherit a shorter shutdown grace period
+(half of their parent's budget), so the UI owner can stop its isolated child
+group and remove its workspace before the outer runner escalates to SIGKILL.
+The wait loop and final cleanup share one deadline; cleanup does not restart
+the grace period after an interruption. The workspace regressions cover SIGINT
+and SIGTERM with a nested owner configured for a longer local timeout and a
+child ignoring both signals. A forced kill of the helper itself, power loss or OS
 crash cannot execute cleanup. Using `/tmp` also makes leftovers eligible for
 the system's boot/temporary-file cleanup, but its policy depends on the OS and
 distribution configuration; the runner does not alter that policy. Previously

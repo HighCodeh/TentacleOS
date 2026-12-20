@@ -16,6 +16,7 @@
 
 """Run an offline test command in an owned /tmp workspace."""
 import argparse
+import math
 import os
 from pathlib import Path
 import signal
@@ -26,6 +27,7 @@ import time
 
 PLACEHOLDER = "{workspace}"
 STOP_TIMEOUT = 5
+STOP_GRACE_ENV = "HIGHBOY_TEST_STOP_GRACE"
 
 
 def signal_group(process, signum):
@@ -48,6 +50,9 @@ def run(command, *, prefix="highboy-tests.", label="test", on_exit=None):
         raise ValueError("The test toolchain requires macOS/Linux; on Windows use WSL and its /tmp.")
     if not command:
         raise ValueError("a test command is required after --")
+    stop_timeout = float(os.environ.get(STOP_GRACE_ENV, STOP_TIMEOUT))
+    if not math.isfinite(stop_timeout) or not 0 < stop_timeout <= STOP_TIMEOUT:
+        raise ValueError(f"{STOP_GRACE_ENV} must be finite, positive and at most {STOP_TIMEOUT}")
     interrupted = 0
     stop_at = None
     process = None
@@ -55,7 +60,7 @@ def run(command, *, prefix="highboy-tests.", label="test", on_exit=None):
     def interrupt(signum, _frame):
         nonlocal interrupted, stop_at
         if not interrupted:
-            interrupted, stop_at = signum, time.monotonic() + STOP_TIMEOUT
+            interrupted, stop_at = signum, time.monotonic() + stop_timeout
         if process is not None:
             signal_group(process, signum)
 
@@ -71,7 +76,8 @@ def run(command, *, prefix="highboy-tests.", label="test", on_exit=None):
                     return 128 + interrupted
                 environment = {**os.environ, "HIGHBOY_TEST_WORKSPACE": str(workspace),
                                "TMPDIR": str(workspace), "TMP": str(workspace),
-                               "TEMP": str(workspace)}
+                               "TEMP": str(workspace),
+                               STOP_GRACE_ENV: str(stop_timeout / 2)}
                 process = subprocess.Popen(arguments, env=environment, start_new_session=True)
                 if interrupted:
                     signal_group(process, interrupted)
@@ -86,7 +92,8 @@ def run(command, *, prefix="highboy-tests.", label="test", on_exit=None):
             finally:
                 if process is not None:
                     signal_group(process, signal.SIGTERM)
-                    deadline = time.monotonic() + STOP_TIMEOUT
+                    # Nested owners must finish before their parent can kill this group.
+                    deadline = stop_at if stop_at is not None else time.monotonic() + stop_timeout
                     while group_exists(process) and time.monotonic() < deadline:
                         process.poll()
                         time.sleep(0.05)
