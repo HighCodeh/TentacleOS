@@ -156,6 +156,37 @@ project `CMakeLists.txt`. Existing examples: `Applications/gameboy`,
   tests and documentation links together. Reconfigure and build affected targets;
   do not rely on an old build's source glob or a successful compile alone.
 
+## Firmware regression tests and runner registration — mandatory
+
+Every new function in a firmware `.c` file and every new or changed firmware
+behavior must have automated regression coverage in the same change. Create or
+extend a runnable test for the affected subsystem; exercising a function through
+its public behavior is valid and does not require one separate test file per
+function. Test production code wherever possible instead of reimplementing its
+logic in a fixture or only checking that source text contains a symbol.
+
+Register every new test runner in the appropriate suite (`tools/highboy/test.command`
+for host tests or `tools/highboy/test_ui.command` for native UI tests). New suites
+must also be registered in `tools/highboy/test_all.command`, reached by
+`./tools/build.sh --test`. An unregistered standalone test does not satisfy this
+requirement. Failures must propagate as nonzero exit codes through every runner
+and block firmware compilation; never silently skip required dependencies or
+disable assertions to obtain a passing build.
+
+Cover the broadest meaningful set of scenarios for the change: normal operation,
+boundary values, malformed inputs, allocation and dependency failures, timeouts,
+cancellation, repeated entry/exit, partial initialization, resource cleanup,
+concurrent access and stale callbacks where applicable. Add a regression case
+that reproduces each fixed bug. Verify observable outcomes and ownership/resource
+invariants, not just successful calls. Keep cases deterministic and bounded;
+document explicit mocks and avoid claims of exhaustive coverage.
+
+Run the affected tests and verify their registration and failure propagation.
+Offline runners must not access real devices, transmit RF, flash firmware or
+require interactive selection. Hardware-only acceptance remains separate and
+must be reported as unverified when unavailable, with the required follow-up.
+At completion, identify the tests run, results and remaining coverage limitations.
+
 ## Companion feature parity — mandatory
 
 Whenever a user-facing firmware feature is added or changed, maintain parity in
