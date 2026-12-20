@@ -98,6 +98,20 @@ Config: `.clang-format` — LLVM base, 2-space indent, 100-column limit, pointer
 
 ## Commit Messages
 
+Whenever the user asks to commit, organize the authorized changes into coherent,
+independently reviewable commits by logical purpose. This is the default for a
+commit request; do not wait for a separate request to modularize the commits.
+Separate unrelated fixes/features instead of collecting the whole worktree into
+one commit. Keep each commit consistent: implementation, its regression tests,
+required documentation and coordinated P4/C5 contract edits belong together.
+Do not split mechanically by file or architecture layer, leave an intermediate
+commit broken, or manufacture multiple commits for one indivisible change.
+
+Inspect existing staged changes and stage only the intended paths/hunks for each
+commit. Preserve unrelated user work. Follow any explicit grouping requested by
+the user, use the message convention below, and report the resulting commits.
+An instruction to document this workflow is not itself a request to commit.
+
 Conventional Commits enforced by git hook and CI. Format: `<type>(<scope>): <description>`
 
 Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`, `revert`, `delete`, `deleted`, `remove`, `removed`, `diag`, `tweak`
