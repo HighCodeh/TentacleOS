@@ -72,6 +72,14 @@ BSSID for the portal AP and restores the previous AP mode, configuration and
 MAC when the portal stops, including when leaving the screen, so later scans
 can use the radio again.
 
+When Evil Twin is started from a selected AP, its channel is also passed to C5.
+The portal AP is started on that channel and the existing C5 deauther sends
+periodic broadcast deauthentication frames for the selected BSSID while the
+portal session is active. The nominal interval is 100 ms. The worker uses an
+explicit PSRAM-capable task stack, stops on channel-driver errors, and is
+fully retired before the AP is restored. Common Portal has no target BSSID and
+does not send deauth.
+
 Common Portal uses the same captive-portal and template flow without a target
 network. Its screen asks for the SSID to advertise, and C5 starts the AP with
 that name while retaining its configured AP MAC; no scanned SSID or BSSID is

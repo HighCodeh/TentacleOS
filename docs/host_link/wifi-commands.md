@@ -138,13 +138,21 @@ close/disconnect; a later response cannot report success in a different session.
 | `0x23` | `WIFI_APP_DEAUTHER` | `bssid[6]` + `client[6]` + `[type u8]` + optional `[channel u8]` (13 bytes min, 14 with channel) | `[session_id u32]` | session |
 | `0x24` | `WIFI_APP_FLOOD` | `[type u8]`(`0`=auth,`1`=assoc,`2`=probe) + `bssid[6]` + optional `[channel u8]` (7 min, 8 with channel) | `[session_id u32]` | session |
 | `0x25` | `WIFI_APP_SNIFFER` | optional `[type u8][channel u8][monitor u8]` (0 args = RAW, hop all channels) | `[session_id u32]` | session + stream (§4) |
-| `0x26` | `WIFI_APP_EVIL_TWIN` | legacy `ssid` (1..32 bytes), or `[version u8][ssid_len u8][ssid][bssid 6 bytes]` | `[session_id u32]` | session |
+| `0x26` | `WIFI_APP_EVIL_TWIN` | legacy `ssid` (1..32 bytes), or `[version u8][ssid_len u8][ssid][bssid 6 bytes][channel u8]` | `[session_id u32]` | session |
 | `0x27` | `WIFI_APP_DEAUTH_DET` | none | `[session_id u32]` | session + stream |
 | `0x28` | `WIFI_APP_PROBE_MON` | none | `[session_id u32]` | session; rows via data pipe -> `probe_monitor_record_t` (§5) |
 | `0x29` | `WIFI_APP_SIGNAL_MON` | `bssid[6]` + `[target_channel u8]` (7 bytes) | `[session_id u32]` | session + stream |
 
 `type` for deauth/sniffer frame kinds is the firmware's
 `wifi_deauther_frame_type_t` / `wifi_sniffer_type_t`; `0` is the safe default.
+
+The Evil Twin versioned payload accepts the legacy form without `channel` for
+compatibility. New clients should include the selected AP channel. The C5
+serves the portal on that channel and periodically sends broadcast deauth
+frames for the selected BSSID while the portal session is active, nominally
+every 100 ms. Deauth task creation/allocation failure rejects the portal start;
+stop waits for the worker to retire before hotspot restoration. Channel-driver
+errors stop the worker instead of retrying in a tight loop.
 
 ---
 
