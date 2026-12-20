@@ -959,13 +959,19 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
         return SPI_STATUS_INVALID_ARG;
       char ssid[WIFI_SSID_BUF_LEN] = {0};
       const uint8_t *bssid = NULL;
+      uint8_t channel = 0;
       uint8_t ssid_len = len;
       if (len >= 2 && payload[0] == SPI_WIFI_EVIL_TWIN_PAYLOAD_VERSION &&
           payload[1] <= WIFI_SSID_MAX_LEN &&
-          len == (uint8_t)(2 + payload[1] + SPI_WIFI_EVIL_TWIN_BSSID_LEN)) {
+          (len == (uint8_t)(2 + payload[1] + SPI_WIFI_EVIL_TWIN_BSSID_LEN) ||
+           len == (uint8_t)(2 + payload[1] + SPI_WIFI_EVIL_TWIN_BSSID_LEN +
+                            SPI_WIFI_EVIL_TWIN_CHANNEL_LEN))) {
         ssid_len = payload[1];
         memcpy(ssid, payload + 2, ssid_len);
         bssid = payload + 2 + ssid_len;
+        if (len == (uint8_t)(2 + payload[1] + SPI_WIFI_EVIL_TWIN_BSSID_LEN +
+                             SPI_WIFI_EVIL_TWIN_CHANNEL_LEN))
+          channel = payload[2 + ssid_len + SPI_WIFI_EVIL_TWIN_BSSID_LEN];
       } else {
         uint8_t copy_len = (len > WIFI_SSID_MAX_LEN) ? WIFI_SSID_MAX_LEN : len;
         memcpy(ssid, payload, copy_len);
@@ -975,7 +981,7 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
         return SPI_STATUS_INVALID_ARG;
       // Async: the portal bring-up (~1.5 s) runs on a task so this returns the
       // session id immediately and the P4 can start heartbeating right away.
-      if (evil_twin_start_attack_async_with_bssid(ssid, NULL, bssid) != ESP_OK)
+      if (evil_twin_start_attack_async_with_bssid_channel(ssid, NULL, bssid, channel) != ESP_OK)
         return SPI_STATUS_ERROR;
       return open_session(SPI_ID_WIFI_APP_EVIL_TWIN,
                           killed_evil_twin,

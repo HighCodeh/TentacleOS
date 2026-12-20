@@ -86,6 +86,12 @@ void evil_twin_start_attack(const char *ssid) {
 }
 
 void evil_twin_start_attack_with_bssid(const char *ssid, const uint8_t *bssid) {
+  evil_twin_start_attack_with_bssid_channel(ssid, bssid, 0);
+}
+
+void evil_twin_start_attack_with_bssid_channel(const char *ssid,
+                                               const uint8_t *bssid,
+                                               uint8_t channel) {
   if (ssid == NULL)
     return;
   if (s_session_id != SPI_SESSION_INVALID_ID) {
@@ -98,7 +104,8 @@ void evil_twin_start_attack_with_bssid(const char *ssid, const uint8_t *bssid) {
   size_t len = bounded_string_length(ssid, EVIL_TWIN_MAX_SSID_LEN);
   if (len == 0)
     return;
-  uint8_t payload[2 + EVIL_TWIN_MAX_SSID_LEN + SPI_WIFI_EVIL_TWIN_BSSID_LEN];
+  uint8_t payload[2 + EVIL_TWIN_MAX_SSID_LEN + SPI_WIFI_EVIL_TWIN_BSSID_LEN +
+                  SPI_WIFI_EVIL_TWIN_CHANNEL_LEN];
   uint8_t payload_len = (uint8_t)len;
   uint8_t *payload_data = (uint8_t *)ssid;
   if (bssid != NULL) {
@@ -107,6 +114,10 @@ void evil_twin_start_attack_with_bssid(const char *ssid, const uint8_t *bssid) {
     memcpy(payload + 2, ssid, len);
     memcpy(payload + 2 + len, bssid, SPI_WIFI_EVIL_TWIN_BSSID_LEN);
     payload_len = (uint8_t)(2 + len + SPI_WIFI_EVIL_TWIN_BSSID_LEN);
+    if (channel != 0) {
+      payload[payload_len] = channel;
+      payload_len = (uint8_t)(payload_len + SPI_WIFI_EVIL_TWIN_CHANNEL_LEN);
+    }
     payload_data = payload;
   }
   uint32_t session_id = SPI_SESSION_INVALID_ID;

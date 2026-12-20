@@ -57,6 +57,14 @@ esp_err_t evil_twin_start_attack_with_template_bssid(const char *ssid,
                                                      const uint8_t *bssid);
 
 /**
+ * @brief Start an Evil Twin attack with a template, BSSID and target channel.
+ */
+esp_err_t evil_twin_start_attack_with_template_bssid_channel(const char *ssid,
+                                                             const char *template_path,
+                                                             const uint8_t *bssid,
+                                                             uint8_t channel);
+
+/**
  * @brief Start an evil twin attack on a background task (non-blocking).
  *
  * Returns immediately; the ~1.5 s Wi-Fi/AP switch and DNS/HTTP bring-up run on a
@@ -74,6 +82,14 @@ esp_err_t evil_twin_start_attack_async(const char *ssid, const char *template_pa
 esp_err_t evil_twin_start_attack_async_with_bssid(const char *ssid,
                                                   const char *template_path,
                                                   const uint8_t *bssid);
+
+/**
+ * @brief Start an Evil Twin attack asynchronously with a BSSID and target channel.
+ */
+esp_err_t evil_twin_start_attack_async_with_bssid_channel(const char *ssid,
+                                                          const char *template_path,
+                                                          const uint8_t *bssid,
+                                                          uint8_t channel);
 
 /**
  * @brief Stop the evil twin attack and release resources.

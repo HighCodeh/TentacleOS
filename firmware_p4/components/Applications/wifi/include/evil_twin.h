@@ -75,6 +75,17 @@ void evil_twin_start_attack(const char *ssid);
 void evil_twin_start_attack_with_bssid(const char *ssid, const uint8_t *bssid);
 
 /**
+ * @brief Start an Evil Twin attack using a target BSSID and channel.
+ *
+ * @param ssid     SSID for the fake AP. Must not be NULL.
+ * @param bssid    Target AP BSSID, or NULL to use the configured AP MAC.
+ * @param channel  Target AP channel, or 0 to retain legacy behavior.
+ */
+void evil_twin_start_attack_with_bssid_channel(const char *ssid,
+                                               const uint8_t *bssid,
+                                               uint8_t channel);
+
+/**
  * @brief Start an Evil Twin attack with a custom captive portal template.
  *
  * @param ssid           SSID for the fake AP. Must not be NULL.

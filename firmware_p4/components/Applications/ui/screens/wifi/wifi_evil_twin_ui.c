@@ -113,6 +113,7 @@ static bool s_selected_template_has_thanks = false;
 
 static char s_target_ssid[ET_SSID_LEN];
 static uint8_t s_target_bssid[SPI_WIFI_EVIL_TWIN_BSSID_LEN];
+static uint8_t s_target_channel = 0;
 static bool s_has_pending_target = false;
 static char s_status_text[ET_STATUS_LEN];
 static char s_result_text[ET_RESULT_LEN];
@@ -547,6 +548,7 @@ static void evil_twin_ap_selected(const wifi_ap_record_t *ap, void *ctx) {
   strncpy(s_target_ssid, (const char *)ap->ssid, sizeof(s_target_ssid) - 1);
   s_target_ssid[sizeof(s_target_ssid) - 1] = '\0';
   memcpy(s_target_bssid, ap->bssid, sizeof(s_target_bssid));
+  s_target_channel = ap->primary;
   s_has_pending_target = true;
   ui_feedback(UI_FB_SELECT);
   ui_async_call(evil_twin_open_selected_mode, NULL);
@@ -794,7 +796,9 @@ static void attack_task(void *arg) {
   }
 
   evil_twin_reset_submissions();
-  evil_twin_start_attack_with_bssid(s_target_ssid, s_is_common_portal ? NULL : s_target_bssid);
+  uint8_t target_channel = s_is_common_portal ? 0 : s_target_channel;
+  evil_twin_start_attack_with_bssid_channel(
+      s_target_ssid, s_is_common_portal ? NULL : s_target_bssid, target_channel);
   refresh_hotspot_metrics();
 
   set_attack_state("Broadcasting...",
@@ -1079,6 +1083,7 @@ static void open_portal(bool is_common_portal) {
   s_state = is_common_portal ? ET_ENTER_SSID : ET_SCANNING;
   s_target_ssid[0] = '\0';
   memset(s_target_bssid, 0, sizeof(s_target_bssid));
+  s_target_channel = 0;
   s_has_pending_target = false;
   s_is_captured = false;
   s_is_error = false;

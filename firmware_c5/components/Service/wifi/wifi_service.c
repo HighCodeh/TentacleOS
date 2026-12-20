@@ -575,10 +575,17 @@ void wifi_service_change_to_hotspot(const char *new_ssid) {
 }
 
 esp_err_t wifi_service_change_to_hotspot_with_bssid(const char *new_ssid, const uint8_t *bssid) {
+  return wifi_service_change_to_hotspot_with_bssid_and_channel(new_ssid, bssid, 0);
+}
+
+esp_err_t wifi_service_change_to_hotspot_with_bssid_and_channel(const char *new_ssid,
+                                                                const uint8_t *bssid,
+                                                                uint8_t channel) {
   if (new_ssid == NULL || new_ssid[0] == '\0' || strnlen(new_ssid, SSID_MAX_LEN + 1) > SSID_MAX_LEN)
     return ESP_ERR_INVALID_ARG;
   if (s_has_saved_hotspot_state)
     return ESP_ERR_INVALID_STATE;
+  uint8_t hotspot_channel = channel != 0 ? channel : DEFAULT_AP_CHANNEL;
 
   esp_err_t err = esp_wifi_get_mode(&s_hotspot_previous_mode);
   if (err != ESP_OK)
@@ -616,7 +623,7 @@ esp_err_t wifi_service_change_to_hotspot_with_bssid(const char *new_ssid, const 
       .ap =
           {
               .ssid_len = strlen(new_ssid),
-              .channel = DEFAULT_AP_CHANNEL,
+              .channel = hotspot_channel,
               .authmode = WIFI_AUTH_OPEN,
               .max_connection = HOTSPOT_DRIVER_MAX_CONNECTION,
           },

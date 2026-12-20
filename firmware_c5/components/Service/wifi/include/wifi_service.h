@@ -122,6 +122,18 @@ void wifi_service_change_to_hotspot(const char *new_ssid);
 esp_err_t wifi_service_change_to_hotspot_with_bssid(const char *new_ssid, const uint8_t *bssid);
 
 /**
+ * @brief Switch Wi-Fi to hotspot mode, optionally clone an AP BSSID and select its channel.
+ *
+ * @param new_ssid  SSID for the new access point.
+ * @param bssid     AP MAC to clone, or NULL to retain the configured AP MAC.
+ * @param channel   AP channel, or 0 to use the default hotspot channel.
+ * @return ESP_OK when the radio was started, or an ESP-IDF error.
+ */
+esp_err_t wifi_service_change_to_hotspot_with_bssid_and_channel(const char *new_ssid,
+                                                                const uint8_t *bssid,
+                                                                uint8_t channel);
+
+/**
  * @brief Connect to an access point.
  *
  * @param ssid      Target network SSID.
