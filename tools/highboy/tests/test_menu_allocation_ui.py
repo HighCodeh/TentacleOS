@@ -75,6 +75,20 @@ int main(void){
    lv_obj_delete(menu.screen);assert(!s_rotation_menu&&lv_obj_get_child_count(root)==0);
   }
  }
+ for(unsigned theme=0;theme<3;++theme){
+  current_theme.border_accent=lv_color_hex(0x834EC6);
+  current_theme.border_selected=lv_color_hex(theme==0?0x00E676:theme==1?0xFFAC00:0x000000);
+  gradient_count=0;fail_at=0;menu_component_t menu=menu_component_create(root,"Selection",NULL);
+  lv_obj_t *first=add(&menu,0),*second=add(&menu,1);assert(first&&second);
+  assert(lv_obj_get_child_count(first)==1);assert(lv_obj_check_type(lv_obj_get_child(first,0),&lv_label_class));
+  assert(lv_color_eq(lv_obj_get_style_border_color(first,0),current_theme.border_selected));
+  menu_component_next(&menu);
+  assert(lv_color_eq(lv_obj_get_style_border_color(first,0),current_theme.border_accent));
+  assert(lv_color_eq(lv_obj_get_style_border_color(second,0),current_theme.border_selected));
+  current_theme.border_selected=lv_color_hex(0x223344);menu_component_select(&menu,1);
+  assert(lv_color_eq(lv_obj_get_style_border_color(second,0),current_theme.border_selected));
+  lv_obj_delete(menu.screen);
+ }
  puts("PASS: shared menu/root/footer and row/selector/toggle/intensity failures, stable existing rows, successful retry and single rotation ownership");
 }
 '''

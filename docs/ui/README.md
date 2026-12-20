@@ -345,6 +345,31 @@ fields or client-specific parsing is needed. The WebUI's own browser palette is
 independent of the selected device theme. `test_theme_icons.py` exercises JSON/CONF
 colors, missing/invalid optional JSON fields and blue-to-purple legacy transitions.
 
+The optional `border_selected` color controls focused/pressed borders in shared
+list rows, buttons and keyboard controls independently of `border_accent`.
+The selected row no longer creates a right-pointing selection chevron or reserves
+space for it. The default purple palette uses green `00E676`. Customize the color
+in `/sdcard/themes/<name>/theme.conf`:
+
+```ini
+[colors]
+border_selected=00E676
+```
+
+For `theme.json`, use `"border_selected": "00E676"` inside `colors`; built-in
+palette JSON accepts it on each theme. Six hexadecimal digits, optionally prefixed
+by `0x`, are required; black `000000` is an explicit value. Missing/malformed values
+are derived afresh from the loaded palette: legacy purple gets green, other
+palettes retain a highlight mixed from text and accent. A previous theme's custom
+selection color is never retained accidentally. No existing SD theme is rewritten.
+The native selector and Companion SET_THEME use the same loader and supported
+screen rebuild; editing/uploading custom theme files uses existing Files controls.
+An app-only P4 update provides the legacy green fallback; installing the explicit
+built-in fields requires the P4 assets/full deployment. The browser's own theme
+remains independent. `test_theme_icons.py` covers parsing/defaults/transitions;
+`test_menu_allocation_ui.py` exercises row focus, changed colors, absent chevrons
+and allocation cleanup with real LVGL.
+
 ### 5. Link from the main menu
 The main menu (`ui/screens/menu/menu_ui.c`) is a data table: each
 `menu_ui_item_t` carries a `target` of type `screen_id_t`. Add (or point) an

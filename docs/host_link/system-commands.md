@@ -177,7 +177,10 @@ It does not force a sleep transition or override active Companion ownership.
 `auto_lock_seconds` `0` = never; the booleans are `0`/`1`. `SYSTEM_SET_THEME`
 takes a theme name (a built-in like `default`/`cyber_blue`, or an SD theme under
 `/sdcard/themes/<name>/`) and restyles the live screen. Only one theme request may be pending; another
-returns BUSY. Names cannot contain path separators or start with a dot. The
+returns BUSY. Custom `theme.conf`/`theme.json` files may include `border_selected`
+for focused list/button borders; edit/upload through Files, then apply through
+this same command. See [selection colors and legacy defaults](../ui/README.md).
+Names cannot contain path separators or start with a dot. The
 response confirms checked LVGL enqueue, not completed persistence. The UI
 callback loads the theme, updates configuration only after successful loading,
 checks save completion and then reports success/error in the device log and LED.

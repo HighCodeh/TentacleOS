@@ -54,7 +54,7 @@ code=r'''
 enum {INPUT_ACTION_PRESS,INPUT_ACTION_REPEAT,INPUT_ACTION_RELEASE,INPUT_ACTION_LONG_PRESS};
 enum {INPUT_BTN_BACK,INPUT_BTN_UP,INPUT_BTN_DOWN,INPUT_BTN_LEFT,INPUT_BTN_RIGHT,INPUT_BTN_OK};
 typedef struct {int button,action;} input_event_t;
-static struct {lv_color_t icon_info,icon_coverflow,screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_inactive,bg_item_top,bg_item_bot;} current_theme;
+static struct {lv_color_t icon_info,icon_coverflow,screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_selected,border_inactive,bg_item_top,bg_item_bot;} current_theme;
 static void ui_scroll_vertical(lv_obj_t *obj){lv_obj_add_flag(obj,LV_OBJ_FLAG_SCROLLABLE);lv_obj_set_scroll_dir(obj,LV_DIR_VER);}
 static int ui_screen_w(void){return lv_display_get_horizontal_resolution(NULL);}
 static int ui_screen_h(void){return lv_display_get_vertical_resolution(NULL);}
@@ -238,6 +238,7 @@ int main(void){
   current_theme.screen_base=lv_color_hex(theme?0xf5f1fa:0x000000);current_theme.bg_primary=current_theme.screen_base;
   current_theme.bg_secondary=lv_color_hex(theme?0xede5f5:0x261e32);current_theme.text_main=lv_color_hex(theme?0x18082e:0xffffff);
   current_theme.text_secondary=lv_color_hex(theme?0x4c385e:0xaaa0ba);current_theme.border_accent=lv_color_hex(theme?0x6a309a:0xb58af5);
+  current_theme.border_selected=lv_color_hex(theme?0x007c45:0x00e676);
   current_theme.icon_info=current_theme.text_main;
   current_theme.border_inactive=lv_color_hex(0x333333);current_theme.bg_item_top=lv_color_hex(theme?0xf0e7fa:0x210d3d);
   current_theme.bg_item_bot=lv_color_hex(theme?0xd8c6ef:0x0c0618);

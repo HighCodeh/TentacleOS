@@ -70,7 +70,7 @@ code=r'''
 enum {INPUT_ACTION_PRESS,INPUT_ACTION_REPEAT,INPUT_ACTION_RELEASE,INPUT_ACTION_LONG_PRESS};
 enum {INPUT_BTN_BACK,INPUT_BTN_UP,INPUT_BTN_DOWN,INPUT_BTN_LEFT,INPUT_BTN_RIGHT,INPUT_BTN_OK};
 typedef struct {int button,action;} input_event_t;
-static struct {lv_color_t icon_info,icon_coverflow,screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_inactive,bg_item_top,bg_item_bot,border_interface,protocol_wifi;} current_theme;
+static struct {lv_color_t icon_info,icon_coverflow,screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_selected,border_inactive,bg_item_top,bg_item_bot,border_interface,protocol_wifi;} current_theme;
 static int ui_screen_w(void){return lv_display_get_horizontal_resolution(NULL);}
 static int ui_screen_h(void){return lv_display_get_vertical_resolution(NULL);}
 static unsigned feedback_cues;

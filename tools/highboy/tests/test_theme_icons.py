@@ -16,6 +16,7 @@
 
 """Exercise production theme color parsing and legacy theme transitions."""
 import subprocess
+import os
 import tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
@@ -28,6 +29,7 @@ parsers = source[source.index("static void apply_conf_color"):source.index("stat
 cjson = ROOT / "tools/dependencies/build/managed_components/espressif__cjson/cJSON"
 fixture = r"""
 #include <stdint.h>
+#include <stdio.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +37,14 @@ fixture = r"""
 #include "cJSON.h"
 typedef uint32_t lv_color_t;
 #define THEME_LEGACY_PURPLE_ACCENT 0x834EC6
+#define THEME_PURPLE_SELECTED 0x00E676
+#define THEME_SELECTION_MIX 96
+#define THEME_COLOR_DIGITS 6
+static lv_color_t lv_color_mix(lv_color_t a,lv_color_t b,uint8_t ratio) {
+ uint32_t result=0;for(unsigned shift=0;shift<24;shift+=8)
+  result|=(((((a>>shift)&255)*ratio+((b>>shift)&255)*(255-ratio))/255)<<shift);
+ return result;
+}
 static bool lv_color_eq(lv_color_t a, lv_color_t b) { return a == b; }
 static lv_color_t lv_color_hex(uint32_t value) { return value; }
 #define CONF_KV_BUF_SIZE 64
@@ -44,6 +54,25 @@ static lv_color_t lv_color_hex(uint32_t value) { return value; }
 """
 tests = r'''
 int main(void) {
+ parse_theme_conf("[colors]\nborder_selected=123456\nborder_accent=834EC6\ntext_main=FFFFFF\n");
+ assert(current_theme.border_selected==0x123456);
+ parse_theme_conf("[colors]\nborder_accent=834EC6\n");
+ assert(current_theme.border_selected==THEME_PURPLE_SELECTED);
+ parse_theme_json("{\"colors\":{\"border_selected\":\"0x000000\"}}");
+ assert(current_theme.border_selected==0);
+ parse_theme_json("{\"colors\":{\"border_accent\":\"00D9FF\",\"border_selected\":false}}");
+ assert(current_theme.border_selected==lv_color_mix(0xFFFFFF,0x00D9FF,96));
+ const char *invalid[]={"", "12345", "1234567", "GGGGGG", "-12345", "123456garbage"};
+ for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);++i) {
+  char conf[128];snprintf(conf,sizeof(conf),"[colors]\nborder_accent=834EC6\nborder_selected=%s\n",invalid[i]);
+  parse_theme_conf(conf);assert(current_theme.border_selected==THEME_PURPLE_SELECTED);
+ }
+ parse_theme_conf("[colors]\nborder_selected= 0XAbCdEf \r\nborder_accent=834EC6\n");
+ assert(current_theme.border_selected==0xABCDEF);
+ parse_theme_conf("[colors]\nborder_selected=000000\n");assert(current_theme.border_selected==0);
+ parse_theme_json("{\"colors\":{\"border_accent\":\"834EC6\"}}");
+ assert(current_theme.border_selected==THEME_PURPLE_SELECTED);
+
  parse_theme_conf("[colors]\nicon_coverflow=original\nborder_accent=834EC6\n");
  assert(current_theme.icon_coverflow_original);
  parse_theme_json("{\"icon_coverflow\":\"original\"}");
@@ -64,6 +93,6 @@ int main(void) {
 with tempfile.TemporaryDirectory() as directory:
  path = Path(directory)
  (path / "test.c").write_text(fixture + colors + "\nstatic ui_theme_t current_theme;\n" + helpers + parsers + tests)
- subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", "-fsanitize=address,undefined", "-I"+str(cjson), str(path/"test.c"), str(cjson/"cJSON.c"), "-o", str(path/"test")], check=True)
+ subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", "-fsanitize=address,undefined", "-I"+str(cjson), str(path/"test.c"), str(cjson/"cJSON.c"), "-o", str(path/"test")], check=True)
  subprocess.run([str(path/"test")], check=True)
-print("Independent icon colors and legacy theme transitions passed")
+print("Independent icon/selection colors, invalid values and legacy theme transitions passed")

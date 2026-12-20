@@ -107,20 +107,8 @@ static void update_selection(menu_component_t *m) {
         break;
       }
     }
-    if (i == m->selected) {
-      control_skin_surface_state(m->items[i], CONTROL_SKIN_FOCUS);
-      bool has_widget = m->has_toggle[i] || m->has_intensity[i] || m->val_labels[i];
-      if (m->sel_dots[i]) {
-        if (has_widget)
-          lv_obj_add_flag(m->sel_dots[i], LV_OBJ_FLAG_HIDDEN);
-        else
-          lv_obj_remove_flag(m->sel_dots[i], LV_OBJ_FLAG_HIDDEN);
-      }
-    } else {
-      control_skin_surface_state(m->items[i], CONTROL_SKIN_REST);
-      if (m->sel_dots[i])
-        lv_obj_add_flag(m->sel_dots[i], LV_OBJ_FLAG_HIDDEN);
-    }
+    control_skin_surface_state(m->items[i],
+                               i == m->selected ? CONTROL_SKIN_FOCUS : CONTROL_SKIN_REST);
   }
 
   if (m->items[m->selected] && list_overflows(m)) {
@@ -231,7 +219,7 @@ cleanup:
 
 // Build the item container (styling + flex). The icon (if any) is created by the
 // caller next, so it lands before the label in flex order; then item_finish adds
-// the label, the selection pointer, and registers the row.
+// the label and registers the row.
 static lv_obj_t *item_begin(menu_component_t *menu) {
   if (menu == NULL || menu->items_cont == NULL)
     return NULL;
@@ -245,7 +233,7 @@ static lv_obj_t *item_begin(menu_component_t *menu) {
   lv_obj_remove_flag(item, LV_OBJ_FLAG_SCROLLABLE);
   control_skin_surface_init(item, ITEM_H);
   lv_obj_set_style_pad_left(item, 6, 0);
-  lv_obj_set_style_pad_right(item, 18, 0);
+  lv_obj_set_style_pad_right(item, 6, 0);
   lv_obj_set_flex_flow(item, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(item, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(item, 8, 0);
@@ -294,24 +282,9 @@ static lv_obj_t *item_finish(menu_component_t *menu, lv_obj_t *item, const char 
   lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
   lv_obj_set_style_pad_left(lbl, 0, 0);
 
-  static lv_image_dsc_t *pointer_dsc = NULL;
-  if (!pointer_dsc)
-    pointer_dsc = assets_get("/assets/icons/chevron_right.bin");
-
-  lv_obj_t *ptr = lv_image_create(item);
-  if (ptr == NULL)
-    goto cleanup;
-  if (pointer_dsc)
-    lv_image_set_src(ptr, pointer_dsc);
-  lv_obj_set_style_image_recolor(ptr, current_theme.border_accent, 0);
-  lv_obj_set_style_image_recolor_opa(ptr, LV_OPA_COVER, 0);
-  lv_obj_add_flag(ptr, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_FLOATING);
-  lv_obj_align(ptr, LV_ALIGN_RIGHT_MID, -6, 0);
-
   int idx = menu->item_count;
   bind_rotation(menu);
   menu->items[idx] = item;
-  menu->sel_dots[idx] = ptr;
   menu->val_labels[idx] = NULL;
   menu->has_toggle[idx] = false;
   menu->has_intensity[idx] = false;
@@ -319,7 +292,6 @@ static lv_obj_t *item_finish(menu_component_t *menu, lv_obj_t *item, const char 
 
   if (idx == menu->selected) {
     control_skin_surface_state(item, CONTROL_SKIN_FOCUS);
-    lv_obj_remove_flag(ptr, LV_OBJ_FLAG_HIDDEN);
   }
 
   update_scroll_state(menu);
@@ -356,7 +328,6 @@ menu_component_add_item_dsc(menu_component_t *menu, const lv_image_dsc_t *dsc, c
 static void remove_last_item(menu_component_t *menu, int index) {
   lv_obj_delete(menu->items[index]);
   menu->items[index] = NULL;
-  menu->sel_dots[index] = NULL;
   menu->val_labels[index] = NULL;
   menu->item_count--;
   update_scroll_state(menu);
@@ -388,7 +359,6 @@ lv_obj_t *menu_component_add_selector(menu_component_t *menu,
   lv_label_set_long_mode(val, LV_LABEL_LONG_DOT);
 
   menu->val_labels[idx] = val;
-  lv_obj_add_flag(menu->sel_dots[idx], LV_OBJ_FLAG_HIDDEN);
 
   return item;
 }
@@ -420,7 +390,6 @@ lv_obj_t *menu_component_add_toggle(menu_component_t *menu,
   lv_obj_remove_flag(menu->toggles[idx].obj, LV_OBJ_FLAG_FLOATING);
   toggle_ui_set(&menu->toggles[idx], initial_state);
   menu->has_toggle[idx] = true;
-  lv_obj_add_flag(menu->sel_dots[idx], LV_OBJ_FLAG_HIDDEN);
 
   return item;
 }
@@ -463,7 +432,6 @@ lv_obj_t *menu_component_add_intensity(menu_component_t *menu,
   lv_obj_remove_flag(menu->intensities[idx].obj, LV_OBJ_FLAG_FLOATING);
   intensity_bar_set(&menu->intensities[idx], initial_level);
   menu->has_intensity[idx] = true;
-  lv_obj_add_flag(menu->sel_dots[idx], LV_OBJ_FLAG_HIDDEN);
 
   return item;
 }

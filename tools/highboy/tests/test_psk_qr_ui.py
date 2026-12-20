@@ -88,7 +88,7 @@ static lv_event_dsc_t *add_event(lv_obj_t *obj,lv_event_cb_t cb,lv_event_code_t 
 static lv_timer_t *create_timer(lv_timer_cb_t cb,uint32_t ms,void *data) {
   return fail_timer ? NULL : lv_timer_create(cb,ms,data);
 }
-static struct {lv_color_t screen_base,bg_primary,bg_secondary,bg_item_top,bg_item_bot,text_main,text_secondary,border_accent,border_interface,border_inactive;} current_theme;
+static struct {lv_color_t screen_base,bg_primary,bg_secondary,bg_item_top,bg_item_bot,text_main,text_secondary,border_selected, border_accent,border_interface,border_inactive;} current_theme;
 static void led_signal_error(void) {++notices;}
 static void led_signal_warning(void) {++notices;}
 static int host_link_sec_get_psk_hex(char *out,size_t cap) {assert(cap==sizeof(PSK));if(psk_error)return -1;memcpy(out,PSK,cap);return ESP_OK;}
