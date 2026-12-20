@@ -1,0 +1,103 @@
+<!doctype html>
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Highboy · Laboratório de autenticação</title>
+<style nonce="TEST_NONCE">
+:root{color-scheme:dark;font:16px/1.55 system-ui,sans-serif;background:#10141d;color:#e9eef8}
+*{box-sizing:border-box}body{max-width:1000px;margin:0 auto;padding:42px 32px}
+header{display:flex;justify-content:space-between;align-items:center;gap:16px}
+.brand{font-size:13px;font-weight:700;letter-spacing:.12em;color:#b8c6dc}
+.badge{font-size:12px;border:1px solid #48546c;border-radius:20px;padding:5px 12px}
+h1{font-size:36px;line-height:1.2;margin:24px 0 12px}p{color:#b8c6dc;max-width:75ch}
+.path{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:28px 0}
+.path span{padding:10px 14px;background:#1c2332;border:1px solid #39445a;border-radius:8px}
+.notice{border-left:3px solid #bd98ff;padding:4px 18px;margin:24px 0}
+button{font:inherit;font-weight:600;background:#bb9aff;color:#171020;border:0;border-radius:8px;padding:12px 20px;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}button:focus-visible{outline:3px solid white;outline-offset:4px}
+#status{display:block;margin:20px 0 12px;font-weight:650}ol{list-style:none;padding:0;display:grid;gap:8px}
+li{background:#1b2330;padding:10px 14px;border-radius:6px;overflow-wrap:anywhere}
+li[data-ok="true"]{border-left:3px solid #76dbb0}li[data-ok="false"]{border-left:3px solid #ff939b}
+footer{margin-top:24px;font-size:13px;color:#abb9cf}
+</style>
+<header><div class="brand">HIGHBOY / TENTACLEOS</div><span class="badge">Teste local · sem aparelho</span></header>
+<main>
+<h1>Cadastro e login com passkey</h1>
+<p>Código real do autenticador, executado no computador e verificado por uma implementação independente de WebAuthn.</p>
+<div class="path"><span>Página de teste</span>→<span>Cliente FIDO2</span>→<span>Autenticador C do Highboy</span></div>
+<div class="notice"><p>O adaptador de teste substitui a comunicação USB e a confirmação física. Esta página não usa o autenticador virtual do Chrome nem valida a integração USB nativa do navegador.</p></div>
+<button id="run" type="button">Executar cadastro e login</button>
+<output id="status" role="status">Pronto para testar.</output>
+<ol id="results" aria-label="Resultados"></ol>
+</main>
+<footer>Somente conta fictícia. Cofre temporário · ES256 / P-256 · PIN e verificação de usuário.</footer>
+<script nonce="TEST_NONCE">
+const button = document.querySelector('#run');
+const status = document.querySelector('#status');
+const list = document.querySelector('#results');
+window.highboyResult = null;
+async function post(path, body = {}, expected = 200) {
+  const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json',
+    'X-Highboy-Test':'TEST_NONCE'}, body:JSON.stringify(body), signal:AbortSignal.timeout(35000)});
+  const result = await response.json();
+  if (response.status !== expected) throw new Error(result.error || `HTTP ${response.status}`);
+  return result;
+}
+function record(text, ok = true) {
+  const item = document.createElement('li'); item.dataset.ok = String(ok);
+  item.textContent = `${ok ? '✓' : '✕'} ${text}`; list.append(item);
+}
+button.onclick = async () => {
+  button.disabled = true; list.replaceChildren(); status.textContent = 'Executando…';
+  let counter = -1;
+  try {
+    const options = await post('/rp/register/begin');
+    const credential = await post('/adapter/create', options);
+    const registered = await post('/rp/register/complete', credential);
+    if (!registered.userVerified || registered.algorithm !== -7) throw new Error('Cadastro sem UV/ES256');
+    counter = registered.counter;
+    record('Cadastro aceito: assinatura de atestação e PIN verificados.');
+    for (const discoverable of [false, true]) {
+      const request = await post('/rp/login/begin', {discoverable});
+      const assertion = await post('/adapter/get', request);
+      const result = await post('/rp/login/complete', assertion);
+      if (!result.userVerified || result.counter <= counter) throw new Error('UV ou contador inválido');
+      counter = result.counter;
+      record(discoverable ? 'Login sem nome de usuário: credencial residente encontrada.' : 'Login aceito com a credencial cadastrada.');
+      await post('/rp/login/complete', assertion, 400);
+    }
+    const restart = await post('/adapter/restart');
+    if (!restart.pinPersisted) throw new Error('PIN não persistido');
+    const request = await post('/rp/login/begin', {discoverable:true});
+    const assertion = await post('/adapter/get', request);
+    const result = await post('/rp/login/complete', assertion);
+    if (!result.userVerified || result.counter <= counter) throw new Error('Estado perdido no reinício');
+    record('Processo reiniciado: cofre, PIN, credencial e contador preservados.');
+    await post('/rp/login/begin');
+    await post('/rp/login/complete', assertion, 400);
+    record('Reutilização de resposta e desafio incorreto rejeitados.');
+    window.highboyResult = {ok:true, checks:5, counter:result.counter};
+    status.textContent = '5 verificações concluídas com sucesso.';
+  } catch (error) {
+    record(error.message, false); status.textContent = 'Falha no teste.';
+    window.highboyResult = {ok:false, error:error.message};
+  }
+};
+</script>
+</html>

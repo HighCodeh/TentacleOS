@@ -82,6 +82,7 @@
 #include "host_link_rf_audio.h"
 #include "host_link_recorder.h"
 #include "host_link_motion.h"
+#include "host_link_auth.h"
 #include "host_link_time.h"
 #include "host_link_audio_spectrum.h"
 #include "host_link_diag.h"
@@ -325,11 +326,12 @@ bool host_link_peripherals_are_idle(void) {
          !host_port_scan_is_active() && !host_port_archive_is_active() && !host_gpio_is_active() &&
          !host_header_spi_is_active() && !host_wallpaper_is_active() && !host_speaker_is_active() &&
          !host_rf_audio_is_active() && !host_recorder_is_active() && !host_motion_is_active() &&
-         !host_audio_spectrum_is_active() && !host_storage_format_is_active() &&
-         !host_storage_test_is_active() && !host_nfc_mutation_is_active() &&
-         !host_nfc_protocol_is_active() && !host_apdu_is_active() && !host_emv_is_active() &&
-         !host_nfc_config_is_active() && !host_nfc_dictionary_is_active() &&
-         !host_nfc_p2p_is_active() && !host_nfc_catalog_is_active();
+         !host_auth_is_active() && !host_audio_spectrum_is_active() &&
+         !host_storage_format_is_active() && !host_storage_test_is_active() &&
+         !host_nfc_mutation_is_active() && !host_nfc_protocol_is_active() &&
+         !host_apdu_is_active() && !host_emv_is_active() && !host_nfc_config_is_active() &&
+         !host_nfc_dictionary_is_active() && !host_nfc_p2p_is_active() &&
+         !host_nfc_catalog_is_active();
 }
 
 bool host_link_operations_are_idle(void) {
@@ -421,6 +423,7 @@ static void teardown_session(void) {
   host_rf_audio_stop();
   host_recorder_stop();
   host_motion_stop();
+  host_auth_stop();
   host_audio_spectrum_stop();
   host_storage_format_stop();
   host_storage_test_stop();
@@ -1329,6 +1332,7 @@ static void register_builtins(void) {
       {SPI_CAT_AUDIO, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_audio_handle, "audio"},
       {SPI_CAT_LED, 0x00, 0xFF, 8, host_led_handle, "led"},
       {SPI_CAT_TIME, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_time_handle, "clock"},
+      {SPI_CAT_AUTH, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_auth_handle, "authenticator"},
       {SPI_CAT_BADUSB, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_badusb_handle, "badusb"},
       {SPI_CAT_LORACFG, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_lora_handle, "loracfg"},
       {SPI_CAT_LORACHAT, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_lora_handle, "lorachat"},
@@ -1348,6 +1352,13 @@ bool host_link_is_ble_transport(void) {
   bool is_ble = s_writer != NULL && s_writer == s_ble_writer;
   portEXIT_CRITICAL(&s_state_lock);
   return is_ble;
+}
+
+bool host_link_is_usb_transport(void) {
+  portENTER_CRITICAL(&s_state_lock);
+  bool is_usb = s_writer != NULL && s_writer != s_ble_writer && s_writer != s_web_writer;
+  portEXIT_CRITICAL(&s_state_lock);
+  return is_usb;
 }
 
 void host_link_mark_web_writer(host_link_writer_t writer) {

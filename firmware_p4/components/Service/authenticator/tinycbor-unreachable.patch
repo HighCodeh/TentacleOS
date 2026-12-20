@@ -1,0 +1,12 @@
+--- a/lib/tinycbor/src/compilersupport_p.h
++++ b/lib/tinycbor/src/compilersupport_p.h
+@@ -216,7 +216,9 @@
+ #ifndef unlikely
+ #  define unlikely(x)   __builtin_expect(!!(x), 0)
+ #endif
++#ifndef unreachable
+ #  define unreachable() __builtin_unreachable()
++#endif
+ #elif defined(_MSC_VER)
+ #  define likely(x)     (x)
+ #  define unlikely(x)   (x)

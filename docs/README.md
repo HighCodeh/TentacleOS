@@ -44,6 +44,7 @@ below; in-tree READMEs point to it.
 | `media_player` | [README.md](media_player/README.md) - headless microSD audio playback |
 | `audio_i2s` | [README.md](audio_i2s/README.md) - I2S audio output driver |
 | `aw8623` | [README.md](aw8623/README.md) - haptic playback and diagnostics |
+| `authenticator` | [README.md](authenticator/README.md) - microSD TOTP/HOTP vault and FIDO2 passkeys |
 | `network_time` | [sys_time/README.md](sys_time/README.md) - C5 SDK NTP adapter for the shared clock |
 | `bad_usb` | [README.md](bad_usb/README.md)  |
 | `bluetooth` | [README.md](bluetooth/README.md)  |

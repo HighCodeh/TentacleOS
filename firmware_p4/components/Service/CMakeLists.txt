@@ -58,7 +58,16 @@ set(SCRIPT_ENGINE_SRCS
     "script_engine/script_engine.c" "script_engine/script_bindings.c"
     ${SCRIPT_LUA_SRCS} ${SCRIPT_JS_SRCS})
 
+include("${CMAKE_CURRENT_LIST_DIR}/authenticator/sources.cmake")
+
 idf_component_register(SRCS
+  "authenticator/auth_crypto.c"
+  "authenticator/auth_otp.c"
+  "authenticator/auth_vault.c"
+  "authenticator/auth_accounts.c"
+  "authenticator/auth_fido.c"
+  "authenticator/auth_service.c"
+  ${AUTH_UPSTREAM_SOURCES}
   "nfc_emv/nfc_emv_service.c"
   "nfc_config/nfc_config_service.c"
   "nfc_profile/nfc_profile.c"
@@ -158,8 +167,10 @@ idf_component_register(SRCS
   "ota/ota_service.c"
   "ota/ota_online.c"
 
+  PRIV_INCLUDE_DIRS ${AUTH_UPSTREAM_INCLUDES}
   INCLUDE_DIRS
   "${VERSION_META_DIR}"
+    "authenticator/include"
     "rfid_store/include"
     "media_player/include"
   "subghz_capture/include"

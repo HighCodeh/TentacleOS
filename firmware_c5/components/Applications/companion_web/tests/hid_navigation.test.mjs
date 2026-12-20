@@ -35,12 +35,28 @@ function fixture(){
  ctx.render();
  return {ctx,$,nodes,calls,category,click:page=>handler({target:{closest:()=>({dataset:{page}})}})};
 }
-test('HID opens passively with one BadUSB submenu and no execution controls',()=>{
+test('HID opens passively with BadUSB and Authentication and no execution controls',()=>{
  const f=fixture();f.ctx.link.connected=true;f.ctx.render();
  assert.equal(f.$('#page-title').textContent,'HID');assert.ok(f.category.classList.selected);
  const html=f.$('#content').innerHTML;assert.match(html,/data-page="badusb"[^>]*>BadUSB/);
- assert.equal((html.match(/<button /g)||[]).length,1);assert.doesNotMatch(html,/script-form|script-stop/);
+ assert.equal((html.match(/<button /g)||[]).length,2);assert.match(html,/id="authenticator-open">Authentication/);assert.doesNotMatch(html,/script-form|script-stop/);
  assert.deepEqual(f.calls,[]);
+});
+test('Authentication returns from Date & time repeatedly without leaving HID',async()=>{
+ const f=fixture();f.ctx.link.connected=true;let opens=0,clocks=0;
+ f.ctx.runInteractive=async work=>work();f.ctx.showAuthenticator=async()=>++opens<3?'time':undefined;
+ f.ctx.showClock=async()=>{clocks++;};
+ await f.$('#authenticator-open').onclick();assert.equal(opens,3);assert.equal(clocks,2);assert.equal(f.ctx.page,'usb');
+});
+for(const retire of ['disconnect','reconnect','replacement'])test('Date & time shortcut retires its HID origin on '+retire,async()=>{
+ const f=fixture();f.ctx.link.connected=true;let opens=0,release;
+ f.ctx.runInteractive=async work=>work();f.ctx.showAuthenticator=async()=>{opens++;return 'time';};
+ f.ctx.showClock=()=>new Promise(resolve=>release=resolve);
+ const work=f.$('#authenticator-open').onclick();await turn();
+ if(retire==='disconnect')f.ctx.link.connected=false;
+ if(retire==='reconnect')f.ctx.connectionEpoch++;
+ if(retire==='replacement')f.nodes.set('#authenticator-open',{});
+ release();await work;assert.equal(opens,1);
 });
 test('HID → BadUSB → HID keeps the category selected and exposes parent navigation',async()=>{
  const f=fixture();f.click('badusb');await turn();

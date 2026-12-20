@@ -1,0 +1,214 @@
+// Copyright (c) 2025 HIGH CODE LLC
+//
+// TentacleOS is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// TentacleOS is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "auth_accounts.h"
+#include "auth_crypto.h"
+#include "auth_fido.h"
+#include "storage_atomic.h"
+
+static unsigned allocations, fail_allocation, leases;
+static bool mounted = true, fail_write;
+
+void *heap_caps_malloc(size_t size, unsigned caps) {
+  assert(caps == 3);
+  if (++allocations == fail_allocation)
+    return NULL;
+  return malloc(size);
+}
+void *heap_caps_calloc(size_t n, size_t size, unsigned caps) {
+  void *p = heap_caps_malloc(n * size, caps);
+  if (p != NULL)
+    memset(p, 0, n * size);
+  return p;
+}
+bool vfs_sdcard_try_acquire(void) { ++leases; return true; }
+bool vfs_sdcard_is_mounted(void) { return mounted; }
+void vfs_sdcard_release(void) { assert(leases); --leases; }
+esp_err_t fixture_write_atomic(const char *p, const void *data, size_t size) {
+  return fail_write ? ESP_FAIL : storage_write_atomic(p, data, size);
+}
+
+static void otp_vectors(void) {
+  const char *hotp[] = {"755224", "287082", "359152", "969429", "338314",
+                        "254676", "287922", "162583", "399871", "520489"};
+  auth_otp_account_t a = {.label = "RFC", .period = 30, .digits = 6, .secret_size = 20};
+  memcpy(a.secret, "12345678901234567890", 20);
+  char code[AUTH_OTP_CODE_SIZE];
+  for (size_t i = 0; i < 10; ++i) {
+    assert(auth_otp_code(&a, i, code) == ESP_OK);
+    assert(strcmp(code, hotp[i]) == 0);
+  }
+  const uint64_t times[] = {59, 1111111109, 1111111111, 1234567890, 2000000000, 20000000000ULL};
+  const char *expected[3][6] = {
+    {"94287082", "07081804", "14050471", "89005924", "69279037", "65353130"},
+    {"46119246", "68084774", "67062674", "91819424", "90698825", "77737706"},
+    {"90693936", "25091201", "99943326", "93441116", "38618901", "47863826"}};
+  const unsigned sizes[] = {20, 32, 64};
+  a.digits = 8;
+  for (unsigned hash = 0; hash < 3; ++hash) {
+    a.hash = hash;
+    a.secret_size = sizes[hash];
+    for (unsigned i = 0; i < a.secret_size; ++i)
+      a.secret[i] = "1234567890"[i % 10];
+    for (unsigned i = 0; i < 6; ++i) {
+      assert(auth_otp_code(&a, times[i] / 30, code) == ESP_OK);
+      assert(strcmp(code, expected[hash][i]) == 0);
+    }
+  }
+  a.hash = AUTH_OTP_HASH_COUNT;
+  assert(auth_otp_code(&a, 0, code) != ESP_OK && code[0] == 0);
+}
+
+static void uri_cases(void) {
+  auth_otp_account_t a;
+  assert(auth_otp_parse_uri("otpauth://totp/Example%3Aalice?secret=JBSWY3DPEHPK3PXP&issuer=Example", &a) == ESP_OK);
+  assert(strcmp(a.label, "Example:alice") == 0 && a.secret_size == 10 && a.period == 30);
+  const char *invalid[] = {
+    "", "https://totp/a?secret=AA", "otpauth://totp/a", "otpauth://totp/a?secret=A",
+    "otpauth://totp/a?secret=AB", "otpauth://totp/a?secret=AA&secret=AA",
+    "otpauth://totp/%00?secret=AA", "otpauth://totp/%?secret=AA", "otpauth://totp/a?secret=AA&",
+    "otpauth://hotp/a?secret=AA", "otpauth://hotp/a?secret=AA&counter=-1",
+    "otpauth://hotp/a?secret=AA&counter=18446744073709551616",
+    "otpauth://totp/a?secret=AA&counter=1", "otpauth://totp/a?secret=AA&period=0",
+    "otpauth://totp/a?secret=AA&digits=9", "otpauth://totp/a?secret=AA&algorithm=MD5",
+    "otpauth://totp/%C0%AF?secret=AA", "otpauth://totp/%ED%A0%80?secret=AA",
+    "otpauth://totp/%F4%90%80%80?secret=AA", "otpauth://totp/%E2%82?secret=AA",
+    "otpauth://totp/a?secret=AA=A", "otpauth://totp/a?secret=AA&issuer=%01"
+  };
+  for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+    memset(&a, 0xa5, sizeof(a));
+    assert(auth_otp_parse_uri(invalid[i], &a) != ESP_OK);
+    for (size_t j = 0; j < sizeof(a); ++j)
+      assert(((uint8_t *)&a)[j] == 0);
+  }
+}
+
+static void vault_cases(void) {
+  auth_vault_t *v = NULL;
+  const char *password = "test passphrase for SD persistence";
+  mounted = false;
+  assert(auth_vault_open(password, true, &v) != ESP_OK && v == NULL && leases == 0);
+  mounted = true;
+  for (unsigned i = 1; i <= 3; ++i) {
+    allocations = 0; fail_allocation = i;
+    assert(auth_vault_open(password, true, &v) != ESP_OK && v == NULL && leases == 0);
+  }
+  fail_allocation = 0;
+  assert(auth_vault_open(password, true, &v) == ESP_OK && leases == 1);
+  uint32_t totp, hotp;
+  assert(auth_accounts_add(v, "otpauth://totp/alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8", &totp) == ESP_OK);
+  assert(auth_accounts_add(v, "otpauth://hotp/bob?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0", &hotp) == ESP_OK);
+  char code[AUTH_OTP_CODE_SIZE]; uint32_t remaining;
+  assert(auth_accounts_code(v, totp, 59, false, false, code, &remaining) != ESP_OK && code[0] == 0);
+  assert(auth_accounts_code(v, totp, 59, true, false, code, &remaining) == ESP_OK);
+  assert(strcmp(code, "94287082") == 0 && remaining == 1);
+  assert(auth_accounts_code(v, hotp, 0, false, false, code, &remaining) != ESP_OK);
+  assert(auth_accounts_code(v, hotp, 0, false, true, code, &remaining) == ESP_OK);
+  assert(strcmp(code, "755224") == 0);
+  auth_vault_close(v); v = NULL;
+  assert(leases == 0);
+  assert(auth_vault_open("wrong password", false, &v) != ESP_OK && v == NULL && leases == 0);
+  assert(auth_vault_open(password, true, &v) != ESP_OK && v == NULL && leases == 0);
+  assert(auth_vault_open(password, false, &v) == ESP_OK);
+  assert(auth_accounts_code(v, hotp, 0, false, true, code, &remaining) == ESP_OK);
+  assert(strcmp(code, "287082") == 0);
+  auth_accounts_entry_t entry;
+  assert(auth_accounts_next(v, 0, &entry) == ESP_OK && entry.id == totp && strcmp(entry.label, "alice") == 0);
+  assert(auth_accounts_next(v, totp, &entry) == ESP_OK && entry.id == hotp);
+  assert(auth_accounts_next(v, hotp, &entry) == ESP_ERR_NOT_FOUND);
+  assert(auth_vault_clear_fido(v) == ESP_OK);
+  assert(auth_accounts_next(v, 0, &entry) == ESP_OK && entry.id == totp);
+  fail_write = true;
+  assert(auth_accounts_code(v, hotp, 0, false, true, code, &remaining) != ESP_OK && code[0] == 0);
+  assert(auth_accounts_next(v, 0, &entry) != ESP_OK);
+  auth_vault_close(v); fail_write = false;
+  assert(auth_vault_open(password, false, &v) == ESP_OK);
+  assert(auth_accounts_code(v, hotp, 0, false, true, code, &remaining) == ESP_OK);
+  assert(strcmp(code, "359152") == 0);
+  assert(auth_accounts_delete(v, totp) == ESP_OK);
+  assert(auth_accounts_code(v, totp, 59, true, false, code, &remaining) != ESP_OK && code[0] == 0);
+  auth_vault_close(v);
+  FILE *file = fopen(AUTH_VAULT_DIRECTORY "/vault0.bin.tmp", "wb");
+  assert(file && fwrite("partial", 1, 7, file) == 7 && fclose(file) == 0);
+  assert(auth_vault_open(password, false, &v) == ESP_OK);
+  auth_vault_close(v);
+  file = fopen(AUTH_VAULT_DIRECTORY "/vault0.bin", "r+b");
+  assert(file && fseek(file, 64, SEEK_SET) == 0);
+  int byte = fgetc(file); assert(byte != EOF && fseek(file, 64, SEEK_SET) == 0);
+  assert(fputc(byte ^ 1, file) != EOF && fclose(file) == 0);
+  assert(auth_vault_open(password, false, &v) != ESP_OK && v == NULL && leases == 0);
+}
+
+static auth_fido_presence_t presence = AUTH_FIDO_ALLOW;
+static auth_fido_presence_t user_presence(void *ctx) { (void)ctx; return presence; }
+static void keepalive(void *ctx, uint8_t status) { (void)ctx; (void)status; }
+static uint32_t now(void *ctx) { (void)ctx; return 100; }
+static void fido_server(bool is_create) {
+  auth_vault_t *vault = NULL;
+  auth_fido_t *fido = NULL;
+  auth_fido_hooks_t hooks = {.presence=user_presence, .keepalive=keepalive, .now=now};
+  assert(auth_vault_open("interop fixture passphrase", is_create, &vault) == ESP_OK);
+  assert(auth_fido_open(vault, &hooks, &fido) == ESP_OK);
+  char line[AUTH_FIDO_MESSAGE_MAX * 2 + 16];
+  uint8_t request[AUTH_FIDO_MESSAGE_MAX], response[AUTH_FIDO_MESSAGE_MAX + 1];
+  while (fgets(line, sizeof(line), stdin) != NULL) {
+    if (strcmp(line, "reopen\n") == 0) {
+      auth_fido_close(fido); auth_vault_close(vault);
+      assert(auth_vault_open("interop fixture passphrase", false, &vault) == ESP_OK);
+      assert(auth_fido_open(vault, &hooks, &fido) == ESP_OK);
+      puts("OK"); fflush(stdout); continue;
+    }
+    if (strcmp(line, "deny\n") == 0 || strcmp(line, "allow\n") == 0 || strcmp(line, "cancel\n") == 0) {
+      presence = line[0] == 'd' ? AUTH_FIDO_DENY : line[0] == 'c' ? AUTH_FIDO_CANCEL : AUTH_FIDO_ALLOW;
+      puts("OK"); fflush(stdout); continue;
+    }
+    if (strcmp(line, "fail-write\n") == 0) {
+      fail_write = true; puts("OK"); fflush(stdout); continue;
+    }
+    size_t size = strcspn(line, "\n");
+    assert(size % 2 == 0 && size / 2 <= sizeof(request));
+    for (size_t i = 0; i < size / 2; ++i) {
+      unsigned byte; assert(sscanf(line + i * 2, "%2x", &byte) == 1); request[i] = byte;
+    }
+    size_t written = 0;
+    esp_err_t result = auth_fido_request(fido, request, size / 2, response, sizeof(response), &written);
+    if (result != ESP_OK)
+      puts("FAIL");
+    else {
+      for (size_t i = 0; i < written; ++i) printf("%02x", response[i]);
+      putchar('\n');
+    }
+    fflush(stdout);
+  }
+  auth_fido_close(fido); auth_vault_close(vault);
+  assert(leases == 0);
+}
+
+int main(int argc, char **argv) {
+  assert(psa_crypto_init() == PSA_SUCCESS);
+  if (argc > 1) { fido_server(argc < 3 || strcmp(argv[2], "existing") != 0); return 0; }
+  otp_vectors(); uri_cases(); vault_cases();
+  puts("PASS: real PSA RFC4226/6238, bounded URI, encrypted SD reload, checked HOTP counter, time gate, allocation/write failures and corruption refusal");
+  return 0;
+}

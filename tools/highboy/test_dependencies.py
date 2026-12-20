@@ -22,7 +22,7 @@ import sys
 
 MODULES = {"serial": "pyserial", "cryptography": "cryptography", "PIL": "Pillow",
            "png": "pypng", "lz4.block": "lz4", "numpy": "numpy",
-           "idf_component_manager": "idf-component-manager"}
+           "idf_component_manager": "idf-component-manager", "fido2": "fido2"}
 
 
 def main():

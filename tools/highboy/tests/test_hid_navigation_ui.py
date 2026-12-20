@@ -238,7 +238,7 @@ int main(void){
   snapshot(coverflow_screen,"coverflow",wide,palette_index);
   lv_obj_send_event(coverflow_screen,LV_EVENT_SHORT_CLICKED,NULL);assert(last_screen==SCREEN_HID_MENU);
   hid_menu_ui_open();lv_obj_update_layout(s_screen);
-  assert(s_is_ready&&s_menu.item_count==1&&menu_component_get_selected(&s_menu)==0);
+  assert(s_is_ready&&s_menu.item_count==2&&menu_component_get_selected(&s_menu)==0);
   inside(s_menu.items[0],s_menu.items_cont);inside(s_menu.footer,s_screen);
   assert(lv_obj_has_flag(s_menu.items[0],LV_OBJ_FLAG_CLICKABLE));
   for(unsigned i=0;i<lv_obj_get_child_count(s_menu.items[0]);i++)inside(lv_obj_get_child(s_menu.items[0],i),s_menu.items[0]);assert(lv_obj_get_scroll_top(s_menu.items_cont)==0&&lv_obj_get_scroll_bottom(s_menu.items_cont)<=0);
@@ -251,6 +251,7 @@ int main(void){
   current_screen=SCREEN_BADUSB_MENU;before=transitions;
   lv_obj_send_event(s_menu.items[0],LV_EVENT_SHORT_CLICKED,NULL);assert(transitions==before);
   current_screen=SCREEN_HID_MENU;lv_obj_send_event(s_menu.items[0],LV_EVENT_SHORT_CLICKED,NULL);assert(last_screen==SCREEN_BADUSB_MENU);
+  current_screen=SCREEN_HID_MENU;key(INPUT_ACTION_PRESS,INPUT_BTN_DOWN);key(INPUT_ACTION_PRESS,INPUT_BTN_OK);assert(last_screen==SCREEN_AUTHENTICATION);
   current_screen=SCREEN_HID_MENU;key(INPUT_ACTION_PRESS,INPUT_BTN_BACK);assert(last_screen==SCREEN_MENU);
   lv_obj_delete(s_screen);assert(!s_screen);lv_obj_delete(coverflow_screen);assert(!coverflow_screen);
  }

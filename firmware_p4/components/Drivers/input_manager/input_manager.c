@@ -66,6 +66,7 @@ static volatile bool s_held[INPUT_BTN_COUNT];        // read by input_is_down (s
 static volatile bool s_press_latch[INPUT_BTN_COUNT]; // consumed by input_consume_press
 static volatile int64_t s_sim_until_us[INPUT_BTN_COUNT];
 static volatile uint32_t s_last_activity_ms;
+static uint32_t s_physical_press[INPUT_BTN_COUNT];
 
 static QueueHandle_t s_event_queue;
 static esp_timer_handle_t s_sample_timer;
@@ -109,6 +110,8 @@ static void sample_button(input_button_t b, uint32_t t_ms) {
           st->press_ms = t_ms;
           st->next_repeat_ms = t_ms + REPEAT_DELAY_MS;
           s_press_latch[b] = true;
+          if (!sim_active(b) && gpio_get_level(s_button_gpio[b]) == BUTTON_PRESSED_LEVEL)
+            __atomic_add_fetch(&s_physical_press[b], 1, __ATOMIC_RELAXED);
           emit(b, INPUT_ACTION_PRESS, t_ms);
         } else {
           emit(b, INPUT_ACTION_RELEASE, t_ms);
@@ -259,4 +262,10 @@ void input_sim_press(input_button_t button, uint32_t ms) {
     return;
   }
   s_sim_until_us[button] = esp_timer_get_time() + (int64_t)ms * 1000;
+}
+
+uint32_t input_physical_press_generation(input_button_t button) {
+  return (unsigned)button < INPUT_BTN_COUNT
+             ? __atomic_load_n(&s_physical_press[button], __ATOMIC_RELAXED)
+             : 0;
 }

@@ -62,6 +62,9 @@ typedef struct {
  */
 esp_err_t input_manager_init(void);
 
+/** Physical GPIO presses only; simulated inputs cannot authorize presence. */
+uint32_t input_physical_press_generation(input_button_t button);
+
 /**
  * @brief Pop the next input event.
  *

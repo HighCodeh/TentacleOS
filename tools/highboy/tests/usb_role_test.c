@@ -36,7 +36,7 @@ typedef esp_err_t (*busb_device_cleanup_cb_t)(void);
 #define portEXIT_CRITICAL(lock) ((void)(lock))
 #define ESP_LOGE(tag, ...) ((void)(tag))
 static const char *TAG = "USB_TEST";
-static bool s_hid_exposed, s_msc_exposed, voice, busy, stall, uninstall_fail, cleanup_fail;
+static bool s_auth_exposed, s_hid_exposed, s_msc_exposed, voice, busy, stall, uninstall_fail, cleanup_fail;
 static bool old_barrier_only;
 static void (*late_callback)(void *);
 static void *late_arg;
@@ -99,6 +99,7 @@ int main(void) {
   assert(uninstalls==100 && cleanups==100 && suspends==100);
   install_device();
   s_msc_exposed=true;assert(!busb_host_claim());s_msc_exposed=false;
+  s_auth_exposed=true;assert(!busb_host_claim());s_auth_exposed=false;
   s_hid_exposed=true;assert(!busb_host_claim());s_hid_exposed=false;
   voice=true;assert(!busb_host_claim());voice=false;
   busy=true;assert(!busb_host_claim() && !busb_device_acquire());busy=false;

@@ -36,10 +36,18 @@ close hook requests local cancellation and removes the refresh timer; the worker
 waits for the shared scan to finish before exiting. See the
 [current ESP SCAN behavior](../wifi/quick_scan.md).
 
+**HID → Authentication** uses the shared themed menu/chrome for vault creation,
+one-time accounts and USB passkeys. The screen closes its poll timer and requests
+vault cleanup before leaving; a Companion-owned vault is not closed by an observer.
+Physical confirmation also works as an owned overlay on the existing Companion
+screen. The confirmation dialog sizes itself to its content and rejects allocation
+failure without leaving a partially interactive prompt. See the
+[authenticator lifecycle and validation](../authenticator/README.md).
+
 **Settings → Date & time** owns region, time zone, automatic NTP and manual UTC
 editing. Its live clock and saved preferences come from a copied service snapshot.
 BACK from region/zone/manual editing returns to the clock menu; BACK then returns
-to Settings, or the screen that opened it through a shortcut. The background
+to Settings, or Authentication when entered through its shortcut. The background
 clock service continues after the presentation timer is released. See
 [system time](../sys_time/README.md).
 

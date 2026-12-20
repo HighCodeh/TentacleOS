@@ -1,0 +1,11 @@
+--- a/core/ctap_get_info.c
++++ b/core/ctap_get_info.c
+@@ -18,7 +18,7 @@
+ 	return false;
+ }
+ 
+-const uint8_t ctap_aaguid[CTAP_AAGUID_SIZE] = "\xa8\xa1\x47\x32\x6b\x7d\x12\x0d\xfb\x91\x73\x56\xbc\x18\x98\x03";
++const uint8_t ctap_aaguid[CTAP_AAGUID_SIZE] = {0xb0,0x3c,0x31,0xe8,0x76,0x39,0x48,0xa9,0xb2,0x76,0x76,0x31,0x25,0x45,0x5c,0x09};
+ 
+ uint8_t ctap_get_info(ctap_state_t *state, CborValue *it, CborEncoder *encoder) {
+ 

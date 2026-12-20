@@ -167,6 +167,8 @@
 #include "usb_mouse_ui.h"
 #include "badusb_menu_ui.h"
 #include "hid_menu_ui.h"
+#include "authentication_ui.h"
+#include "authentication_presence_ui.h"
 #include "gpio_ui.h"
 #include "files_ui.h"
 #include "wifi_attack_ui.h"
@@ -210,6 +212,7 @@ uint32_t ui_render_beat(void) {
 static void render_beat_cb(lv_timer_t *t) {
   (void)t;
   s_render_beat++;
+  authentication_presence_ui_poll();
 }
 
 void ui_render_beat_kick(void) {
@@ -460,6 +463,8 @@ typedef void (*ui_close_fn_t)(void);
 
 static ui_close_fn_t screen_close_fn(screen_id_t s) {
   switch (s) {
+    case SCREEN_AUTHENTICATION:
+      return authentication_ui_close;
     case SCREEN_TIME:
       return ui_time_close;
     case SCREEN_C5_UPDATE:
@@ -840,6 +845,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_about_settings_open;
     case SCREEN_STORAGE:
       return ui_storage_settings_open;
+    case SCREEN_AUTHENTICATION:
+      return authentication_ui_open;
     case SCREEN_TIME:
       return ui_time_open;
     case SCREEN_THEME_SELECTOR:

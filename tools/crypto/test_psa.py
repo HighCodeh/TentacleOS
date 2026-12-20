@@ -25,6 +25,8 @@ import subprocess
 import sys
 import tempfile
 
+from host_psa import prepare_backend
+
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
 from cryptography.hazmat.primitives import cmac
@@ -50,24 +52,12 @@ def main():
     notice = (ROOT / "common/crypto/firmware_crypto.h").read_text().split("#ifndef", 1)[0]
     with tempfile.TemporaryDirectory(prefix="tos-psa-") as directory:
         work = Path(directory)
-        headers = work / "headers"
-        (headers / "mbedtls").mkdir(parents=True)
-        # ESP's builtin implementation retains two port-header includes. The host
-        # software backend needs only their upstream declarations, no HAL emulation.
-        for name in ("bignum", "ecp"):
-            (headers / "mbedtls" / (name + ".h")).write_text(
-                notice + '#include "mbedtls/private/' + name + '.h"\n')
+        source, headers, library = prepare_backend(args.idf, work, args.build)
         (headers / "esp_err.h").write_text(notice + "#pragma once\ntypedef int esp_err_t;\n"
             "#define ESP_OK 0\n#define ESP_FAIL -1\n#define ESP_ERR_NO_MEM 0x101\n"
             "#define ESP_ERR_INVALID_ARG 0x102\n")
         (headers / "esp_log.h").write_text(notice + "#pragma once\n"
             "#define ESP_LOGW(tag,...) ((void)(tag))\n#define ESP_LOGE(tag,...) ((void)(tag))\n")
-        build = args.build or work / "build"
-        cmake = os.environ.get("CMAKE", "cmake")
-        run([cmake, "-S", str(source), "-B", str(build), "-DENABLE_TESTING=OFF",
-             "-DENABLE_PROGRAMS=OFF", "-DGEN_FILES=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-             "-DCMAKE_C_FLAGS=-I" + str(headers), "-DPython3_EXECUTABLE=" + sys.executable])
-        run([cmake, "--build", str(build), "--parallel", "4"])
         declarations = []
         cases = []
 
@@ -192,7 +182,7 @@ def main():
             command += ["-I", str(include)]
         command += [str(test), str(ROOT / "common/crypto/firmware_crypto.c"),
                     str(nfc / "nfc_crypto.c"), str(nfc / "legacy_des/des.c"),
-                    str(build / "core/libtfpsacrypto.a"), "-pthread", "-o", str(work / "test")]
+                    str(library), "-pthread", "-o", str(work / "test")]
         run(command)
         run([str(work / "test")])
 

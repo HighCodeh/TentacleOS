@@ -1,0 +1,152 @@
+// Copyright (c) 2025 HIGH CODE LLC
+//
+// TentacleOS is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// TentacleOS is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
+
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+#include PRODUCTION_SOURCE
+#define TAG fixture_host_auth_tag
+#include HOST_AUTH_SOURCE
+#undef TAG
+
+static pthread_t thread;
+static pthread_mutex_t step_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t step_condition=PTHREAD_COND_INITIALIZER;
+static unsigned iterations,permits;
+static bool done;
+static void (*task_function)(void *);
+static atomic_llong now_us;
+static bool fail_task,fail_heap,usb_connected,native_route,usb_transport;
+static esp_err_t power_error,open_error,usb_error,mux_error,grant_error,account_error,connection_error;
+static unsigned release_errors,usb_close_errors,mux_close_errors,grant_release_errors;
+static unsigned power_holds,vaults,grants,usbs,closes,hotps,adds;
+static res_request_t saved_grant;
+static auth_fido_hooks_t fido_hooks;
+static ctaphid_packet_t incoming[8],outgoing[16];
+static unsigned rx_count,rx_offset,tx_count;
+static bool has_account=true,needs_presence;
+static auth_fido_presence_t presence_result;
+static uint32_t last_id;
+static char added_uri[AUTH_SERVICE_TEXT_MAX+1];
+static int fake_vault,fake_fido;
+
+const char *esp_err_to_name(esp_err_t error){(void)error;return "fixture";}
+int64_t esp_timer_get_time(void){return atomic_load(&now_us);}
+static void *task_entry(void *argument){task_function(argument);assert(false);return NULL;}
+int xTaskCreatePinnedToCore(void (*fn)(void *),const char *name,unsigned stack,void *arg,
+ unsigned priority,TaskHandle_t *handle,unsigned core){
+ assert(!strcmp(name,"authenticator")&&stack==16384&&priority==SYS_PRIO_BACKGROUND_LO&&core==SYS_CORE_RADIO&&!handle);
+ if(fail_task)return 0;task_function=fn;done=false;iterations=permits=0;
+ assert(!pthread_create(&thread,NULL,task_entry,arg));return pdPASS;
+}
+void vTaskDelay(unsigned ticks){
+ assert(ticks==10||ticks==100);atomic_fetch_add(&now_us,(long long)ticks*1000);
+ assert(!pthread_mutex_lock(&step_lock));++iterations;assert(!pthread_cond_broadcast(&step_condition));
+ while(!permits)assert(!pthread_cond_wait(&step_condition,&step_lock));--permits;
+ assert(!pthread_mutex_unlock(&step_lock));
+}
+void vTaskDelete(TaskHandle_t task){assert(!task);pthread_mutex_lock(&step_lock);done=true;pthread_cond_broadcast(&step_condition);pthread_mutex_unlock(&step_lock);pthread_exit(NULL);}
+unsigned uxTaskGetStackHighWaterMark(TaskHandle_t task){assert(!task);return 4096;}
+void *heap_caps_calloc(size_t n,size_t size,unsigned caps){assert(caps==3);return fail_heap?NULL:calloc(n,size);}
+void auth_crypto_wipe(void *p,size_t n){memset(p,0,n);}
+int psa_crypto_init(void){return PSA_SUCCESS;}
+void led_signal_info(void){} void led_signal_warning(void){} void led_signal_error(void){}
+esp_err_t power_manager_no_sleep_acquire(void){if(power_error)return power_error;++power_holds;return ESP_OK;}
+esp_err_t power_manager_no_sleep_release(void){assert(power_holds);if(release_errors){--release_errors;return ESP_FAIL;}--power_holds;return ESP_OK;}
+esp_err_t auth_vault_open(const char *password,bool create,auth_vault_t **out){assert(password&&!strcmp(password,"password1"));(void)create;if(open_error)return open_error;++vaults;*out=(void *)&fake_vault;return ESP_OK;}
+void auth_vault_close(auth_vault_t *vault){if(vault){assert(vault==(void *)&fake_vault&&vaults);--vaults;++closes;}}
+esp_err_t auth_accounts_next(auth_vault_t *vault,uint32_t after,auth_accounts_entry_t *out){assert(vault);memset(out,0,sizeof(*out));if(!has_account||after>=4)return ESP_ERR_NOT_FOUND;*out=(auth_accounts_entry_t){.id=4,.type=AUTH_OTP_TOTP,.digits=6,.period=30};strcpy(out->label,"fixture");return ESP_OK;}
+esp_err_t auth_accounts_add(auth_vault_t *vault,const char *uri,uint32_t *id){assert(vault);++adds;strcpy(added_uri,uri);*id=4;return account_error;}
+esp_err_t auth_accounts_delete(auth_vault_t *vault,uint32_t id){assert(vault&&id==4);has_account=false;return ESP_OK;}
+esp_err_t auth_accounts_code(auth_vault_t *vault,uint32_t id,uint64_t utc,bool synced,bool advance,char *out,uint32_t *left){assert(vault&&id==4&&utc==1900000000&&synced);last_id=id;if(advance)++hotps;if(account_error)return account_error;strcpy(out,"123456");*left=20;return ESP_OK;}
+time_t sys_time_now(void){return 1900000000;}
+sys_time_state_t sys_time_state(void){return SYS_TIME_STATE_SYNCED;}
+esp_err_t resource_acquire(const res_request_t *request,res_handle_t *out){assert(request->id==RES_HID_USB);if(grant_error)return grant_error;saved_grant=*request;++grants;*out=1;return ESP_OK;}
+esp_err_t resource_release(res_handle_t handle){assert(handle==1&&grants);if(grant_release_errors){--grant_release_errors;return ESP_FAIL;}--grants;return ESP_OK;}
+esp_err_t auth_fido_open(auth_vault_t *vault,const auth_fido_hooks_t *hooks,auth_fido_t **out){assert(vault);fido_hooks=*hooks;*out=(void *)&fake_fido;return ESP_OK;}
+void auth_fido_close(auth_fido_t *fido){assert(!fido||fido==(void *)&fake_fido);}
+esp_err_t auth_fido_request(auth_fido_t *fido,const uint8_t *request,size_t size,uint8_t *out,size_t capacity,size_t *out_size){
+ assert(fido&&request&&size&&capacity>=1);if(needs_presence)presence_result=fido_hooks.presence(fido_hooks.context);out[0]=0;*out_size=1;return ESP_OK;
+}
+esp_err_t busb_auth_open(void){if(usb_error)return usb_error;++usbs;return ESP_OK;}
+esp_err_t busb_auth_close(void){assert(usbs);if(usb_close_errors){--usb_close_errors;return ESP_FAIL;}--usbs;return ESP_OK;}
+esp_err_t busb_auth_receive(uint8_t *out){assert(usbs);if(rx_offset==rx_count)return ESP_ERR_NOT_FOUND;memcpy(out,&incoming[rx_offset++],64);return ESP_OK;}
+esp_err_t busb_auth_send(const uint8_t *packet){assert(usbs&&tx_count<16);memcpy(&outgoing[tx_count++],packet,64);return ESP_OK;}
+esp_err_t busb_auth_connection(bool *out){*out=usb_connected;return connection_error;}
+bool usb_mux_is_native(void){return native_route;}
+esp_err_t usb_mux_set_native(bool value){if(mux_error&&value)return mux_error;if(!value&&mux_close_errors){--mux_close_errors;return ESP_FAIL;}native_route=value;return ESP_OK;}
+bool host_link_is_usb_transport(void){return usb_transport;}
+static void settle(void){pthread_mutex_lock(&step_lock);while(!iterations&&!done)pthread_cond_wait(&step_condition,&step_lock);pthread_mutex_unlock(&step_lock);}
+static void step(void){pthread_mutex_lock(&step_lock);assert(!done);unsigned target=iterations+1;++permits;pthread_cond_broadcast(&step_condition);while(iterations<target&&!done)pthread_cond_wait(&step_condition,&step_lock);pthread_mutex_unlock(&step_lock);}
+static auth_service_snapshot_t view(uint32_t ticket){auth_service_snapshot_t value;assert(auth_service_snapshot(ticket,&value)==ESP_OK);return value;}
+static uint32_t start(auth_service_owner_t owner){uint32_t ticket=0;assert(auth_service_open(owner,"password1",false,&ticket)==ESP_OK&&ticket);settle();assert(view(ticket).phase==AUTH_SERVICE_READY);return ticket;}
+static void finish(uint32_t ticket){assert(auth_service_close(ticket)==ESP_OK);while(!done)step();assert(!pthread_join(thread,NULL));assert(view(ticket).phase==AUTH_SERVICE_LOCKED&&!power_holds&&!grants&&!usbs&&!vaults);assert(!auth_service_ticket());}
+static void packet(uint32_t cid,uint8_t command,const uint8_t *data,size_t size){assert(size<=57);rx_count=1;rx_offset=0;ctaphid_create_init_packet(&incoming[0],cid,command,size);memcpy(incoming[0].pkt.init.payload,data,size);}
+int main(void){
+ uint32_t ticket=99,other=0;auth_service_snapshot_t value;
+ assert(auth_service_open(AUTH_SERVICE_NATIVE,"short",false,&ticket)==ESP_ERR_INVALID_ARG&&ticket==0);
+ fail_heap=true;assert(auth_service_open(AUTH_SERVICE_NATIVE,"password1",false,&ticket)==ESP_ERR_NO_MEM&&!auth_service_ticket());fail_heap=false;
+ fail_task=true;assert(auth_service_open(AUTH_SERVICE_NATIVE,"password1",false,&ticket)==ESP_ERR_NO_MEM&&!auth_service_ticket());fail_task=false;
+ for(unsigned fault=0;fault<2;fault++){
+  if(fault==0)power_error=ESP_FAIL;else open_error=ESP_FAIL;
+  assert(auth_service_open(AUTH_SERVICE_NATIVE,"password1",false,&ticket)==ESP_OK);settle();assert(done);pthread_join(thread,NULL);
+  assert(!auth_service_ticket()&&!power_holds&&!vaults);power_error=open_error=ESP_OK;
+ }
+ ticket=start(AUTH_SERVICE_NATIVE);assert(auth_service_open(AUTH_SERVICE_NATIVE,"password1",false,&other)==ESP_ERR_INVALID_STATE);
+ assert(auth_service_snapshot(ticket+1,&value)==ESP_ERR_INVALID_STATE&&value.ticket==0);
+ char uri[]="copied URI";assert(auth_service_submit(ticket,AUTH_SERVICE_ADD,0,uri)==ESP_OK);memset(uri,'X',sizeof(uri)-1);
+ assert(auth_service_submit(ticket,AUTH_SERVICE_ADD,0,uri)==ESP_ERR_INVALID_STATE);step();assert(adds==1&&!strcmp(added_uri,"copied URI")&&view(ticket).entry.id==4);
+ assert(auth_service_submit(ticket,AUTH_SERVICE_HOTP,4,NULL)==ESP_OK);step();assert(hotps==1&&last_id==4&&!strcmp(view(ticket).code,"123456"));
+ account_error=ESP_FAIL;assert(auth_service_submit(ticket,AUTH_SERVICE_HOTP,4,NULL)==ESP_OK);step();assert(hotps==2&&view(ticket).code[0]==0&&view(ticket).error==ESP_FAIL);account_error=ESP_OK;
+ for(unsigned fault=0;fault<3;fault++){
+  if(fault==0)grant_error=ESP_FAIL;if(fault==1)usb_error=ESP_FAIL;if(fault==2)mux_error=ESP_FAIL;
+  assert(auth_service_submit(ticket,AUTH_SERVICE_PASSKEY_START,0,NULL)==ESP_OK);step();assert(view(ticket).error==ESP_FAIL&&!usbs&&!grants&&!native_route);
+  grant_error=usb_error=mux_error=ESP_OK;
+ }
+ assert(auth_service_submit(ticket,AUTH_SERVICE_PASSKEY_START,0,NULL)==ESP_OK);step();assert(view(ticket).is_passkey&&usbs&&grants&&native_route);
+ assert(auth_service_submit(ticket,AUTH_SERVICE_CODE,4,NULL)==ESP_ERR_INVALID_STATE);
+ uint8_t nonce[8]={1,2,3,4,5,6,7,8};packet(CTAPHID_BROADCAST_CID,CTAPHID_INIT,nonce,8);step();assert(tx_count==1&&outgoing[0].pkt.init.cmd==CTAPHID_INIT);
+ ctaphid_init_response_payload_t initial;memcpy(&initial,outgoing[0].pkt.init.payload,sizeof(initial));assert(!memcmp(initial.nonce,nonce,8)&&initial.cid!=0);
+ uint8_t echo[]={42,0,21};packet(initial.cid,CTAPHID_PING,echo,sizeof(echo));step();assert(tx_count==2&&!memcmp(outgoing[1].pkt.init.payload,echo,sizeof(echo)));
+ needs_presence=true;uint8_t getinfo[]={4};packet(initial.cid,CTAPHID_CBOR,getinfo,1);step();value=view(ticket);assert(value.is_presence);
+ assert(auth_service_confirm(ticket+1,value.presence_ticket,true)==ESP_ERR_INVALID_STATE);
+ assert(auth_service_confirm(ticket,value.presence_ticket+1,true)==ESP_ERR_INVALID_STATE);
+ assert(auth_service_confirm(ticket,value.presence_ticket,true)==ESP_OK);assert(auth_service_confirm(ticket,value.presence_ticket,true)==ESP_ERR_INVALID_STATE);step();assert(presence_result==AUTH_FIDO_ALLOW&&!view(ticket).is_presence);
+ packet(initial.cid,CTAPHID_CBOR,getinfo,1);step();value=view(ticket);assert(value.is_presence);packet(initial.cid,CTAPHID_CANCEL,NULL,0);step();assert(presence_result==AUTH_FIDO_CANCEL&&!view(ticket).is_presence);
+ usb_close_errors=1;mux_close_errors=1;grant_release_errors=1;release_errors=1;assert(auth_service_close(ticket)==ESP_OK);
+ step();assert(view(ticket).phase==AUTH_SERVICE_CLOSING&&usbs&&grants&&power_holds);
+ while(!done)step();pthread_join(thread,NULL);assert(!usbs&&!grants&&!power_holds&&!native_route);
+ ticket=start(AUTH_SERVICE_NATIVE);auth_service_disconnect();step();assert(view(ticket).phase==AUTH_SERVICE_READY);
+ assert(auth_service_submit(ticket,AUTH_SERVICE_PASSKEY_START,0,NULL)==ESP_OK);step();res_request_t old_grant=saved_grant;
+ usb_connected=true;step();usb_connected=false;step();assert(done);pthread_join(thread,NULL);assert(!auth_service_ticket());
+ ticket=start(AUTH_SERVICE_NATIVE);assert(auth_service_submit(ticket,AUTH_SERVICE_PASSKEY_START,0,NULL)==ESP_OK);step();
+ connection_error=ESP_ERR_TIMEOUT;step();assert(done);pthread_join(thread,NULL);assert(view(ticket).error==ESP_ERR_TIMEOUT&&!auth_service_ticket());connection_error=ESP_OK;
+ ticket=start(AUTH_SERVICE_COMPANION);old_grant.on_revoke(old_grant.user);step();assert(view(ticket).phase==AUTH_SERVICE_READY);
+ atomic_fetch_add(&now_us,31000000);assert(auth_service_peek(ticket,&value)==ESP_OK);step();assert(done);pthread_join(thread,NULL);assert(!auth_service_ticket());
+ uint8_t request[10]={0};memcpy(request+1,"password1",9);uint8_t output[436];uint16_t length;
+ assert(host_auth_handle(SPI_ID_AUTH_OPEN,request,sizeof(request),output,3,&length)==SPI_STATUS_INVALID_ARG&&!auth_service_ticket());
+ assert(host_auth_handle(SPI_ID_AUTH_OPEN,request,sizeof(request),output,sizeof(output),&length)==SPI_STATUS_OK&&length==4);memcpy(&ticket,output,4);settle();
+ uint8_t control[9]={0};memcpy(control,&ticket,4);control[4]=AUTH_SERVICE_PASSKEY_START;usb_transport=true;
+ assert(host_auth_handle(SPI_ID_AUTH_CONTROL,control,9,output,sizeof(output),&length)==SPI_STATUS_UNSUPPORTED&&!usbs);
+ assert(host_auth_handle(SPI_ID_AUTH_STATUS,control,4,output,sizeof(output),&length)==SPI_STATUS_OK&&(output[4]&32));usb_transport=false;
+ assert(host_auth_handle(SPI_ID_AUTH_CONTROL,control,9,output,435,&length)==SPI_STATUS_INVALID_ARG&&!usbs);
+ assert(host_auth_handle(SPI_ID_AUTH_CONTROL,control,9,output,sizeof(output),&length)==SPI_STATUS_OK);step();assert(usbs);
+ host_auth_stop();while(!done)step();pthread_join(thread,NULL);assert(!host_auth_is_active()&&!usbs&&!grants&&!power_holds);
+ ticket=start(AUTH_SERVICE_NATIVE);finish(ticket);
+ puts("PASS: real auth worker/CTAPHID/Host Link, admission, copied requests, allocation/task/power failures, HOTP no replay, USB ownership, physical-ticket decisions, cancel, disconnect, stale revocation, leases and retained cleanup");
+ return 0;
+}

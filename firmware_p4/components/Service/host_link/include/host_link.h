@@ -209,6 +209,7 @@ void host_link_mark_ble_writer(host_link_writer_t writer);
 void host_link_mark_web_writer(host_link_writer_t writer);
 /** True while BLE owns the single companion session. */
 bool host_link_is_ble_transport(void);
+bool host_link_is_usb_transport(void);
 
 /**
  * @brief Install the P4 log tee: hooks esp_log_set_vprintf (preserving the local

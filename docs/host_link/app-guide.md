@@ -188,11 +188,13 @@ reference tester, `tools/host_link/cli.py`, drives the original groups
 
 ---
 
-Date & time (`0x17`) uses the shared handlers over USB, BLE and WebUI. Implement
-the [clock contract](../sys_time/README.md#shared-time-protocol-0x17), including
-checked completion and permanent disconnect retirement. The embedded client
-implements this flow; this repository does not contain a separate mobile/desktop
-GUI implementation.
+Authentication (`0x16`) and Date & time (`0x17`) use the shared handlers over USB,
+BLE and WebUI. Implement the [vault contract](../authenticator/README.md#companion-wire-contract-category-0x16)
+and [clock contract](../sys_time/README.md#shared-time-protocol-0x17), including
+checked completion, permanent disconnect retirement and the explicit USB/FIDO
+profile conflict. Only the physical device can approve presence. The embedded
+client implements these flows; this repository does not contain the separate
+mobile/desktop GUI implementation.
 
 ## 7. Streaming (sniffers, monitors)
 

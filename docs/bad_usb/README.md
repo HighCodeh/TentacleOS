@@ -28,6 +28,8 @@ This component implements a modular HID injection tool capable of emulating keyb
 The native entry path is **coverflow → HID → BadUSB → functions**. BACK from
 BadUSB's function list returns to HID, then to the selected coverflow category.
 Internal BadUSB pages and USB mouse continue returning to the function list.
+The sibling [Authentication](../authenticator/README.md) entry manages the OTP vault
+and FIDO2 profile; it does not run DuckyScript or reuse keyboard injection.
 HID is a passive themed submenu with button and touch navigation; it starts no
 HID operation. The embedded WebUI uses the same HID → BadUSB hierarchy.
 The presentation change does not change script execution or the shared

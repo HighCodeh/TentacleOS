@@ -35,6 +35,7 @@ static bool s_is_ready;
 
 static void input(const input_event_t *event, void *context);
 static void open_badusb(lv_event_t *event);
+static void open_authentication(lv_event_t *event);
 
 void hid_menu_ui_open(void) {
   s_is_ready = false;
@@ -50,6 +51,10 @@ void hid_menu_ui_open(void) {
     goto cleanup;
   lv_obj_t *row = menu_component_add_item(&s_menu, HID_ICON, "BadUSB");
   if (row == NULL || lv_obj_add_event_cb(row, open_badusb, LV_EVENT_SHORT_CLICKED, root) == NULL)
+    goto cleanup;
+  row = menu_component_add_item(&s_menu, HID_ICON, "Authentication");
+  if (row == NULL ||
+      lv_obj_add_event_cb(row, open_authentication, LV_EVENT_SHORT_CLICKED, root) == NULL)
     goto cleanup;
   menu_component_set_hint(&s_menu, "OK Open   BACK");
   menu_component_select(&s_menu, 0);
@@ -80,9 +85,14 @@ static void input(const input_event_t *event, void *context) {
   if (event->button == INPUT_BTN_BACK) {
     ui_feedback(UI_FB_NAV);
     ui_switch_screen(SCREEN_MENU);
+  } else if (s_is_ready && event->button == INPUT_BTN_UP) {
+    menu_component_prev(&s_menu);
+  } else if (s_is_ready && event->button == INPUT_BTN_DOWN) {
+    menu_component_next(&s_menu);
   } else if (event->button == INPUT_BTN_OK && s_is_ready && s_screen == lv_screen_active()) {
     ui_feedback(UI_FB_SELECT);
-    ui_switch_screen(SCREEN_BADUSB_MENU);
+    ui_switch_screen(menu_component_get_selected(&s_menu) == 0 ? SCREEN_BADUSB_MENU
+                                                               : SCREEN_AUTHENTICATION);
   }
 }
 
@@ -91,5 +101,13 @@ static void open_badusb(lv_event_t *event) {
       ui_current_screen() == SCREEN_HID_MENU) {
     ui_feedback(UI_FB_SELECT);
     ui_switch_screen(SCREEN_BADUSB_MENU);
+  }
+}
+
+static void open_authentication(lv_event_t *event) {
+  if (s_is_ready && lv_event_get_user_data(event) == s_screen && s_screen == lv_screen_active() &&
+      ui_current_screen() == SCREEN_HID_MENU) {
+    ui_feedback(UI_FB_SELECT);
+    ui_switch_screen(SCREEN_AUTHENTICATION);
   }
 }

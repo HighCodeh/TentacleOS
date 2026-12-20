@@ -42,6 +42,7 @@ import {StorageSummary} from './storage_summary.mjs';
 import {showStorageTest} from './storage_test.mjs';
 import {showStorageInfo} from './storage_info.mjs';
 import {showClock} from './clock_settings.mjs';
+import {showAuthenticator} from './authenticator.mjs';
 import {showVideoInfo} from './video_info.mjs';
 import {showPlayerVolume} from './player_volume.mjs';
 import {adjacentTrack,switchTrack} from './player_queue.mjs';
@@ -651,7 +652,15 @@ async function readBattery(){
  list.replaceChildren();for(const [label,value] of rows){const row=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;row.append(dt,dd);list.append(row);}
 }
 function renderHID(){
-  $('#content').innerHTML=panel('HID','Input devices',`<div class="actions">${action('usb','badusb','BadUSB')}</div>`);
+  $('#content').innerHTML=panel('HID','Input devices',`<div class="actions">${action('usb','badusb','BadUSB')}<button id="authenticator-open">Authentication</button></div>`);
+  const epoch=connectionEpoch,button=$('#authenticator-open');
+  const current=()=>link.connected&&connectionEpoch===epoch&&$('#authenticator-open')===button;
+  button.onclick=()=>runInteractive(async()=>{
+    while(current()){
+      if(await showAuthenticator(link)!=='time'||!current())return;
+      await showClock(link);
+    }
+  });
 }
 function renderBadUSB(){
   let selectedFile=null;

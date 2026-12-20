@@ -328,3 +328,16 @@ init/cleanup cycles, callback registration and allocation-failure retries.
 Descriptor and MSC host tests cover their respective contracts. These are not physical cable/enumeration or sustained-transfer tests. HUSB320 remains sink-only at
 boot; only this session may disable it, select source/default Rp, read back and
 re-enable detection. Failure retains host ownership until sink restoration.
+
+## Authenticator profile
+
+The explicit [Authentication](../authenticator/README.md) worker owns a FIDO
+IN/OUT HID + CDC profile (`CAFE:4006`, reports 64 bytes, no report ID). It excludes
+keyboard/mouse, MSC, voice and USB Host ownership. FS, HS and Other Speed arrays
+include the extra OUT endpoint. The 8-report PSRAM ring copies callback payloads,
+latches overflow and is detached under its critical section before wipe/free;
+callbacks arriving after retirement cannot reuse it. Close is idempotent and a
+failed role lock retains the profile/ring. USB Companion cannot start this profile
+because re-enumeration would destroy its controlling connection; the shared
+handler returns unsupported before touching hardware. Physical USB acceptance
+and electrical timing still need on-device validation.

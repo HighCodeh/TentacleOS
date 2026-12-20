@@ -35,6 +35,11 @@ run_test() {
 }
 run_test python3 "$repo/tools/highboy/tests/test_time_sync.py"
 run_test python3 "$repo/tools/host_link/test_clock_persistence.py"
+run_test python3 "$repo/tools/highboy/tests/test_authenticator.py"
+run_test python3 "$repo/tools/highboy/tests/test_authenticator_runtime.py"
+run_test python3 "$repo/tools/highboy/tests/test_usb_descriptors.py"
+run_test python3 "$repo/tools/highboy/tests/test_usb_roles.py"
+run_test python3 "$repo/tools/crypto/test_psa.py" --idf "${IDF_PATH:-$HOME/esp/v6.1/esp-idf}"
 run_test python3 "$repo/tools/highboy/tests/test_flash_ports.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_both.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_visual.py"

@@ -1,0 +1,226 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
+# Authentication
+
+Highboy exposes **HID → Authentication** for TOTP/HOTP accounts and a USB FIDO2
+security key with discoverable credentials (passkeys). 2FA and MFA describe how
+these methods are used by a relying party; they are not additional code formats.
+This feature does not implement SMS/email authentication or biometric matching.
+
+## Layers and navigation
+
+- `Service/authenticator`: OTP parsing/calculation, encrypted vault, CTAP backend,
+  serialized worker and copied snapshots. It has no LVGL dependency.
+- `Drivers/tusb_desc`: exclusive runtime FIDO HID/CDC profile, bounded report queue.
+- `Applications/ui/screens/hid`: vault/account/passkey screens and physical
+  confirmation. The existing HID submenu also retains BadUSB.
+- `Service/host_link/host_link_auth.c`: the same authenticated command contract for
+  USB, BLE and embedded HTTP. `companion_web/src/authenticator.mjs` uses that
+  contract, with no separate HTTP-only authenticator endpoint.
+
+Unlock/create → accounts or passkeys → BACK returns to Authentication. Leaving
+Authentication locks a locally owned vault and waits for cleanup. A second BACK
+while cleanup is pending may return to HID; the worker retains its resources.
+Date, region, time zone and automatic NTP belong to **Settings → Date & time**.
+The Authentication shortcut locks the vault, opens these settings and returns to
+Authentication; reopening the vault requires its password. TOTP uses UTC, never
+the selected display time zone. HOTP and random passkey generation do not depend
+on synchronized time. See [system time](../sys_time/README.md).
+
+The native screen refreshes at 200 ms, requests TOTP at most once a second and
+shows remaining validity. HOTP is generated only by an explicit action. Entry
+labels and issuer are bounded UTF-8; add accepts an `otpauth://` URI. The browser
+provides the same account operations and live status. It never approves physical
+presence through a wire command. A Companion-owned request opens a native
+confirmation over the current screen without navigating away from Companion.
+Simulated button presses do not advance the driver's physical-press counter.
+Opening/held gestures, old tickets and late responses cannot authorize another
+request; Approve requires a fresh physical OK press after the opening guard.
+
+## Persistent microSD vault
+
+The files are `/sdcard/authentication/vault0.bin` and `vault1.bin`, plus temporary
+files used by the existing atomic writer. Ordinary firmware/OTA updates do not
+remove or rewrite this directory. The password is not stored in NVS. Unlock
+requires the original password (8–128 UTF-8 bytes) and the card. There is no
+password recovery or automatic reset on a read, authentication or version error.
+Formatting/replacing the card or explicitly deleting these files loses its data.
+Keep a backup and other recovery methods with the account provider.
+
+Format version 1 uses a 64-byte authenticated header, 96 fixed records of 1036
+bytes and a 16-byte AES-256-GCM tag. The header carries the version, generation,
+16-byte salt and fresh random 12-byte nonce. PBKDF2-HMAC-SHA-256 (210000 iterations)
+derives the 32-byte vault key. PSA supplies the cryptographic primitives and RNG;
+no time-based key generation is used. The capacity is shared by OTP entries,
+resident FIDO credentials, FIDO PIN metadata and counters; it is not 96 passkeys
+plus 96 OTP accounts. Credentials are encrypted at rest but available to the
+owned worker while unlocked; this is not secure-element isolation.
+
+Writes alternate generations and use checked write/flush/close/rename followed
+by authenticated readback. Startup considers both committed and temporary slots,
+rejects ambiguous generations and fails closed on corrupt committed data. A
+failed commit blocks further mutations until close/reopen. A malformed temporary
+file is not a valid replacement. HOTP advances and persists its counter before
+publishing the code; FIDO counters likewise persist before a successful response.
+Loss of a response can consume a counter, so clients never retry a mutation
+automatically. Restoring an older external card backup can roll counters back;
+the filesystem does not provide hardware monotonic rollback protection.
+
+The SD lease stays held until the vault is closed. Vault/staging, CTAPHID messages,
+request copies and USB reports use bounded PSRAM allocations without bulk
+internal fallback. The worker has a 16 KiB internal stack on `SYS_CORE_RADIO`,
+uses the background priority policy and retains its no-sleep lease while unlocked.
+Snapshots expose its measured minimum free stack; host tests cannot establish the
+actual hardware stack/heap margin. A 30-second controller lease, transport
+retirement, USB removal after connection, close or resource revocation cancels
+work. USB, route, grant and power failures retain cleanup ownership for retry.
+
+## FIDO2 compatibility and dependency provenance
+
+Passkeys use standard ES256 / NIST P-256 through the pinned SDK PSA implementation.
+This release does **not** advertise post-quantum passkeys. It uses interoperable
+FIDO2/CTAP2, including discoverable credentials, client PIN protocols 1/2 and
+physical presence; supported options are reported by GetInfo. It does not claim
+FIDO certification, hardware attestation, biometrics or U2F support. The computer's
+FIDO2 client manages PIN setup/change and credential management. Reset requires
+physical confirmation and erases FIDO records/PIN only, preserving OTP accounts.
+
+The USB profile is `CAFE:4006`, FIDO usage page `F1D0`, usage 1, 64-byte IN/OUT
+reports, no report ID, plus CDC. It is mutually exclusive with keyboard/mouse,
+MSC, USB Host and voice profiles, and uses the normal mux/resource managers.
+Changing this profile disconnects USB Companion, so `PASSKEY_START` explicitly
+returns `SPI_STATUS_UNSUPPORTED` on that transport. Status explains the conflict.
+Start from native UI, BLE Companion or embedded WebUI while USB is available;
+OTP/vault management remains supported on every Companion transport. USB passkey
+transport itself is USB HID, not CTAP over BLE or HTTP.
+
+The production CTAP engine is a pinned, minimal local adaptation of
+[LionKey](https://github.com/pokusew/lionkey/tree/c1518f2bed07eca4ab3736beaf9177b7e18d1a45)
+(MIT), using its pinned
+[TinyCBOR](https://github.com/pokusew/tinycbor/tree/8c72b3e9e3f47d81616f9f9d76358ec2fe619b5c)
+source and original licenses. This is a scoped Component Manager exception:
+the upstream STM32/demo platform is not an IDF component, and its demo crypto and
+RAM-only storage must be replaced by the SDK PSA, checked SD vault and Highboy
+presence/USB adapters. The subset is explicitly registered by `sources.cmake`;
+no generated `managed_components` source is modified. `upstream.json` records
+original hashes, pinned revisions and the reviewed Highboy AAGUID patch. A separate
+TinyCBOR compatibility patch preserves the SDK's C23 `unreachable` macro. The AAGUID is
+`b03c31e8-7639-48a9-b276-763125455c09`.
+
+To update, fetch the pinned upstream revision, preserve notices, review upstream
+API/record-layout changes, explicitly migrate persistent records if necessary,
+reapply/review the patches listed in `upstream.json`, update hashes and run the production core,
+interop, worker, native UI and client tests. Do not silently replace versions or
+change the vault/PIN/credential representation without a migration.
+
+## Companion wire contract (category `0x16`)
+
+All integers are little endian. A single controller owns a vault ticket. These
+operations run only after the existing Host Link authentication envelope. There
+is deliberately no remote physical-confirmation opcode.
+
+| Operation | Request | Response |
+| --- | --- | --- |
+| `01 OPEN` | create byte 0/1, password UTF-8 bytes (no NUL) | nonzero `u32` ticket; work is asynchronous |
+| `02 STATUS` | `u32` ticket | 436-byte snapshot |
+| `03 CONTROL` | ticket `u32`, operation `u8`, record ID `u32`, optional URI bytes | snapshot after admission |
+| `04 CLOSE` | ticket `u32`, or empty to retire an uncertain open | snapshot; keep polling until LOCKED |
+
+CONTROL operations: NEXT=1 (ID is the previous cursor), ADD=2 (URI up to 1024
+bytes), CODE=3 (TOTP), HOTP=4 (advance), DELETE=5, PASSKEY_START=6, PASSKEY_STOP=7.
+Only ADD accepts text. NEXT returns NOT_FOUND (`0x105`) at the end; the client may
+explicitly restart at zero. Other requests are not replayed on failure.
+
+| Snapshot offset | Format / meaning |
+| --- | --- |
+| 0–3 | version 1; phase LOCKED=0/OPENING=1/READY=2/CLOSING=3; owner native=0/Companion=1; last operation |
+| 4 | flags: busy=1, passkey=2, USB connected=4, presence=8, reset=16, USB Companion conflict=32, UTC synchronized=64 |
+| 5–7 | reserved zero |
+| 8,12,16 | ticket `u32`, completion revision `u32`, signed `esp_err_t` |
+| 20,24,28 | presence ticket, code seconds remaining, minimum free worker stack bytes (`u32`) |
+| 32,36,40,41 | record ID `u32`, period `u32`, type TOTP=0/HOTP=1, digits 6–8 |
+| 42,107 | label and issuer, each zero-padded UTF-8 `[65]` |
+| 172 | code, zero-padded ASCII `[9]` |
+| 181 | relying-party ID, zero-padded UTF-8 `[254]` |
+| 435 | reserved zero |
+
+READY alone does not confirm a mutation: wait for busy=false, the matching last
+operation and an advanced revision; inspect its error. A lost OPEN reply leaves
+uncertain ownership and requires CLOSE, never an automatic second OPEN. CLOSE
+waits for pending admission and actual resource release. Disconnect permanently
+retires the client session, including after reconnection. Do not render old
+account/code/PIN state into a new session.
+
+## Validation and remaining acceptance
+
+Registered Host tests: `test_authenticator.py` compiles production OTP/vault/CTAP
+with the SDK PSA backend, RFC 4226/6238 vectors, SD failures and independent
+`python-fido2` registration/assertion signature verification, resident reopen,
+PIN v2, UV, cancellation and failed persistence. Its local WebAuthn RP checks
+complete registration/login with the independent `python-fido2` client and
+server, packed self-attestation signatures, discoverable credentials, persisted
+PIN/counters after restarting the C process, consumed challenges and rejection
+of invalid responses. The RP and device adapter communicate over loopback HTTP;
+SD and physical presence remain explicit fixtures. `test_authenticator_runtime.py`
+exercises the actual worker, CTAPHID and Host Link with explicit RTOS, USB and
+storage fixtures. `test_usb_descriptors.py` checks actual TinyUSB descriptor
+macros and report queue functions. Registered LVGL tests render the production
+screen in both orientations and multiple themes, checking navigation, live codes,
+physical confirmation and cleanup. Browser tests exercise real client code with
+fake transport/DOM, not hardware.
+
+### Browser emulation without the Highboy
+
+The same registered Host runner can additionally open a local relying-party
+page in a real Chromium browser:
+
+```sh
+python3 tools/highboy/tests/test_authenticator.py \
+  --browser "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --artifacts /tmp/highboy-webauthn-evidence
+```
+
+Use the project's prepared test Python environment (see
+[host test setup](../highboy/README.md#host-regression-tests)). The explicit
+browser mode also requires Node and the selected Chromium executable; a missing
+dependency or failed browser scenario fails the command. The normal registered
+runner always executes the HTTP/RP scenarios without requiring Chromium. It
+does not silently substitute another authenticator when a browser is requested.
+
+The page drives registration, allow-list and username-free login, a complete C
+process restart followed by login, and replay rejection. A JSON result and PNG
+capture record the browser execution. A temporary browser profile, synthetic
+account/PIN and temporary encrypted vault are discarded after the test. The
+server accepts only its loopback Host/Origin and per-run request token, bounds
+requests and consumes each pending RP challenge once.
+
+An explicit test adapter invokes `python-fido2`'s WebAuthn client against the
+production C CTAP implementation; the independent RP verifies the results.
+This is **not** native `navigator.credentials`/OS USB integration and does not
+use Chrome's virtual authenticator in place of Highboy code. It validates the
+software authentication flow, not USB enumeration, hardware timing or a named
+public service's acceptance policy. See the
+[python-fido2 client/server documentation](https://developers.yubico.com/python-fido2/)
+and [Chrome virtual authenticator documentation](https://developer.chrome.com/docs/devtools/webauthn)
+for that distinction.
+
+Hardware acceptance remains required: host OS/browser USB enumeration and PIN
+management, physical input/mux disconnects, SD removal/power loss, runtime heap
+and stack margin, latency, interoperability and actual paired firmware build/size.
+No separate desktop/mobile client is identified for this scope. There is no
+certification result.

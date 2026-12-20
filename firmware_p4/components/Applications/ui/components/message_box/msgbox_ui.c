@@ -15,6 +15,9 @@
 
 #include "msgbox_ui.h"
 
+#include "esp_log.h"
+#include "led_control.h"
+
 #include "st7789.h"
 
 #include "assets_manager.h"
@@ -38,6 +41,7 @@
 #define SD_ICON_PX     34
 #define SD_BTN_RADIUS  14
 
+static const char *TAG = "MSGBOX_UI";
 static lv_obj_t *panel = NULL;
 static lv_obj_t *btn_objs[2] = {NULL};
 static int btn_count = 0;
@@ -181,6 +185,8 @@ static void msgbox_timer_cb(lv_timer_t *t) {
 
 static lv_obj_t *create_btn(lv_obj_t *parent, const char *text) {
   lv_obj_t *btn = lv_obj_create(parent);
+  if (btn == NULL)
+    return NULL;
   lv_obj_set_size(btn, BTN_W, BTN_H);
   lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_radius(btn, 10, 0);
@@ -193,6 +199,10 @@ static lv_obj_t *create_btn(lv_obj_t *parent, const char *text) {
   lv_obj_set_style_pad_all(btn, 0, 0);
 
   lv_obj_t *lbl = lv_label_create(btn);
+  if (lbl == NULL) {
+    lv_obj_delete(btn);
+    return NULL;
+  }
   lv_label_set_text(lbl, text);
   lv_obj_set_style_text_color(lbl, current_theme.text_main, 0);
   lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
@@ -218,10 +228,13 @@ void msgbox_open_ex(const char *icon,
 
   lv_obj_t *scr = lv_screen_active();
   panel = lv_obj_create(scr);
+  if (panel == NULL)
+    goto failure;
   lv_obj_set_size(panel, ui_screen_w(), MSGBOX_H);
   lv_obj_set_pos(panel, 0, ui_screen_h());
   lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_add_event_cb(panel, panel_deleted_cb, LV_EVENT_DELETE, NULL);
+  if (lv_obj_add_event_cb(panel, panel_deleted_cb, LV_EVENT_DELETE, NULL) == NULL)
+    goto failure;
 
   lv_obj_set_style_radius(panel, 12, 0);
   lv_obj_set_style_border_side(
@@ -237,6 +250,8 @@ void msgbox_open_ex(const char *icon,
   lv_obj_move_foreground(panel);
 
   lv_obj_t *content = lv_obj_create(panel);
+  if (content == NULL)
+    goto failure;
   lv_obj_set_size(content, lv_pct(100), lv_pct(100));
   lv_obj_remove_flag(content, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_bg_opa(content, LV_OPA_TRANSP, 0);
@@ -251,10 +266,14 @@ void msgbox_open_ex(const char *icon,
     warn_dsc = assets_get("/assets/icons/warning.bin");
   if (warn_dsc) {
     lv_obj_t *icon_img = lv_image_create(content);
+    if (icon_img == NULL)
+      goto failure;
     lv_image_set_src(icon_img, warn_dsc);
   }
 
   lv_obj_t *msg_lbl = lv_label_create(content);
+  if (msg_lbl == NULL)
+    goto failure;
   lv_label_set_text(msg_lbl, msg ? msg : "");
   lv_obj_set_style_text_color(msg_lbl, current_theme.text_main, 0);
   lv_obj_set_style_text_font(msg_lbl, &lv_font_montserrat_12, 0);
@@ -263,6 +282,8 @@ void msgbox_open_ex(const char *icon,
   lv_obj_set_width(msg_lbl, ui_screen_w() - 40);
 
   lv_obj_t *btn_row = lv_obj_create(content);
+  if (btn_row == NULL)
+    goto failure;
   lv_obj_set_size(btn_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
   lv_obj_remove_flag(btn_row, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_bg_opa(btn_row, LV_OPA_TRANSP, 0);
@@ -277,12 +298,16 @@ void msgbox_open_ex(const char *icon,
 
   if (has_cancel) {
     btn_objs[btn_count] = create_btn(btn_row, btn_cancel);
+    if (btn_objs[btn_count] == NULL)
+      goto failure;
     btn_confirms[btn_count] = false;
     btn_count++;
   }
   if (has_ok) {
     int ok_index = btn_count;
     btn_objs[btn_count] = create_btn(btn_row, btn_ok);
+    if (btn_objs[btn_count] == NULL)
+      goto failure;
     btn_confirms[btn_count] = true;
     btn_count++;
     if (!has_cancel || default_confirm)
@@ -291,7 +316,17 @@ void msgbox_open_ex(const char *icon,
 
   update_btn_selection();
 
-  int target_y = ui_screen_h() - MSGBOX_H;
+  lv_obj_update_layout(panel);
+  int height = lv_obj_get_style_pad_top(content, 0) + lv_obj_get_style_pad_bottom(content, 0);
+  uint32_t children = lv_obj_get_child_count(content);
+  for (uint32_t i = 0; i < children; ++i)
+    height += lv_obj_get_height(lv_obj_get_child(content, i));
+  if (children > 1)
+    height += (int)(children - 1) * lv_obj_get_style_pad_row(content, 0);
+  if (height > ui_screen_h())
+    height = ui_screen_h();
+  lv_obj_set_height(panel, height);
+  int target_y = ui_screen_h() - height;
   lv_anim_t a;
   lv_anim_init(&a);
   lv_anim_set_var(&a, panel);
@@ -303,6 +338,15 @@ void msgbox_open_ex(const char *icon,
 
   if (!msgbox_timer)
     msgbox_timer = lv_timer_create(msgbox_timer_cb, MSGBOX_POLL_MS, NULL);
+  if (msgbox_timer == NULL)
+    goto failure;
+  return;
+
+failure:
+  discard_panel_silent();
+  current_cb = NULL;
+  ESP_LOGE(TAG, "Cannot allocate confirmation dialog");
+  led_signal_error();
 }
 
 void msgbox_open(
@@ -522,4 +566,8 @@ void msgbox_close(void) {
 
 bool msgbox_is_open(void) {
   return (panel != NULL);
+}
+
+bool msgbox_is_owned(msgbox_cb_t callback) {
+  return panel != NULL && current_cb == callback;
 }

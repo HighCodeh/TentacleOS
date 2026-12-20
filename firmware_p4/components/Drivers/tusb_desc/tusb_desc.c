@@ -18,6 +18,8 @@
 #include <string.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include "esp_heap_caps.h"
 
 #include "esp_mac.h"
 
@@ -46,8 +48,13 @@ static const char *TAG = "TUSB_DESC";
 #define USB_PRODUCT_ID           0x4001
 #define USB_STORAGE_PRODUCT_ID   0x4005
 #define USB_COMPANION_PRODUCT_ID 0x4004
-#define USB_SERIAL_LENGTH        13
-#define USB_BCD_DEVICE           0x0100
+#define USB_AUTH_PRODUCT_ID      0x4006
+#define AUTH_RING_PACKETS        8U
+#define CONFIG_LEN_AUTH          (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_CDC_DESC_LEN)
+_Static_assert(CFG_TUD_HID_EP_BUFSIZE >= BUSB_AUTH_PACKET_SIZE,
+               "FIDO HID reports require a 64-byte endpoint buffer");
+#define USB_SERIAL_LENGTH 13
+#define USB_BCD_DEVICE    0x0100
 
 // USB Configuration
 #define USB_MAX_POWER_MA         100
@@ -104,6 +111,36 @@ static const uint8_t s_desc_hid_report[] = {
     TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(HID_REPORT_ID_KEYBOARD)),
     TUD_HID_REPORT_DESC_MOUSE(HID_REPORT_ID(HID_REPORT_ID_MOUSE)),
 };
+
+static const uint8_t s_desc_auth_report[] = {0x06, 0xd0, 0xf1, 0x09, 0x01, 0xa1,
+                                             0x01, 0x09, 0x20, 0x15, 0x00, 0x26,
+                                             0xff, 0x00, 0x75, 0x08, 0x95, BUSB_AUTH_PACKET_SIZE,
+                                             0x81, 0x02, 0x09, 0x21, 0x95, BUSB_AUTH_PACKET_SIZE,
+                                             0x91, 0x02, 0xc0};
+#define AUTH_CDC_BLOCK(cdc_size)                                                   \
+  TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_BASE, 0, CONFIG_LEN_AUTH, 0, USB_MAX_POWER_MA), \
+      TUD_HID_INOUT_DESCRIPTOR(TUSB_DESC_ITF_NUM_HID,                              \
+                               0,                                                  \
+                               HID_ITF_PROTOCOL_NONE,                              \
+                               sizeof(s_desc_auth_report),                         \
+                               0x01,                                               \
+                               TUSB_DESC_EP_HID_IN,                                \
+                               BUSB_AUTH_PACKET_SIZE,                              \
+                               USB_HID_POLL_INTERVAL_MS),                          \
+      TUD_CDC_DESCRIPTOR(TUSB_DESC_ITF_NUM_CDC,                                    \
+                         STR_IDX_CDC,                                              \
+                         TUSB_DESC_EP_CDC_NOTIF,                                   \
+                         8,                                                        \
+                         TUSB_DESC_EP_CDC_OUT,                                     \
+                         TUSB_DESC_EP_CDC_IN,                                      \
+                         (cdc_size))
+static const uint8_t s_desc_auth_hs[] = {AUTH_CDC_BLOCK(CDC_EP_SIZE_HS)};
+static const uint8_t s_desc_auth_fs[] = {AUTH_CDC_BLOCK(CDC_EP_SIZE_FS)};
+static atomic_bool s_auth_exposed;
+static portMUX_TYPE s_auth_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t *s_auth_ring;
+static unsigned s_auth_head, s_auth_tail, s_auth_count;
+static bool s_auth_overflow;
 
 // Configuration Descriptor — composite: HID (BadUSB) + CDC-ACM (companion link).
 // Identical for both speeds except the CDC bulk endpoint size (see above).
@@ -221,9 +258,11 @@ const uint8_t *tud_descriptor_device_cb(void) {
   if (s_voice_exposed && !s_msc_exposed)
     return (const uint8_t *)&s_desc_voice_device;
 #endif
-  s_desc_device.idProduct = s_msc_exposed
-                                ? USB_STORAGE_PRODUCT_ID
-                                : (s_hid_exposed ? USB_PRODUCT_ID : USB_COMPANION_PRODUCT_ID);
+  s_desc_device.idProduct =
+      s_msc_exposed
+          ? USB_STORAGE_PRODUCT_ID
+          : (s_auth_exposed ? USB_AUTH_PRODUCT_ID
+                            : (s_hid_exposed ? USB_PRODUCT_ID : USB_COMPANION_PRODUCT_ID));
   return (const uint8_t *)&s_desc_device;
 }
 
@@ -240,6 +279,8 @@ static const uint8_t *configuration_for_speed(bool high_speed) {
   if (s_voice_exposed)
     return high_speed ? s_desc_configuration_voice_hs : s_desc_configuration_voice_fs;
 #endif
+  if (s_auth_exposed)
+    return high_speed ? s_desc_auth_hs : s_desc_auth_fs;
   if (s_hid_exposed)
     return high_speed ? s_desc_configuration_hs : s_desc_configuration_fs;
   return high_speed ? s_desc_companion_hs : s_desc_companion_fs;
@@ -253,9 +294,9 @@ const uint8_t *tud_descriptor_other_speed_configuration_cb(uint8_t index) {
 #if HB_GROK_USB_AUDIO_ENABLED
   static uint8_t descriptor[CONFIG_LEN_BASE + GROK_UAC_DESC_LEN];
 #elif CFG_TUD_MSC
-  static uint8_t descriptor[CONFIG_LEN_MSC > CONFIG_LEN_BASE ? CONFIG_LEN_MSC : CONFIG_LEN_BASE];
+  static uint8_t descriptor[CONFIG_LEN_MSC > CONFIG_LEN_AUTH ? CONFIG_LEN_MSC : CONFIG_LEN_AUTH];
 #else
-  static uint8_t descriptor[CONFIG_LEN_BASE];
+  static uint8_t descriptor[CONFIG_LEN_AUTH];
 #endif
   if (index != 0)
     return NULL;
@@ -311,7 +352,7 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
 
 const uint8_t *tud_hid_descriptor_report_cb(uint8_t instance) {
   (void)instance;
-  return s_desc_hid_report;
+  return s_auth_exposed ? s_desc_auth_report : s_desc_hid_report;
 }
 
 uint16_t tud_hid_get_report_cb(uint8_t instance,
@@ -332,11 +373,20 @@ void tud_hid_set_report_cb(uint8_t instance,
                            hid_report_type_t report_type,
                            uint8_t const *buffer,
                            uint16_t bufsize) {
-  (void)instance;
-  (void)report_id;
-  (void)report_type;
-  (void)buffer;
-  (void)bufsize;
+  if (instance != 0 || report_id != 0 || report_type != HID_REPORT_TYPE_OUTPUT || buffer == NULL ||
+      bufsize != BUSB_AUTH_PACKET_SIZE)
+    return;
+  portENTER_CRITICAL(&s_auth_lock);
+  if (s_auth_exposed && s_auth_ring != NULL) {
+    if (s_auth_count == AUTH_RING_PACKETS)
+      s_auth_overflow = true;
+    else {
+      memcpy(s_auth_ring + s_auth_head * BUSB_AUTH_PACKET_SIZE, buffer, BUSB_AUTH_PACKET_SIZE);
+      s_auth_head = (s_auth_head + 1) % AUTH_RING_PACKETS;
+      ++s_auth_count;
+    }
+  }
+  portEXIT_CRITICAL(&s_auth_lock);
 }
 
 static void force_hs_otg_session_valid(void) {
@@ -418,7 +468,7 @@ bool busb_host_claim(void) {
   if (!role_lock(pdMS_TO_TICKS(USB_ROLE_WAIT_MS)))
     return false;
   bool claimed = false;
-  if (busb_host_owned() || s_teardown_failed || s_hid_exposed || s_msc_exposed ||
+  if (busb_host_owned() || s_teardown_failed || s_hid_exposed || s_auth_exposed || s_msc_exposed ||
       busb_voice_is_exposed())
     goto done;
   if (s_installed) {
@@ -549,7 +599,7 @@ static esp_err_t init_locked(void) {
 }
 
 static esp_err_t set_hid_exposed_locked(bool exposed) {
-  if (exposed && (s_msc_exposed || busb_voice_is_exposed()))
+  if (exposed && (s_msc_exposed || s_auth_exposed || busb_voice_is_exposed()))
     return ESP_ERR_INVALID_STATE;
   if (s_hid_exposed == exposed)
     return ESP_OK;
@@ -564,6 +614,8 @@ static esp_err_t set_hid_exposed_locked(bool exposed) {
 }
 
 static void set_msc_exposed_locked(bool exposed) {
+  if (exposed && s_auth_exposed)
+    return;
 #if CFG_TUD_MSC
 #if HB_GROK_USB_AUDIO_ENABLED
   // Storage wins a race with voice teardown. Never advertise both layouts.
@@ -611,7 +663,7 @@ bool busb_voice_is_exposed(void) {
 
 static esp_err_t set_voice_exposed_locked(bool exposed) {
 #if HB_GROK_USB_AUDIO_ENABLED
-  if (exposed && s_msc_exposed)
+  if (exposed && (s_msc_exposed || s_auth_exposed))
     return ESP_ERR_INVALID_STATE;
   if (s_voice_exposed == exposed)
     return ESP_OK;
@@ -621,7 +673,7 @@ static esp_err_t set_voice_exposed_locked(bool exposed) {
   }
   // An MSC switch may have won while we were detached.
   esp_err_t result = ESP_OK;
-  if (exposed && s_msc_exposed)
+  if (exposed && (s_msc_exposed || s_auth_exposed))
     result = ESP_ERR_INVALID_STATE;
   else
     s_voice_exposed = exposed;
@@ -677,4 +729,107 @@ void busb_set_msc_exposed(bool exposed) {
   if (!busb_host_owned() && !s_teardown_failed)
     set_msc_exposed_locked(exposed);
   role_unlock();
+}
+
+// The authenticator worker owns this profile until confirmed close.
+esp_err_t busb_auth_open(void) {
+  if (!role_lock(pdMS_TO_TICKS(USB_ROLE_WAIT_MS)))
+    return ESP_ERR_TIMEOUT;
+  esp_err_t result = ESP_ERR_INVALID_STATE;
+  if (busb_host_owned() || s_teardown_failed || s_hid_exposed || s_msc_exposed ||
+      busb_voice_is_exposed() || s_auth_exposed)
+    goto cleanup;
+  uint8_t *ring = heap_caps_calloc(
+      AUTH_RING_PACKETS, BUSB_AUTH_PACKET_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (ring == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate authenticator USB queue");
+    result = ESP_ERR_NO_MEM;
+    goto cleanup;
+  }
+  if (s_installed) {
+    tud_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(BUSB_REENUM_DELAY_MS));
+  }
+  portENTER_CRITICAL(&s_auth_lock);
+  s_auth_ring = ring;
+  s_auth_head = s_auth_tail = s_auth_count = 0;
+  s_auth_overflow = false;
+  s_auth_exposed = true;
+  portEXIT_CRITICAL(&s_auth_lock);
+  if (s_installed)
+    tud_connect();
+  result = ESP_OK;
+cleanup:
+  role_unlock();
+  return result;
+}
+
+esp_err_t busb_auth_close(void) {
+  if (!role_lock(pdMS_TO_TICKS(USB_ROLE_WAIT_MS)))
+    return ESP_ERR_TIMEOUT;
+  if (s_auth_exposed && s_installed) {
+    tud_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(BUSB_REENUM_DELAY_MS));
+  }
+  portENTER_CRITICAL(&s_auth_lock);
+  s_auth_exposed = false;
+  uint8_t *ring = s_auth_ring;
+  s_auth_ring = NULL;
+  s_auth_head = s_auth_tail = s_auth_count = 0;
+  s_auth_overflow = false;
+  portEXIT_CRITICAL(&s_auth_lock);
+  if (ring != NULL) {
+    memset(ring, 0, AUTH_RING_PACKETS * BUSB_AUTH_PACKET_SIZE);
+    free(ring);
+    if (s_installed)
+      tud_connect();
+  }
+  role_unlock();
+  return ESP_OK;
+}
+
+esp_err_t busb_auth_receive(uint8_t out_packet[BUSB_AUTH_PACKET_SIZE]) {
+  if (out_packet == NULL)
+    return ESP_ERR_INVALID_ARG;
+  esp_err_t result = ESP_ERR_NOT_FOUND;
+  portENTER_CRITICAL(&s_auth_lock);
+  if (!s_auth_exposed || s_auth_ring == NULL)
+    result = ESP_ERR_INVALID_STATE;
+  else if (s_auth_overflow)
+    result = ESP_ERR_NO_MEM;
+  else if (s_auth_count != 0) {
+    memcpy(out_packet, s_auth_ring + s_auth_tail * BUSB_AUTH_PACKET_SIZE, BUSB_AUTH_PACKET_SIZE);
+    memset(s_auth_ring + s_auth_tail * BUSB_AUTH_PACKET_SIZE, 0, BUSB_AUTH_PACKET_SIZE);
+    s_auth_tail = (s_auth_tail + 1) % AUTH_RING_PACKETS;
+    --s_auth_count;
+    result = ESP_OK;
+  }
+  portEXIT_CRITICAL(&s_auth_lock);
+  return result;
+}
+
+esp_err_t busb_auth_send(const uint8_t packet[BUSB_AUTH_PACKET_SIZE]) {
+  if (packet == NULL)
+    return ESP_ERR_INVALID_ARG;
+  if (!busb_device_acquire())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t result = ESP_ERR_INVALID_STATE;
+  if (s_auth_exposed)
+    result = tud_hid_ready() && tud_hid_report(0, packet, BUSB_AUTH_PACKET_SIZE) ? ESP_OK
+                                                                                 : ESP_ERR_TIMEOUT;
+  busb_device_release();
+  return result;
+}
+
+esp_err_t busb_auth_connection(bool *out_connected) {
+  if (out_connected == NULL)
+    return ESP_ERR_INVALID_ARG;
+  *out_connected = false;
+  if (!busb_device_acquire())
+    return ESP_ERR_TIMEOUT;
+  esp_err_t result = s_auth_exposed ? ESP_OK : ESP_ERR_INVALID_STATE;
+  if (result == ESP_OK)
+    *out_connected = tud_mounted();
+  busb_device_release();
+  return result;
 }
