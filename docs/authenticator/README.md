@@ -70,6 +70,34 @@ Simulated button presses do not advance the driver's physical-press counter.
 Opening/held gestures, old tickets and late responses cannot authorize another
 request; Approve requires a fresh physical OK press after the opening guard.
 
+## OTP URI compatibility
+
+All interfaces import through the same `auth_otp_parse_uri` implementation. The
+URI follows the [Key URI format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format):
+`otpauth://totp/LABEL?secret=BASE32` or `otpauth://hotp/LABEL?secret=BASE32&counter=N`.
+
+| Field | Supported values |
+| --- | --- |
+| Label / issuer | At most 64 UTF-8 bytes each; percent escapes such as `%3A`, `%20` and `%2B` are decoded. Encode spaces as `%20`; a literal `+` remains a plus. |
+| Secret | 1–64 decoded bytes of canonical Base32, uppercase or lowercase, with omitted or complete trailing `=` padding. Spaces, hyphens, invalid lengths and nonzero unused bits are rejected. |
+| Algorithm | `SHA1` (default), `SHA256`, `SHA512`. |
+| Digits | 6 (default), 7 or 8. |
+| TOTP period | 15–120 seconds, default 30; `counter` is not accepted for TOTP. |
+| HOTP counter | Required unsigned decimal 64-bit value; `period` is not accepted for HOTP. |
+| URI | At most 1024 bytes; known parameters cannot repeat. Malformed text, escapes, numeric values or bounds fail before any vault write. |
+
+For example, the reported URI with `batman%3Auser`, SHA1, six digits and a
+30-second period is supported **when its secret is valid Base32**. `FEIJAO` is
+not valid: six unpadded symbols cannot encode a whole number of bytes in
+[RFC 4648 Base32](https://www.rfc-editor.org/rfc/rfc4648.html#section-6).
+The [TOTP demo](https://totp.gauravnegi.in/) reviewed on 2026-12-20 silently
+discards leftover bits for this input; its accepting the input does not establish
+URI validity. Use its **New secret** button for a fresh test secret and copy the
+complete URI. Its SHA1/SHA256/SHA512, 6/8-digit and 30/60-second choices are
+covered by the production import/code tests. The demo uses form encoding for
+query fields, so an issuer containing spaces appears with literal `+` unless
+those query spaces are percent-encoded; this affects metadata, not OTP codes.
+
 ## Persistent microSD vault
 
 The files are `/sdcard/authentication/vault0.bin` and `vault1.bin`, plus temporary
@@ -218,6 +246,12 @@ empty and single-account boundaries, navigation during code refresh, touch,
 BACK retirement, USB toggle/deferred Stop and live connection state. Theme fixtures
 include configurable selection borders and menus without selection chevrons.
 Browser tests exercise real client code with fake transport/DOM, not hardware.
+The same registered core runner imports `authenticator_otp_test.py`: 802
+URI-to-code cases compare actual production parsing/PSA calculation with Python
+Base32/HMAC, including every supported secret length, padding/case, UTF-8 limits,
+duplicate parameters, 64-bit counter bounds, TOTP step boundaries and the reported
+`FEIJAO` rejection. Invalid parser output is zeroed; a rejected import is also
+checked against the real vault for no write and unchanged account enumeration.
 These UI changes require a P4 application update; Companion changes are embedded
 in the C5 application. No vault format, credentials or counter migration is needed.
 The latest UI/selection changes have host validation only, pending full gated

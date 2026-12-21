@@ -229,6 +229,8 @@ def main():
              "-o", str(work / "test")])
         (work / "card").mkdir()
         run([str(work / "test")], cwd=work)
+        from authenticator_otp_test import otp_interoperability
+        otp_interoperability(work / "test", work)
         fido_interoperability(work / "test", work / "interop")
         from authenticator_webauthn_test import webauthn_interoperability
         webauthn_interoperability(ProductionDevice, work / "test", work / "webauthn",

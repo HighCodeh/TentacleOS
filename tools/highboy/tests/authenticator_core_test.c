@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include <assert.h>
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,6 +29,7 @@
 #include "storage_atomic.h"
 
 static unsigned allocations, fail_allocation, leases;
+static unsigned writes;
 static bool mounted = true, fail_write;
 static uint32_t mac_calls, fail_mac_call, short_mac_call;
 static uint32_t checkpoint_calls, cancel_checkpoint;
@@ -125,7 +127,49 @@ bool vfs_sdcard_try_acquire(void) { ++leases; return true; }
 bool vfs_sdcard_is_mounted(void) { return mounted; }
 void vfs_sdcard_release(void) { assert(leases); --leases; }
 esp_err_t fixture_write_atomic(const char *p, const void *data, size_t size) {
+  ++writes;
   return fail_write ? ESP_FAIL : storage_write_atomic(p, data, size);
+}
+
+static const char *INVALID_DEMO_URI =
+    "otpauth://totp/batman%3Auser?secret=FEIJAO&issuer=batman&algorithm=SHA1&digits=6&period=30";
+
+static void print_hex(const void *data, size_t size) {
+  const uint8_t *bytes = data;
+  for (size_t index = 0; index < size; ++index)
+    printf("%02x", bytes[index]);
+  putchar('\t');
+}
+
+static void otp_server(void) {
+  char line[AUTH_OTP_URI_MAX * 2];
+  while (fgets(line, sizeof(line), stdin) != NULL) {
+    size_t size = strlen(line);
+    assert(size > 0 && line[size - 1] == '\n');
+    line[size - 1] = '\0';
+    char *uri = strchr(line, '\t');
+    assert(uri != NULL);
+    *uri++ = '\0';
+    char *end;
+    uint64_t factor = strtoull(line, &end, 10);
+    assert(*end == '\0');
+    auth_otp_account_t account;
+    memset(&account, 0xa5, sizeof(account));
+    if (auth_otp_parse_uri(uri, &account) != ESP_OK) {
+      for (size_t index = 0; index < sizeof(account); ++index)
+        assert(((const uint8_t *)&account)[index] == 0);
+      puts("INVALID");
+      continue;
+    }
+    char code[AUTH_OTP_CODE_SIZE];
+    assert(auth_otp_code(&account, factor, code) == ESP_OK);
+    printf("OK\t%u\t%u\t%u\t%" PRIu32 "\t%" PRIu64 "\t", account.type,
+           account.hash, account.digits, account.period, account.counter);
+    print_hex(account.label, strlen(account.label));
+    print_hex(account.issuer, strlen(account.issuer));
+    print_hex(account.secret, account.secret_size);
+    puts(code);
+  }
 }
 
 static void otp_vectors(void) {
@@ -164,6 +208,7 @@ static void uri_cases(void) {
   assert(auth_otp_parse_uri("otpauth://totp/Example%3Aalice?secret=JBSWY3DPEHPK3PXP&issuer=Example", &a) == ESP_OK);
   assert(strcmp(a.label, "Example:alice") == 0 && a.secret_size == 10 && a.period == 30);
   const char *invalid[] = {
+    INVALID_DEMO_URI,
     "", "https://totp/a?secret=AA", "otpauth://totp/a", "otpauth://totp/a?secret=A",
     "otpauth://totp/a?secret=AB", "otpauth://totp/a?secret=AA&secret=AA",
     "otpauth://totp/%00?secret=AA", "otpauth://totp/%?secret=AA", "otpauth://totp/a?secret=AA&",
@@ -211,6 +256,13 @@ static void vault_cases(void) {
   uint32_t totp, hotp;
   assert(auth_accounts_add(v, "otpauth://totp/alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8", &totp) == ESP_OK);
   assert(auth_accounts_add(v, "otpauth://hotp/bob?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0", &hotp) == ESP_OK);
+  unsigned writes_before = writes;
+  uint32_t rejected = UINT32_MAX;
+  assert(auth_accounts_add(v, INVALID_DEMO_URI, &rejected) == ESP_ERR_INVALID_ARG);
+  assert(rejected == 0 && writes == writes_before);
+  assert(auth_accounts_next(v, 0, &entry) == ESP_OK && entry.id == totp);
+  assert(auth_accounts_next(v, totp, &entry) == ESP_OK && entry.id == hotp);
+  assert(auth_accounts_next(v, hotp, &entry) == ESP_ERR_NOT_FOUND);
   char code[AUTH_OTP_CODE_SIZE]; uint32_t remaining;
   assert(auth_accounts_code(v, totp, 59, false, false, code, &remaining) != ESP_OK && code[0] == 0);
   assert(auth_accounts_code(v, totp, 59, true, false, code, &remaining) == ESP_OK);
@@ -307,6 +359,7 @@ static void fido_server(bool is_create) {
 
 int main(int argc, char **argv) {
   assert(psa_crypto_init() == PSA_SUCCESS);
+  if (argc == 2 && strcmp(argv[1], "otp") == 0) { otp_server(); return 0; }
   if (argc > 1) { fido_server(argc < 3 || strcmp(argv[2], "existing") != 0); return 0; }
   derived_key_cases(); otp_vectors(); uri_cases(); vault_cases();
   puts("PASS: real PSA RFC4226/6238, bounded URI, encrypted SD reload, checked HOTP counter, time gate, allocation/write failures and corruption refusal");
