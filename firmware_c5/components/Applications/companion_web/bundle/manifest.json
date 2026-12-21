@@ -1,9 +1,9 @@
 {
   "sources": {
-    "src/app.css": "d755bed14c53cc88a01f5882e2364c199ce236a7aac3f04a318dbf2906b11929",
+    "src/app.css": "53570f7c558cca332a4b0f203edb5b3be59f21ea679e89985845e77a64925679",
     "src/app.mjs": "c9615012ac92d482d23e4ef05eb66baf0298d352e2b2e19e2e88495c09abd690",
     "src/audio_spectrum.mjs": "e9cde5607fecd49aaece1a7d3b1aba13414b1c8e1c64b9356675c52f46a891fc",
-    "src/authenticator.mjs": "7f79cdbfbb11cf668aba5d5036e397ebe1ebdd974ad0e1724e8cc6e83dee92a2",
+    "src/authenticator.mjs": "c89d14236cedf97ba2ebd2816b5dcdf10a9d1b5f0b4bbdfd8ffe69e7909f98b5",
     "src/badusb.mjs": "abddfca6062a96cf84c2682e2bad27cbdf44d054ae8c8a78564e6192419e49ba",
     "src/battery.mjs": "7b1d7b2f1016386cbb7a90aad895236288627ce5a1a9a415c4c39718d69785ad",
     "src/ble_detector.mjs": "6d340e88ccbf0c7d7e1230813a926cfaee39ef7264ed0f3cfef85250a475b91b",
@@ -131,7 +131,7 @@
   },
   "outputs": {
     "companion.html.gz": "bc6cfd316ccbe08ade78bb0dc0f2af6de8ce6711b2d54fbcecbfe4aa282ec34b",
-    "companion.css.gz": "498e9cdc4cb97dca7e7e919d90122e2da6d3c0bbb8b638994b66fd9b1fb3961d",
-    "companion.js.gz": "fe1cb0b14fc03df9da518b0614ff0e8e12e769f9296b8916b1140b7542cd62ad"
+    "companion.css.gz": "10b318f61665699943ea2c2995274d69e445d6b359d5650ed4f5cfb7bae6c876",
+    "companion.js.gz": "5e4f99bf549ac4334c5fcb78766291769f6c304a2faf5284de4d449e40e145c7"
   }
 }

@@ -189,6 +189,15 @@ manifest is checked at CMake configuration. `node build.mjs` regenerates the
 bundle and license notices with the pinned tools; firmware CI verifies the
 result without needing Node. These public page assets contain no device PSK.
 
+The WebUI test suite also runs that same verifier against the checked-in assets.
+Changes to browser sources, package metadata or the generator require regenerating
+and committing `bundle/` with them. Unit tests rebuild some JavaScript in memory;
+that alone does not refresh the compressed files embedded by C5. The registered
+`tests/bundle.test.mjs` catches stale sources, inventory changes, damaged assets
+and missing outputs before the firmware configuration step. Regenerate with
+`node build.mjs` from `companion_web`, then rerun the WebUI tests; do not bypass
+the CMake verifier or automatically bless stale artifacts from a test.
+
 After building C5, verify that its application actually contains the current
 bundle with:
 

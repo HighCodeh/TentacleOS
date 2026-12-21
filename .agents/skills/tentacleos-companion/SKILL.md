@@ -47,6 +47,13 @@ development website does not establish embedded asset delivery. If client code
 is unavailable, identify it explicitly and distinguish implemented firmware
 support from client work still missing.
 
+After changing browser sources, package metadata or the bundler, regenerate
+`companion_web/bundle/` using its pinned `node build.mjs` generator. Run the
+production `verify_bundle.py` and the registered WebUI tests, including packaged
+asset verification. Include generated assets and their manifest in the same
+delivery as their sources. An in-memory test bundle does not update the embedded
+C5 payload; verify the compiled image with `verify_bundle.py --image` when built.
+
 Check the existing command documents and client adapters before adding a new
 endpoint or polling worker. For example,
 [diagnostics](../../../docs/host_link/diagnostics-commands.md) already exposes
