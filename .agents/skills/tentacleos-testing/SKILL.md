@@ -51,6 +51,7 @@ Choose the meaningful scenarios for the change:
 | Concurrency | Controlled interleavings, ownership contention, queue saturation, lock failure, bounded work/checkpoints and status/cancellation during startup. Verify UI, monitor and watched idle-task progress on hardware where available. |
 | Persistence | Short I/O, flush/close errors, interrupted replacement and unchanged confirmed state on failure. |
 | UI | Real widget input, focus, scrolling, live updates, return destination and restored context; inspected renders. |
+| Console/UART | Real registered handlers, help/completion, malformed arguments, byte/numeric limits, ownership contention, admission versus completion, cancellation and nonzero error propagation. |
 
 Assert outcomes and invariants: owner identity, resources retained/released,
 ordering, no duplicate mutation, bounded memory/work and honest error state.

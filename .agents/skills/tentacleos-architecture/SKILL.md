@@ -65,6 +65,8 @@ move every existing application algorithm into Service.
   trace changed interfaces through callers and registries, then update dependent
   modules, tests and canonical `docs/` sections in the same task. A move also
   includes source registration, exported includes and documentation links.
+  Include console/UART consumers, command registration, help and completion in
+  this trace; commands must call the same service APIs as UI and Companion.
   Preserve third-party boundaries and generated-file rules.
 - For user-facing changes, also apply
   [Companion parity](../tentacleos-companion/SKILL.md). For owned asynchronous

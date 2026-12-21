@@ -267,8 +267,10 @@ name search alone may miss indirect consumers. Identify affected interfaces,
 services, client adapters, tests, assets and build registration.
 
 Update affected declarations, callers, includes, configuration/schema consumers,
-routes, menus and return destinations together. Check native UI, embedded WebUI
-and BLE/USB Companion under the parity requirements below. A presentation rename
+routes, menus and return destinations together. Check native UI, embedded WebUI,
+BLE/USB Companion and terminal/UART commands under the parity requirements below.
+Update command registration, help, completion and console examples alongside
+changed service calls. A presentation rename
 or menu move does not by itself justify renaming wire operations or changing
 persisted IDs; preserve compatibility or provide an explicit migration when the
 requested behavior requires a contract change.
@@ -290,7 +292,8 @@ do not claim complete parity from the parts that were accessible.
 
 Whenever a user-facing firmware feature is added or changed, maintain parity in
 the same change across the native interface, the WebUI served by the Highboy's
-embedded HTTP server, and the normal Companion over BLE and USB. This includes
+embedded HTTP server, the normal Companion over BLE and USB, and terminal/UART
+commands for operations that can be expressed through the console. This includes
 actions, settings, results, progress, errors and cancellation where applicable.
 Every feature must have a documented protocol contract and firmware handlers
 usable by all supported Companion transports; a native-only implementation or
@@ -302,6 +305,16 @@ adapters and subsystem documentation, and validate ownership, disconnect cleanup
 and reentry. An operation or transport that cannot be supported must expose an
 explicit unsupported/busy result with its reason, not a success placeholder.
 Do not claim parity based only on menu entries, mocks or a successful build.
+
+Treat the terminal as a supported consumer of the same services. Check existing
+commands before adding another adapter; expose relevant status, actions, settings,
+results, errors and cancellation without duplicating business logic. Preserve
+ownership and physical-confirmation requirements. Report admission separately
+from completion and never replay a mutation after an uncertain result. Document
+unsupported console operations with their reason, and keep console help,
+completion, `docs/console/` and subsystem examples aligned. Test the actual command
+handlers, malformed arguments, bounds, contention, late completion and cleanup;
+register their runners in the normal test suite.
 
 At the end of each task, explicitly list what could not be implemented, accessed
 or verified, why, and what remains necessary to complete it. Distinguish missing
