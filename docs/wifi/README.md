@@ -25,7 +25,7 @@ scan, channel analysis, signal location, client/target/probe observation, deauth
 monitoring, port scanning and GPS wardriving. Authorized tests contains Captive
 Portal and Deauth & frame tests. Captive Portal contains Evil Twin and Common
 Portal. Common Portal asks for the SSID to advertise and starts the same captive
-portal without cloning a target BSSID. Packet capture
+portal without deriving its BSSID from a target network. Packet capture
 contains Handshake capture and raw/beacon/EAPOL PCAP modes, with separate sections
 for live monitoring and capture to SD. BACK returns to the owning group, preserving its selection.
 SSID notebook stores editable names, not saved connection credentials. Previously
@@ -35,6 +35,11 @@ configuration (SSID, configured channel, authentication, client limit and hidden
 flag) without exposing the password or changing radio state. AP mutation remains
 blocked while the browser depends on that AP; see the
 [wire contract](../host_link/wifi-commands.md#hotspot-status).
+
+The native Hotspot screen shows its preset SSID, online/applying/error state,
+authentication and gateway, with separate Start/Stop and USB Ethernet actions.
+UP/DOWN changes focus; OK or touch activates it, and BACK returns to Wi-Fi.
+Controls use the selected theme and reflow into columns in landscape.
 
 The Companion WebUI can list credential names through the
 C5's bounded pagination API without retrieving passwords. Forget operations use the
@@ -67,10 +72,19 @@ names. Unknown probe paths are matched using the same fallback markers as Bruce
 `networkcheck` and `hotspot`) and receive the same HTTP 302 response.
 
 The AP browser is live: select a visible network directly in the standard scan
-screen with OK; the selected SSID and BSSID are passed to C5. C5 clones that
-BSSID for the portal AP and restores the previous AP mode, configuration and
+screen with OK; the selected SSID and BSSID are passed to C5. C5 keeps the first
+five BSSID bytes and subtracts one from the last byte for the portal AP
+(`…:49` becomes `…:48`); a last byte of `00` becomes `01` instead. The selected
+BSSID remains unchanged. C5 restores the previous AP mode, configuration and
 MAC when the portal stops, including when leaving the screen, so later scans
 can use the radio again.
+
+The portal relinquishes its temporary opening view after the live browser loads.
+The browser deletes that placeholder asynchronously; deleting it must not invoke
+portal cleanup or stop the newly opened scan. The registered portal/browser
+regression exercises that handoff before testing live results, Filter, pause,
+BACK, network selection and repeated entry. Parent navigation still calls the
+portal stop hook, and deletion of a portal-owned view remains a cleanup fallback.
 
 When Evil Twin is started from a selected AP, its channel is also passed to C5.
 The portal AP is started on that channel and the existing C5 deauther sends
@@ -80,15 +94,43 @@ explicit PSRAM-capable task stack, stops on channel-driver errors, and is
 fully retired before the AP is restored. Common Portal has no target BSSID and
 does not send deauth.
 
+Deauth supports three concrete reason-code frame types: Invalid authentication,
+Inactivity and Class 3. `WIFI_DEAUTHER_TYPE_AUTO` is also available; it selects
+those concrete types in order for successive packets and repeats from the first
+type after the last one. The selected type is configured at **Settings →
+Connections → Wi-Fi → Deauth type** and is shared by native attacks, Evil Twin,
+console deauth and one-shot deauth sends.
+
 Common Portal uses the same captive-portal and template flow without a target
 network. Its screen asks for the SSID to advertise, and C5 starts the AP with
 that name while retaining its configured AP MAC; no scanned SSID or BSSID is
 used.
 
-While either temporary portal is active, the P4 dashboard shows the number of
-connected stations and keeps the detailed station records internal to the
-service. The C5 maintains a FIFO of temporary portal stations with a logical
-limit of four. It configures the AP
+The native template choice shows the selected SSID and channel above Default
+and microSD cards; BACK from the custom picker retains the microSD selection.
+While either temporary portal is active, the P4 dashboard keeps status, SSID,
+actual AP MAC, connected-station count, saved-submission count and Stop session
+visible. The AP MAC is read from C5 on each existing 500 ms metrics poll: startup
+is asynchronous, so the first successful read may still be the previous AP MAC.
+The UI must replace it when C5 applies the new MAC; a failed read or inactive
+session shows an unavailable placeholder instead of retaining a stale value.
+The native active-session check also consults the SPI session manager. A session
+lost after startup failure, remote closure or link loss must not remain active
+merely because the application retained its old ID. This check follows the
+existing session-loss notification/heartbeat timing; admission is not proof that
+the AP has finished starting. Host regressions cover loss, a replacement session,
+failed stop, exhausted start retries and reentry.
+Its **Last submit** area shows the most recent successfully saved JSON response, including fields from custom templates. The preview uses a 224-byte
+buffer with a UTF-8-safe prefix and `...` when truncated; the complete response
+remains in `subs.json`. UP/DOWN or touch scrolls only this area. Changed preview content
+returns it to the top; metric refreshes retain its scroll position. Before any
+save it shows `No submissions yet.` Fetch/save errors retain the last saved
+preview and display the error above it. OK, Stop session or BACK requests stop
+and returns to the owning Wi-Fi group. Pending callbacks are generation-checked
+before touching a replacement screen. The same presentation serves Common
+Portal, in portrait and landscape with the selected theme. Detailed station
+records stay internal to the service. The C5 maintains a FIFO of temporary portal
+stations with a logical limit of four. It configures the AP
 driver for one additional association so a new station can be observed; when
 the logical limit is exceeded, the oldest station is deauthenticated and the
 new station keeps its place. This queue policy is disabled when the portal
@@ -115,6 +157,15 @@ The Evil Twin screen (`SCREEN_WIFI_EVIL_TWIN`) lets the user choose between:
   first ones if truncated, reports skipped invalid templates, and paginates
   with LEFT/RIGHT (19 entries per page). Users choose the folder's custom
   `thank_you.html` or the C5 flash default after selecting the template.
+
+The registered `test_wifi_portal_ui.py` fixture compiles these production screens
+and shared controls with real LVGL at 240×320 and 320×240. It includes the production live browser and checks navigation,
+touch/keys, bounded previews, scroll endpoints, stale callbacks and allocation,
+timer and task failures across dark, light and SD-like palettes. Radio, task
+scheduling, storage, UI-manager dispatch and header telemetry are explicit host
+fakes; destination builders and close hooks run as production code. Physical RF,
+display/touch timing and transport behavior still require hardware acceptance.
+The layout uses existing fonts and controls, without new SD assets or wire IDs.
 
 Custom pages only replace the login (`GET /`) and thank-you (`POST /submit`
 response) screens. The embedded default login keeps the `password` field, while
@@ -425,6 +476,23 @@ duplicate SSIDs remain separate APs. Hidden networks have an explicit label.
   in the browser. RIGHT pauses/resumes; BACK exits to Wi-Fi and exports JSON/CSV
   asynchronously, with a completion/failure toast. A new survey waits for the
   previous export before reusing its buffers.
+- **Scan & Recon → Target Observer** selects a network directly in the live list
+  with OK or a row tap and opens the existing Survey **Observed clients** view.
+  Discovery stops before passive observation starts. BACK stops observation and
+  returns to the same list with its BSSID selection, filter and scroll context;
+  a second BACK exits to Scan & Recon. While the observer drains, the list shows
+  Stopping observer and refuses another start/resume. No second AP list is built.
+  This screen uses the existing `wifi_ap_inspect` owner instead of a separate
+  polling worker. The UI-manager close hook cancels discovery/observation on
+  programmatic navigation; startup failures remain visible and stale failure
+  callbacks cannot close a later screen. Empty results are not labeled as
+  connection failure, and an observer error offers retry or return to networks.
+  The real-LVGL browser fixture includes the actual Target Observer entrypoint,
+  direct selection, retained context, pending stop, errors/retry and reentry.
+  This navigation change adds no wire operation; Companion/USB/BLE and UART
+  continue using their existing scan/target observation contracts. The passive
+  client view shares Survey's limits described above, including missing uplink
+  RSSI and no claim of confirmed association.
 - Other AP pickers still use BACK to finish and retain the discovered APs in
   their original selection screen. BACK there follows that screen's
 normal navigation. The attack target picker recreates its owned results screen
@@ -779,11 +847,60 @@ rollback use the same checked start helper. A band-configuration failure stops
 the newly started radio; if that cleanup fails, active state remains set and
 the error is reported. No Wi-Fi log level is lowered to hide errors.
 
+After each successful radio start, C5 emits `RADIO_DIAG` lines with the queried
+Wi-Fi mode, band mode, primary/secondary channel, country code, country policy,
+2.4 GHz range and 5 GHz channel mask. Each query reports its own error; unavailable
+values are not presented as a valid snapshot. These are read-only diagnostics:
+they do not select a country, change channels or alter startup success.
+
+For ESP-IDF v6.1, a SoftAP error labeling channel 161 as DFS can also indicate
+that the channel is outside the active regulatory domain: the driver's DFS
+lookup rejects an unmatched country/channel rule. Check the reported country
+and mask before interpreting this as radar-channel support. The SDK's world-safe
+`01` table includes 5 GHz channels 36–64, with mask `0x000001fe`; it does not
+include channel 161. The SDK BR table includes the range containing 161 without
+the DFS flag. See the [pinned regulatory table](https://github.com/espressif/esp-idf/blob/v6.1/components/esp_wifi/regulatory/esp_wifi_regulatory.txt).
+Regional configuration belongs to the individual deployment: the SDK country-code
+API validates and persists it in NVS. Guarded application-only updates preserve
+that partition. A failed hotspot start restores its previous AP configuration
+and MAC, so seeing the original MAC after a channel error is a recovery result.
+
+The user-facing selector is **Settings → Connections → Wi-Fi → Region**.
+`wifi_service_get_region()` queries the current SDK country/range/mask;
+`wifi_service_set_region(code, out_state)` validates the shared SDK catalog,
+serializes access, calls `esp_wifi_set_country_code(code, false)` and verifies
+readback before returning success. Explicit selection disables automatic country
+adoption; ordinary startup preserves the current setting. SDK/readback failure
+attempts to restore the prior snapshot and logs a rollback failure separately.
+No arbitrary channel masks or DFS overrides are exposed. Selection requires no
+active scan/session, capture, hopper, temporary hotspot or connected uplink;
+an active radio must be on a 20 MHz 2.4 GHz channel 1–11. The AP is not restarted.
+See [connection settings](../connection_settings/README.md#wi-fi-region) for
+controls, C5 NVS persistence, failure handling and Companion/UART parity.
+
+Historical hardware diagnosis on 2026-12-21 confirmed `country=01`, policy AUTO and mask
+`0x000001fe` on the connected C5. A temporary, host-tested boot probe configured
+BR through `esp_wifi_set_country_code()` and, after another reboot, observed
+`country=BR`, AUTO, channels 1–13 and mask `0x03effffe`. Both AP configuration
+with channel 161 and `esp_wifi_set_channel(161, WIFI_SECOND_CHAN_NONE)` returned
+`ESP_OK`; channel readback was 161 and restoration to channel 1 returned `ESP_OK`.
+The probe was removed from the normal source, and guarded application updates
+installed and verified the normal image in both C5 OTA slots. Another reboot of
+that normal image retained BR and the same mask, with the P4/C5 link alive and
+no temporary channel probe. This qualifies channel admission on that device,
+not a complete client-association or deauthentication test.
+The final P4 image was installed through the guarded inactive-slot update and
+remained selected after reboot, reporting normal boot with no pending OTA
+verification. A separate C5 reboot retained the normal image, BR and a live link.
+
 `python3 tools/highboy/tests/test_wifi_radio_startup.py` exercises actual init/start
 functions with SDK fakes: retained HT40, enabled/disabled boot, repeated start,
-restart, configuration failures and failed cleanup. AP settings rollback is
+restart, configuration failures, failed cleanup, bounded country diagnostics and
+independent diagnostic-query failures without changing startup. AP settings rollback is
 covered by `tools/bluetooth/test_connection_backend.py`. These are host checks;
-both-band discovery and connection stability still require physical validation.
+the hardware run also verified live discovery on both bands through the native
+network browser. Connection stability with an associated client still requires
+physical validation.
 
 #### `wifi_service_deinit`
 ```c

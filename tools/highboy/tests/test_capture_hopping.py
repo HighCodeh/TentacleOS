@@ -264,6 +264,23 @@ radio_defines="\n".join(line for line in radio_source.splitlines()
 a=radio_source.index("static const uint8_t DEAUTH_FRAME_INACTIVITY[]")
 b=radio_source.index(";",a)+1
 radio_template=radio_source[a:b]
+radio_helpers=r"""
+typedef enum {
+ WIFI_DEAUTHER_TYPE_INVALID_AUTH=0,
+ WIFI_DEAUTHER_TYPE_INACTIVITY,
+ WIFI_DEAUTHER_TYPE_CLASS3,
+ WIFI_DEAUTHER_TYPE_AUTO,
+ WIFI_DEAUTHER_TYPE_COUNT
+} wifi_deauther_frame_type_t;
+static const uint8_t *get_deauth_frame_template(wifi_deauther_frame_type_t type) {
+ (void)type;return DEAUTH_FRAME_INACTIVITY;
+}
+static wifi_deauther_frame_type_t get_configured_frame_type(void) {
+ return WIFI_DEAUTHER_TYPE_INACTIVITY;
+}
+static wifi_deauther_frame_type_t resolve_deauth_frame_type(
+ wifi_deauther_frame_type_t type,unsigned index) { (void)index;return type; }
+"""
 a=radio_source.index("esp_err_t wifi_deauther_send_capture_frame(")
 b=radio_source.index("void wifi_deauther_send_raw_frame(",a)
 radio_code=radio_source[a:b]
@@ -306,7 +323,7 @@ static void test_radio_adapter(void) {
 """
 with tempfile.TemporaryDirectory(prefix="capture-hopping-") as tmp:
     path=Path(tmp); c=path/"test.c"; binary=path/"test"
-    c.write_text(source.split("#include",1)[0]+fakes+radio_fakes+radio_defines+"\n"+radio_template+radio_code+radio_tests+defines+"\n"+types+state+code+tests)
+    c.write_text(source.split("#include",1)[0]+fakes+radio_fakes+radio_defines+"\n"+radio_template+radio_helpers+radio_code+radio_tests+defines+"\n"+types+state+code+tests)
     subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-fsanitize=address,undefined",
                     str(c),"-o",str(binary)],check=True)
     subprocess.run([str(binary)],check=True)

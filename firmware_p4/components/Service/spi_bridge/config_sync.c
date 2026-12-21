@@ -102,7 +102,8 @@ static size_t read_radio_config(uint8_t id, uint8_t **out) {
   if (is_wifi)
     valid = valid && cJSON_AddStringToObject(root, "password", wifi.ap.password) != NULL &&
             cJSON_AddStringToObject(root, "ip_addr", wifi.ap.ip_addr) != NULL &&
-            cJSON_AddBoolToObject(root, "enabled", wifi.enabled) != NULL;
+            cJSON_AddBoolToObject(root, "enabled", wifi.enabled) != NULL &&
+            cJSON_AddNumberToObject(root, "deauth_type", wifi.deauth_type) != NULL;
   *out = valid ? (uint8_t *)cJSON_PrintUnformatted(root) : NULL;
   cJSON_Delete(root);
   return *out != NULL ? strlen((char *)*out) : 0;

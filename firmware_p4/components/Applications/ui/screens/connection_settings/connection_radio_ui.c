@@ -30,12 +30,13 @@
 #include "ui_chrome.h"
 #include "ui_manager.h"
 
-#define SETTINGS_REFRESH_MS      100
-#define SETTINGS_NUMBER_LENGTH   4
-#define SETTINGS_SSID_LENGTH     32
-#define SETTINGS_GATEWAY_LENGTH  15
-#define SETTINGS_GATEWAY_DEFAULT "172.0.0.1"
-#define SETTINGS_GATEWAY_LEGACY  "192.168.4.1"
+#define SETTINGS_REFRESH_MS         100
+#define SETTINGS_NUMBER_LENGTH      4
+#define SETTINGS_REGION_HINT_LENGTH 80
+#define SETTINGS_SSID_LENGTH        32
+#define SETTINGS_GATEWAY_LENGTH     15
+#define SETTINGS_GATEWAY_DEFAULT    "172.0.0.1"
+#define SETTINGS_GATEWAY_LEGACY     "192.168.4.1"
 
 static const char *TAG = "CONNECTION_RADIO_UI";
 
@@ -45,6 +46,8 @@ typedef enum {
   CONNECTION_RADIO_LIMIT,
   CONNECTION_RADIO_OPTION,
   CONNECTION_RADIO_GATEWAY,
+  CONNECTION_RADIO_DEAUTH_TYPE,
+  CONNECTION_RADIO_REGION,
   CONNECTION_RADIO_STATUS,
   CONNECTION_RADIO_COUNT
 } connection_radio_row_t;
@@ -63,6 +66,24 @@ static bool s_has_result;
 static unsigned s_gateway_mode;
 static uint32_t s_revision;
 static const char *s_result;
+static int32_t s_region_index;
+static bool s_is_region_dirty;
+static bool s_is_region_known;
+
+static const char *deauth_type_name(uint8_t type) {
+  switch (type) {
+    case TOS_CONFIG_WIFI_DEAUTH_TYPE_INVALID_AUTH:
+      return "Invalid auth";
+    case TOS_CONFIG_WIFI_DEAUTH_TYPE_INACTIVITY:
+      return "Inactivity";
+    case TOS_CONFIG_WIFI_DEAUTH_TYPE_CLASS3:
+      return "Class 3";
+    case TOS_CONFIG_WIFI_DEAUTH_TYPE_AUTO:
+      return "Auto (all types)";
+    default:
+      return "Auto (all types)";
+  }
+}
 
 static void open(connection_settings_kind_t kind);
 static void refresh(lv_timer_t *timer);
@@ -93,6 +114,7 @@ void ui_connection_radio_close(void) {
   }
   s_is_open = false;
   s_exit_requested = false;
+  s_is_region_dirty = false;
   if (s_timer != NULL) {
     lv_timer_delete(s_timer);
     s_timer = NULL;
@@ -107,6 +129,8 @@ static void open(connection_settings_kind_t kind) {
   if (s_screen != NULL)
     lv_obj_delete(s_screen);
   s_kind = kind;
+  s_region_index = WIFI_REGION_NOT_FOUND;
+  s_is_region_known = false;
   s_is_dirty = false;
   s_exit_requested = false;
   s_has_result = false;
@@ -137,11 +161,14 @@ static void open(connection_settings_kind_t kind) {
     menu_component_add_selector(&s_menu, NULL, "Password", "");
   else
     menu_component_add_toggle(&s_menu, NULL, "Visible", s_ble.advertising);
-  if (is_wifi)
+  if (is_wifi) {
     menu_component_add_selector(&s_menu, NULL, "Gateway", SETTINGS_GATEWAY_DEFAULT);
+    menu_component_add_selector(&s_menu, NULL, "Deauth type", "");
+    menu_component_add_selector(&s_menu, NULL, "Region", "Reading...");
+  }
   lv_obj_t *status_row = menu_component_add_item(&s_menu, NULL, "Saved settings");
   s_status_label = status_row != NULL ? lv_obj_get_child(status_row, 0) : NULL;
-  unsigned expected_items = is_wifi ? CONNECTION_RADIO_COUNT : CONNECTION_RADIO_COUNT - 1U;
+  unsigned expected_items = is_wifi ? CONNECTION_RADIO_COUNT : CONNECTION_RADIO_COUNT - 3U;
   if (s_menu.screen == NULL || s_menu.item_count != expected_items || s_status_label == NULL)
     goto cleanup;
   lv_obj_add_event_cb(s_screen, deleted, LV_EVENT_DELETE, NULL);
@@ -171,7 +198,15 @@ static void refresh(lv_timer_t *timer) {
   connection_settings_get_status(&status);
   if (status.revision != s_revision) {
     s_revision = status.revision;
-    if (status.kind == s_kind && status.has_result) {
+    if (s_kind == CONNECTION_SETTINGS_WIFI && status.kind == CONNECTION_SETTINGS_REGION &&
+        status.has_result) {
+      s_has_result = true;
+      s_result = status.error == ESP_OK                  ? "Region applied and saved"
+                 : status.error == ESP_ERR_INVALID_STATE ? "Region busy; stop Wi-Fi operation"
+                                                         : "Region unconfirmed; refresh or retry";
+      if (status.error == ESP_OK)
+        s_is_region_dirty = false;
+    } else if (status.kind == s_kind && status.has_result) {
       s_has_result = true;
       s_result = status.error == ESP_OK ? "Applied and saved"
                  : status.is_applied    ? "Applied; save failed"
@@ -190,6 +225,16 @@ static void refresh(lv_timer_t *timer) {
     }
   }
   bool is_wifi = s_kind == CONNECTION_SETTINGS_WIFI;
+  if (is_wifi) {
+    wifi_region_state_t region;
+    s_is_region_known = connection_settings_get_region(&region) == ESP_OK;
+    if (!s_is_region_dirty && s_is_region_known)
+      s_region_index = wifi_region_find(region.code);
+    const char *value = s_region_index >= 0 && (s_is_region_known || s_is_region_dirty)
+                            ? WIFI_REGIONS[s_region_index].code
+                            : "Unavailable";
+    menu_component_set_selector_value(&s_menu, CONNECTION_RADIO_REGION, value);
+  }
   char clients[SETTINGS_NUMBER_LENGTH];
   snprintf(
       clients, sizeof(clients), "%u", (unsigned)(is_wifi ? s_wifi.ap.max_conn : s_ble.max_conn));
@@ -216,16 +261,31 @@ static void refresh(lv_timer_t *timer) {
                           : s_gateway_mode == 1U ? SETTINGS_GATEWAY_LEGACY
                                                  : "Custom";
     menu_component_set_selector_value(&s_menu, CONNECTION_RADIO_GATEWAY, gateway);
+    menu_component_set_selector_value(
+        &s_menu, CONNECTION_RADIO_DEAUTH_TYPE, deauth_type_name(s_wifi.deauth_type));
   } else
     menu_component_set_toggle(&s_menu, CONNECTION_RADIO_OPTION, s_ble.advertising);
   bool radio_change = s_is_dirty && (!actual.is_known || desired != is_on);
-  const char *text = status.is_busy ? "Applying..."
+  const char *text = status.is_busy                       ? "Applying..."
+                     : s_is_region_dirty && !s_has_result ? "Region: OK to apply"
                      : radio_change ? (desired ? "On after saving" : "Off after saving")
                      : s_has_result ? s_result
                      : s_is_dirty   ? "Unsaved changes"
                                     : "Saved settings";
   if (s_status_label != NULL)
     lv_label_set_text(s_status_label, text);
+  bool is_region_selected =
+      is_wifi && menu_component_get_selected(&s_menu) == CONNECTION_RADIO_REGION;
+  if (is_region_selected && !status.is_busy && s_region_index >= 0) {
+    char hint[SETTINGS_REGION_HINT_LENGTH];
+    snprintf(hint,
+             sizeof(hint),
+             "%s / %s",
+             WIFI_REGIONS[s_region_index].name,
+             s_is_region_dirty ? "OK Apply / BACK Cancel" : "L/R Country / OK Apply");
+    menu_component_set_hint(&s_menu, hint);
+    return;
+  }
   menu_component_set_hint(&s_menu,
                           status.is_busy ? "Saving changes..."
                           : s_is_dirty   ? "OK Edit   BACK Save & exit"
@@ -336,6 +396,12 @@ static void input(const input_event_t *event, void *context) {
   bool is_press = event->action == INPUT_ACTION_PRESS;
   bool is_navigation = is_press || event->action == INPUT_ACTION_REPEAT;
   if (event->button == INPUT_BTN_BACK && is_press) {
+    if (s_is_open && s_is_region_dirty) {
+      s_is_region_dirty = false;
+      s_has_result = false;
+      refresh(NULL);
+      return;
+    }
     if (!s_is_open || !s_is_dirty) {
       ui_switch_screen(SCREEN_CONNECTION_SETTINGS);
     } else {
@@ -361,7 +427,25 @@ static void input(const input_event_t *event, void *context) {
     bool is_ok = event->button == INPUT_BTN_OK;
     bool is_change = is_ok || event->button == INPUT_BTN_LEFT || event->button == INPUT_BTN_RIGHT;
     bool is_wifi = s_kind == CONNECTION_SETTINGS_WIFI;
-    if (selected == CONNECTION_RADIO_POWER && is_change) {
+    if (selected == CONNECTION_RADIO_REGION && is_wifi && is_change) {
+      if (!s_is_region_known || s_region_index < 0) {
+        s_has_result = true;
+        s_result = "Region unavailable; check C5";
+      } else if (is_ok) {
+        esp_err_t error = connection_settings_request_region(WIFI_REGIONS[s_region_index].code);
+        s_has_result = error != ESP_OK;
+        s_result = "Region request failed; retry";
+        if (error != ESP_OK) {
+          ESP_LOGW(TAG, "Region request failed: %s", esp_err_to_name(error));
+          led_signal_warning();
+        }
+      } else {
+        int32_t step = event->button == INPUT_BTN_LEFT ? (int32_t)WIFI_REGION_COUNT - 1 : 1;
+        s_region_index = (s_region_index + step) % WIFI_REGION_COUNT;
+        s_is_region_dirty = true;
+        s_has_result = false;
+      }
+    } else if (selected == CONNECTION_RADIO_POWER && is_change) {
       connection_settings_radio_state_t actual;
       connection_settings_get_radios(&actual);
       if (!actual.is_known) {
@@ -399,6 +483,15 @@ static void input(const input_event_t *event, void *context) {
         unsigned next = (s_gateway_mode + (event->button == INPUT_BTN_RIGHT ? 1U : 2U)) % 3U;
         set_gateway_mode(next);
       }
+    } else if (selected == CONNECTION_RADIO_DEAUTH_TYPE && is_wifi && is_change) {
+      int type = s_wifi.deauth_type;
+      type += event->button == INPUT_BTN_RIGHT ? 1 : -1;
+      if (type < 0)
+        type = TOS_CONFIG_WIFI_DEAUTH_TYPE_COUNT - 1U;
+      if (type >= TOS_CONFIG_WIFI_DEAUTH_TYPE_COUNT)
+        type = 0;
+      s_wifi.deauth_type = (uint8_t)type;
+      changed();
     } else if ((selected == CONNECTION_RADIO_NAME ||
                 (selected == CONNECTION_RADIO_OPTION && is_wifi)) &&
                is_ok) {

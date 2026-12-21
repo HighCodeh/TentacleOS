@@ -49,6 +49,7 @@ tos_config_screen_t g_config_screen = {
 
 tos_config_wifi_t g_config_wifi = {
     .enabled = false,
+    .deauth_type = TOS_CONFIG_WIFI_DEAUTH_TYPE_AUTO,
     .ap =
         {
             .ssid = "TentacleOS",
@@ -223,6 +224,10 @@ static void parse_screen(cJSON *root) {
 
 static void parse_wifi(cJSON *root) {
   g_config_wifi.enabled = json_get_bool(root, "enabled", g_config_wifi.enabled);
+  int deauth_type = json_get_int(root, "deauth_type", TOS_CONFIG_WIFI_DEAUTH_TYPE_AUTO);
+  g_config_wifi.deauth_type = deauth_type < (int)TOS_CONFIG_WIFI_DEAUTH_TYPE_COUNT
+                                  ? (uint8_t)deauth_type
+                                  : TOS_CONFIG_WIFI_DEAUTH_TYPE_AUTO;
 
   cJSON *ap = cJSON_GetObjectItem(root, "ap");
   if (ap == NULL)
@@ -355,7 +360,8 @@ cleanup:
 
 static cJSON *serialize_wifi_config(const tos_config_wifi_t *config) {
   cJSON *root = cJSON_CreateObject();
-  if (root == NULL || cJSON_AddBoolToObject(root, "enabled", config->enabled) == NULL)
+  if (root == NULL || cJSON_AddBoolToObject(root, "enabled", config->enabled) == NULL ||
+      cJSON_AddNumberToObject(root, "deauth_type", config->deauth_type) == NULL)
     goto cleanup;
   cJSON *ap = cJSON_AddObjectToObject(root, "ap");
   if (ap == NULL || cJSON_AddStringToObject(ap, "ssid", config->ap.ssid) == NULL ||

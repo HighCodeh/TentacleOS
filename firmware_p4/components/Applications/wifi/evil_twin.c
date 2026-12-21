@@ -255,7 +255,7 @@ esp_err_t evil_twin_get_submission(size_t index, char *out_buf, size_t len) {
 }
 
 bool evil_twin_is_hotspot_active(void) {
-  return s_session_id != SPI_SESSION_INVALID_ID;
+  return s_session_id != SPI_SESSION_INVALID_ID && spi_session_is_active(s_session_id);
 }
 
 esp_err_t evil_twin_get_hotspot_mac(uint8_t out_mac[6]) {

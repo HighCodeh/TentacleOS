@@ -43,6 +43,7 @@
 
 #define PORT_SCAN_DEFAULT_LAST 1024
 #define PORT_SCAN_POLL_MS      200
+#define WIFI_MAC_BYTES         6
 
 static const char *TAG = "CMD_WIFI";
 
@@ -277,7 +278,7 @@ static int subcmd_deauth(int argc, char **argv) {
   memcpy(target_ap.bssid, mac, 6);
   target_ap.primary = channel;
 
-  if (!wifi_deauther_start(&target_ap, WIFI_DEAUTHER_TYPE_INVALID_AUTH, true)) {
+  if (!wifi_deauther_start(&target_ap, WIFI_DEAUTHER_TYPE_AUTO, true)) {
     ESP_LOGE(TAG, "Failed to start deauth session");
     return 1;
   }
@@ -560,6 +561,45 @@ static int subcmd_portscan(int argc, char **argv) {
 }
 
 // --- STATUS ---
+static int subcmd_region(int argc, char **argv) {
+  if (argc > 2 || (argc == 2 && strcmp(argv[1], "list") != 0 &&
+                   wifi_region_find(argv[1]) == WIFI_REGION_NOT_FOUND)) {
+    printf("Usage: wifi region [list|CC]\n");
+    return 1;
+  }
+  if (argc == 2 && strcmp(argv[1], "list") == 0) {
+    for (size_t index = 0; index < WIFI_REGION_COUNT; ++index)
+      printf("%s  %s\n", WIFI_REGIONS[index].code, WIFI_REGIONS[index].name);
+    return 0;
+  }
+  wifi_region_state_t region = {0};
+  esp_err_t error =
+      argc == 2 ? wifi_service_set_region(argv[1], &region) : wifi_service_get_region(&region);
+  if (error != ESP_OK) {
+    printf("Wi-Fi region unavailable: %s\n", esp_err_to_name(error));
+    if (error == ESP_ERR_INVALID_STATE)
+      printf("Stop scans/sessions and disconnect the uplink before changing region.\n");
+    ESP_LOGW(TAG, "Wi-Fi region command failed: %s", esp_err_to_name(error));
+    led_signal_warning();
+    return 1;
+  }
+  int32_t index = wifi_region_find(region.code);
+  printf("Wi-Fi region: %s (%s), %s\n",
+         region.code,
+         index >= 0 ? WIFI_REGIONS[index].name : "Unknown",
+         region.is_auto ? "automatic country policy" : "selected country policy");
+  printf("2.4 GHz channels: %u-%u\n",
+         region.first_channel,
+         region.first_channel + region.channel_count - 1U);
+  printf("5 GHz channel mask: 0x%08lx; AP/DFS limits still apply\n",
+         (unsigned long)region.channel_mask);
+  if (argc == 2) {
+    ESP_LOGI(TAG, "Wi-Fi region %s applied and saved", region.code);
+    led_signal_info();
+  }
+  return 0;
+}
+
 static int subcmd_status(int argc, char **argv) {
   printf("--- Wi-Fi Status ---\n");
   printf("Service Active: %s\n", wifi_service_is_active() ? "Yes" : "No");
@@ -567,35 +607,39 @@ static int subcmd_status(int argc, char **argv) {
   const char *conn_ssid = wifi_service_get_connected_ssid();
   printf("Connected STA:  %s\n", conn_ssid ? conn_ssid : "Disconnected");
 
-  spi_header_t resp_hdr;
-  uint8_t resp_buf[SPI_MAX_PAYLOAD];
+  spi_header_t resp_hdr = {0};
+  uint8_t resp_buf[SPI_MAX_PAYLOAD] = {0};
 
   uint8_t iface_sta = 0;
   if (spi_bridge_send_command(
           SPI_ID_WIFI_GET_MAC, &iface_sta, 1, &resp_hdr, resp_buf, sizeof(resp_buf), 2000) ==
           ESP_OK &&
-      resp_buf[0] == SPI_STATUS_OK) {
+      resp_hdr.length == WIFI_MAC_BYTES) {
     printf("MAC STA:        %02x:%02x:%02x:%02x:%02x:%02x\n",
+           resp_buf[0],
            resp_buf[1],
            resp_buf[2],
            resp_buf[3],
            resp_buf[4],
-           resp_buf[5],
-           resp_buf[6]);
+           resp_buf[5]);
+  } else {
+    printf("MAC STA:        unavailable\n");
   }
 
   uint8_t iface_ap = 1;
   if (spi_bridge_send_command(
           SPI_ID_WIFI_GET_MAC, &iface_ap, 1, &resp_hdr, resp_buf, sizeof(resp_buf), 2000) ==
           ESP_OK &&
-      resp_buf[0] == SPI_STATUS_OK) {
+      resp_hdr.length == WIFI_MAC_BYTES) {
     printf("MAC AP:         %02x:%02x:%02x:%02x:%02x:%02x\n",
+           resp_buf[0],
            resp_buf[1],
            resp_buf[2],
            resp_buf[3],
            resp_buf[4],
-           resp_buf[5],
-           resp_buf[6]);
+           resp_buf[5]);
+  } else {
+    printf("MAC AP:         unavailable\n");
   }
 
   printf("--- Applications ---\n");
@@ -639,6 +683,7 @@ static int cmd_wifi(int argc, char **argv) {
     printf("             -s <ssid> | -s (Stop)\n");
     printf("  portscan   Port Scanner\n");
     printf("             -i <ip> [-min <port>] [-max <port>]\n");
+    printf("  region     Show, list or select country: [list|CC]\n");
     printf("  status     Show current status\n");
     return 0;
   }
@@ -658,6 +703,8 @@ static int cmd_wifi(int argc, char **argv) {
     return subcmd_spam(sub_argc, sub_argv);
   if (strcmp(subcmd, "deauth") == 0)
     return subcmd_deauth(sub_argc, sub_argv);
+  if (strcmp(subcmd, "region") == 0)
+    return subcmd_region(sub_argc, sub_argv);
   if (strcmp(subcmd, "status") == 0)
     return subcmd_status(sub_argc, sub_argv);
   // New Commands

@@ -32,6 +32,7 @@ typedef enum {
   WIFI_DEAUTHER_TYPE_INVALID_AUTH = 0,
   WIFI_DEAUTHER_TYPE_INACTIVITY,
   WIFI_DEAUTHER_TYPE_CLASS3,
+  WIFI_DEAUTHER_TYPE_AUTO,
   WIFI_DEAUTHER_TYPE_COUNT
 } wifi_deauther_frame_type_t;
 
@@ -39,7 +40,7 @@ typedef enum {
  * @brief Send a single deauth frame to the AP.
  *
  * @param ap_record  Target AP record. Must not be NULL.
- * @param type       Deauth frame type.
+ * @param type       Legacy hint; the persisted Wi-Fi preference is authoritative.
  */
 void wifi_deauther_send_deauth_frame(const wifi_ap_record_t *ap_record,
                                      wifi_deauther_frame_type_t type);
@@ -72,7 +73,7 @@ void wifi_deauther_send_association_request(const wifi_ap_record_t *ap_record);
  * @brief Start a continuous deauth attack on an AP.
  *
  * @param ap_record     Target AP record.
- * @param type          Deauth frame type.
+ * @param type          Legacy hint; the persisted Wi-Fi preference is authoritative.
  * @param is_broadcast  true for broadcast, false for targeted to AP itself.
  * @return true on success, false on failure.
  */
@@ -85,7 +86,7 @@ bool wifi_deauther_start(const wifi_ap_record_t *ap_record,
  *
  * @param ap_record   Target AP record.
  * @param client_mac  MAC address of the target client (6 bytes).
- * @param type        Deauth frame type.
+ * @param type        Legacy hint; the persisted Wi-Fi preference is authoritative.
  * @return true on success, false on failure.
  */
 bool wifi_deauther_start_targeted(const wifi_ap_record_t *ap_record,

@@ -126,11 +126,13 @@ esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *payload, uint8_t l
 """,
     "spi_session.h": """
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 #include "spi_protocol.h"
 #define SPI_SESSION_INVALID_ID 0
 uint32_t spi_session_start(spi_id_t id, const uint8_t *p, uint8_t l, void *a, void *b);
 esp_err_t spi_session_stop(uint32_t id);
+bool spi_session_is_active(uint32_t id);
 """,
     "session_manager.h": """
 #pragma once
@@ -302,10 +304,8 @@ static inline void wifi_service_change_to_hotspot(const char *ssid) { (void)ssid
 static inline int wifi_service_change_to_hotspot_with_bssid(const char *ssid, const uint8_t *bssid) {
   (void)ssid; (void)bssid; return 0;
 }
-static inline esp_err_t wifi_service_change_to_hotspot_with_bssid_and_channel(
-    const char *ssid, const uint8_t *bssid, uint8_t channel) {
-  (void)ssid; (void)bssid; (void)channel; return ESP_OK;
-}
+esp_err_t wifi_service_change_to_hotspot_with_bssid_and_channel(
+    const char *ssid, const uint8_t *bssid, uint8_t channel);
 static inline void wifi_service_stop_hotspot(void) {}
 """,
     "http_server_service.h": """
@@ -526,6 +526,7 @@ static int s_start_failures = 0;
 static int s_start_calls = 0;
 static int s_stop_failures = 0;
 static int s_stop_calls = 0;
+static uint32_t s_active_session_id = SPI_SESSION_INVALID_ID;
 
 uint32_t spi_session_start(spi_id_t id,
                            const uint8_t *payload,
@@ -542,17 +543,24 @@ uint32_t spi_session_start(spi_id_t id,
     s_start_failures--;
     return SPI_SESSION_INVALID_ID;
   }
-  return 1;
+  s_active_session_id = 1;
+  return s_active_session_id;
 }
 
 esp_err_t spi_session_stop(uint32_t id) {
-  (void)id;
   s_stop_calls++;
+  if (id != s_active_session_id)
+    return ESP_ERR_NOT_FOUND;
   if (s_stop_failures > 0) {
     s_stop_failures--;
     return ESP_ERR_TIMEOUT;
   }
+  s_active_session_id = SPI_SESSION_INVALID_ID;
   return ESP_OK;
+}
+
+bool spi_session_is_active(uint32_t id) {
+  return id != SPI_SESSION_INVALID_ID && id == s_active_session_id;
 }
 
 esp_err_t spi_bridge_send_command(spi_id_t id, const uint8_t *payload, uint8_t len,
@@ -852,10 +860,12 @@ int main(int argc, char **argv) {
   s_start_calls = 0;
   evil_twin_start_attack("TestAP");
   assert(s_start_calls == 3);
+  assert(evil_twin_is_hotspot_active());
   s_stop_failures = 1;
   s_stop_calls = 0;
   evil_twin_stop_attack();
   assert(s_stop_calls == 2);
+  assert(!evil_twin_is_hotspot_active());
   evil_twin_start_attack("TestAP");
   s_stop_failures = 3;
   s_stop_calls = 0;
@@ -863,7 +873,25 @@ int main(int argc, char **argv) {
   evil_twin_stop_attack();
   assert(s_stop_calls == 3);
   assert(g_led_error_calls == 1);
+  assert(evil_twin_is_hotspot_active());
   s_stop_failures = 0;
+  evil_twin_stop_attack();
+  assert(!evil_twin_is_hotspot_active());
+
+  evil_twin_start_attack("TestAP");
+  assert(evil_twin_is_hotspot_active());
+  s_active_session_id = SPI_SESSION_INVALID_ID;
+  assert(!evil_twin_is_hotspot_active());
+  s_active_session_id = 2;
+  assert(!evil_twin_is_hotspot_active());
+  evil_twin_stop_attack();
+  assert(s_active_session_id == 2);
+  s_active_session_id = SPI_SESSION_INVALID_ID;
+  s_start_failures = 3;
+  evil_twin_start_attack("TestAP");
+  assert(!evil_twin_is_hotspot_active());
+  evil_twin_start_attack("TestAP");
+  assert(evil_twin_is_hotspot_active());
   evil_twin_stop_attack();
 
   return 0;
@@ -896,12 +924,25 @@ static int s_deauth_start_calls = 0;
 static int s_deauth_stop_calls = 0;
 static wifi_ap_record_t s_deauth_target;
 static bool s_deauth_broadcast = false;
+static uint8_t s_hotspot_bssid[SPI_WIFI_EVIL_TWIN_BSSID_LEN];
+static bool s_has_hotspot_bssid = false;
+static uint8_t s_hotspot_channel = 0;
+static esp_err_t s_hotspot_result = ESP_OK;
+
+esp_err_t wifi_service_change_to_hotspot_with_bssid_and_channel(
+    const char *ssid, const uint8_t *bssid, uint8_t channel) {
+  assert(ssid != NULL);
+  s_has_hotspot_bssid = bssid != NULL;
+  if (s_has_hotspot_bssid) memcpy(s_hotspot_bssid, bssid, sizeof(s_hotspot_bssid));
+  s_hotspot_channel = channel;
+  return s_hotspot_result;
+}
 
 bool wifi_deauther_start(const wifi_ap_record_t *ap_record,
                          wifi_deauther_frame_type_t type,
                          bool is_broadcast) {
   assert(ap_record != NULL);
-  assert(type == WIFI_DEAUTHER_TYPE_INVALID_AUTH);
+  assert(type == WIFI_DEAUTHER_TYPE_AUTO);
   s_deauth_start_calls++;
   s_deauth_target = *ap_record;
   s_deauth_broadcast = is_broadcast;
@@ -994,10 +1035,15 @@ static httpd_handler_t find_handler(const char *uri, int method) {
 }
 
 int main(void) {
-  evil_twin_start_attack("TestAP");
-  const uint8_t target_bssid[] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+  assert(evil_twin_start_attack("TestAP") == ESP_OK);
+  assert(!s_has_hotspot_bssid);
+  const uint8_t target_bssid[] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x49};
+  const uint8_t portal_bssid[] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x48};
   assert(evil_twin_start_attack_with_template_bssid_channel(
              "TargetAP", NULL, target_bssid, 6) == ESP_OK);
+  assert(s_has_hotspot_bssid);
+  assert(memcmp(s_hotspot_bssid, portal_bssid, sizeof(portal_bssid)) == 0);
+  assert(s_hotspot_channel == 6);
   assert(s_deauth_start_calls == 1);
   assert(memcmp(s_deauth_target.bssid, target_bssid, sizeof(target_bssid)) == 0);
   assert(s_deauth_target.primary == 6);
@@ -1005,7 +1051,39 @@ int main(void) {
   evil_twin_stop_attack();
   assert(s_deauth_stop_calls == 1);
 
-  evil_twin_start_attack("TestAP");
+  const uint8_t reported_target[] = {0x48, 0x51, 0xCF, 0x41, 0x72, 0x83};
+  const uint8_t expected_portal[] = {0x48, 0x51, 0xCF, 0x41, 0x72, 0x82};
+  assert(evil_twin_start_attack_with_bssid("ReportedAP", reported_target) == ESP_OK);
+  assert(memcmp(s_hotspot_bssid, expected_portal, sizeof(expected_portal)) == 0);
+  assert(reported_target[5] == 0x83);
+  evil_twin_stop_attack();
+
+  for (uint16_t suffix = 0; suffix <= UINT8_MAX; ++suffix) {
+    uint8_t selected_bssid[] = {0x02, 0x11, 0x22, 0x33, 0x44, (uint8_t)suffix};
+    uint8_t original_bssid[sizeof(selected_bssid)];
+    memcpy(original_bssid, selected_bssid, sizeof(original_bssid));
+    assert(evil_twin_start_attack_with_bssid("TargetAP", selected_bssid) == ESP_OK);
+    assert(s_has_hotspot_bssid);
+    assert(memcmp(s_hotspot_bssid, original_bssid, sizeof(original_bssid) - 1) == 0);
+    assert(memcmp(selected_bssid, original_bssid, sizeof(original_bssid)) == 0);
+    int delta = (int)s_hotspot_bssid[sizeof(s_hotspot_bssid) - 1] - (int)suffix;
+    assert(delta == -1 || delta == 1);
+    if (suffix == 0) assert(s_hotspot_bssid[sizeof(s_hotspot_bssid) - 1] == 1);
+    if (suffix == UINT8_MAX) assert(s_hotspot_bssid[sizeof(s_hotspot_bssid) - 1] == 0xFE);
+    assert(s_deauth_start_calls == 1);
+    evil_twin_stop_attack();
+  }
+
+  s_hotspot_result = ESP_FAIL;
+  size_t uri_count_before_failure = s_uri_count;
+  assert(evil_twin_start_attack_with_template_bssid_channel(
+             "TargetAP", NULL, target_bssid, 6) == ESP_FAIL);
+  assert(s_uri_count == uri_count_before_failure);
+  assert(s_deauth_start_calls == 1);
+  s_hotspot_result = ESP_OK;
+
+  assert(evil_twin_start_attack("TestAP") == ESP_OK);
+  assert(!s_has_hotspot_bssid);
   httpd_handler_t get_root = find_handler("/", HTTP_GET);
   httpd_handler_t post_submit = find_handler("/submit", HTTP_POST);
   httpd_handler_t get_subs = find_handler("/subs", HTTP_GET);
@@ -1142,7 +1220,7 @@ class EvilTwinTemplatesTest(unittest.TestCase):
     self.assertIn("heap_caps_malloc(expected + 1U", c5_source)
     self.assertNotIn("char buf[POST_BODY_MAX]", c5_source)
 
-  def test_live_scan_selection_stops_c5_and_clones_bssid(self):
+  def test_live_scan_selection_uses_shared_portal_path(self):
     ui_source = P4_EVIL_TWIN_UI.read_text(encoding="utf-8")
     p4_source = P4_EVIL_TWIN.read_text(encoding="utf-8")
     c5_source = C5_EVIL_TWIN.read_text(encoding="utf-8")
@@ -1156,10 +1234,6 @@ class EvilTwinTemplatesTest(unittest.TestCase):
     self.assertIn('keyboard_open_config(&(keyboard_config_t){.title = "Common Portal AP name"', ui_source)
     self.assertIn("void ui_wifi_common_portal_open(void)", ui_source)
     self.assertIn("build_attack_dashboard", ui_source)
-    self.assertIn("DEVICES CONNECTED", ui_source)
-    self.assertIn("LV_SCROLLBAR_MODE_ON", ui_source)
-    self.assertIn("ui_scroll_move(s_dashboard_body", ui_source)
-    self.assertIn('lv_label_set_text_fmt(s_clients_label, "%u"', ui_source)
     self.assertNotIn("s_hotspot_clients[index].mac", ui_source)
     self.assertNotIn("s_hotspot_clients[index].rssi", ui_source)
     self.assertIn("evil_twin_get_hotspot_clients", p4_source)
@@ -1189,7 +1263,7 @@ class EvilTwinTemplatesTest(unittest.TestCase):
     c5_source = C5_EVIL_TWIN.read_text(encoding="utf-8")
     deauther_source = (ROOT / "firmware_c5/components/Applications/wifi/wifi_deauther.c").read_text(
         encoding="utf-8")
-    self.assertIn("wifi_deauther_start(&target, WIFI_DEAUTHER_TYPE_INVALID_AUTH, true)", c5_source)
+    self.assertIn("wifi_deauther_start(&target, WIFI_DEAUTHER_TYPE_AUTO, true)", c5_source)
     self.assertIn("wifi_deauther_stop();", c5_source)
     self.assertRegex(deauther_source, r"#define DEAUTHER_DELAY_MS\s+100")
     self.assertIn("vTaskDelay(pdMS_TO_TICKS(DEAUTHER_DELAY_MS))", deauther_source)

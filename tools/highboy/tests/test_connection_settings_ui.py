@@ -19,6 +19,7 @@ from pathlib import Path
 import os
 import subprocess
 import sys
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[3]
 UI = ROOT / "firmware_p4/components/Applications/ui"
@@ -52,7 +53,7 @@ write("freertos/FreeRTOS.h", """typedef int portMUX_TYPE;
 #define portENTER_CRITICAL(lock) ((void)(lock))
 #define portEXIT_CRITICAL(lock) ((void)(lock))
 """)
-write("esp_log.h", "#define ESP_LOGI(tag, ...) ((void)(tag))\n#define ESP_LOGE(tag, ...) ((void)(tag))\n")
+write("esp_log.h", "#define ESP_LOGI(tag, ...) ((void)(tag))\n#define ESP_LOGE(tag, ...) ((void)(tag))\n#define ESP_LOGW(tag, ...) ((void)(tag))\n")
 write("esp_attr.h", "#define EXT_RAM_BSS_ATTR\n")
 write("esp_netif.h", """#include <stdint.h>
 #include "esp_err.h"
@@ -113,6 +114,7 @@ static void ui_screen_load_owned(lv_obj_t **slot, lv_obj_t *root) {
 static void ui_switch_screen(int screen) { assert(screen == SCREEN_CONNECTION_SETTINGS || screen == SCREEN_CONNECT_WIFI); ++backs; }
 static void led_signal_info(void) { ++notices; }
 static void led_signal_error(void) { ++notices; }
+static void led_signal_warning(void) { ++notices; }
 static void notify(int type, const char *message) { (void)type; (void)message; ++notices; }
 """
 code += r"""
@@ -123,6 +125,18 @@ static connection_settings_status_t mock_status;
 static tos_config_wifi_t mock_wifi;
 static tos_config_ble_t mock_ble;
 static unsigned requests;
+static wifi_region_state_t mock_region={.code="BR",.first_channel=1,.channel_count=13,.channel_mask=0x03effffe};
+static int region_error;
+static unsigned region_requests;
+static char requested_region[WIFI_REGION_CODE_SIZE];
+esp_err_t connection_settings_get_region(wifi_region_state_t *out) {
+  if(region_error){memset(out,0,sizeof(*out));return region_error;}*out=mock_region;return ESP_OK;
+}
+esp_err_t connection_settings_request_region(const char *code) {
+  assert(!mock_status.is_busy);++region_requests;memcpy(requested_region,code,sizeof(requested_region));
+  mock_status.is_busy=true;mock_status.kind=CONNECTION_SETTINGS_REGION;return ESP_OK;
+}
+
 static bool keyboard_visible;
 static keyboard_config_t editor;
 static keyboard_submit_cb_t submit_cb;
@@ -183,7 +197,7 @@ static void send(int button) {
 }
 static void check_layout(void) {
   lv_obj_update_layout(s_screen);
-  unsigned expected = s_kind == CONNECTION_SETTINGS_WIFI ? CONNECTION_RADIO_COUNT : CONNECTION_RADIO_COUNT - 1;
+  unsigned expected = s_kind == CONNECTION_SETTINGS_WIFI ? CONNECTION_RADIO_COUNT : CONNECTION_RADIO_COUNT - 3;
   assert(s_menu.item_count == expected);
   lv_obj_t *labels[] = {s_menu.items[s_menu.selected], s_menu.hint_label};
   lv_obj_scroll_to_view(s_menu.items[s_menu.selected], LV_ANIM_OFF);
@@ -209,6 +223,16 @@ static void result(bool applied, int error) {
   mock_status.is_applied = applied; mock_status.error = error; ++mock_status.revision; refresh(NULL);
 }
 static void select_row(unsigned row) { menu_component_select(&s_menu, row); check_layout(); }
+static void snapshot(const char *name,int wide,int palette){
+ lv_obj_t *root=lv_screen_active();lv_obj_update_layout(root);lv_draw_buf_t *shot=lv_snapshot_take(root,LV_COLOR_FORMAT_RGB888);assert(shot);
+ char path[128];snprintf(path,sizeof(path),"%s-%d-%d.ppm",name,wide,palette);FILE *file=fopen(path,"wb");assert(file);
+ fprintf(file,"P6\n%u %u\n255\n",shot->header.w,shot->header.h);
+ for(unsigned y=0;y<shot->header.h;++y)for(unsigned x=0;x<shot->header.w;++x){
+  uint8_t *p=shot->data+y*shot->header.stride+x*3;uint8_t rgb[]={p[2],p[1],p[0]};assert(fwrite(rgb,1,3,file)==3);
+ }
+ assert(!fclose(file));lv_draw_buf_destroy(shot);
+}
+
 int main(void) {
   lv_init(); lv_display_t *display = lv_display_create(240, 320);
   _Alignas(LV_DRAW_BUF_ALIGN) static uint8_t buffer[320 * 20 * 2];
@@ -223,15 +247,37 @@ int main(void) {
       current_theme.bg_secondary = current_theme.screen_base;
       current_theme.text_main = lv_color_hex(theme ? 0x101010 : 0xffffff);
       current_theme.border_accent = current_theme.text_main;
-      mock_wifi = (tos_config_wifi_t){.enabled=false, .ap={.ssid="Highboy", .password="original", .max_conn=8}};
+      current_theme.text_secondary = current_theme.text_main;
+      current_theme.border_selected = current_theme.text_main;
+      current_theme.bg_item_top = current_theme.screen_base;
+      current_theme.bg_item_bot = current_theme.screen_base;
+      mock_wifi = (tos_config_wifi_t){.enabled=false, .deauth_type=3, .ap={.ssid="Highboy", .password="original", .max_conn=8}};
       mock_ble = (tos_config_ble_t){.name="Highboy",.max_conn=3,.advertising=true};
       ui_connection_radio_wifi_open(); check_layout();
+      select_row(CONNECTION_RADIO_REGION);assert(strstr(lv_label_get_text(s_menu.val_labels[CONNECTION_RADIO_REGION]),"BR"));
+      refresh(NULL);snapshot("wifi-region",wide,theme);
+      unsigned old_region_requests=region_requests;send(INPUT_BTN_RIGHT);assert(s_is_region_dirty);
+      assert(!strcmp(WIFI_REGIONS[s_region_index].code,"CA"));send(INPUT_BTN_BACK);
+      assert(!s_is_region_dirty && region_requests==old_region_requests && s_is_open);
+      send(INPUT_BTN_RIGHT);send(INPUT_BTN_OK);assert(region_requests==old_region_requests+1 && mock_status.is_busy);
+      send(INPUT_BTN_OK);assert(region_requests==old_region_requests+1);
+      result(false,ESP_ERR_INVALID_STATE);assert(s_is_region_dirty && strstr(s_result,"busy"));
+      send(INPUT_BTN_OK);memcpy(mock_region.code,requested_region,sizeof(mock_region.code));result(true,ESP_OK);
+      assert(!s_is_region_dirty && !strcmp(mock_region.code,"CA"));
+      region_error=ESP_ERR_INVALID_STATE;refresh(NULL);send(INPUT_BTN_RIGHT);assert(!s_is_region_dirty);
+      region_error=0;memcpy(mock_region.code,"BR",3);refresh(NULL);
+      s_region_index=0;send(INPUT_BTN_LEFT);assert(s_region_index==WIFI_REGION_COUNT-1);
+      send(INPUT_BTN_RIGHT);assert(s_region_index==0);send(INPUT_BTN_BACK);
+
       assert(strstr(lv_label_get_text(s_menu.val_labels[CONNECTION_RADIO_GATEWAY]), "172.0.0.1"));
       select_row(CONNECTION_RADIO_GATEWAY); send(INPUT_BTN_RIGHT);
       assert(s_gateway_mode == 1U && !strcmp(s_wifi.ap.ip_addr, "192.168.4.1"));
       send(INPUT_BTN_RIGHT); assert(s_gateway_mode == 2U);
       send(INPUT_BTN_OK); assert(editor.max_chars == 15); set_text("10.0.0.1");
       assert(!strcmp(s_wifi.ap.ip_addr, "10.0.0.1")); check_layout();
+      select_row(CONNECTION_RADIO_DEAUTH_TYPE); assert(s_wifi.deauth_type == 3);
+      send(INPUT_BTN_LEFT); assert(s_wifi.deauth_type == 2);
+      send(INPUT_BTN_RIGHT); assert(s_wifi.deauth_type == 3);
       select_row(CONNECTION_RADIO_POWER); unsigned before = requests; send(INPUT_BTN_OK);
       assert(s_wifi.enabled && !mock_wifi.enabled);
       select_row(CONNECTION_RADIO_LIMIT); send(INPUT_BTN_RIGHT); assert(s_wifi.ap.max_conn == 1);
@@ -276,6 +322,11 @@ int main(void) {
   hardware_radios.is_known=false;refresh(NULL);
   assert(strstr(lv_label_get_text(s_menu.val_labels[CONNECTION_RADIO_POWER]),"Unknown"));
   close_screen(blank);override_radios=false;
+  ui_connection_radio_wifi_open();select_row(CONNECTION_RADIO_REGION);
+  send(INPUT_BTN_RIGHT);send(INPUT_BTN_OK);assert(mock_status.is_busy);
+  close_screen(blank);memcpy(mock_region.code,requested_region,sizeof(mock_region.code));result(true,ESP_OK);
+  ui_connection_radio_wifi_open();assert(!s_is_region_dirty && !strcmp(WIFI_REGIONS[s_region_index].code,mock_region.code));
+  close_screen(blank);
   puts("PASS: real LVGL connection settings, drafts, password masking, failures/retry, background completion, exit/re-entry, themes and orientations");
 }
 """
@@ -285,9 +336,14 @@ command = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-fsanitize=undefined
            "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(WORK), "-I" + str(BASE)]
 for folder in ("screens/connection_settings", "components/keyboard", "components/menu_component", "components/toggle", "components/intensity_bar", "components/button", "components/file_icon"):
     command += ["-I" + str(UI / folder / "include")]
-command += ["-I" + str(UI / "include"), "-I" + str(SERVICE / "connection_settings/include"),
+command += ["-I" + str(UI / "include"), "-I" + str(ROOT / "common/metadata"), "-I" + str(SERVICE / "connection_settings/include"),
             "-I" + str(SERVICE / "storage_api/include"),
             "-I" + str(ROOT / "firmware_p4/managed_components/lvgl__lvgl"), str(test),
             str(BASE / "build/lvgl-build/lib/liblvgl.a"), "-lm", "-o", str(WORK / "test")]
 subprocess.run(command, check=True, timeout=60)
-subprocess.run([str(WORK / "test")], check=True, timeout=30)
+subprocess.run([str(WORK / "test")], cwd=WORK, check=True, timeout=30)
+for path in WORK.glob("*.ppm"):
+    path.with_suffix(".ppm.license").write_text(NOTICE)
+    Image.open(path).save(path.with_suffix(".png"))
+    path.with_suffix(".png.license").write_text(NOTICE)
+print("Real LVGL Wi-Fi region renders:", WORK)

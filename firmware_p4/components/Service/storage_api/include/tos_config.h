@@ -34,6 +34,12 @@ extern "C" {
 
 #define TOS_CONFIG_BLE_MAX_CLIENTS 3
 
+#define TOS_CONFIG_WIFI_DEAUTH_TYPE_INVALID_AUTH 0U
+#define TOS_CONFIG_WIFI_DEAUTH_TYPE_INACTIVITY   1U
+#define TOS_CONFIG_WIFI_DEAUTH_TYPE_CLASS3       2U
+#define TOS_CONFIG_WIFI_DEAUTH_TYPE_AUTO         3U
+#define TOS_CONFIG_WIFI_DEAUTH_TYPE_COUNT        4U
+
 // Flash fallback aliases for tos_config_load_all()
 #define ASSETS_CONFIG_SCREEN FLASH_CONFIG_SCREEN
 #define ASSETS_CONFIG_WIFI   FLASH_CONFIG_WIFI_AP
@@ -84,6 +90,7 @@ typedef struct {
   bool enabled;
   tos_config_wifi_ap_t ap;
   tos_config_wifi_client_t client;
+  uint8_t deauth_type;
 } tos_config_wifi_t;
 
 typedef struct {

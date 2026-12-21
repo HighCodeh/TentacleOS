@@ -110,6 +110,9 @@ GET_IP_INFO. Disconnect uplink only disconnects STA, keeping the local AP usable
 | `0x4F` | `WIFI_GET_IP_INFO` | optional `[iface u8]` (`0`=STA default, `1`=AP) | `spi_wifi_ip_info_t` (§5) | immediate |
 | `0x66` | `WIFI_GET_AP_CLIENT_COUNT` | none | `[count u8]` | immediate |
 | `0x67` | `WIFI_GET_AP_CLIENTS` | none | `[count u8][spi_wifi_ap_client_t[count]]` | immediate |
+| `0x68` | `WIFI_REGION_GET` | none | region v1, 10 bytes | immediate |
+| `0x69` | `WIFI_REGION_SET` | country code, exactly 2 ASCII bytes | confirmed region v1, 10 bytes | immediate |
+| `0x6A` | `WIFI_REGION_LIST` | catalog offset u8 | catalog page | immediate |
 
 `WIFI_CONNECT`: the firmware requires at least 32 bytes (the SSID field). Send exactly 32 bytes to request saved credentials, or exactly 96 bytes with a
 zero-padded 64-byte password field. To explicitly connect to an open network,
@@ -124,6 +127,48 @@ with STA interface zero; its IPv4 address describes the current interface, not
 proof that the selected SSID was joined. BLE/USB clients use the same commands
 and may query `0x13` for the connected SSID. Pending dialog work is retired on
 close/disconnect; a later response cannot report success in a different session.
+
+---
+
+### Wi-Fi region (0x68–0x6A)
+
+These authenticated commands use category `0x01` through the shared C5 service
+on WebUI, BLE and USB. GET and successful SET return exactly:
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| 0 | u8 | version = 1 |
+| 1 | ASCII[2] | country code (`BR`, `US`, `01`, etc.), no NUL |
+| 3 | u8 | policy: 0 automatic, 1 selected/manual |
+| 4 | u8 | first 2.4 GHz channel |
+| 5 | u8 | number of 2.4 GHz channels |
+| 6 | u32 LE | SDK 5 GHz channel bitmap |
+
+Bits 1–28 map to channels `36,40,44,48,52,56,60,64,100,104,108,112,116,120,
+124,128,132,136,140,144,149,153,157,161,165,169,173,177`; other bits are zero.
+The domain mask describes availability, not permission for every operation;
+SoftAP/DFS restrictions still apply. `01` is the conservative world domain.
+
+LIST returns `[version=1, total, count]` followed by up to six entries
+`[code ASCII[2], name_length u8, name UTF-8[name_length]]`. Names contain 1–24
+bytes. Start at offset zero and advance by count until total; an offset equal to or greater than
+total is INVALID_ARG.
+The catalog is the pinned SDK's 45 supported codes; do not invent masks.
+
+SET persists the validated code in C5 SDK NVS with automatic country adoption
+disabled, then returns confirmed readback. It does not modify P4 SD preferences
+or restart the AP. BUSY means an active scan/session/capture/hopper/temporary
+hotspot, connected uplink, or active channel outside the common 20 MHz 1–11
+range; failure to acquire the C5 service lock also returns BUSY. Malformed payloads or unsupported codes return INVALID_ARG; SDK/readback failure returns ERROR; a transport timeout remains an uncertain outcome. Failure attempts rollback, but clients must
+query again after an uncertain outcome instead of automatically repeating SET.
+
+The Companion form reads the catalog and current country, applies once, and
+requires matching manual-policy readback before showing success. Close or
+transport loss drains its pending request and suppresses late rendering.
+Native settings use the same backend via the settings worker; UART uses
+`wifi region [list|CC]`. Both P4 and C5 applications must be updated; the browser
+bundle is embedded in the C5 app. Existing operations and session formats remain
+unchanged. An older peer may return UNSUPPORTED, which clients display as an error.
 
 ---
 
@@ -145,9 +190,15 @@ close/disconnect; a later response cannot report success in a different session.
 
 `type` for deauth/sniffer frame kinds is the firmware's
 `wifi_deauther_frame_type_t` / `wifi_sniffer_type_t`; `0` is the safe default.
+For deauth, `WIFI_DEAUTHER_TYPE_AUTO` cycles through every concrete deauth
+reason on successive packets, starting with `WIFI_DEAUTHER_TYPE_INVALID_AUTH`.
 
 The Evil Twin versioned payload accepts the legacy form without `channel` for
-compatibility. New clients should include the selected AP channel. The C5
+compatibility. New clients should include the selected AP channel and send the
+original selected BSSID. C5 derives the portal AP MAC by keeping the first five
+bytes and subtracting one from the last byte (`…:49` → `…:48`); `00` becomes
+`01` instead. This applies to native and Companion requests without changing
+the payload. SSID-only requests retain the configured AP MAC. The C5
 serves the portal on that channel and periodically sends broadcast deauth
 frames for the selected BSSID while the portal session is active, nominally
 every 100 ms. Deauth task creation/allocation failure rejects the portal start;
