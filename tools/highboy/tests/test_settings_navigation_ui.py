@@ -215,7 +215,7 @@ command = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-fsanitize=undefined
            "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(WORK), "-I" + str(BASE)]
 for folder in ("screens/wifi", "screens/connection_settings", "components/keyboard", "components/menu_component", "components/toggle", "components/intensity_bar", "components/button", "components/file_icon"):
     command += ["-I" + str(UI / folder / "include")]
-command += ["-I" + str(UI / "include"), "-I" + str(SERVICE / "connection_settings/include"),
+command += ["-I" + str(UI / "include"), "-I" + str(ROOT / "common/metadata"), "-I" + str(SERVICE / "connection_settings/include"),
             "-I" + str(SERVICE / "storage_api/include"),
             "-I" + str(ROOT / "firmware_p4/managed_components/lvgl__lvgl"), str(test),
             str(BASE / "build/lvgl-build/lib/liblvgl.a"), "-lm", "-o", str(WORK / "test")]

@@ -36,6 +36,32 @@ close hook requests local cancellation and removes the refresh timer; the worker
 waits for the shared scan to finish before exiting. See the
 [current ESP SCAN behavior](../wifi/quick_scan.md).
 
+Wi-Fi → Scan & Recon → **Target Observer** uses the live AP browser directly.
+OK or a row tap opens passive observed clients. BACK returns to that same list,
+retaining the selected BSSID, filter and scroll; another BACK returns to Scan &
+Recon. An observer still stopping blocks restart and another selection. Errors
+show retry/return controls, and programmatic navigation stops the shared owner.
+There is no separate AP results list or screen-owned polling task. See
+[AP discovery](../wifi/README.md#progressive-ap-scanning-on-highboy) for client
+interpretation and host-test limitations.
+
+Wi-Fi **Hotspot** uses a compact status overview and separate Start/Stop and
+USB Ethernet controls. **Captive Portal → Evil Twin / Common Portal** shares a
+network/template choice and session view: status, network, AP MAC, connected
+count and saved count remain fixed above a bounded, scrollable **Last submit**
+preview and Stop session button. UP/DOWN scrolls the preview, while OK/touch or
+BACK requests stop and returns to the owning group. Custom-template BACK retains
+the previous choice. Both orientations use theme colors and existing fonts;
+theme selection follows the existing apply-and-restart lifecycle. The registered
+real-LVGL fixture exercises the production builders and input with radio, storage,
+task scheduling and status-header telemetry faked. See
+[portal behavior and validation](../wifi/README.md#evil-twin-captive-portal-templates).
+
+Hardware acceptance on 2026-12-21 exercised the Evil Twin network browser in the
+device's current orientation: live discovery on both bands, all five filters,
+pause/resume, BACK from filters and the browser, and repeated entry/exit passed.
+No target was selected or portal session started during those navigation checks.
+
 **Authentication → Manage vault** provides password replacement with repeated
 entry, named encrypted backup export and explicit whole-vault deletion. It uses
 the same worker as the terminal and Companion, with pending/result/error feedback.
@@ -195,6 +221,9 @@ keeps the panel inside the landscape display. Screen close hooks release the
 keyboard/timer; a Service-owned worker completes independently after BACK.
 Progress and apply/save errors appear on screen. See
 [connection settings](../connection_settings/README.md) for fields and lifecycle.
+Wi-Fi settings also expose Region: LEFT/RIGHT selects a country, OK applies,
+and BACK cancels an unapplied region draft. The footer names the selected country;
+progress/errors are shown in the status row. No screen IDs or return routes change.
 
 Wi-Fi → Port Scan opens target/port configuration before starting. It supports
 live gateway/subnet discovery, IPv4 ranges, CIDR and custom port lists/ranges, plus

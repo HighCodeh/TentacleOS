@@ -520,6 +520,9 @@ typedef enum {
   SPI_ID_WIFI_SAVED_LIST = SPI_CMD(SPI_CAT_WIFI, 0x62),   // offset u16 -> more,count,SSID[33]*count
   SPI_ID_WIFI_SAVED_FORGET = SPI_CMD(SPI_CAT_WIFI, 0x63), // SSID bytes -> ticket u32
   SPI_ID_WIFI_SAVED_FORGET_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x64), // ticket u32 -> pending,error
+  SPI_ID_WIFI_REGION_GET = SPI_CMD(SPI_CAT_WIFI, 0x68),
+  SPI_ID_WIFI_REGION_SET = SPI_CMD(SPI_CAT_WIFI, 0x69),
+  SPI_ID_WIFI_REGION_LIST = SPI_CMD(SPI_CAT_WIFI, 0x6A),
   SPI_ID_HOST_HOTSPOT_GET = SPI_CMD(SPI_CAT_WIFI, 0x77),
   SPI_ID_HOST_HOTSPOT_SAVE = SPI_CMD(SPI_CAT_WIFI, 0x78),
   SPI_ID_HOST_HOTSPOT_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x79),
@@ -1451,6 +1454,25 @@ typedef struct {
   char ip_addr[16];
   uint8_t enabled;
 } __attribute__((packed)) spi_wifi_ap_config_t;
+
+#define SPI_WIFI_REGION_VERSION     1U
+#define SPI_WIFI_REGION_PAGE_SIZE   6U
+#define SPI_WIFI_REGION_NAME_MAX    24U
+#define SPI_WIFI_REGION_LIST_HEADER 3U
+
+typedef struct {
+  uint8_t version;
+  char country[2];
+  uint8_t policy; // 0: automatic, 1: selected country
+  uint8_t first_channel;
+  uint8_t channel_count;
+  uint32_t channel_mask;
+} __attribute__((packed)) spi_wifi_region_t;
+#ifdef __cplusplus
+static_assert(sizeof(spi_wifi_region_t) == 10, "Wi-Fi region wire size");
+#else
+_Static_assert(sizeof(spi_wifi_region_t) == 10, "Wi-Fi region wire size");
+#endif
 
 /** @brief One currently connected AP station. */
 typedef struct {

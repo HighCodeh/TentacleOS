@@ -87,6 +87,19 @@ static int wifi_service_save_ap_config(const char *name, const char *password, u
   if(!wifi_error && !stuck_radio)hardware.wifi_active=enabled;
   return wifi_error;
 }
+static wifi_region_state_t hardware_region = {.code="BR",.first_channel=1,.channel_count=13,.channel_mask=0x03effffe};
+static int region_error, region_queries, region_applies;
+static bool region_interleave;
+static int wifi_service_get_region(wifi_region_state_t *out) {
+  ++region_queries; if(!region_error)*out=hardware_region;
+  if(region_interleave){region_interleave=false;assert(connection_settings_request_region("BR")==ESP_OK);}
+  return region_error;
+}
+static int wifi_service_set_region(const char *code,wifi_region_state_t *out) {
+  ++region_applies; if(region_error)return region_error;
+  memcpy(hardware_region.code,code,WIFI_REGION_CODE_SIZE);hardware_region.is_auto=false;
+  *out=hardware_region;return 0;
+}
 static int bluetooth_service_deinit(void) { ++stops; if(!stop_error && !stuck_radio)hardware.bt_initialized=hardware.bt_running=0; return stop_error; }
 static int bluetooth_service_start(void) { ++starts; if(!start_error && !stuck_radio)hardware.bt_initialized=hardware.bt_running=1; return start_error; }
 static int bluetooth_service_save_announce_config(const char *name, unsigned clients) {
@@ -206,5 +219,34 @@ int main(void) {
   status=finish();assert(status.error==ESP_OK&&!status.is_applied);
   assert(strcmp(g_config_ble.name,"Next Bluetooth")==0);
   assert(g_config_ble.advertising==ble.advertising&&queries==old_queries);
-  puts("PASS: settings validation, PSRAM/task failures, overlap, radio failures, save failure, visibility and on/off persistence");
+  unsigned saved_before_region=saves, applied_before_region=wifi_applies;
+  wifi_region_state_t region;
+  assert(connection_settings_get_region(NULL)==ESP_ERR_INVALID_ARG);
+  assert(connection_settings_request_region(NULL)==ESP_ERR_INVALID_ARG);
+  assert(connection_settings_request_region("ZZ")==ESP_ERR_INVALID_ARG);
+  assert(connection_settings_refresh_region()==ESP_OK);
+  assert(connection_settings_get_region(&region)==ESP_OK && !strcmp(region.code,"BR"));
+  now+=RADIO_FRESH_US;assert(connection_settings_get_region(&region)==ESP_ERR_TIMEOUT);
+  assert(!region.code[0]);
+  region_error=ESP_FAIL;assert(connection_settings_refresh_region()==ESP_FAIL);
+  assert(connection_settings_get_region(&region)==ESP_FAIL);
+  region_error=0;allocation_failure=true;
+  assert(connection_settings_request_region("US")==ESP_ERR_NO_MEM);allocation_failure=false;
+  task_failure=true;assert(connection_settings_request_region("US")==ESP_ERR_NO_MEM);task_failure=false;
+  char requested_region[]="US";assert(connection_settings_request_region(requested_region)==ESP_OK);
+  requested_region[0]='J';assert(connection_settings_request_wifi(&wifi)==ESP_ERR_INVALID_STATE);
+  assert(connection_settings_request_region("JP")==ESP_ERR_INVALID_STATE);
+  status=finish();assert(status.kind==CONNECTION_SETTINGS_REGION && status.is_applied && !status.error);
+  assert(!strcmp(hardware_region.code,"US") && !hardware_region.is_auto);
+  assert(connection_settings_get_region(&region)==ESP_OK && !strcmp(region.code,"US"));
+  assert(saves==saved_before_region && wifi_applies==applied_before_region);
+  region_error=ESP_FAIL;assert(connection_settings_request_region("BR")==ESP_OK);
+  status=finish();assert(status.error==ESP_FAIL && !status.is_applied);
+  assert(!strcmp(hardware_region.code,"US") && saves==saved_before_region);
+  region_error=0;assert(connection_settings_refresh_region()==ESP_OK);
+  assert(connection_settings_request_region("BR")==ESP_OK);status=finish();assert(status.is_applied);
+  region_interleave=true;assert(connection_settings_refresh_region()==ESP_ERR_INVALID_STATE);
+  assert(connection_settings_get_region(&region)!=ESP_OK);
+  status=finish();assert(status.is_applied);assert(connection_settings_get_region(&region)==ESP_OK);
+  puts("PASS: region cache interleaving and persistence, settings validation, PSRAM/task failures, overlap, radio failures, save failure, visibility and on/off persistence");
 }

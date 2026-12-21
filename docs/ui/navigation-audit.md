@@ -206,7 +206,7 @@ not a list of validated hardware behaviors.
 | `SCREEN_SETTINGS` | [ui_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/settings_ui.c) | None |
 | `SCREEN_SETTINGS_DEV` | [ui_settings_open_dev](../../firmware_p4/components/Applications/ui/screens/settings/settings_ui.c) | None |
 | `SCREEN_CONNECTION_SETTINGS` | [ui_connection_settings_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_settings_ui.c) | `ui_connection_settings_close` |
-| `SCREEN_WIFI_SETTINGS` | [ui_connection_radio_wifi_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_radio_ui.c) | `ui_connection_radio_close` |
+| `SCREEN_WIFI_SETTINGS` (Region: OK applies, BACK cancels country draft) | [ui_connection_radio_wifi_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_radio_ui.c) | `ui_connection_radio_close` |
 | `SCREEN_BLUETOOTH_SETTINGS` | [ui_connection_radio_ble_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_radio_ui.c) | `ui_connection_radio_close` |
 | `SCREEN_IR_MENU` | [ui_ir_menu_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_menu_ui.c) | None |
 | `SCREEN_IR_RECEIVE` | [ui_ir_receive_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_receive_ui.c) | `ui_ir_receive_close` |
@@ -251,7 +251,7 @@ not a list of validated hardware behaviors.
 | `SCREEN_FILES` | [ui_files_open](../../firmware_p4/components/Applications/ui/screens/files/files_ui.c) | `ui_files_close` |
 | `SCREEN_WIFI_ATTACK_MENU` | [ui_wifi_attack_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_attack_ui.c) | None |
 | `SCREEN_WIFI_PACKETS_MENU` | [ui_wifi_packets_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_packets_ui.c) | `ui_wifi_packets_close` |
-| `SCREEN_WIFI_EVIL_TWIN` | [ui_wifi_evil_twin_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_evil_twin_ui.c) | None |
+| `SCREEN_WIFI_EVIL_TWIN` | [ui_wifi_evil_twin_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_evil_twin_ui.c) | `ui_wifi_evil_twin_stop` |
 | `SCREEN_COMPANION_PAIRING` | [ui_companion_pairing_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_companion_ui.c) | `ui_companion_pairing_stop` |
 | `SCREEN_BLE_SPAM_SELECT` | [ui_ble_spam_select_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_spam_ui.c) | None |
 | `SCREEN_BLE_SPAM` | [ui_ble_spam_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_spam_ui.c) | `ui_ble_spam_stop` |
@@ -276,7 +276,7 @@ not a list of validated hardware behaviors.
 | `SCREEN_BLE_SPAM_NAMES` | [ui_ble_spam_names_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_spam_names_ui.c) | None |
 | `SCREEN_WIFI_PORT_SCAN` | [ui_wifi_port_scan_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_port_scan_ui.c) | `ui_wifi_port_scan_close` |
 | `SCREEN_WIFI_PROBE_MON` | [ui_wifi_probe_mon_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_probe_mon_ui.c) | None |
-| `SCREEN_WIFI_TARGET_CLIENTS` | [ui_wifi_target_clients_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_target_clients_ui.c) | None |
+| `SCREEN_WIFI_TARGET_CLIENTS` | [ui_wifi_target_clients_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_target_clients_ui.c) | `wifi_live_scan_ui_close` |
 | `SCREEN_WIFI_DEAUTH_DETECTOR` | [ui_wifi_deauth_detector_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_deauth_detector_ui.c) | None |
 | `SCREEN_WIFI_SIGNAL_LOCATOR` | [ui_wifi_signal_locator_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_signal_locator_ui.c) | `ui_wifi_signal_locator_stop` |
 | `SCREEN_NFC_SCAN` | [ui_nfc_scan_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_scan_ui.c) | `ui_nfc_scan_stop` |

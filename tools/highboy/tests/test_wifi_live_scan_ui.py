@@ -16,6 +16,7 @@
 """Render the production Wi-Fi browser and exercise selection, pause, filters and lifecycle."""
 from pathlib import Path
 import subprocess
+import re
 import sys
 ROOT=Path(__file__).resolve().parents[3]
 UI=ROOT/'firmware_p4/components/Applications/ui'
@@ -24,7 +25,8 @@ BASE=Path(sys.argv[1]).resolve()
 WORK=BASE/'wifi-live'
 WORK.mkdir(parents=True,exist_ok=True)
 NOTICE=(UI/'screens/wifi/wifi_live_scan_ui.c').read_text().split('#include',1)[0]
-for name in ('ui_chrome.h','ui_metrics.h','ui_theme.h','ui_feedback.h','input_manager.h','ui_manager.h','esp_timer.h','ui_scroll.h'):
+assert re.search(r'case SCREEN_WIFI_TARGET_CLIENTS:\s*return wifi_live_scan_ui_close;', (UI/'ui_manager.c').read_text())
+for name in ('ui_chrome.h','ui_metrics.h','ui_theme.h','ui_feedback.h','input_manager.h','ui_manager.h','esp_timer.h','ui_scroll.h','led_control.h','msgbox_ui.h'):
     (WORK/name).write_text(NOTICE+'#pragma once\n')
 (WORK/'esp_attr.h').write_text(NOTICE+'#define EXT_RAM_BSS_ATTR\n')
 (WORK/'esp_log.h').write_text(NOTICE+'#define ESP_LOGE(tag, ...) ((void)(tag))\n#define ESP_LOGI(tag, ...) ((void)(tag))\n')
@@ -138,10 +140,10 @@ static wifi_live_scan_observation_t observations[WIFI_LIVE_SCAN_MAX_APS];
 static wifi_live_scan_status_t fixture_status;
 static int stops, resumes, dones;
 static wifi_ap_inspect_snapshot_t fake_inspect;
-static int inspect_stops;
+static int inspect_stops, inspect_starts;
 static esp_err_t inspect_start_error;
 esp_err_t wifi_ap_inspect_start(const wifi_ap_record_t *ap){
- assert(!fake_inspect.is_busy);fake_inspect=(wifi_ap_inspect_snapshot_t){.ap=*ap,.is_busy=inspect_start_error==0};return inspect_start_error;
+ ++inspect_starts;assert(!fake_inspect.is_busy);fake_inspect=(wifi_ap_inspect_snapshot_t){.ap=*ap,.is_busy=inspect_start_error==0};return inspect_start_error;
 }
 esp_err_t wifi_ap_inspect_save(const wifi_ap_record_t *ap,const wifi_live_scan_observation_t *stats){(void)stats;return wifi_ap_inspect_start(ap);}
 void wifi_ap_inspect_stop(void){inspect_stops++;}
@@ -169,6 +171,27 @@ static lv_timer_t *test_timer_create(lv_timer_cb_t cb,uint32_t period,void *ctx)
 #define lv_timer_create test_timer_create
 '''
 code += f'\n#include "{UI / "screens/wifi/wifi_live_scan_ui.c"}"\n#undef lv_timer_create\n'
+code += r'''
+#define SCREEN_WIFI_MENU 1
+#define SCREEN_WIFI_TARGET_CLIENTS 2
+static int current_screen, switched_screen, observer_errors, observer_notices;
+static void (*queued_callback)(void *);
+static void *queued_context;
+static int ui_current_screen(void){return current_screen;}
+static void ui_switch_screen(int screen){
+ switched_screen=current_screen=screen;wifi_live_scan_ui_close();
+ ui_screen_load(ui_chrome_screen_create());
+}
+static void ui_async_call(void (*callback)(void *),void *context){
+ assert(!queued_callback);queued_callback=callback;queued_context=context;
+}
+static void led_signal_error(void){observer_errors++;}
+static void msgbox_open(const char *icon,const char *text,const char *button,void *cb,void *ctx){
+ (void)icon;(void)cb;(void)ctx;assert(!strcmp(button,"OK"));assert(strstr(text,"Observer unavailable"));observer_notices++;
+}
+#define TAG OBSERVER_TAG
+'''
+code += f'\n#include "{UI / "screens/wifi/wifi_target_clients_ui.c"}"\n#undef TAG\n'
 code += r'''
 static int connects;
 static uint8_t connected_bssid[6];
@@ -318,7 +341,68 @@ int main(void){
   press(INPUT_BTN_BACK);fixture_status.is_running=false;refresh(NULL);assert(!s_screen&&dones==old+1);
   lv_tick_inc(20);lv_timer_handler();
  }
- puts("PASS: Wi-Fi live list, stable BSSID, 128 APs, filters/sort, pause/resume, errors, lifecycle, allocation failures, timer and portrait/landscape/light/dark bounds");
+
+ // Target Observer uses the actual entrypoint and the same live browser on return.
+ for(int wide=0;wide<2;wide++)for(int light=0;light<2;light++){
+  lv_display_set_resolution(display,wide?320:240,wide?240:320);
+  current_theme.screen_base=lv_color_hex(light?0xffffff:0x101010);
+  current_theme.bg_primary=current_theme.screen_base;
+  current_theme.bg_secondary=lv_color_hex(light?0xf2f2f2:0x181818);
+  current_theme.text_main=lv_color_hex(light?0x101010:0xffffff);
+  current_theme.text_secondary=lv_color_hex(light?0x404040:0xcccccc);
+  current_theme.bg_item_top=current_theme.bg_secondary;current_theme.bg_item_bot=current_theme.bg_secondary;
+  fake_inspect=(wifi_ap_inspect_snapshot_t){0};fixture_status.is_running=false;
+  current_screen=SCREEN_WIFI_TARGET_CLIENTS;ui_wifi_target_clients_open();
+  assert(s_is_clients_browser&&s_keep_results&&s_screen&&!queued_callback);fill(8);refresh(NULL);
+  lv_obj_t *observer_root=s_screen;wifi_live_scan_ui_set_filter(2);press(INPUT_BTN_DOWN);
+  uint8_t chosen[6];memcpy(chosen,s_identity,6);unsigned chosen_filter=s_filter;
+  snapshot("observer-network-list",wide,light);
+  int before=inspect_starts;press(INPUT_BTN_OK);
+  assert(inspect_starts==before+1&&s_ap_view==AP_VIEW_CLIENTS&&s_screen==observer_root);
+  assert(!memcmp(chosen,s_target.bssid,6));
+  fixture_status.is_running=false;fake_inspect.is_monitoring=true;
+  fake_inspect.client_count=1;fake_inspect.clients[0]=(wifi_ap_inspect_client_t){.mac={2,3,4,5,6,7},.frames=12};
+  refresh(NULL);assert(strstr(lv_label_get_text(s_ap_captions[0]),"RSSI --"));
+  snapshot("observer-clients",wide,light);
+  press(INPUT_BTN_BACK);assert(s_ap_view==AP_VIEW_NONE&&s_screen==observer_root&&s_filter==chosen_filter);
+  assert(!memcmp(chosen,s_identity,6));assert(strstr(lv_label_get_text(s_state),"Stopping observer"));
+  press(INPUT_BTN_OK);assert(inspect_starts==before+1&&s_ap_view==AP_VIEW_NONE);
+  fake_inspect.is_busy=false;inspect_start_error=ESP_ERR_TIMEOUT;press(INPUT_BTN_OK);
+  assert(s_ap_view==AP_VIEW_CLIENTS&&inspect_starts==before+2);
+  assert(!strcmp(lv_label_get_text(s_ap_message),"Observer unavailable"));
+  assert(strstr(lv_label_get_text(s_ap_hint),"BACK to networks"));snapshot("observer-error",wide,light);
+  inspect_start_error=0;press(INPUT_BTN_OK);assert(fake_inspect.is_busy&&inspect_starts==before+3);
+  press(INPUT_BTN_BACK);fake_inspect.is_busy=false;refresh(NULL);
+  assert(s_screen==observer_root&&!memcmp(chosen,s_identity,6));
+  lv_obj_send_event(s_rows[s_selected-s_first],LV_EVENT_CLICKED,NULL);
+  assert(s_ap_view==AP_VIEW_CLIENTS&&inspect_starts==before+4);
+  press(INPUT_BTN_BACK);fake_inspect.is_busy=false;refresh(NULL);
+  press(INPUT_BTN_BACK);refresh(NULL);assert(switched_screen==SCREEN_WIFI_MENU&&!s_screen&&!s_timer);
+  lv_tick_inc(20);lv_timer_handler();
+ }
+ // Failure callbacks cannot replace a later screen or report success.
+ current_screen=SCREEN_WIFI_TARGET_CLIENTS;start_error=ESP_ERR_INVALID_STATE;
+ int notices_before=observer_notices,errors_before=observer_errors;ui_wifi_target_clients_open();
+ assert(!s_screen&&queued_callback&&observer_errors==errors_before+1);
+ void (*callback)(void*)=queued_callback;void *context=queued_context;queued_callback=NULL;
+ callback(context);assert(observer_notices==notices_before+1&&switched_screen==SCREEN_WIFI_MENU);
+ current_screen=SCREEN_WIFI_TARGET_CLIENTS;ui_wifi_target_clients_open();assert(queued_callback);
+ callback=queued_callback;context=queued_context;queued_callback=NULL;current_screen=SCREEN_WIFI_MENU;
+ callback(context);assert(observer_notices==notices_before+1);start_error=0;
+ current_screen=SCREEN_WIFI_TARGET_CLIENTS;start_error=ESP_ERR_INVALID_STATE;ui_wifi_target_clients_open();
+ callback=queued_callback;context=queued_context;queued_callback=NULL;start_error=0;
+ fixture_status.is_running=false;ui_wifi_target_clients_open();
+ lv_obj_t *replacement=s_screen;callback(context);assert(s_screen==replacement&&observer_notices==notices_before+1);
+ scan_closed((void *)(uintptr_t)(s_open_generation-1));assert(s_screen==replacement);
+ fill(2);refresh(NULL);press(INPUT_BTN_OK);int stop_before=inspect_stops;
+ lv_obj_t *observer_root=s_screen;wifi_live_scan_ui_close();wifi_live_scan_ui_close();
+ assert(inspect_stops==stop_before+1&&!s_timer&&!s_screen);
+ lv_screen_load(ui_chrome_screen_create());lv_obj_delete(observer_root);
+ assert(wifi_live_scan_ui_open(0,done,(void*)1)==ESP_ERR_INVALID_STATE);
+ fake_inspect.is_busy=false;fixture_status.is_running=false;
+ assert(wifi_live_scan_ui_open(0,done,(void*)1)==ESP_OK&&!s_is_clients_browser);
+ press(INPUT_BTN_BACK);fixture_status.is_running=false;refresh(NULL);lv_tick_inc(20);lv_timer_handler();
+ puts("PASS: Target Observer direct selection, retained BACK/filter/BSSID, stop drain, startup errors/retry/stale callback, Wi-Fi live list, stable BSSID, 128 APs, filters/sort, pause/resume, errors, lifecycle, allocation failures, timer and portrait/landscape/light/dark bounds");
 }
 '''
 source=WORK/'test.c';source.write_text(NOTICE+code)

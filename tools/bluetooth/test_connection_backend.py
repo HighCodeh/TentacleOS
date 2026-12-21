@@ -25,7 +25,8 @@ sys.path.insert(0, str(ROOT / "tools/nfc_api"))
 from test_emu_tx import extract
 service = ROOT / "firmware_c5/components/Service"
 wifi_source = (service / "wifi/wifi_service.c").read_text()
-wifi = extract(wifi_source, "static esp_err_t start_radio(void) {") + "\n" + extract(wifi_source, "esp_err_t wifi_service_save_ap_config(\n    const char *ssid, const char *password, uint8_t max_conn, const char *ip_addr, bool enabled) {")
+# The diagnostic getters are exercised with production startup in test_wifi_radio_startup.py.
+wifi = "static void log_radio_diagnostics(void) {}\n" + extract(wifi_source, "static esp_err_t start_radio(void) {") + "\n" + extract(wifi_source, "esp_err_t wifi_service_save_ap_config(\n    const char *ssid, const char *password, uint8_t max_conn, const char *ip_addr, bool enabled) {")
 write = extract((service / "storage_assets/storage_assets.c").read_text(), "esp_err_t storage_assets_write_file(const char *filename, const char *data) {")
 fixture = Path(__file__).with_suffix(".c").read_text().replace("/* STORAGE */", write).replace("/* WIFI */", wifi)
 with tempfile.TemporaryDirectory(prefix="highboy-radio-backend-") as tmp:

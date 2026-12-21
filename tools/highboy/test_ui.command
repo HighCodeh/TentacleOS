@@ -80,6 +80,7 @@ run_test python3 "$repo/tools/highboy/tests/test_sd_health_layout_ui.py" "$ui_te
 run_test python3 "$repo/tools/highboy/tests/test_lora_connect_layout_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_wifi_client_map_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_wifi_capture_layout_ui.py" "$ui_test_dir"
+run_test python3 "$repo/tools/highboy/tests/test_wifi_portal_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_safe_mode_layout_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_connect_bt_lifecycle_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_apps_lifecycle_ui.py" "$ui_test_dir"

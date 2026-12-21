@@ -1,7 +1,7 @@
 {
   "sources": {
-    "src/app.css": "53570f7c558cca332a4b0f203edb5b3be59f21ea679e89985845e77a64925679",
-    "src/app.mjs": "c9615012ac92d482d23e4ef05eb66baf0298d352e2b2e19e2e88495c09abd690",
+    "src/app.css": "ff1068da3603595c366b23b75e00f82a9f06e9db7ee755794332bdfedd66dc0c",
+    "src/app.mjs": "d7ec00e8c0c8c41c678b4d73ecb14835d393fbcf9862d831b1a18d3a55c02cdf",
     "src/audio_spectrum.mjs": "e9cde5607fecd49aaece1a7d3b1aba13414b1c8e1c64b9356675c52f46a891fc",
     "src/authenticator.mjs": "b9d5392ee1d6b11ca30d9a28f7f418d3c9082c8066a035cd5a9ab44c46cc234a",
     "src/badusb.mjs": "abddfca6062a96cf84c2682e2bad27cbdf44d054ae8c8a78564e6192419e49ba",
@@ -124,6 +124,8 @@
     "src/wifi_monitor.mjs": "20a59e6f289aa0d548fd0494c3d32f6b613e726452df5486a69ddeb6ac20810d",
     "src/wifi_monitor_dialog.mjs": "5e2a11bdd550755984ed96d343e82a5a4090a82856c5c703024c74891dfaa7b3",
     "src/wifi_pcap.mjs": "4f058c637c21b573abf5b7209783b6c23d411140c16b8362caaad3e4e23ecd73",
+    "src/wifi_region.mjs": "e923ca14a83c420411c604dfb600de8971315440f908e77619ba151770fd0f8b",
+    "src/wifi_region_dialog.mjs": "7584cec21a73cc078b336595af687707a195b75d8054ae9130ebd21bbd5fee22",
     "src/wifi_sd_capture.mjs": "00edf8ebdd66463b4573100ba2d19cf62797ffb190b6640e39ea1e07550f2259",
     "package.json": "e0b756c2b9ef4242d3c9149c6962d064c06bf86576821d3ca71772b361442575",
     "package-lock.json": "e38a972d6166e256ff1ec1caa15239ef6b548c07a6aa7c8a2e77b23512de4635",
@@ -131,7 +133,7 @@
   },
   "outputs": {
     "companion.html.gz": "bc6cfd316ccbe08ade78bb0dc0f2af6de8ce6711b2d54fbcecbfe4aa282ec34b",
-    "companion.css.gz": "10b318f61665699943ea2c2995274d69e445d6b359d5650ed4f5cfb7bae6c876",
-    "companion.js.gz": "8364e4aebbea219be4bb20d0de17446317b76c73cf479cc46758dd13d1a01539"
+    "companion.css.gz": "002ecd845e3b51b344d224b4ff51699903491afc91cc3ea744b34528bf4fc3a7",
+    "companion.js.gz": "3d6958ac648fbc3486fba8e61bf3e8f65c286aa6d63be2eae6df449955cb86d0"
   }
 }

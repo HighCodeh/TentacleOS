@@ -25,6 +25,10 @@ extern "C" {
 
 #include "esp_err.h"
 #include "esp_wifi.h"
+#include "wifi_region.h"
+
+esp_err_t wifi_service_get_region(wifi_region_state_t *out_state);
+esp_err_t wifi_service_set_region(const char *code, wifi_region_state_t *out_state);
 
 #define WIFI_SCAN_LIST_SIZE      64
 #define WIFI_AP_CONFIG_FILE      "config/wifi/wifi_ap.conf"

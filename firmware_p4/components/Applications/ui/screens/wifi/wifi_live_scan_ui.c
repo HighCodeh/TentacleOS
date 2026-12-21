@@ -88,6 +88,7 @@ typedef enum {
 static ap_view_t s_ap_view;
 static uint8_t s_ap_action, s_client_first;
 static bool s_owns_inspect, s_inspect_paused;
+static bool s_is_clients_browser;
 static esp_err_t s_inspect_error;
 static wifi_ap_record_t s_target;
 static wifi_live_scan_observation_t s_target_stats;
@@ -508,8 +509,14 @@ static void render_ap_panel(void) {
   visible(s_ap_message, empty || s_ap_view == AP_VIEW_SAVED);
   visible(s_ap_hint, empty || s_ap_view == AP_VIEW_SAVED);
   if (empty) {
-    lv_label_set_text(s_ap_message, "No clients observed");
-    lv_label_set_text(s_ap_hint, "Devices appear when their\ntraffic is received.");
+    bool is_error = s_inspect_error != ESP_OK || s_inspect.error != ESP_OK;
+    lv_label_set_text(s_ap_message,
+                      s_is_clients_browser && is_error ? "Observer unavailable"
+                                                       : "No clients observed");
+    lv_label_set_text(s_ap_hint,
+                      s_is_clients_browser && is_error
+                          ? "OK to retry.\nBACK to networks."
+                          : "Devices appear when their\ntraffic is received.");
   }
   if (s_ap_view == AP_VIEW_SAVED) {
     bool error = s_inspect_error != ESP_OK || s_inspect.error != ESP_OK;
@@ -610,9 +617,11 @@ static void render(const wifi_live_scan_status_t *status) {
   visible(s_detail, s_ap_view == AP_VIEW_SIGNAL || (s_is_detail && !s_is_options && !ap_function));
   visible(s_options, s_is_options && !ap_function);
   visible(s_ap_panel, ap_function && s_ap_view != AP_VIEW_SIGNAL);
-  const char *state = s_is_connecting                                      ? "Connecting"
-                      : s_connect_pending                                  ? "Stopping scan"
-                      : s_finish_requested                                 ? "Finishing"
+  const char *state = s_is_connecting      ? "Connecting"
+                      : s_connect_pending  ? "Stopping scan"
+                      : s_finish_requested ? "Finishing"
+                      : s_is_clients_browser && !ap_function && wifi_ap_inspect_is_busy()
+                          ? "Stopping observer"
                       : s_pause_requested && status->is_running            ? "Pausing"
                       : status->error != ESP_OK || s_start_error != ESP_OK ? "Link error"
                       : status->is_running                                 ? "Live"
@@ -677,6 +686,7 @@ static void render(const wifi_live_scan_status_t *status) {
                           s_is_options                  ? "Change"
                           : s_is_detail && s_connect_cb ? "Connect"
                           : s_is_detail                 ? "List"
+                          : s_is_clients_browser        ? "Clients"
                                                         : "Open");
   control_skin_action_set(&s_actions[2],
                           CONTROL_GLYPH_BACK,
@@ -813,7 +823,8 @@ static void ap_input(const input_event_t *event) {
   if (press && (event->button == INPUT_BTN_BACK || event->button == INPUT_BTN_LEFT)) {
     if (s_owns_inspect)
       wifi_ap_inspect_stop();
-    s_ap_view = s_ap_view == AP_VIEW_ACTIONS ? AP_VIEW_NONE : AP_VIEW_ACTIONS;
+    s_ap_view =
+        s_is_clients_browser || s_ap_view == AP_VIEW_ACTIONS ? AP_VIEW_NONE : AP_VIEW_ACTIONS;
     if (s_ap_view == AP_VIEW_NONE)
       s_is_detail = false;
   } else if (s_ap_view == AP_VIEW_ACTIONS) {
@@ -891,7 +902,14 @@ static void on_input(const input_event_t *event, void *ctx) {
     s_finish_requested = true;
     wifi_live_scan_stop();
   } else if (press && event->button == INPUT_BTN_OK && s_count) {
-    if (s_keep_results) {
+    if (s_is_clients_browser) {
+      if (wifi_ap_inspect_is_busy())
+        return;
+      s_target = s_records[s_order[s_selected]];
+      s_target_stats = s_stats[s_order[s_selected]];
+      s_ap_action = 1;
+      start_ap_function();
+    } else if (s_keep_results) {
       s_target = s_records[s_order[s_selected]];
       s_target_stats = s_stats[s_order[s_selected]];
       s_ap_action = 0;
@@ -919,6 +937,20 @@ static void on_input(const input_event_t *event, void *ctx) {
   if (!status.is_running)
     s_pause_requested = false;
   refresh(NULL);
+}
+
+static void client_row_clicked(lv_event_t *event) {
+  if (!s_screen || !s_is_clients_browser || s_is_options || s_ap_view != AP_VIEW_NONE ||
+      s_finish_requested || wifi_ap_inspect_is_busy())
+    return;
+  uint32_t row = (uintptr_t)lv_event_get_user_data(event);
+  uint32_t index = s_first + row;
+  if (row >= s_visible || index >= s_count)
+    return;
+  s_selected = (uint16_t)index;
+  remember_selection();
+  input_event_t input = {.button = INPUT_BTN_OK, .action = INPUT_ACTION_PRESS};
+  on_input(&input, NULL);
 }
 
 static void on_resize(lv_event_t *event) {
@@ -1000,6 +1032,7 @@ esp_err_t wifi_live_scan_ui_open(uint8_t band, wifi_live_scan_ui_done_cb_t done_
   s_selected = s_first = s_count = s_filter = s_sort = s_option = 0;
   s_has_identity = s_is_detail = s_is_options = s_pause_requested = s_finish_requested = false;
   s_owns_scan = s_keep_results = s_completed = false;
+  s_is_clients_browser = false;
   s_ap_view = AP_VIEW_NONE;
   s_ap_action = s_client_first = 0;
   s_owns_inspect = s_inspect_paused = false;
@@ -1153,6 +1186,22 @@ esp_err_t wifi_live_scan_ui_open(uint8_t band, wifi_live_scan_ui_done_cb_t done_
     lv_obj_del_async(outgoing);
   ESP_LOGI(TAG, "Live network browser opened");
   return ESP_OK;
+}
+
+esp_err_t
+wifi_live_scan_ui_open_clients(uint8_t band, wifi_live_scan_ui_done_cb_t done_cb, void *ctx) {
+  esp_err_t error = wifi_live_scan_ui_open(band, done_cb, ctx);
+  if (error == ESP_OK) {
+    s_is_clients_browser = true;
+    s_keep_results = true;
+    for (uint32_t row = 0; row < LIVE_MAX_ROWS; ++row) {
+      lv_obj_add_flag(s_rows[row], LV_OBJ_FLAG_CLICKABLE);
+      lv_obj_add_event_cb(
+          s_rows[row], client_row_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)row);
+    }
+    refresh(NULL);
+  }
+  return error;
 }
 
 bool wifi_live_scan_ui_change_page(uint16_t *page, uint16_t page_size, bool forward) {

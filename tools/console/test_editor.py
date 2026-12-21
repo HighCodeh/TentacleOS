@@ -49,6 +49,7 @@ static void check(const char *line,const char *expected) {
 int main(int argc,char **argv) {
  assert(argc==2);cwd=argv[1];console_editor_init();
  check("auth p","auth password");check("auth passkey st","auth passkey start");check("auth b","auth backup");check("auth e","auth erase");
+ check("wifi re","wifi region");check("wifi region B","wifi region BR");check("wifi region l","wifi region list");
  check("bat","battery");check("c5 spi","c5 spiclock");check("battery charge o","battery charge on");
  int color=0,bold=1;assert(!strcmp(hint("bat",&color,&bold),"tery")&&color==90&&bold==0);
  assert(!strcmp(hint("battery",&color,&bold)," [regs|profiles]"));

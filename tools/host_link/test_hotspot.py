@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory() as directory:
  constants=[('SPI_ID_HOST_HOTSPOT_'+name,0x77+i) for i,name in enumerate(['GET','SAVE','STATUS'])]+[('SPI_STATUS_'+name,i) for i,name in enumerate(['OK','INVALID_ARG','BUSY','ERROR','UNSUPPORTED','NOT_FOUND'])]
  (path/'spi_protocol.h').write_text(notice+'\n'.join('#define '+name+' '+str(value) for name,value in constants))
  (path/'test.c').write_text(notice+fixture)
- includes=[path,service/'host_link/include',service/'connection_settings/include',service/'storage_api/include']
+ includes=[path,service/'host_link/include',root/'common/metadata',service/'connection_settings/include',service/'storage_api/include']
  subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',*[f'-I{p}' for p in includes],str(source),str(path/'test.c'),'-o',str(path/'test')],check=True)
  subprocess.run([str(path/'test')],check=True)
 print('Hotspot preset privacy, validation, deferred requests and status tickets passed')

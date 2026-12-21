@@ -42,9 +42,11 @@
 #include "storage_assets.h"
 #include "spi_protocol.h"
 
-#define AP_PASSWORD_MIN_BYTES 8
-#define AP_MAX_CLIENTS        8
-#define AP_CONFIG_LOCK_MS     1000
+#define AP_PASSWORD_MIN_BYTES    8
+#define AP_MAX_CLIENTS           8
+#define AP_CONFIG_LOCK_MS        1000
+#define RADIO_DIAG_UNAVAILABLE   (-1)
+#define REGION_SAFE_LAST_CHANNEL 11U
 
 static const char *TAG = "WIFI_SERVICE";
 
@@ -204,6 +206,8 @@ static SemaphoreHandle_t s_hopper_action_mutex;
 
 static void
 event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data);
+static void region_from_country(const wifi_country_t *country, wifi_region_state_t *out_state);
+
 static void channel_hopper_task(void *pvParameters);
 static void save_known_network(const char *ssid, const char *password);
 static esp_err_t forget_known_network(const char *ssid);
@@ -220,6 +224,7 @@ static void get_config_defaults(char *out_ssid,
                                 bool *out_enabled);
 static esp_err_t configure_radio(void);
 static esp_err_t start_radio(void);
+static void log_radio_diagnostics(void);
 static void restore_ap_mac(void);
 static esp_err_t restore_hotspot_state(void);
 static void clear_hotspot_queue(void);
@@ -1063,6 +1068,72 @@ wifi_ap_record_t *wifi_service_get_ap_record(uint16_t index) {
     return &s_stored_aps[index];
   }
   return NULL;
+}
+
+esp_err_t wifi_service_get_region(wifi_region_state_t *out_state) {
+  if (out_state == NULL)
+    return ESP_ERR_INVALID_ARG;
+  memset(out_state, 0, sizeof(*out_state));
+  if (s_mutex == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(AP_CONFIG_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  wifi_country_t country = {0};
+  esp_err_t error = esp_wifi_get_country(&country);
+  if (error == ESP_OK)
+    region_from_country(&country, out_state);
+  xSemaphoreGive(s_mutex);
+  return error;
+}
+
+esp_err_t wifi_service_set_region(const char *code, wifi_region_state_t *out_state) {
+  if (out_state == NULL || wifi_region_find(code) == WIFI_REGION_NOT_FOUND)
+    return ESP_ERR_INVALID_ARG;
+  memset(out_state, 0, sizeof(*out_state));
+  if (s_mutex == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(AP_CONFIG_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  esp_err_t error = ESP_ERR_INVALID_STATE;
+  wifi_country_t previous = {0}, current = {0};
+  if (s_promiscuous_active || s_is_connected || s_has_saved_hotspot_state ||
+      s_hopper_task_handle != NULL)
+    goto cleanup;
+  if (s_is_active) {
+    uint8_t channel = 0;
+    wifi_second_chan_t secondary = WIFI_SECOND_CHAN_NONE;
+    error = esp_wifi_get_channel(&channel, &secondary);
+    if (error != ESP_OK)
+      goto cleanup;
+    // Keep the active AP on a channel shared by every supported country.
+    if (channel == 0 || channel > REGION_SAFE_LAST_CHANNEL || secondary != WIFI_SECOND_CHAN_NONE) {
+      error = ESP_ERR_INVALID_STATE;
+      goto cleanup;
+    }
+  }
+  error = esp_wifi_get_country(&previous);
+  if (error != ESP_OK)
+    goto cleanup;
+  error = esp_wifi_set_country_code(code, false);
+  if (error == ESP_OK) {
+    error = esp_wifi_get_country(&current);
+    if (error == ESP_OK && (memcmp(current.cc, code, WIFI_REGION_CODE_BYTES) != 0 ||
+                            current.policy != WIFI_COUNTRY_POLICY_MANUAL))
+      error = ESP_ERR_INVALID_RESPONSE;
+  }
+  if (error != ESP_OK) {
+    esp_err_t restore_error = esp_wifi_set_country(&previous);
+    if (restore_error != ESP_OK)
+      ESP_LOGE(TAG, "Region rollback failed: %s", esp_err_to_name(restore_error));
+    goto cleanup;
+  }
+  region_from_country(&current, out_state);
+  ESP_LOGI(TAG, "Wi-Fi region %s applied and saved", code);
+cleanup:
+  if (error != ESP_OK)
+    ESP_LOGW(TAG, "Wi-Fi region not confirmed: %s", esp_err_to_name(error));
+  xSemaphoreGive(s_mutex);
+  return error;
 }
 
 esp_err_t wifi_service_save_ap_config(
@@ -2620,6 +2691,52 @@ static esp_err_t start_radio(void) {
       s_is_connected = false;
     else
       ESP_LOGE(TAG, "Wi-Fi startup cleanup failed: %s", esp_err_to_name(stop_err));
+  } else {
+    log_radio_diagnostics();
   }
   return err;
+}
+
+static void log_radio_diagnostics(void) {
+  wifi_country_t country = {0};
+  wifi_mode_t mode = WIFI_MODE_NULL;
+  wifi_band_mode_t band = WIFI_BAND_MODE_AUTO;
+  uint8_t primary = 0;
+  wifi_second_chan_t secondary = WIFI_SECOND_CHAN_NONE;
+  esp_err_t country_error = esp_wifi_get_country(&country);
+  esp_err_t mode_error = esp_wifi_get_mode(&mode);
+  esp_err_t band_error = esp_wifi_get_band_mode(&band);
+  esp_err_t channel_error = esp_wifi_get_channel(&primary, &secondary);
+
+  ESP_LOGI(TAG,
+           "RADIO_DIAG mode=%d(%s) band=%d(%s) channel=%u/%d(%s)",
+           mode_error == ESP_OK ? (int)mode : RADIO_DIAG_UNAVAILABLE,
+           esp_err_to_name(mode_error),
+           band_error == ESP_OK ? (int)band : RADIO_DIAG_UNAVAILABLE,
+           esp_err_to_name(band_error),
+           channel_error == ESP_OK ? primary : 0,
+           channel_error == ESP_OK ? (int)secondary : RADIO_DIAG_UNAVAILABLE,
+           esp_err_to_name(channel_error));
+  if (country_error == ESP_OK) {
+    ESP_LOGI(TAG,
+             "RADIO_DIAG country=%.*s policy=%d schan=%u nchan=%u mask=0x%08lx",
+             (int)sizeof(country.cc),
+             country.cc,
+             (int)country.policy,
+             country.schan,
+             country.nchan,
+             (unsigned long)country.wifi_5g_channel_mask);
+  } else {
+    ESP_LOGW(TAG, "RADIO_DIAG country unavailable: %s", esp_err_to_name(country_error));
+  }
+}
+
+static void region_from_country(const wifi_country_t *country, wifi_region_state_t *out_state) {
+  *out_state = (wifi_region_state_t){
+      .first_channel = country->schan,
+      .channel_count = country->nchan,
+      .is_auto = country->policy == WIFI_COUNTRY_POLICY_AUTO,
+      .channel_mask = country->wifi_5g_channel_mask,
+  };
+  memcpy(out_state->code, country->cc, WIFI_REGION_CODE_BYTES);
 }

@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "host_link.h"
+#include "led_control.h"
 #include "host_pc_monitor.h"
 
 #include <string.h>
@@ -930,6 +931,16 @@ static void dispatch_cmd(uint8_t category, uint8_t op, const uint8_t *payload, u
     observe_gatt_status(resp_buf, resp_hdr.length);
   if (cmd == SPI_ID_BT_GATT_STOP && atomic_load(&s_has_gatt_session))
     s_is_gatt_stopping = true;
+
+  if (cmd == SPI_ID_WIFI_REGION_SET) {
+    if (ret == ESP_OK) {
+      ESP_LOGI(TAG, "Companion Wi-Fi region applied and saved");
+      led_signal_info();
+    } else {
+      ESP_LOGW(TAG, "Companion Wi-Fi region not confirmed: %s", esp_err_to_name(ret));
+      led_signal_warning();
+    }
+  }
 
   uint8_t status = status_from_err(ret);
   uint8_t data_len = (ret == ESP_OK) ? resp_hdr.length : 0;

@@ -432,18 +432,18 @@ static int cmd_capprep(int argc, char **argv) {
 }
 
 static void print_interface_info(uint8_t iface, const char *name) {
-  spi_header_t resp_hdr;
-  uint8_t resp_buf[SPI_MAX_PAYLOAD];
+  spi_header_t resp_hdr = {0};
+  uint8_t resp_buf[SPI_MAX_PAYLOAD] = {0};
 
   esp_err_t ret = spi_bridge_send_command(
       SPI_ID_WIFI_GET_IP_INFO, &iface, 1, &resp_hdr, resp_buf, sizeof(resp_buf), 2000);
 
-  if (ret != ESP_OK || resp_buf[0] != SPI_STATUS_OK) {
+  if (ret != ESP_OK || resp_hdr.length != sizeof(spi_wifi_ip_info_t) || resp_buf[0] != iface) {
     printf("%s Interface: unavailable\n", name);
     return;
   }
 
-  spi_wifi_ip_info_t *info = (spi_wifi_ip_info_t *)&resp_buf[1];
+  spi_wifi_ip_info_t *info = (spi_wifi_ip_info_t *)resp_buf;
 
   printf("%s Interface:\n", name);
   printf("  IP: %u.%u.%u.%u\n",

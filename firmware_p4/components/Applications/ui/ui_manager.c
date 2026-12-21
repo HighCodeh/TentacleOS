@@ -589,6 +589,8 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
       return ui_wifi_esp_scan_stop;
     case SCREEN_WIFI_SIGNAL_LOCATOR:
       return ui_wifi_signal_locator_stop;
+    case SCREEN_WIFI_TARGET_CLIENTS:
+      return wifi_live_scan_ui_close;
     case SCREEN_WIFI_HANDSHAKE:
       return ui_wifi_handshake_stop;
     case SCREEN_WIFI_ETHERNET:

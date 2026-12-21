@@ -159,7 +159,7 @@ require device acceptance.
 | `tasks` | Lists running FreeRTOS tasks (state, priority, stack high-water, num). | `tasks` |
 | `stack` | Stack budget report: allocated vs high-water free per task, with reclaim/low flags. | `stack` |
 | `date` | Shows the UTC wall-clock (with sync state and source), or sets it. | `date [<YYYY-MM-DD> <HH:MM:SS>]` |
-| `ip` | Shows current network interfaces (IP, Mask, GW, MAC) for STA and AP. | `ip` |
+| `ip` | Shows current network interfaces (IP, Mask, GW, MAC) for STA and AP; invalid, mismatched or failed replies show unavailable. | `ip` |
 | `reboot` | Reboots the Highboy (P4). | `reboot` |
 | `p4 boot` | Restarts P4 into the ROM serial downloader. | `p4 boot` |
 | `firstboot` | Clears the first-boot onboarding + screen-tips flags so they run on the next reset. | `firstboot` |
@@ -246,6 +246,7 @@ The `wifi` command is a wrapper for all wireless functions.
 
 | Subcommand | Description | Arguments | Example |
 | :--- | :--- | :--- | :--- |
+| `region` | Reads or applies the SDK country, persisted on C5. | None, `list`, or uppercase country code | `wifi region BR` |
 | `scan` | Scans for Wi-Fi networks. | None | `wifi scan` |
 | `connect` | Connects to an Access Point. | `-s <ssid>`: Target SSID<br>`-p <pass>`: Password (optional) | `wifi connect -s "MyWifi" -p "1234"` |
 | `ap` | Configures the Highboy Hotspot. | `-s <ssid>`: New SSID<br>`-p <pass>`: New Password | `wifi ap -s "FreeWiFi"` |
@@ -258,7 +259,24 @@ The `wifi` command is a wrapper for all wireless functions.
 | `target` | Monitors specific target activity. | `-t <mac>`: Target MAC<br>`-c <ch>`: Channel<br>`-s`: Stop | `wifi target -t AA:BB... -c 6` |
 | `evil` | Starts Evil Twin (Captive Portal). | `-s <ssid>`: Fake AP Name<br>`-s`: Stop (use --stop flag) | `wifi evil -s "Google Free"` |
 | `portscan`| Scans TCP/UDP ports on target. | `-i <ip>`: Target IP<br>`-min`: Start Port<br>`-max`: End Port | `wifi portscan -i 192.168.1.1` |
-| `status` | Shows active attacks and state. | None | `wifi status` |
+| `status` | Shows service/application state and the current STA/AP MACs; failed or malformed MAC replies show unavailable. | None | `wifi status` |
+
+`wifi region` prints the confirmed country, policy, 2.4 GHz range and 5 GHz
+bitmap. `wifi region list` lists the supported SDK countries. `wifi region BR`
+applies Brazil and returns success only after confirmed readback; malformed
+codes, busy radio ownership and uncertain replies return nonzero. Stop active
+operations/disconnect the station before changing region. DFS/operation limits
+remain; see [region settings](../connection_settings/README.md#wi-fi-region).
+
+`wifi status` and `ip` decode the C5 data payload after the bridge has removed
+the response status byte. MAC replies contain exactly six bytes; IP replies
+contain the packed 19-byte interface/MAC/IPv4 record. The registered
+`tools/console/test_wifi_status.py` exercises both production handlers with
+ASan/UBSan, including truncated/oversized replies, transport errors and a wrong
+interface identifier. The native and Companion wire formats are unchanged.
+UART acceptance on 2026-12-21 returned the full STA/AP MACs and AP address
+`172.0.0.1` from the final paired firmware; the read-only C5 link test passed
+30 requests without failures.
 
 ### BadUSB Commands (`badusb`)
 

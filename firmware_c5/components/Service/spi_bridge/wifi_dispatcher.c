@@ -510,6 +510,72 @@ static int clamp_max_results(uint16_t requested) {
   return requested;
 }
 
+typedef struct {
+  uint8_t *payload;
+  uint8_t length;
+} wifi_dispatcher_region_response_t;
+
+static spi_status_t region_command(spi_id_t id,
+                                   const uint8_t *payload,
+                                   uint8_t length,
+                                   wifi_dispatcher_region_response_t *response) {
+  uint8_t *out = response->payload;
+  uint8_t *out_length = &response->length;
+  *out_length = 0;
+  if (id == SPI_ID_WIFI_REGION_LIST) {
+    if (payload == NULL || length != 1 || payload[0] >= WIFI_REGION_COUNT)
+      return SPI_STATUS_INVALID_ARG;
+    uint8_t index = payload[0], count = 0, offset = SPI_WIFI_REGION_LIST_HEADER;
+    out[0] = SPI_WIFI_REGION_VERSION;
+    out[1] = WIFI_REGION_COUNT;
+    while (index < WIFI_REGION_COUNT && count < SPI_WIFI_REGION_PAGE_SIZE) {
+      size_t name_length = strlen(WIFI_REGIONS[index].name);
+      if (name_length > SPI_WIFI_REGION_NAME_MAX)
+        return SPI_STATUS_ERROR;
+      memcpy(out + offset, WIFI_REGIONS[index].code, WIFI_REGION_CODE_BYTES);
+      offset += WIFI_REGION_CODE_BYTES;
+      out[offset++] = (uint8_t)name_length;
+      memcpy(out + offset, WIFI_REGIONS[index].name, name_length);
+      offset += (uint8_t)name_length;
+      ++index;
+      ++count;
+    }
+    out[2] = count;
+    *out_length = offset;
+    return SPI_STATUS_OK;
+  }
+  wifi_region_state_t state = {0};
+  esp_err_t error;
+  if (id == SPI_ID_WIFI_REGION_GET) {
+    if (length != 0)
+      return SPI_STATUS_INVALID_ARG;
+    error = wifi_service_get_region(&state);
+  } else if (id == SPI_ID_WIFI_REGION_SET) {
+    if (payload == NULL || length != WIFI_REGION_CODE_BYTES)
+      return SPI_STATUS_INVALID_ARG;
+    if (spi_bridge_async_scan_busy() || session_manager_is_active() || atomic_load(&s_step_busy))
+      return SPI_STATUS_BUSY;
+    char code[WIFI_REGION_CODE_SIZE] = {0};
+    memcpy(code, payload, WIFI_REGION_CODE_BYTES);
+    error = wifi_service_set_region(code, &state);
+  } else {
+    return SPI_STATUS_UNSUPPORTED;
+  }
+  if (error != ESP_OK)
+    return error == ESP_ERR_INVALID_ARG                                 ? SPI_STATUS_INVALID_ARG
+           : error == ESP_ERR_INVALID_STATE || error == ESP_ERR_TIMEOUT ? SPI_STATUS_BUSY
+                                                                        : SPI_STATUS_ERROR;
+  spi_wifi_region_t reply = {.version = SPI_WIFI_REGION_VERSION,
+                             .policy = state.is_auto ? 0 : 1,
+                             .first_channel = state.first_channel,
+                             .channel_count = state.channel_count,
+                             .channel_mask = state.channel_mask};
+  memcpy(reply.country, state.code, WIFI_REGION_CODE_BYTES);
+  memcpy(out, &reply, sizeof(reply));
+  *out_length = sizeof(reply);
+  return SPI_STATUS_OK;
+}
+
 spi_status_t wifi_dispatcher_execute(spi_id_t id,
                                      const uint8_t *payload,
                                      uint8_t len,
@@ -1478,6 +1544,15 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
       if (len != 0)
         return SPI_STATUS_INVALID_ARG;
       return get_ap_status(out_resp_payload, out_resp_len);
+
+    case SPI_ID_WIFI_REGION_GET:
+    case SPI_ID_WIFI_REGION_SET:
+    case SPI_ID_WIFI_REGION_LIST: {
+      wifi_dispatcher_region_response_t response = {.payload = out_resp_payload};
+      spi_status_t status = region_command(id, payload, len, &response);
+      *out_resp_len = response.length;
+      return status;
+    }
 
     case SPI_ID_WIFI_GET_AP_CLIENT_COUNT: {
       if (len != 0)
