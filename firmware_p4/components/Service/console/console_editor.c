@@ -53,6 +53,10 @@ static const console_editor_options_t OPTIONS[] = {
     {"ir ", "rx send flash"},
     {"ir flash ", "on off"},
     {"badusb ", "run type layout stop status"},
+    {"auth ",
+     "vault status create unlock lock next previous add code hotp delete passkey password backup "
+     "erase help"},
+    {"auth passkey ", "start stop"},
     {"p4 ", "boot"}};
 
 static void add_words(const char *line, linenoiseCompletions *out) {

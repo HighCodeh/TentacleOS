@@ -272,6 +272,41 @@ HID injection via DuckyScript. Hint: `badusb <run|type|layout|stop|status> ...`.
 | `stop` | Aborts the running script (stops at the next line). | None | `badusb stop` |
 | `status` | Shows whether the USB host has mounted the device. | None | `badusb status` |
 
+### Authentication (`auth`)
+
+The P4 terminal uses the shared asynchronous authenticator worker, including when
+console execution is enabled through Host Link. `auth help` and Tab completion
+cover these subcommands:
+
+| Command | Behavior |
+| --- | --- |
+| `auth vault` | Check mounted-card file/transaction presence; this does not validate the password or integrity. |
+| `auth status` | Show owner, phase, ticket, revision, pending operation, error, account/code and USB/time state. Renew only a console-owned lease. |
+| `auth create "PASSWORD" --confirm` | Create only when no vault exists; admission is not completion. |
+| `auth unlock "PASSWORD"` | Open the existing vault without replacing it. |
+| `auth lock` | Request cancellation/cleanup; poll until locked. Does not stop another owner's session. |
+| `auth next [ID]` / `auth previous [ID]` | Traverse OTP records with an exclusive cursor; omitted/zero selects first/last. |
+| `auth add "otpauth://..."` | Import one bounded setup URI through the native parser. |
+| `auth code ID` / `auth hotp ID` | Read TOTP / explicitly advance and persist HOTP once. |
+| `auth delete ID --confirm` | Remove one OTP account. |
+| `auth passkey start` / `auth passkey stop` | Control the exclusive FIDO USB profile; USB Companion start is unsupported. |
+| `auth password "NEW_PASSWORD" --confirm` | Replace the unlocked vault password while retaining its records. |
+| `auth backup NAME` | Save encrypted `/sdcard/authentication.backups/NAME.bin`; never overwrite a backup. |
+| `auth erase --confirm` | Delete the entire unlocked vault, including passkeys/PIN, and release the session. |
+
+Poll status within 30 seconds while controlling a vault. A command accepted with
+pending=1 is not a completed save. Do not resend mutations after a lost response;
+check the operation/revision/error first. The UART input line is bounded to 511
+bytes and Host Link console commands to 255 bytes, including command syntax;
+use native UI or the dedicated Companion importer for longer URIs (up to 1024
+bytes). Passwords follow ESP-IDF console quoting; `auth help` explains the
+asynchronous contract. Creating a passkey still starts in the website/FIDO2
+client and requires a fresh physical OK on Highboy; no terminal approval command
+exists. See [vault maintenance and restore](../authenticator/README.md#manage-vault-password-deletion-and-backup).
+Production command handlers are exercised with the real service/Host Link worker
+in `test_authenticator_runtime.py`; peripheral/RTOS/storage calls are explicit
+fixtures. This does not establish physical UART/USB operation of a new build.
+
 ### Host Link Commands (`hostlink`)
 
 Companion (BLE) host-link pairing and status.

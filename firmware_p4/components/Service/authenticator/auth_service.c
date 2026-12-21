@@ -168,11 +168,20 @@ esp_err_t auth_service_open(auth_service_owner_t owner,
 esp_err_t
 auth_service_submit(uint32_t ticket, auth_service_op_t operation, uint32_t id, const char *text) {
   if (operation == 0 || operation >= AUTH_SERVICE_OP_COUNT || id > AUTH_VAULT_RECORD_COUNT ||
-      (operation == AUTH_SERVICE_ADD && text == NULL))
+      ((operation == AUTH_SERVICE_ADD || operation == AUTH_SERVICE_PASSWORD ||
+        operation == AUTH_SERVICE_BACKUP) &&
+       text == NULL))
     return ESP_ERR_INVALID_ARG;
   size_t size = text == NULL ? 0 : strnlen(text, AUTH_SERVICE_TEXT_MAX + 1);
   if (size > AUTH_SERVICE_TEXT_MAX)
     return ESP_ERR_INVALID_SIZE;
+  if ((operation == AUTH_SERVICE_PASSWORD &&
+       (size < AUTH_VAULT_PASSWORD_MIN || size > AUTH_VAULT_PASSWORD_MAX)) ||
+      (operation == AUTH_SERVICE_BACKUP && (size == 0 || size > AUTH_VAULT_BACKUP_NAME_MAX)) ||
+      (operation >= AUTH_SERVICE_PASSWORD && id != 0) ||
+      (operation != AUTH_SERVICE_ADD && operation != AUTH_SERVICE_PASSWORD &&
+       operation != AUTH_SERVICE_BACKUP && size != 0))
+    return ESP_ERR_INVALID_ARG;
   portENTER_CRITICAL(&s_lock);
   esp_err_t result = ESP_ERR_INVALID_STATE;
   auth_service_context_t *context = s_context;
@@ -371,6 +380,15 @@ static void worker(void *argument) {
         case AUTH_SERVICE_PASSKEY_STOP:
           result = stop_usb(context);
           break;
+        case AUTH_SERVICE_PASSWORD:
+          result = auth_vault_change_password(context->vault, context->working.text, &progress);
+          break;
+        case AUTH_SERVICE_BACKUP:
+          result = auth_vault_backup(context->vault, context->working.text);
+          break;
+        case AUTH_SERVICE_ERASE:
+          result = auth_vault_erase(context->vault);
+          break;
         default:
           result = ESP_ERR_INVALID_ARG;
           break;
@@ -380,9 +398,16 @@ static void worker(void *argument) {
       memcpy(s_snapshot.code, code, sizeof(code));
       s_snapshot.remaining_seconds = remaining;
       portEXIT_CRITICAL(&s_lock);
+      uint8_t operation = context->working.operation;
       auth_crypto_wipe(&context->working, sizeof(context->working));
       auth_crypto_wipe(code, sizeof(code));
       finish_operation(result);
+      if (result == ESP_OK && operation >= AUTH_SERVICE_PASSWORD) {
+        ESP_LOGI(TAG, "Vault maintenance completed: %u", operation);
+        led_signal_info();
+      }
+      if (operation == AUTH_SERVICE_ERASE && result == ESP_OK)
+        goto cleanup;
     }
     if (context->has_usb) {
       pump_usb(context);

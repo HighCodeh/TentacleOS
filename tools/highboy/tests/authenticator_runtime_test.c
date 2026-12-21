@@ -22,6 +22,13 @@
 #define TAG fixture_host_auth_tag
 #include HOST_AUTH_SOURCE
 #undef TAG
+#define TAG fixture_console_tag
+#define s_ticket fixture_console_ticket
+#define status fixture_console_status
+#include CONSOLE_AUTH_SOURCE
+#undef status
+#undef s_ticket
+#undef TAG
 
 static pthread_t thread;
 static pthread_mutex_t step_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -43,6 +50,14 @@ static auth_fido_presence_t presence_result;
 static uint32_t last_id;
 static char added_uri[AUTH_SERVICE_TEXT_MAX+1];
 static int fake_vault,fake_fido;
+static unsigned passwords,backups,erases;
+static int (*console_handler)(int,char **);
+esp_err_t esp_console_cmd_register(const esp_console_cmd_t *cmd){assert(!strcmp(cmd->command,"auth")&&cmd->help);console_handler=cmd->func;return ESP_OK;}
+esp_err_t auth_vault_probe(bool *present){*present=true;return ESP_OK;}
+esp_err_t auth_vault_change_password(auth_vault_t *vault,const char *password,const auth_crypto_progress_t *progress){assert(vault&&!strcmp(password,"password2")&&progress);++passwords;return account_error;}
+esp_err_t auth_vault_backup(auth_vault_t *vault,const char *name){assert(vault&&!strcmp(name,"fixture"));++backups;return account_error;}
+esp_err_t auth_vault_erase(auth_vault_t *vault){assert(vault);++erases;return account_error;}
+static int console(const char *line){char copy[256];assert(strlen(line)<sizeof(copy));strcpy(copy,line);char *args[8];int count=0;for(char *word=strtok(copy," ");word;word=strtok(NULL," ")){assert(count<8);args[count++]=word;}return console_handler(count,args);}
 _Thread_local unsigned fixture_critical_depth;
 static unsigned opening_steps=1,opening_checkpoints,ready_notifications;
 static bool cancel_on_open_return;
@@ -128,7 +143,7 @@ int main(void){
   assert(view(ticket).phase==AUTH_SERVICE_OPENING&&view(ticket).is_busy&&opening_checkpoints==1);
   assert(auth_service_open(owner,"password1",false,&other)==ESP_ERR_INVALID_STATE);
   assert(auth_service_submit(ticket,AUTH_SERVICE_HOTP,4,NULL)==ESP_ERR_INVALID_STATE);
-  if(owner==AUTH_SERVICE_NATIVE)assert(auth_service_close(ticket)==ESP_OK);else auth_service_disconnect();
+  if(owner!=AUTH_SERVICE_COMPANION)assert(auth_service_close(ticket)==ESP_OK);else auth_service_disconnect();
   step();assert(done);pthread_join(thread,NULL);
   assert(!auth_service_ticket()&&!power_holds&&!vaults&&opening_checkpoints==1&&ready_notifications==ready_before);
  }
@@ -188,6 +203,34 @@ int main(void){
  assert(host_auth_handle(SPI_ID_AUTH_CONTROL,control,9,output,sizeof(output),&length)==SPI_STATUS_OK);step();assert(usbs);
  host_auth_stop();while(!done)step();pthread_join(thread,NULL);assert(!host_auth_is_active()&&!usbs&&!grants&&!power_holds);
  ticket=start(AUTH_SERVICE_NATIVE);finish(ticket);
+ register_auth_commands();assert(console_handler);
+ open_error=ESP_ERR_NOT_FOUND;assert(console("auth unlock password1")==0);settle();assert(done);pthread_join(thread,NULL);assert(console("auth status")!=0);open_error=ESP_OK;
+ assert(console("auth help")==0&&console("auth vault")==0&&console("auth status")==0);
+ for(const char **bad=(const char *[]){"auth", "auth unlock", "auth create password1", "auth create password1 nope", "auth unlock short", "auth approve", "auth password password2", "auth erase", "auth delete 4", "auth next -1", "auth previous 97", "auth code 0", "auth hotp 99999999999999", "auth next 4 extra", NULL};*bad;bad++)assert(console(*bad)!=0);
+ ticket=start(AUTH_SERVICE_NATIVE);assert(console("auth lock")!=0&&console("auth unlock password1")!=0);
+ assert(console("auth status")==0);atomic_fetch_add(&now_us,31000000);assert(console("auth status")==0);step();assert(done);pthread_join(thread,NULL);
+ assert(console("auth create password1 --confirm")==0);settle();step();ticket=auth_service_ticket();assert(view(ticket).owner==AUTH_SERVICE_CONSOLE);
+ host_auth_stop();step();assert(!done&&view(ticket).phase==AUTH_SERVICE_READY);
+ assert(console("auth status")==0&&console("auth unlock password1")!=0);
+ assert(console("auth add otpauth://fixture")==0);unsigned old_adds=adds;assert(console("auth add otpauth://fixture")!=0);step();assert(adds==old_adds+1);
+ assert(console("auth password password2 --confirm")==0);step();assert(passwords==1&&view(ticket).operation==AUTH_SERVICE_PASSWORD);
+ account_error=ESP_FAIL;assert(console("auth backup fixture")==0);step();assert(backups==1&&console("auth status")!=0);account_error=ESP_OK;
+ assert(console("auth backup fixture")==0);step();assert(backups==2&&console("auth status")==0);
+ usb_transport=true;assert(console("auth passkey start")!=0);usb_transport=false;
+ assert(console("auth passkey start")==0);step();assert(view(ticket).is_passkey);
+ assert(console("auth erase --confirm")!=0);assert(console("auth passkey stop")==0);step();assert(!view(ticket).is_passkey);
+ assert(console("auth erase --confirm")==0);step();assert(done);pthread_join(thread,NULL);assert(erases==1&&!vaults&&!power_holds&&console("auth status")==0);
+ ticket=start(AUTH_SERVICE_COMPANION);assert(console("auth lock")!=0&&console("auth backup fixture")!=0);finish(ticket);
+ assert(console("auth unlock password1")==0);settle();step();ticket=auth_service_ticket();assert(console("auth lock")==0);step();assert(done);pthread_join(thread,NULL);assert(console("auth status")==0&&console("auth lock")==0);
+ assert(host_auth_handle(SPI_ID_AUTH_OPEN,request,sizeof(request),output,sizeof(output),&length)==SPI_STATUS_OK);memcpy(&ticket,output,4);settle();step();
+ uint8_t maintenance[18]={0};memcpy(maintenance,&ticket,4);maintenance[4]=AUTH_SERVICE_PASSWORD;memcpy(maintenance+9,"password2",9);
+ assert(host_auth_handle(SPI_ID_AUTH_CONTROL,maintenance,9,output,sizeof(output),&length)!=SPI_STATUS_OK);
+ assert(host_auth_handle(SPI_ID_AUTH_CONTROL,maintenance,sizeof(maintenance),output,sizeof(output),&length)==SPI_STATUS_OK);memset(maintenance+9,'X',9);step();assert(view(ticket).operation==AUTH_SERVICE_PASSWORD&&view(ticket).error==ESP_OK);
+ maintenance[4]=AUTH_SERVICE_BACKUP;memcpy(maintenance+9,"fixture",7);
+ assert(host_auth_handle(SPI_ID_AUTH_CONTROL,maintenance,16,output,sizeof(output),&length)==SPI_STATUS_OK);step();assert(view(ticket).operation==AUTH_SERVICE_BACKUP&&view(ticket).error==ESP_OK);
+ maintenance[4]=AUTH_SERVICE_ERASE;assert(host_auth_handle(SPI_ID_AUTH_CONTROL,maintenance,16,output,sizeof(output),&length)==SPI_STATUS_INVALID_ARG);
+ account_error=ESP_FAIL;assert(host_auth_handle(SPI_ID_AUTH_CONTROL,maintenance,9,output,sizeof(output),&length)==SPI_STATUS_OK);step();assert(!done&&view(ticket).error==ESP_FAIL&&vaults);
+ account_error=ESP_OK;assert(host_auth_handle(SPI_ID_AUTH_CONTROL,maintenance,9,output,sizeof(output),&length)==SPI_STATUS_OK);step();assert(done);pthread_join(thread,NULL);assert(view(ticket).phase==AUTH_SERVICE_LOCKED&&!vaults&&!power_holds);
  puts("PASS: real auth worker/CTAPHID/Host Link, admission, copied requests, allocation/task/power failures, HOTP no replay, USB ownership, physical-ticket decisions, cancel, disconnect, stale revocation, leases and retained cleanup");
  return 0;
 }

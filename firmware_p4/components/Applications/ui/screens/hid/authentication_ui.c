@@ -60,6 +60,8 @@ typedef enum {
   PAGE_PRESENCE,
   PAGE_DELETE,
   PAGE_CREATE,
+  PAGE_VAULT,
+  PAGE_ERASE,
   PAGE_WAIT,
   PAGE_COUNT
 } auth_ui_page_t;
@@ -69,6 +71,9 @@ typedef enum {
   EDIT_CREATE,
   EDIT_CONFIRM,
   EDIT_ACCOUNT,
+  EDIT_PASSWORD,
+  EDIT_PASSWORD_CONFIRM,
+  EDIT_BACKUP,
   EDIT_COUNT
 } auth_ui_edit_t;
 
@@ -78,6 +83,7 @@ static lv_timer_t *s_timer;
 static EXT_RAM_BSS_ATTR menu_component_t s_menu;
 static EXT_RAM_BSS_ATTR auth_service_snapshot_t s_state;
 static EXT_RAM_BSS_ATTR char s_password[AUTH_VAULT_PASSWORD_MAX + 1];
+static char s_backup_name[AUTH_VAULT_BACKUP_NAME_MAX + 1];
 static lv_obj_t *s_title;
 static lv_obj_t *s_value;
 static lv_obj_t *s_detail;
@@ -129,7 +135,7 @@ void authentication_ui_open(void) {
   s_after_id = 0;
   s_next_code = 0;
   s_state = (auth_service_snapshot_t){0};
-  if (s_ticket != 0 && auth_service_snapshot(s_ticket, &s_state) == ESP_OK)
+  if (s_ticket != 0 && auth_service_peek(s_ticket, &s_state) == ESP_OK)
     s_is_owner = s_state.owner == AUTH_SERVICE_NATIVE;
   build(s_ticket == 0 ? PAGE_LOCKED : PAGE_WAIT);
 }
@@ -229,6 +235,8 @@ static void build(auth_ui_page_t page) {
           s_state.error == ESP_OK
               ? "TOTP, HOTP and FIDO2 passkeys. Keep your card and vault password."
               : "Could not open the vault. Check the microSD, password and saved files.");
+      if (s_state.operation == AUTH_SERVICE_ERASE && s_state.error == ESP_OK)
+        lv_label_set_text(s_detail, "Vault deleted. Exported backups remain unchanged.");
       complete = action("Unlock vault") && action("Create vault") && action("Date & time settings");
       break;
     case PAGE_CREATE:
@@ -245,7 +253,24 @@ static void build(auth_ui_page_t page) {
       lv_label_set_text(s_detail, "One-time codes for 2FA / MFA, and USB passkeys.");
       complete = action("TOTP / HOTP accounts") && action("Add account") &&
                  action("FIDO2 / Passkeys") && action("Date & time settings") &&
-                 action("Lock vault");
+                 action("Manage vault") && action("Lock vault");
+      break;
+    case PAGE_VAULT:
+      lv_label_set_text(s_title, "Vault maintenance");
+      lv_label_set_text(s_value, "Your backup");
+      lv_label_set_text(
+          s_detail,
+          "Export an encrypted copy to microSD, then copy it to your computer. Keep its password.");
+      complete =
+          action("Change password") && action("Export backup") && action("Delete entire vault...");
+      break;
+    case PAGE_ERASE:
+      lv_label_set_text(s_title, "Delete entire vault?");
+      lv_label_set_text(s_value, "Erase all");
+      lv_label_set_text(s_detail,
+                        "Removes all OTP accounts, passkeys and the FIDO PIN from this card. "
+                        "Export a backup first.");
+      complete = action("Cancel") && action("Erase entire vault");
       break;
     case PAGE_ACCOUNTS: {
       if (ui_screen_w() > ui_screen_h()) {
@@ -475,10 +500,9 @@ static void refresh(lv_timer_t *timer) {
   if (!s_is_owner) {
     if (s_page != PAGE_WAIT)
       build(PAGE_WAIT);
-    lv_label_set_text(s_value, "Companion");
-    lv_label_set_text(
-        s_detail,
-        "Vault controlled by Companion. Keep this screen open to confirm USB passkey requests.");
+    lv_label_set_text(s_value, s_state.owner == AUTH_SERVICE_CONSOLE ? "Terminal" : "Companion");
+    lv_label_set_text(s_detail,
+                      "Vault controlled externally. Confirm USB passkey requests on this device.");
     return;
   }
   if (s_page == PAGE_WAIT || s_page == PAGE_LOCKED) {
@@ -492,6 +516,31 @@ static void refresh(lv_timer_t *timer) {
         activate(0);
     }
     update_passkey();
+  }
+  if (s_page == PAGE_VAULT && s_state.operation >= AUTH_SERVICE_PASSWORD) {
+    lv_label_set_text(s_value,
+                      s_state.is_busy           ? "Working..."
+                      : s_state.error != ESP_OK ? "Not confirmed"
+                                                : "Completed");
+    if (s_state.is_busy)
+      lv_label_set_text(s_detail, "Writing and verifying the vault. Keep the microSD inserted.");
+    else if (s_state.error != ESP_OK)
+      lv_label_set_text(s_detail,
+                        "Operation failed. Lock and reopen before retrying. After a password "
+                        "change, try the new password first.");
+    else if (s_state.operation == AUTH_SERVICE_BACKUP) {
+      char message[sizeof(AUTH_VAULT_BACKUP_DIRECTORY) + AUTH_VAULT_BACKUP_NAME_MAX + 48];
+      snprintf(message,
+               sizeof(message),
+               "Copy to your computer:\n%s/%s.bin",
+               AUTH_VAULT_BACKUP_DIRECTORY,
+               s_backup_name);
+      lv_label_set_text(s_detail, message);
+    } else if (s_state.operation == AUTH_SERVICE_ERASE)
+      lv_label_set_text(s_detail, "Vault deleted. Waiting for cleanup to release the card.");
+    else
+      lv_label_set_text(s_detail,
+                        "Password changed. Older backups still use their original password.");
   }
   if (s_page != PAGE_ACCOUNTS)
     return;
@@ -517,14 +566,19 @@ static void refresh(lv_timer_t *timer) {
                    s_state.is_busy || s_state.entry.id == 0 || s_state.entry.type != AUTH_OTP_HOTP);
   lv_obj_set_state(s_menu.items[1], LV_STATE_DISABLED, s_state.is_busy || s_state.entry.id == 0);
   if (s_state.entry.id == 0) {
+    bool is_invalid_uri = !s_state.is_busy && s_state.operation == AUTH_SERVICE_ADD &&
+                          s_state.error == ESP_ERR_INVALID_ARG;
     s_selected_id = 0;
-    lv_label_set_text(s_title, "One-time accounts");
+    lv_label_set_text(s_title, is_invalid_uri ? "Account import" : "One-time accounts");
     lv_label_set_text(s_value,
-                      s_state.is_busy ? "Loading..."
+                      s_state.is_busy  ? "Loading..."
+                      : is_invalid_uri ? "Invalid URI"
                       : s_state.error != ESP_OK && s_state.error != ESP_ERR_NOT_FOUND
                           ? "Failed"
                           : "No accounts");
-    lv_label_set_text(s_detail, "Add an otpauth URI from your provider.");
+    lv_label_set_text(s_detail,
+                      is_invalid_uri ? "Check Base32 secret\nand OTP parameters."
+                                     : "Add an otpauth URI from your provider.");
     lv_bar_set_value(s_progress, 0, LV_ANIM_OFF);
     return;
   }
@@ -623,14 +677,17 @@ static void update_passkey(void) {
 
 static void edit(auth_ui_edit_t mode) {
   s_edit = mode;
-  keyboard_config_t config = {.title = mode == EDIT_ACCOUNT   ? "otpauth URI"
-                                       : mode == EDIT_CONFIRM ? "Repeat vault password"
-                                       : mode == EDIT_CREATE  ? "New vault password"
-                                                              : "Unlock vault",
-                              .max_chars = mode == EDIT_ACCOUNT ? AUTH_SERVICE_TEXT_MAX
-                                                                : AUTH_VAULT_PASSWORD_MAX,
-                              .min_chars = mode == EDIT_ACCOUNT ? 1 : AUTH_VAULT_PASSWORD_MIN,
-                              .mode = mode == EDIT_ACCOUNT ? KEYBOARD_TEXT : KEYBOARD_PASSWORD};
+  keyboard_config_t config = {
+      .title = mode == EDIT_ACCOUNT  ? "otpauth URI"
+               : mode == EDIT_BACKUP ? "Backup name (letters, digits, - _)"
+               : mode == EDIT_CONFIRM || mode == EDIT_PASSWORD_CONFIRM ? "Repeat vault password"
+               : mode == EDIT_CREATE || mode == EDIT_PASSWORD          ? "New vault password"
+                                                                       : "Unlock vault",
+      .max_chars = mode == EDIT_ACCOUNT  ? AUTH_SERVICE_TEXT_MAX
+                   : mode == EDIT_BACKUP ? AUTH_VAULT_BACKUP_NAME_MAX
+                                         : AUTH_VAULT_PASSWORD_MAX,
+      .min_chars = mode == EDIT_ACCOUNT || mode == EDIT_BACKUP ? 1 : AUTH_VAULT_PASSWORD_MIN,
+      .mode = mode == EDIT_ACCOUNT || mode == EDIT_BACKUP ? KEYBOARD_TEXT : KEYBOARD_PASSWORD};
   keyboard_open_config(&config, edited, (void *)(uintptr_t)s_generation);
   if (!keyboard_is_open()) {
     s_edit = EDIT_NONE;
@@ -645,26 +702,48 @@ static void edited(const char *text, void *context) {
     return;
   auth_ui_edit_t mode = s_edit;
   s_edit = EDIT_NONE;
-  if (mode <= EDIT_NONE || mode >= EDIT_COUNT || text == NULL)
+  if (mode <= EDIT_NONE || mode >= EDIT_COUNT || text == NULL) {
+    auth_crypto_wipe(s_password, sizeof(s_password));
     return;
+  }
   if (mode == EDIT_ACCOUNT) {
     if (submit(AUTH_SERVICE_ADD, 0, text) == ESP_OK)
       build(PAGE_ACCOUNTS);
     return;
   }
+  if (mode == EDIT_BACKUP) {
+    size_t size = strnlen(text, sizeof(s_backup_name));
+    if (size == 0 || size >= sizeof(s_backup_name)) {
+      report(ESP_ERR_INVALID_ARG);
+      return;
+    }
+    if (submit(AUTH_SERVICE_BACKUP, 0, text) == ESP_OK) {
+      memcpy(s_backup_name, text, size + 1);
+      build(PAGE_VAULT);
+    }
+    return;
+  }
   size_t length = strnlen(text, AUTH_VAULT_PASSWORD_MAX + 1);
   if (length < AUTH_VAULT_PASSWORD_MIN || length > AUTH_VAULT_PASSWORD_MAX) {
+    auth_crypto_wipe(s_password, sizeof(s_password));
     report(ESP_ERR_INVALID_ARG);
     return;
   }
-  if (mode == EDIT_CREATE) {
+  if (mode == EDIT_CREATE || mode == EDIT_PASSWORD) {
     memcpy(s_password, text, length + 1);
-    edit(EDIT_CONFIRM);
+    edit(mode == EDIT_CREATE ? EDIT_CONFIRM : EDIT_PASSWORD_CONFIRM);
     return;
   }
-  if (mode == EDIT_CONFIRM && strcmp(s_password, text) != 0) {
+  if ((mode == EDIT_CONFIRM || mode == EDIT_PASSWORD_CONFIRM) && strcmp(s_password, text) != 0) {
     auth_crypto_wipe(s_password, sizeof(s_password));
     notify(NOTIFY_WARNING, "Passwords do not match");
+    return;
+  }
+  if (mode == EDIT_PASSWORD_CONFIRM) {
+    esp_err_t result = submit(AUTH_SERVICE_PASSWORD, 0, text);
+    auth_crypto_wipe(s_password, sizeof(s_password));
+    if (result == ESP_OK)
+      build(PAGE_VAULT);
     return;
   }
   esp_err_t result = auth_service_open(AUTH_SERVICE_NATIVE, text, mode == EDIT_CONFIRM, &s_ticket);
@@ -719,8 +798,21 @@ static void activate(int selection) {
         edit(EDIT_ACCOUNT);
       else if (selection == 2)
         build(PAGE_PASSKEYS);
+      else if (selection == 4)
+        build(PAGE_VAULT);
       else
         leave(selection == 3 ? SCREEN_TIME : SCREEN_HID_MENU);
+    } else if (s_page == PAGE_VAULT) {
+      if (selection == 0)
+        edit(EDIT_PASSWORD);
+      else if (selection == 1)
+        edit(EDIT_BACKUP);
+      else
+        build(PAGE_ERASE);
+    } else if (s_page == PAGE_ERASE) {
+      if (selection == 1)
+        (void)submit(AUTH_SERVICE_ERASE, 0, NULL);
+      build(PAGE_VAULT);
     } else if (s_page == PAGE_ACCOUNTS) {
       if (selection == 0 && s_state.entry.type == AUTH_OTP_HOTP && s_selected_id != 0)
         (void)submit(AUTH_SERVICE_HOTP, s_selected_id, NULL);
@@ -764,6 +856,8 @@ static void input(const input_event_t *event, void *context) {
       build(PAGE_LOCKED);
     else if (s_page == PAGE_DELETE)
       build(PAGE_ACCOUNTS);
+    else if (s_page == PAGE_ERASE)
+      build(PAGE_VAULT);
     else if (!s_is_ready || s_page == PAGE_LOCKED || s_page == PAGE_MAIN || !s_is_owner)
       leave(SCREEN_HID_MENU);
     else if (s_page == PAGE_PASSKEYS && s_state.is_busy)

@@ -40,9 +40,10 @@ static void decide(bool is_confirm);
 void authentication_presence_ui_poll(void) {
   auth_service_snapshot_t snapshot;
   uint32_t ticket = auth_service_ticket();
-  bool is_pending = ticket != 0 && auth_service_peek(ticket, &snapshot) == ESP_OK &&
-                    snapshot.owner == AUTH_SERVICE_COMPANION && snapshot.is_presence &&
-                    snapshot.phase == AUTH_SERVICE_READY;
+  bool is_pending =
+      ticket != 0 && auth_service_peek(ticket, &snapshot) == ESP_OK &&
+      (snapshot.owner == AUTH_SERVICE_COMPANION || snapshot.owner == AUTH_SERVICE_CONSOLE) &&
+      snapshot.is_presence && snapshot.phase == AUTH_SERVICE_READY;
   if (s_is_visible &&
       (!is_pending || ticket != s_ticket || snapshot.presence_ticket != s_presence)) {
     s_is_visible = false;

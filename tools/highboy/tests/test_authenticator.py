@@ -152,6 +152,17 @@ def fido_interoperability(binary, work):
             assert error.code == CtapError.ERR.PIN_INVALID, error
         else:
             raise AssertionError("incorrect PIN accepted")
+        for maintenance in ("backup-rekey", "restore-backup"):
+            assert exchange(maintenance) == "OK"
+            ctap = Ctap2(device)
+            assert ctap.info.options["clientPin"]
+            pin = ClientPin(ctap, PinProtocolV2())
+            token = pin.get_pin_token("81726354", ClientPin.PERMISSION.GET_ASSERTION, "example.test")
+            auth = pin.protocol.authenticate(token, assertion_hash)
+            assertion = ctap.get_assertion("example.test", assertion_hash, pin_uv_param=auth, pin_uv_protocol=2)
+            credential.public_key.verify(bytes(assertion.auth_data) + assertion_hash, assertion.signature)
+            assert assertion.auth_data.is_user_verified()
+        print("PASS: real FIDO2 credential/PIN verification after password change and encrypted backup restoration", flush=True)
         assert exchange("fail-write") == "OK"
         try:
             ctap.get_assertion("example.test", assertion_hash,
@@ -206,10 +217,20 @@ def main():
         for include in ("core", "crypto/hash", "crypto/sha256", "crypto/hmac", "crypto/hkdf", "lib/tinycbor/src"):
             base += ["-I", str(upstream / include)]
         base += ["-I", str(service / "authenticator/cbor_config")]
+        (headers / "fixture_vault_io.h").write_text(notice + """#include <sys/stat.h>
+int fixture_stat(const char *, struct stat *);
+int fixture_rename(const char *, const char *);
+int fixture_unlink(const char *);
+int fixture_rmdir(const char *);
+#define stat(path, info) fixture_stat(path, info)
+#define rename(from, to) fixture_rename(from, to)
+#define unlink(path) fixture_unlink(path)
+#define rmdir(path) fixture_rmdir(path)
+""")
         objects = []
         for name in ("auth_crypto", "auth_otp", "auth_vault", "auth_accounts", "auth_fido"):
             obj = work / (name + ".o")
-            extra = ["-Dstorage_write_atomic=fixture_write_atomic"] if name == "auth_vault" else []
+            extra = ["-Dstorage_write_atomic=fixture_write_atomic", "-include", str(headers / "fixture_vault_io.h")] if name == "auth_vault" else []
             if name == "auth_crypto":
                 extra += ["-Dpsa_mac_compute=fixture_mac_compute"]
             run([*base, *extra, "-c", str(service / "authenticator" / (name + ".c")), "-o", str(obj)])

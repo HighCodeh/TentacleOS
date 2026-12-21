@@ -44,6 +44,11 @@ typedef int32_t esp_err_t;
 #define ESP_ERR_INVALID_RESPONSE 0x108
 const char *esp_err_to_name(esp_err_t);
 """)
+  write("esp_console.h", """#include "esp_err.h"
+typedef struct {const char *command,*help,*hint;int (*func)(int,char **);} esp_console_cmd_t;
+esp_err_t esp_console_cmd_register(const esp_console_cmd_t *);
+#define ESP_ERROR_CHECK_WITHOUT_ABORT(x) assert((x)==ESP_OK)
+""")
   write("esp_log.h", "\n".join("#define ESP_LOG"+level+"(tag,...) ((void)(tag))" for level in "EIWD"))
   write("esp_timer.h", "#include <stdint.h>\nint64_t esp_timer_get_time(void);\n")
   write("esp_heap_caps.h", """#include <stdlib.h>
@@ -104,13 +109,14 @@ esp_err_t usb_mux_set_native(bool);
 static inline uint16_t esp_rom_crc16_le(uint16_t a,const uint8_t *b,uint32_t n){(void)b;(void)n;return a;}
 """)
   includes=[work,AUTH/"include",AUTH/"upstream/core",AUTH/"upstream/lib/tinycbor/src",AUTH/"cbor_config",
-   SERVICE/"sys_time/include",SERVICE/"host_link/include",SERVICE/"spi_bridge/include",
+   SERVICE/"console/include",SERVICE/"sys_time/include",SERVICE/"host_link/include",SERVICE/"spi_bridge/include",
    ROOT/"firmware_p4/components/Drivers/sys_prio/include"]
   command=[os.environ.get("CC","cc"),"-std=gnu11","-Wall","-Wextra","-Werror","-Wno-unused-parameter",
    "-Wno-unused-variable","-Wno-unused-but-set-variable","-Wno-unused-function",
    "-g","-fsanitize=address,undefined","-fno-sanitize-recover=all","-pthread",
    "-DLIONKEY_DEBUG_LEVEL=0","-DLIONKEY_DEVELOPMENT_OVERRIDE=0","-DCBOR_NO_FLOATING_POINT","-DCBOR_STATIC_DEFINE",
    *["-I"+str(path) for path in includes],'-DPRODUCTION_SOURCE="'+str(AUTH/"auth_service.c")+'"',
+   '-DCONSOLE_AUTH_SOURCE="'+str(SERVICE/"console/commands/cmd_auth.c")+'"',
    '-DHOST_AUTH_SOURCE="'+str(SERVICE/"host_link/host_link_auth.c")+'"',str(Path(__file__).with_name("authenticator_runtime_test.c")),
    str(AUTH/"upstream/core/ctaphid.c"),str(AUTH/"upstream/core/utils.c"),
    str(AUTH/"upstream/lib/tinycbor/src/cborparser.c"),"-o",str(work/"test")]

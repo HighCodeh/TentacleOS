@@ -31,6 +31,7 @@ extern "C" {
 #define AUTH_VAULT_DATA_MAX             1024U
 #define AUTH_VAULT_PASSWORD_MIN         8U
 #define AUTH_VAULT_PASSWORD_MAX         128U
+#define AUTH_VAULT_BACKUP_NAME_MAX      48U
 #define AUTH_VAULT_KIND_OTP             256U
 #define AUTH_VAULT_KIND_FIDO_PIN        1U
 #define AUTH_VAULT_KIND_FIDO_CREDENTIAL 2U
@@ -38,6 +39,7 @@ extern "C" {
 #ifndef AUTH_VAULT_DIRECTORY
 #define AUTH_VAULT_DIRECTORY "/sdcard/authentication"
 #endif
+#define AUTH_VAULT_BACKUP_DIRECTORY AUTH_VAULT_DIRECTORY ".backups"
 
 typedef struct auth_vault auth_vault_t;
 
@@ -49,6 +51,8 @@ typedef struct {
 } auth_vault_item_t;
 
 esp_err_t auth_vault_open(const char *password, bool is_create, auth_vault_t **out_vault);
+// Reports file presence only; opening with the password validates the contents.
+esp_err_t auth_vault_probe(bool *out_present);
 esp_err_t auth_vault_open_with_progress(const char *password,
                                         bool is_create,
                                         const auth_crypto_progress_t *progress,
@@ -58,6 +62,11 @@ esp_err_t auth_vault_find(auth_vault_t *vault, auth_vault_item_t *item);
 esp_err_t auth_vault_write(auth_vault_t *vault, auth_vault_item_t *item);
 esp_err_t auth_vault_delete(auth_vault_t *vault, uint32_t id);
 esp_err_t auth_vault_clear_fido(auth_vault_t *vault);
+esp_err_t auth_vault_change_password(auth_vault_t *vault,
+                                     const char *password,
+                                     const auth_crypto_progress_t *progress);
+esp_err_t auth_vault_backup(auth_vault_t *vault, const char *name);
+esp_err_t auth_vault_erase(auth_vault_t *vault);
 size_t auth_vault_remaining(const auth_vault_t *vault);
 
 #ifdef __cplusplus

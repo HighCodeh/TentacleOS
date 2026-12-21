@@ -103,12 +103,13 @@ uint8_t host_auth_handle(uint16_t command,
     return SPI_STATUS_UNSUPPORTED;
   if (length < CONTROL_HEADER_SIZE || length > CONTROL_HEADER_SIZE + AUTH_SERVICE_TEXT_MAX ||
       payload[4] == 0 || payload[4] >= AUTH_SERVICE_OP_COUNT ||
-      (payload[4] != AUTH_SERVICE_ADD && length != CONTROL_HEADER_SIZE) ||
+      (payload[4] != AUTH_SERVICE_ADD && payload[4] != AUTH_SERVICE_PASSWORD &&
+       payload[4] != AUTH_SERVICE_BACKUP && length != CONTROL_HEADER_SIZE) ||
       memchr(payload + CONTROL_HEADER_SIZE, 0, length - CONTROL_HEADER_SIZE) != NULL)
     return SPI_STATUS_INVALID_ARG;
   if (payload[4] == AUTH_SERVICE_PASSKEY_START && host_link_is_usb_transport())
     return SPI_STATUS_UNSUPPORTED;
-  // Copy on the service admission boundary; only ADD accepts a text payload.
+  // The worker owns this text after admission, including replacement passwords.
   char text[AUTH_SERVICE_TEXT_MAX + 1];
   memcpy(text, payload + CONTROL_HEADER_SIZE, length - CONTROL_HEADER_SIZE);
   text[length - CONTROL_HEADER_SIZE] = '\0';

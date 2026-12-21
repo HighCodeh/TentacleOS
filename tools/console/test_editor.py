@@ -18,6 +18,7 @@
 import subprocess, tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
+NOTICE=(ROOT/"firmware_p4/components/Service/console/console_editor.c").read_text().split("#include",1)[0]
 fixture=r"""
 #include <assert.h>
 #include <stdlib.h>
@@ -47,6 +48,7 @@ static void check(const char *line,const char *expected) {
 }
 int main(int argc,char **argv) {
  assert(argc==2);cwd=argv[1];console_editor_init();
+ check("auth p","auth password");check("auth passkey st","auth passkey start");check("auth b","auth backup");check("auth e","auth erase");
  check("bat","battery");check("c5 spi","c5 spiclock");check("battery charge o","battery charge on");
  int color=0,bold=1;assert(!strcmp(hint("bat",&color,&bold),"tery")&&color==90&&bold==0);
  assert(!strcmp(hint("battery",&color,&bold)," [regs|profiles]"));
@@ -62,10 +64,10 @@ int main(int argc,char **argv) {
 """
 with tempfile.TemporaryDirectory(prefix='console-editor-') as tmp:
  p=Path(tmp);(p/'linenoise').mkdir()
- (p/'linenoise/linenoise.h').write_text('#pragma once\n#include <stddef.h>\n#include <stdbool.h>\ntypedef struct {size_t len;char **cvec;} linenoiseCompletions;\nvoid linenoiseAddCompletion(linenoiseCompletions*,const char*);\nvoid linenoiseSetCompletionCallback(void(*)(const char*,linenoiseCompletions*));\nvoid linenoiseSetHintsCallback(char*(*)(const char*,int*,int*));\n')
- (p/'esp_console.h').write_text('#include "linenoise/linenoise.h"\nvoid esp_console_get_completion(const char*,linenoiseCompletions*);\nconst char *esp_console_get_hint(const char*,int*,int*);\n')
- (p/'esp_log.h').write_text('#define ESP_LOGD(tag,...) ((void)(tag))\n')
- (p/'test.c').write_text(fixture)
+ (p/'linenoise/linenoise.h').write_text(NOTICE+'#pragma once\n#include <stddef.h>\n#include <stdbool.h>\ntypedef struct {size_t len;char **cvec;} linenoiseCompletions;\nvoid linenoiseAddCompletion(linenoiseCompletions*,const char*);\nvoid linenoiseSetCompletionCallback(void(*)(const char*,linenoiseCompletions*));\nvoid linenoiseSetHintsCallback(char*(*)(const char*,int*,int*));\n')
+ (p/'esp_console.h').write_text(NOTICE+'#include "linenoise/linenoise.h"\nvoid esp_console_get_completion(const char*,linenoiseCompletions*);\nconst char *esp_console_get_hint(const char*,int*,int*);\n')
+ (p/'esp_log.h').write_text(NOTICE+'#define ESP_LOGD(tag,...) ((void)(tag))\n')
+ (p/'test.c').write_text(NOTICE+fixture)
  source=ROOT/'firmware_p4/components/Service/console'
  subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Wno-sign-compare','-Werror','-fsanitize=address,undefined','-I',str(p),'-I',str(source),'-I',str(source/'include'),str(p/'test.c'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test'),tmp],check=True)

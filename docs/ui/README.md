@@ -36,6 +36,13 @@ close hook requests local cancellation and removes the refresh timer; the worker
 waits for the shared scan to finish before exiting. See the
 [current ESP SCAN behavior](../wifi/quick_scan.md).
 
+**Authentication → Manage vault** provides password replacement with repeated
+entry, named encrypted backup export and explicit whole-vault deletion. It uses
+the same worker as the terminal and Companion, with pending/result/error feedback.
+BACK cancels deletion confirmation to Manage vault; another BACK returns to
+Authentication. Backup results show the SD path; see the
+[restore procedure](../authenticator/README.md#manage-vault-password-deletion-and-backup).
+
 **HID → Authentication** uses the shared themed menu/chrome for vault creation,
 one-time accounts and USB passkeys. LEFT/RIGHT (or the small touch arrows beside
 the account name) select previous/next accounts with wrap; the footer labels them
@@ -50,6 +57,9 @@ Physical confirmation also works as an owned overlay on the existing Companion
 screen. The confirmation dialog sizes itself to its content and rejects allocation
 failure without leaving a partially interactive prompt. See the
 [authenticator lifecycle and validation](../authenticator/README.md).
+Rejected OTP imports show `Invalid URI` and guidance to check the Base32 secret
+and parameters, retain BACK and never retry the import automatically. The shared
+parser keeps malformed inputs from changing the saved vault.
 
 **Settings → Date & time** owns region, time zone, automatic NTP and manual UTC
 editing. Its live clock and saved preferences come from a copied service snapshot.

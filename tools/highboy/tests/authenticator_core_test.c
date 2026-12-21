@@ -14,6 +14,8 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include <assert.h>
+#include <errno.h>
+#include <sys/wait.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -30,6 +32,14 @@
 
 static unsigned allocations, fail_allocation, leases;
 static unsigned writes;
+static unsigned fs_calls, fail_fs_call, crash_fs_call;
+static bool fail_stat, busy_card;
+static bool fail_fs(void){++fs_calls;if(fs_calls==fail_fs_call){errno=EIO;return true;}return false;}
+static int after_fs(int result){if(fs_calls==crash_fs_call)_exit(77);return result;}
+int fixture_stat(const char *path,struct stat *info){if(fail_stat){errno=EIO;return -1;}return stat(path,info);}
+int fixture_rename(const char *from,const char *to){if(fail_fs())return -1;return after_fs(rename(from,to));}
+int fixture_unlink(const char *path){if(fail_fs())return -1;return after_fs(unlink(path));}
+int fixture_rmdir(const char *path){if(fail_fs())return -1;return after_fs(rmdir(path));}
 static bool mounted = true, fail_write;
 static uint32_t mac_calls, fail_mac_call, short_mac_call;
 static uint32_t checkpoint_calls, cancel_checkpoint;
@@ -123,7 +133,7 @@ void *heap_caps_calloc(size_t n, size_t size, unsigned caps) {
     memset(p, 0, n * size);
   return p;
 }
-bool vfs_sdcard_try_acquire(void) { ++leases; return true; }
+bool vfs_sdcard_try_acquire(void) { if(busy_card)return false; ++leases; return true; }
 bool vfs_sdcard_is_mounted(void) { return mounted; }
 void vfs_sdcard_release(void) { assert(leases); --leases; }
 esp_err_t fixture_write_atomic(const char *p, const void *data, size_t size) {
@@ -316,18 +326,37 @@ static auth_fido_presence_t presence = AUTH_FIDO_ALLOW;
 static auth_fido_presence_t user_presence(void *ctx) { (void)ctx; return presence; }
 static void keepalive(void *ctx, uint8_t status) { (void)ctx; (void)status; }
 static uint32_t now(void *ctx) { (void)ctx; return 100; }
+static void copy_file(const char *source,const char *destination);
 static void fido_server(bool is_create) {
+  const char *password = "interop fixture passphrase";
   auth_vault_t *vault = NULL;
   auth_fido_t *fido = NULL;
   auth_fido_hooks_t hooks = {.presence=user_presence, .keepalive=keepalive, .now=now};
-  assert(auth_vault_open("interop fixture passphrase", is_create, &vault) == ESP_OK);
+  assert(auth_vault_open(password, is_create, &vault) == ESP_OK);
   assert(auth_fido_open(vault, &hooks, &fido) == ESP_OK);
   char line[AUTH_FIDO_MESSAGE_MAX * 2 + 16];
   uint8_t request[AUTH_FIDO_MESSAGE_MAX], response[AUTH_FIDO_MESSAGE_MAX + 1];
   while (fgets(line, sizeof(line), stdin) != NULL) {
+    if (strcmp(line, "backup-rekey\n") == 0 || strcmp(line, "restore-backup\n") == 0) {
+      auth_fido_close(fido); fido=NULL;
+      if (line[0]=='b') {
+        assert(auth_vault_backup(vault,"interop")==ESP_OK);
+        password="replacement fixture passphrase";
+        assert(auth_vault_change_password(vault,password,NULL)==ESP_OK);
+        auth_vault_close(vault);
+      } else {
+        assert(auth_vault_erase(vault)==ESP_OK);auth_vault_close(vault);
+        assert(mkdir(AUTH_VAULT_DIRECTORY,0700)==0);
+        copy_file(AUTH_VAULT_BACKUP_DIRECTORY "/interop.bin",AUTH_VAULT_DIRECTORY "/vault0.bin");
+        password="interop fixture passphrase";
+      }
+      assert(auth_vault_open(password,false,&vault)==ESP_OK);
+      assert(auth_fido_open(vault,&hooks,&fido)==ESP_OK);
+      puts("OK");fflush(stdout);continue;
+    }
     if (strcmp(line, "reopen\n") == 0) {
       auth_fido_close(fido); auth_vault_close(vault);
-      assert(auth_vault_open("interop fixture passphrase", false, &vault) == ESP_OK);
+      assert(auth_vault_open(password, false, &vault) == ESP_OK);
       assert(auth_fido_open(vault, &hooks, &fido) == ESP_OK);
       puts("OK"); fflush(stdout); continue;
     }
@@ -357,11 +386,13 @@ static void fido_server(bool is_create) {
   assert(leases == 0);
 }
 
+#include "authenticator_vault_maintenance_test.c"
+
 int main(int argc, char **argv) {
   assert(psa_crypto_init() == PSA_SUCCESS);
   if (argc == 2 && strcmp(argv[1], "otp") == 0) { otp_server(); return 0; }
   if (argc > 1) { fido_server(argc < 3 || strcmp(argv[2], "existing") != 0); return 0; }
-  derived_key_cases(); otp_vectors(); uri_cases(); vault_cases();
+  derived_key_cases(); otp_vectors(); uri_cases(); vault_cases(); maintenance_cases();
   puts("PASS: real PSA RFC4226/6238, bounded URI, encrypted SD reload, checked HOTP counter, time gate, allocation/write failures and corruption refusal");
   return 0;
 }

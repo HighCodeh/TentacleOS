@@ -67,6 +67,7 @@ esp_err_t console_service_init(void) {
   register_fs_commands();
   register_wifi_commands();
   register_badusb_commands();
+  register_auth_commands();
   register_hostlink_commands();
   register_screen_commands();
   register_ir_commands();

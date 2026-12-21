@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -29,24 +30,28 @@
 #include "storage_atomic.h"
 #include "vfs_sdcard.h"
 
-#define VAULT_VERSION           1U
-#define VAULT_HEADER_SIZE       64U
-#define VAULT_TAG_SIZE          16U
-#define VAULT_NONCE_SIZE        12U
-#define VAULT_RECORD_HEADER     12U
-#define VAULT_RECORD_SIZE       (VAULT_RECORD_HEADER + AUTH_VAULT_DATA_MAX)
-#define VAULT_BODY_SIZE         (AUTH_VAULT_RECORD_COUNT * VAULT_RECORD_SIZE)
-#define VAULT_FILE_SIZE         (VAULT_HEADER_SIZE + VAULT_BODY_SIZE + VAULT_TAG_SIZE)
-#define VAULT_VERSION_OFFSET    8U
-#define VAULT_GENERATION_OFFSET 12U
-#define VAULT_SIZE_OFFSET       20U
-#define VAULT_SALT_OFFSET       24U
-#define VAULT_NONCE_OFFSET      40U
-#define VAULT_KDF_OFFSET        52U
-#define VAULT_BYTE_BITS         8U
-#define VAULT_SLOT_COUNT        2U
-#define VAULT_KIND_OFFSET       4U
-#define VAULT_DATA_SIZE_OFFSET  8U
+#define VAULT_VERSION            1U
+#define VAULT_HEADER_SIZE        64U
+#define VAULT_TAG_SIZE           16U
+#define VAULT_NONCE_SIZE         12U
+#define VAULT_RECORD_HEADER      12U
+#define VAULT_RECORD_SIZE        (VAULT_RECORD_HEADER + AUTH_VAULT_DATA_MAX)
+#define VAULT_BODY_SIZE          (AUTH_VAULT_RECORD_COUNT * VAULT_RECORD_SIZE)
+#define VAULT_FILE_SIZE          (VAULT_HEADER_SIZE + VAULT_BODY_SIZE + VAULT_TAG_SIZE)
+#define VAULT_VERSION_OFFSET     8U
+#define VAULT_GENERATION_OFFSET  12U
+#define VAULT_SIZE_OFFSET        20U
+#define VAULT_SALT_OFFSET        24U
+#define VAULT_NONCE_OFFSET       40U
+#define VAULT_KDF_OFFSET         52U
+#define VAULT_BYTE_BITS          8U
+#define VAULT_SLOT_COUNT         2U
+#define VAULT_KIND_OFFSET        4U
+#define VAULT_DATA_SIZE_OFFSET   8U
+#define VAULT_STAGE_DIRECTORY    AUTH_VAULT_DIRECTORY ".next"
+#define VAULT_PREVIOUS_DIRECTORY AUTH_VAULT_DIRECTORY ".previous"
+#define VAULT_DELETED_DIRECTORY  AUTH_VAULT_DIRECTORY ".deleted"
+#define VAULT_PATH_SIZE (sizeof(AUTH_VAULT_BACKUP_DIRECTORY) + AUTH_VAULT_BACKUP_NAME_MAX + 16U)
 
 static const char *TAG = "AUTH_VAULT";
 static const uint8_t MAGIC[VAULT_VERSION_OFFSET] = {'H', 'B', 'A', 'U', 'T', 'H', 0, 0};
@@ -72,9 +77,48 @@ static bool valid_header(const uint8_t *buffer);
 static bool valid_records(const uint8_t *records);
 static bool valid_kind(uint32_t kind);
 static esp_err_t save(auth_vault_t *vault);
+static esp_err_t write_snapshot(auth_vault_t *vault, const char *path, uint64_t generation);
+static esp_err_t exists(const char *path, bool *out_exists);
+static esp_err_t remove_directory(const char *path);
+static esp_err_t recover_directories(void);
 
 esp_err_t auth_vault_open(const char *password, bool is_create, auth_vault_t **out_vault) {
   return auth_vault_open_with_progress(password, is_create, NULL, out_vault);
+}
+
+esp_err_t auth_vault_probe(bool *out_present) {
+  if (out_present == NULL)
+    return ESP_ERR_INVALID_ARG;
+  *out_present = false;
+  if (!vfs_sdcard_try_acquire())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t result = ESP_ERR_INVALID_STATE;
+  bool has_file = false;
+  if (!vfs_sdcard_is_mounted())
+    goto cleanup;
+  for (size_t index = 0; index < VAULT_PATH_COUNT; ++index) {
+    struct stat info;
+    if (stat(PATHS[index], &info) == 0)
+      has_file = true;
+    else if (errno != ENOENT) {
+      result = ESP_FAIL;
+      goto cleanup;
+    }
+  }
+  const char *transactions[] = {
+      VAULT_STAGE_DIRECTORY, VAULT_PREVIOUS_DIRECTORY, VAULT_DELETED_DIRECTORY};
+  for (size_t index = 0; index < sizeof(transactions) / sizeof(transactions[0]); ++index) {
+    bool present = false;
+    result = exists(transactions[index], &present);
+    if (result != ESP_OK)
+      goto cleanup;
+    has_file |= present;
+  }
+  *out_present = has_file;
+  result = ESP_OK;
+cleanup:
+  vfs_sdcard_release();
+  return result;
 }
 
 esp_err_t auth_vault_open_with_progress(const char *password,
@@ -98,6 +142,9 @@ esp_err_t auth_vault_open_with_progress(const char *password,
   if (!vfs_sdcard_try_acquire())
     return result;
   if (!vfs_sdcard_is_mounted())
+    goto cleanup;
+  result = recover_directories();
+  if (result != ESP_OK)
     goto cleanup;
   vault = heap_caps_calloc(1, sizeof(*vault), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   buffer = heap_caps_malloc(VAULT_FILE_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -181,6 +228,11 @@ esp_err_t auth_vault_open_with_progress(const char *password,
     result = ESP_ERR_NOT_FOUND;
     goto cleanup;
   }
+  result = remove_directory(VAULT_PREVIOUS_DIRECTORY);
+  if (result == ESP_OK)
+    result = remove_directory(VAULT_STAGE_DIRECTORY);
+  if (result != ESP_OK)
+    goto cleanup;
   *out_vault = vault;
   vault = NULL;
   result = ESP_OK;
@@ -296,6 +348,168 @@ size_t auth_vault_remaining(const auth_vault_t *vault) {
   return count;
 }
 
+esp_err_t auth_vault_change_password(auth_vault_t *vault,
+                                     const char *password,
+                                     const auth_crypto_progress_t *progress) {
+  if (vault == NULL || password == NULL || (progress != NULL && progress->checkpoint == NULL))
+    return ESP_ERR_INVALID_ARG;
+  size_t size = strnlen(password, AUTH_VAULT_PASSWORD_MAX + 1);
+  if (size < AUTH_VAULT_PASSWORD_MIN || size > AUTH_VAULT_PASSWORD_MAX)
+    return ESP_ERR_INVALID_ARG;
+  if (vault->is_faulted || vault->generation == UINT64_MAX)
+    return ESP_ERR_INVALID_STATE;
+  auth_vault_t *replacement =
+      heap_caps_malloc(sizeof(*replacement), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (replacement == NULL) {
+    ESP_LOGE(TAG, "Cannot allocate password replacement");
+    return ESP_ERR_NO_MEM;
+  }
+  memcpy(replacement, vault, sizeof(*replacement));
+  esp_err_t result = ESP_FAIL;
+  if (psa_generate_random(replacement->salt, sizeof(replacement->salt)) != PSA_SUCCESS)
+    goto cleanup;
+  result = auth_crypto_derive_with_progress((auth_crypto_span_t){(const uint8_t *)password, size},
+                                            replacement->salt,
+                                            progress,
+                                            replacement->key);
+  if (result != ESP_OK)
+    goto cleanup;
+  result = remove_directory(VAULT_STAGE_DIRECTORY);
+  if (result != ESP_OK)
+    goto cleanup;
+  if (mkdir(VAULT_STAGE_DIRECTORY, 0700) != 0) {
+    result = ESP_FAIL;
+    goto cleanup;
+  }
+  uint64_t generation = vault->generation + 1;
+  result = write_snapshot(replacement, VAULT_STAGE_DIRECTORY "/vault0.bin", generation);
+  if (result != ESP_OK)
+    goto cleanup;
+  if (progress != NULL && (result = progress->checkpoint(progress->context)) != ESP_OK)
+    goto cleanup;
+  // No cancellation between the two renames: recovery keeps either complete directory.
+  bool previous = false;
+  result = exists(VAULT_PREVIOUS_DIRECTORY, &previous);
+  if (result != ESP_OK || previous) {
+    result = ESP_ERR_INVALID_STATE;
+    goto cleanup;
+  }
+  vault->is_faulted = true;
+  if (rename(AUTH_VAULT_DIRECTORY, VAULT_PREVIOUS_DIRECTORY) != 0 ||
+      rename(VAULT_STAGE_DIRECTORY, AUTH_VAULT_DIRECTORY) != 0) {
+    result = ESP_FAIL;
+    goto cleanup;
+  }
+  result = remove_directory(VAULT_PREVIOUS_DIRECTORY);
+  if (result == ESP_OK) {
+    replacement->generation = generation;
+    memcpy(vault, replacement, sizeof(*vault));
+  }
+cleanup:
+  auth_crypto_wipe(replacement, sizeof(*replacement));
+  free(replacement);
+  return result;
+}
+
+esp_err_t auth_vault_backup(auth_vault_t *vault, const char *name) {
+  if (vault == NULL || name == NULL)
+    return ESP_ERR_INVALID_ARG;
+  size_t size = strnlen(name, AUTH_VAULT_BACKUP_NAME_MAX + 1);
+  if (size == 0 || size > AUTH_VAULT_BACKUP_NAME_MAX)
+    return ESP_ERR_INVALID_ARG;
+  for (size_t index = 0; index < size; ++index) {
+    char c = name[index];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+          c == '_'))
+      return ESP_ERR_INVALID_ARG;
+  }
+  if (vault->is_faulted)
+    return ESP_ERR_INVALID_STATE;
+  if (mkdir(AUTH_VAULT_BACKUP_DIRECTORY, 0700) != 0 && errno != EEXIST)
+    return ESP_FAIL;
+  char path[VAULT_PATH_SIZE], temporary[VAULT_PATH_SIZE];
+  snprintf(path, sizeof(path), "%s/%s.bin", AUTH_VAULT_BACKUP_DIRECTORY, name);
+  snprintf(temporary, sizeof(temporary), "%s/%s.bin.tmp", AUTH_VAULT_BACKUP_DIRECTORY, name);
+  bool present = false;
+  esp_err_t result = exists(path, &present);
+  if (result != ESP_OK || present)
+    return result == ESP_OK ? ESP_ERR_INVALID_STATE : result;
+  result = exists(temporary, &present);
+  if (result != ESP_OK || present)
+    return result == ESP_OK ? ESP_ERR_INVALID_STATE : result;
+  return write_snapshot(vault, path, vault->generation);
+}
+
+esp_err_t auth_vault_erase(auth_vault_t *vault) {
+  if (vault == NULL)
+    return ESP_ERR_INVALID_ARG;
+  bool deleted = false, active = false;
+  esp_err_t result = exists(VAULT_DELETED_DIRECTORY, &deleted);
+  if (result == ESP_OK)
+    result = exists(AUTH_VAULT_DIRECTORY, &active);
+  if (result != ESP_OK || (deleted && active))
+    return result == ESP_OK ? ESP_ERR_INVALID_STATE : result;
+  if (!deleted) {
+    if (vault->is_faulted)
+      return ESP_ERR_INVALID_STATE;
+    if (rename(AUTH_VAULT_DIRECTORY, VAULT_DELETED_DIRECTORY) != 0)
+      return ESP_FAIL;
+  }
+  vault->is_faulted = true;
+  auth_crypto_wipe(vault->records, sizeof(vault->records));
+  result = remove_directory(VAULT_PREVIOUS_DIRECTORY);
+  if (result == ESP_OK)
+    result = remove_directory(VAULT_STAGE_DIRECTORY);
+  if (result == ESP_OK)
+    result = remove_directory(VAULT_DELETED_DIRECTORY);
+  return result;
+}
+
+static esp_err_t exists(const char *path, bool *out_exists) {
+  struct stat info;
+  *out_exists = stat(path, &info) == 0;
+  return *out_exists || errno == ENOENT ? ESP_OK : ESP_FAIL;
+}
+
+static esp_err_t remove_directory(const char *path) {
+  const char *names[] = {"vault0.bin", "vault1.bin", "vault0.bin.tmp", "vault1.bin.tmp"};
+  char file[VAULT_PATH_SIZE];
+  for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); ++index) {
+    snprintf(file, sizeof(file), "%s/%s", path, names[index]);
+    if (unlink(file) != 0 && errno != ENOENT)
+      return ESP_FAIL;
+  }
+  return rmdir(path) == 0 || errno == ENOENT ? ESP_OK : ESP_FAIL;
+}
+
+static esp_err_t recover_directories(void) {
+  bool active = false, previous = false, deleted = false, stage = false;
+  esp_err_t result = exists(AUTH_VAULT_DIRECTORY, &active);
+  if (result == ESP_OK)
+    result = exists(VAULT_PREVIOUS_DIRECTORY, &previous);
+  if (result == ESP_OK)
+    result = exists(VAULT_DELETED_DIRECTORY, &deleted);
+  if (result == ESP_OK)
+    result = exists(VAULT_STAGE_DIRECTORY, &stage);
+  if (result != ESP_OK)
+    return result;
+  if (deleted) {
+    if (active)
+      return ESP_ERR_INVALID_STATE;
+    result = remove_directory(VAULT_PREVIOUS_DIRECTORY);
+    if (result == ESP_OK)
+      result = remove_directory(VAULT_STAGE_DIRECTORY);
+    if (result == ESP_OK)
+      result = remove_directory(VAULT_DELETED_DIRECTORY);
+    return result;
+  }
+  if (!active && !previous && stage)
+    return ESP_ERR_INVALID_STATE;
+  if (!active && previous && rename(VAULT_PREVIOUS_DIRECTORY, AUTH_VAULT_DIRECTORY) != 0)
+    return ESP_FAIL;
+  return ESP_OK;
+}
+
 static uint64_t read_le(const uint8_t *bytes, size_t size) {
   uint64_t value = 0;
   for (size_t i = 0; i < size; ++i)
@@ -403,16 +617,12 @@ static esp_err_t crypt_file(auth_vault_t *vault, uint8_t *buffer, bool is_encryp
              : ESP_FAIL;
 }
 
-static esp_err_t save(auth_vault_t *vault) {
-  if (vault->is_faulted || vault->generation == UINT64_MAX)
-    return ESP_ERR_INVALID_STATE;
+static esp_err_t write_snapshot(auth_vault_t *vault, const char *path, uint64_t next_generation) {
   uint8_t *buffer = heap_caps_calloc(1, VAULT_FILE_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (buffer == NULL) {
     ESP_LOGE(TAG, "Cannot allocate vault save buffer");
-    vault->is_faulted = true;
     return ESP_ERR_NO_MEM;
   }
-  uint64_t next_generation = vault->generation + 1;
   memcpy(buffer, MAGIC, sizeof(MAGIC));
   write_le(buffer + VAULT_VERSION_OFFSET, VAULT_VERSION, sizeof(uint32_t));
   write_le(buffer + VAULT_GENERATION_OFFSET, next_generation, sizeof(next_generation));
@@ -426,7 +636,6 @@ static esp_err_t save(auth_vault_t *vault) {
   result = crypt_file(vault, buffer, true);
   if (result != ESP_OK)
     goto cleanup;
-  const char *path = PATHS[next_generation % VAULT_SLOT_COUNT];
   result = storage_write_atomic(path, buffer, VAULT_FILE_SIZE);
   if (result != ESP_OK)
     goto cleanup;
@@ -439,12 +648,20 @@ static esp_err_t save(auth_vault_t *vault) {
   if (result == ESP_OK &&
       memcmp(buffer + VAULT_HEADER_SIZE, vault->records, sizeof(vault->records)) != 0)
     result = ESP_FAIL;
-  if (result == ESP_OK)
-    vault->generation = next_generation;
 cleanup:
   auth_crypto_wipe(buffer, VAULT_FILE_SIZE);
   free(buffer);
-  if (result != ESP_OK) {
+  return result;
+}
+
+static esp_err_t save(auth_vault_t *vault) {
+  if (vault->is_faulted || vault->generation == UINT64_MAX)
+    return ESP_ERR_INVALID_STATE;
+  uint64_t generation = vault->generation + 1;
+  esp_err_t result = write_snapshot(vault, PATHS[generation % VAULT_SLOT_COUNT], generation);
+  if (result == ESP_OK)
+    vault->generation = generation;
+  else {
     vault->is_faulted = true;
     ESP_LOGE(TAG, "Vault save unconfirmed; close and reopen required");
   }

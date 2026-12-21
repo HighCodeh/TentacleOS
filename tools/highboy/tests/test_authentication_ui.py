@@ -218,6 +218,28 @@ code += r"""
   assert(s_is_ready&&s_page==PAGE_LOCKED);snapshot("locked",wide,palette);inside(s_menu.footer,s_screen);
   choose(1);assert(s_page==PAGE_CREATE);key(INPUT_BTN_BACK);assert(s_page==PAGE_LOCKED);
   choose(0);assert(keyboard_visible);text("password1");assert(s_page==PAGE_WAIT);ready();refresh(s_timer);assert(s_page==PAGE_MAIN);
+  choose(4);assert(s_page==PAGE_VAULT);snapshot("vault-management",wide,palette);
+  unsigned maintenance_requests=submits;
+  choose(0);text("new password");assert(s_edit==EDIT_PASSWORD_CONFIRM);text("mismatched password");assert(submits==maintenance_requests&&s_password[0]==0);
+  choose(0);text("new password");text(NULL);assert(s_password[0]==0&&submits==maintenance_requests);
+  choose(0);text("new password");text("new password");assert(last_operation==AUTH_SERVICE_PASSWORD&&s_password[0]==0);
+  refresh(s_timer);snapshot("vault-password-pending",wide,palette);key(INPUT_BTN_OK);assert(submits==maintenance_requests+1);
+  ready();refresh(s_timer);assert(!strcmp(lv_label_get_text(s_value),"Completed"));snapshot("vault-password-saved",wide,palette);
+  choose(1);text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");assert(last_operation==AUTH_SERVICE_BACKUP);ready();refresh(s_timer);
+  snapshot("vault-backup",wide,palette);assert(strstr(lv_label_get_text(s_detail),"authentication.backups/"));inside(s_detail,lv_obj_get_parent(s_detail));
+  choose(2);assert(s_page==PAGE_ERASE);snapshot("vault-delete",wide,palette);key(INPUT_BTN_BACK);assert(s_page==PAGE_VAULT);
+  choose(2);choose(1);assert(last_operation==AUTH_SERVICE_ERASE);ready();device_state.error=ESP_FAIL;refresh(s_timer);snapshot("vault-failed",wide,palette);assert(!strcmp(lv_label_get_text(s_value),"Not confirmed"));
+  ready();refresh(s_timer);choose(2);choose(1);assert(last_operation==AUTH_SERVICE_ERASE);
+  device_state.phase=AUTH_SERVICE_LOCKED;device_state.is_busy=false;device_state.error=ESP_OK;active_ticket=0;refresh(s_timer);assert(s_page==PAGE_LOCKED&&strstr(lv_label_get_text(s_detail),"Vault deleted"));snapshot("vault-deleted",wide,palette);
+  choose(0);text("password1");ready();refresh(s_timer);assert(s_page==PAGE_MAIN);device_state.operation=0;
+
+  choose(1);assert(keyboard_visible);text("otpauth://totp/batman%3Auser?secret=FEIJAO&issuer=batman&algorithm=SHA1&digits=6&period=30");
+  assert(s_page==PAGE_ACCOUNTS&&last_operation==AUTH_SERVICE_ADD);
+  ready();device_state.error=ESP_ERR_INVALID_ARG;refresh(s_timer);snapshot("invalid-uri",wide,palette);
+  assert(!strcmp(lv_label_get_text(s_title),"Account import"));
+  assert(!strcmp(lv_label_get_text(s_value),"Invalid URI"));assert(strstr(lv_label_get_text(s_detail),"Base32"));
+  inside(s_detail,lv_obj_get_parent(s_detail));unsigned invalid_requests=submits;lv_tick_inc(2000);refresh(s_timer);assert(submits==invalid_requests);
+  key(INPUT_BTN_BACK);assert(s_page==PAGE_MAIN);
   choose(0);assert(s_page==PAGE_ACCOUNTS&&last_operation==AUTH_SERVICE_NEXT);
   ready();device_state.entry=(auth_accounts_entry_t){.id=4,.type=AUTH_OTP_TOTP,.digits=6,.period=30};strcpy(device_state.entry.label,"Mail / Alice");strcpy(device_state.entry.issuer,"Example account");strcpy(device_state.code,"123456");device_state.remaining_seconds=21;
   refresh(s_timer);snapshot("totp",wide,palette);assert(!strcmp(lv_label_get_text(s_value),"123456"));inside(s_value,lv_obj_get_parent(s_value));
@@ -283,6 +305,7 @@ code += r"""
  before=confirmations;do_close(true);assert(confirmations==before+1&&!decision);
  device_state.is_presence=true;device_state.presence_ticket++;authentication_presence_ui_poll();settle();physical_press++;lv_tick_inc(500);do_close(true);assert(decision);
  device_state.is_presence=true;device_state.presence_ticket++;authentication_presence_ui_poll();assert(msgbox_is_owned(decide));device_state.is_presence=false;before=confirmations;authentication_presence_ui_poll();assert(!msgbox_is_open()&&confirmations==before);
+ device_state.owner=AUTH_SERVICE_CONSOLE;device_state.is_presence=true;device_state.presence_ticket++;authentication_presence_ui_poll();assert(msgbox_is_owned(decide));physical_press++;lv_tick_inc(500);do_close(true);assert(decision);
  unsigned total=0;
  for(unsigned fault=0;fault<=total;fault++){
   modal_fail_at=fault;modal_allocations=0;msgbox_open_ex(NULL,"Confirmation","Approve","Reject",decide,false);
