@@ -38,8 +38,13 @@ connection; the device allows **only one companion session at a time**.
 
 ### 1.1 USB (CDC-ACM)
 
-- The device enumerates as a composite USB device, **VID `0xCAFE` / PID `0x4001`**,
-  with a CDC-ACM interface labelled **"TentacleOS Companion"**.
+- Use the **Highboy Companion** CDC-ACM interface. Its USB VID is `0xCAFE`.
+  The default PID is `0x4004`. The HID (`0x4001`), optional voice (`0x4002`)
+  and authenticator (`0x4006`) profiles also include Companion CDC.
+  Storage (`0x4005`) only exposes diagnostic text over CDC.
+- If more than one eligible port is present, ask the user to select one.
+  Assert DTR when opening the port and verify the peer through
+  [pairing v2](./pairing.md). Enumeration alone cannot identify the peer.
 - On Linux it shows up as `/dev/ttyACM*`; on macOS `/dev/cu.usbmodem*`; on Windows
   a COM port. Open it **raw** (no line discipline, no echo, no newline translation):
   it is a transparent binary pipe, not a text console.
@@ -184,7 +189,213 @@ in [`wifi-commands.md`](./wifi-commands.md) (WiFi, `0x01`),
 [`badusb-commands.md`](./badusb-commands.md) (BadUSB, `0x0C`) and
 [`lora-commands.md`](./lora-commands.md) (LoRa config `0x0D` + chat `0x0E`). One
 reference tester, `tools/host_link/cli.py`, drives the original groups
-(`system`/`wifi`/`bt`/`ir`/`subghz`/`audio`/`led`) over USB CDC.
+(`system`/`wifi`/`bt`/`ir`/`subghz`/`audio`/`led`) over USB CDC. Its
+[RFID maintenance commands](./rf-commands.md#rfid-maintenance-client)
+use the same authenticated session and request codec on USB and BLE.
+
+For LF RFID (`0x13`), use the [asynchronous contract](./rf-commands.md#asynchronous-native-lf-rfid)
+on USB, BLE or Web. Keep the ticket with its connection, compare the operation
+on every poll and confirm write, edit and delete before admission. Read supports
+fixed ASK and PSK modes. Treat signal and confirmation flags as progress only.
+After the labeled catalog, request POLL v7 for Read and v9 for Load to receive the
+display summary with the completed record. FDX-A and FDX-B summaries
+include their displayed ID. POLL v5 omits the number on FDX-B if the
+animal flag is clear. Info shows the flag in either case. Preserve a trailing `?` on an FDX-B
+temperature. It denotes an unconfirmed code in a record with the additional
+block flag clear. To keep the previous descriptions without IDs,
+request Read v4 and Load v3. Clear the summary on local edits. Read v4,
+v5 and v7 append the total event count and up to eight ordered event codes to
+the v3 layout. Show their true ordinals. Check overlapping entries against
+the previous poll on that ticket. Read v3 through v5 and v7 include
+the v2 activity counts after the optional record.
+Retain them through timeout or cancellation. The description follows those
+counts on Read and follows the record directly on Load. Request v9 for
+Edit as well. Read the issue and line after the Load summary or the Edit
+header. On explicit initial refusal, try v7 for Load or v1 for Edit.
+For Tune, request
+POLL v6 for timer feedback and adjustment progress. Fallback versions are
+v2 for timer feedback and v1 for the basic sample. RawAnalyze and RawPair can use v8.
+Other operations use the standard four-byte ticket.
+Fall back on explicit refusal as described in the contract. Never replay START.
+Keep the submitted selector separately from the detected protocol. Ask before
+replacing an unsaved result by retrying, loading or changing protocol.
+Apply the same checks to manual input, even an incomplete byte. Keep the
+draft's selector until the user approves the change. Keep the original read
+counts visible when displaying a separate report or editing a local copy.
+Offer Prepare (operation 15) as a separate action to check or create
+`/sdcard/rfid`. Keep the editor and selection intact. Its v1 status has
+no payload. Wait for Done and handle a refused START on older firmware
+without resubmitting. Listing a folder is read-only. Bind the folder,
+cursor and list version to the admitted ticket. Reject pages that repeat
+the cursor, exceed the folder limit, expose the reserved `assets` folder
+or violate the original files-only filter. Preserve the confirmed page
+until a valid result arrives.
+
+Keep RAW diagnostics separate from the record editor. Use RawList (17)
+and RawAnalyze (18) with START v2 even at the root. Use POLL v1 for RawList.
+For RawAnalyze, request POLL v8 for progress and failure positions. On
+explicit initial refusal, keep the same ticket and use v1. Clear progress
+during release or cancellation. Apply the folder-aware List rules to
+`.raw` files and folders. Display the submitted
+path and aggregate report after Done. Keep prior page and draft on failure,
+cancellation or refusal. Never retry with a radio operation.
+
+For a single-file result with an `.ask.raw` or `.psk.raw` suffix, offer
+**Analyze ASK + PSK**. Send RawPair (27) with the same folder and name.
+POLL v8 returns a part number after the issue code. Track bytes separately
+for ASK and PSK. Present the combined report only on Done. If a format
+or size error identifies a part, keep the submitted stem and folder,
+select that part's suffix and offer FileInfo. Without the part number
+the failed file is unknown.
+
+FileInfo (19) accepts a record or RAW filename with the same scoped
+request as RawAnalyze. Show the selected path, size, modification time
+and format check. Keep any diagnostic lines visible, including the record
+line or RAW header offset. A valid header alone does not confirm that
+the RAW blocks can be read. Keep the editor untouched, including for a legacy,
+malformed or unsupported file. After a confirmed format or size failure
+in Load, Edit or RawAnalyze, offer FileInfo using the path submitted with
+the failed ticket. A changed editor name must not redirect inspection.
+
+For `/sdcard/lfrfid`, send [START v3](rf-commands.md#asynchronous-native-lf-rfid)
+with selector 1 for Search, FileInfo, RawAnalyze or RawPair. Offer only
+read-only reports for archive results. Keep that root when inspecting
+a failed analysis. Show the original path on failure. If the P4 refuses
+the archive, stop there. Retrying with v2 would select a different file.
+
+Search (20) walks visible RFID folders. Store the confirmed root, search
+text and last folder/name pair with each cursor. List full paths, preserve
+the old page during a request and discard navigation history on a new
+successful search. Use FileInfo or RawAnalyze with the selected pair.
+Use Show in folder on a library result or favorite to select that row in its own
+list. If the path now refers to a folder, keep the prior page and report
+the change. Keep RAW statistics as a separate explicit action.
+
+CreateFolder (21) takes a relative directory path. For Move (22) show the
+source file and destination folder before confirmation. An empty destination
+on the wire means the library root. Preserve the basename. Invalidate
+cached file pages on success or loss of the result, keeping the editor
+draft. Report conflicts without replacing a file. Never resubmit a mutation
+to recover a missing response. See [Organize files](../rfid/README.md#organize-files).
+
+Favorites (23) returns an ordered page after every successful list or
+change. Keep the current page on refusal. Validate the action, selected
+position, total, count and file paths before moving focus. Pin can return
+a different case spelling. Use the returned basename for exact lookup.
+Disable the corresponding move action at the first or last position.
+Unpin affects only the shortcut. After a
+lost mutation result, reload the list instead of repeating the action.
+
+Offer Rename file and Delete file on records, RAW files, search results
+and favorites. Review the selected path separately from the editor.
+For records use Rename (7) or Delete (6). For RAW use RawRename (24) or
+RawDelete (25) with START v2, including at the root. Require an explicit
+confirmation bound to the source and proposed new name, even on a favorite.
+Default to Cancel. Preserve drafts and invalidate all affected lists
+after completion or loss of confirmation. Unpin leaves the file intact.
+
+Use Locate (16) for records and RawLocate (26) for RAW archives.
+Each finds an exact visible filename or child folder within the current
+folder using START v2 and POLL v1. Keep the requested basename
+with the ticket. Validate the position, preceding cursor, mask and all rows
+before updating the page. Highlight the match without activating it. Display
+one-based page and row numbers. When the preceding page's own cursor is
+unknown, locate its last name using the same filter. A refusal, missing entry, stale response or
+cancellation must preserve the confirmed page and any editor draft.
+
+For Info, associate a reviewed filename only with an unchanged record and
+matching folder and name. Clear that report on a name suggestion, manual
+name change or edit. Info does not validate file contents on the card.
+Save and Edit clear the unsaved state only on Done. Show the full selected
+path before editing or deleting. If the last confirmed file is in another
+folder, do not reuse its protocol label. Keep status and Stop reachable when
+scrolling a form or report. On close, release any active operation first and
+confirm discard. Escape on
+that prompt keeps the result. A refused retry preserves the editor. A lost
+connection invalidates pending choices and closes the dialog.
+Use the version 2 catalog for display labels and retain canonical names for
+files. Request SUGGEST v1 for a random token or v2 with a selected date
+or word style. Check the entire echoed header before using the name. Keep
+the editor unchanged on error. Allow review before Save.
+Keep passive Field and active Tune separate. Require an explicit Start for Tune.
+TIMER converts a target to divider and high ticks or fills the target from
+those ticks. Verify the complete echo and estimate. Show the calculated
+frequency and duty to four decimal places using the counts at offsets 20
+and 22 as specified in [TIMER](rf-commands.md#asynchronous-native-lf-rfid).
+Ignore obsolete replies after input changes, Stop or disconnect. Never start or adjust the carrier
+as a consequence of calculating a preview.
+Read the 20-byte measurement extension before either action's report.
+For Tune v2 and v6, read the timer at byte 44 and report length at byte 50.
+Show LEDC values separately from CL feedback. Check the frequency bound and
+the duty rounded through 256 ticks as specified in the contract. An invalid
+window cannot confirm a setting. Keep Stop available. Allow ADJUST only after a
+valid Reading poll for the same live Tune ticket. Keep the admitted START
+pair separate from edits. Verify the first sample against it. Keep checking
+that pair until the first adjustment. After acknowledgement,
+wait for the completed count at byte 38 to reach the nonzero first eligible
+window at byte 42 in v6. Compare the requested pair with bytes 24 and 36.
+A matching sample that was already in progress is insufficient. Indicate
+when a job ends before sampling the latest adjustment. On v1 and v2 only
+report matching values. Disable changes on uncertain status. Never repeat
+ADJUST to resolve a missing acknowledgement. On a failed Field or Tune poll
+or during release, clear the live sample and any pending or confirmed setting
+message. A delayed Reading reply cannot restore them. Allow Stop again after
+a failed release. Treat a release without a terminal result as an unknown
+outcome even when the editor stays open.
+Info, Signal, Layout and Config append a length-prefixed
+report. Layout needs only the selected protocol. Leave the data editor untouched.
+Config requires an explicit user action and queries public EM4305 settings.
+Send only the fixed header for each of these last two actions, without contents
+from the current record. Clear the previous report on a new operation. A failed
+query leaves the tag's protection status unknown.
+Use version 2 START for folder-aware List and for file operations inside
+existing subfolders. Treat POLL byte 20 as a directory mask only on completed
+folder-aware pages. Keep the current folder and selected file until the
+new listing succeeds. Clear any association with the old file on a folder
+change. Save the parent cursor stack on descent. Restore it after a
+successful return and start fresh for an explicit root request. Never retry
+a mutation in the root after a failed subfolder request. A delete preview
+can only describe the last review of the matching path. Clear it after edits.
+Do not imply that a name-based delete checks the previous contents.
+Validate each filename separately for Rename and keep the submitted names
+until completion. An identical Rename validates the file without changing it.
+A failed Save or Rename with `0x10D` means the name is
+occupied. Allow corrections without clearing the original. For `0x103`,
+check availability and the name, including on older firmware. Never
+automatically resubmit. Accept only strictly increasing List pages after the cursor.
+On a failed List, keep the last cursor and any confirmed rows. Clear stale
+empty messages and show the error. A directory lookup can fail when an
+ordinary file occupies the library path. For `0x108` on List, indicate an
+invalid file list. For Info or Layout, indicate an unavailable report and
+keep the editor. Decode report text as UTF-8 and accept LF as its only
+ASCII control byte. A malformed response never justifies replaying START.
+Apply a loaded name and data together at Done. Clear old confirmations on a new
+selection. UTF-8 filenames must also fit the P4 filesystem character set.
+For an UNSUPPORTED refusal at START, try an ASCII filename. A failed Load
+or Edit at POLL with `ESP_ERR_NOT_SUPPORTED` instead means the file version
+or protocol is unsupported or the file is for archival use only. Preserve
+the previous editor and show the v9 reason and any nonzero line. Edit
+issue 8 means the selected protocol differs from the file's Key type.
+The P4 rejects the edit before writing anything. File info
+can inspect the submitted path even if the editor has changed.
+The web connection exposes the authenticated reply code in `error.deviceStatus`.
+Handle an explicit admission refusal separately from a missing acknowledgement.
+Discard the cached library if an unconfirmed change could have modified it. A terminal response arriving during Stop must be applied once.
+Screen and UART jobs leave a completed Host Link result available for polling.
+Report a verified write only after submission, successful completion,
+confirmed release and matching readback. A diagnostic record during
+Stopping or Failed must never replace the editor. Show the mismatch,
+timeout or unsupported target separately from the submission flag.
+A disconnected, cancelled or unacknowledged submission can have changed
+the tag. Never resend it automatically.
+Check the returned operation and the selected reader on every version,
+including v1 fallback. The WebUI retires the comparison buffer after
+explicit refusal or missing admission, when replacing the request and
+on disposal. After a ticketed Stop it retains that comparison until the
+final status can be checked. If release succeeds without a confirmed write
+result, keep the unverified warning visible even after a discard prompt.
+The browser shows this warning before the detailed reason. A failed Stop
+must leave the control available for a release retry.
 
 ---
 

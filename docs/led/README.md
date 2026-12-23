@@ -71,6 +71,22 @@ only that source bit. The activity owns its entire cadence, including the dark
 gaps, so background battery colors cannot appear between application pulses.
 Notifications and manual previews take precedence. `led status` reads the actual PWM registers,
 configured brightness, power state and activity mask (not optical brightness).
+The [LF reader](../rfid/README.md#reader-phases-and-field-diagnostics)
+owns `LED_ACTIVITY_RFID` (bit 2) during each active reading phase. Signal
+(bit 3) and pending confirmation (bit 4) widen its 10 ms info pulse to
+30 ms and 60 ms respectively in the same 100 ms period. Confirmation
+takes precedence over signal. The worker clears only these three bits
+at phase end, including cancellation or failure.
+
+The LF worker also marks ownership of Write and Emulate with
+`LED_ACTIVITY_RFID_TX` (bit 5). It selects a 50 ms info pulse every
+100 ms after initialization, including preparation, verification and
+pending radio shutdown. The worker clears it on confirmed radio close,
+before releasing the reservation. This is an operation indicator. The LED
+cannot confirm an active field or a successful write. The normal NFC or
+Sub-GHz cadence takes priority if sources overlap. Configured info color,
+brightness, mute and higher priority notifications apply throughout.
+
 Native Sub-GHz transmission uses the independent `LED_ACTIVITY_SUBGHZ` bit. Its
 10 ms / 100 ms pulse phase starts at TX activity, and a short frame retains the
 initial pulse window after release so it cannot disappear between worker ticks.
@@ -92,7 +108,7 @@ not on every brief CPU wake or eligibility retry.
 `python3 tools/highboy/tests/test_power_feedback.py` executes the production
 LED driver with I2C/task fakes: init failures, task failure, priorities, bounded
 pulses, screen-on/off charge suppression, the 200 ms/10 s cadence, FULL expiry,
-activity gap ownership, brightness clamps/mute and ISR rejection. The same host
+activity gap ownership, LF reading and output states, brightness clamps/mute and ISR rejection. The same host
 harness executes `lcd_apply_brightness()` with PWM success/failure fakes to verify
 state publication. It also runs the production display inactivity functions
 across dim/sleep and repeated sleeping ticks for two charge periods, with and

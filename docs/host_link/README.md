@@ -40,7 +40,8 @@ the component READMEs, and the byte-level wire format lives in the protocol spec
 - LoRa command reference (radio config + broadcast chat): [`lora-commands.md`](./lora-commands.md)
 - App manager command reference (install/list/start/stop/remove/grant): [`app-commands.md`](./app-commands.md)
 - NFC/RFID capture reference (native P4 antenna ownership): [`rf-commands.md`](./rf-commands.md)
-- Reference tester (all groups over USB CDC): `tools/host_link/cli.py`
+- [Host tester](../../tools/host_link/cli.py) for USB CDC, with
+  [RFID library maintenance](./rf-commands.md#rfid-maintenance-client) on USB and BLE
 - SPI bridge (P4↔C5 transport this rides on): [`../spi_bridge/README.md`](../spi_bridge/README.md)
 - P4 component reference: the [`# P4`](#p4) section below.
 - C5 component reference: the [`# C5`](#c5) section below.
@@ -166,7 +167,8 @@ STOPPING and unlocks local controls only after transport and power cleanup both
 finish. A temporary cleanup failure does not overwrite the original startup
 error. `tools/host_link/test_companion_session.py` runs the real supervisor with
 ASan/UBSan and injected BLE, Web and wake-lease failures, including reentry and
-partial startup. If the physical pairing view cannot allocate its LVGL objects,
+partial startup. It also delays BLE reservation release across three supervisor
+polls and checks the wake lease and exclusivity on every attempt. If the physical pairing view cannot allocate its LVGL objects,
 the Companion screen requests shutdown and waits for exclusive ownership to be
 released before returning to the menu. PC Monitor does not start its BLE worker
 when that shared view cannot be created. The real-LVGL host test
@@ -303,8 +305,8 @@ state instead of permitting another operation to claim the same radio.
 - **The P4 is the single brain.** It terminates the security envelope, dispatches
   every command (locally or relayed to the C5 over SPI), and owns SD/flash and
   device state. Identical behavior on both transports - one place for crypto.
-- **USB** terminates on the P4 (CDC-ACM in the TinyUSB composite, alongside the
-  BadUSB HID).
+- **USB** terminates on the P4. [Native CDC](./app-guide.md#11-usb-cdc-acm)
+  uses `CAFE:4004` by default. Storage mode only sends logs over CDC.
 - **BLE** terminates on the **C5** (it owns the radio). The C5 is a transparent
   byte relay - it never parses companion payloads; all auth is on the P4.
 - **One companion session at a time.** The first transport to attach owns the
@@ -567,6 +569,14 @@ worker's retirement generation share the session state lock. The native test
 active ownership, repeated polls and another disconnect during teardown. The fixture
 also checks that Ethernet, APDU and USB-route maintenance continue during
 reconciliation, including pending/failed USB-route cleanup.
+The same test runs the LF disconnect hook, ticket detachment, activity check
+and result publication from production code. It advances a simulated worker
+through cleanup and checks two writers, a stale release and a console job.
+Only the session's own ticket is detached. An active LF job from any client
+prevents `host_link_transport_unreserve()` from releasing an existing reservation.
+The [USB route test](../../tools/host_link/test_usb_route.py) simulates this
+busy indication and checks that STATUS remains readable and SET touches
+neither the power lease nor the multiplexer.
 
 `host_link_init()` defers worker startup until transport use. Workers use the
 central scheduling macros, with radio/transport tasks on `SYS_CORE_RADIO`.
@@ -610,6 +620,73 @@ Categories NFC `0x12` and RFID `0x13` are P4-local authenticated commands with
 bounded synchronous capture and task-owned antenna reservations. The existing
 Muse category `0x11` is explicitly reserved. READ, STATUS and RECOVER wire layouts,
 cleanup behavior and CLI examples are in [rf-commands.md](./rf-commands.md).
+LF also provides the [native asynchronous commands](./rf-commands.md#asynchronous-native-lf-rfid).
+The P4 service owns the ticket and radio through shutdown. The C5 browser
+workbench uses the same operations exposed to BLE and USB clients. LF commands
+include fixed ASK/PSK selection, read progress, record details, signal statistics,
+protocol-only memory plans, public EM4305 settings, passive field detection,
+active carrier tuning, manufacturer labels, suggested filenames and microSD
+editing, renaming and browsing in existing subfolders. Prepare checks
+or creates the fixed library root on request. List and Locate are read-only.
+RawList, RawAnalyze and RawPair use the same authenticated storage worker to browse
+`.raw` files and show [aggregate statistics](../rfid/README.md#raw-file-statistics)
+without radio activity. RawAnalyze POLL v8 adds byte progress and the
+offset of a malformed field or incomplete block. RawPair checks the
+matching ASK and PSK files in order. Its v8 reply adds the part number
+to the same progress fields. FileInfo reports
+[file metadata](../rfid/README.md#file-information) for either file type.
+Search matches part of a basename across the [library tree](../rfid/README.md#search-library).
+CreateFolder adds a single subdirectory. Move [relocates a file](../rfid/README.md#organize-files)
+without replacing a destination or changing its name.
+RawRename and RawDelete operate on regular RAW files without loading
+the contents. Clients confirm the full path before submission. The worker
+updates any corresponding favorite under the same storage lease.
+Favorites lists, pins, unpins and reorders [shortcuts on the card](../rfid/README.md#favorites).
+Locate and RawLocate return the page and row of an exact basename in the
+record or RAW list with its preceding cursor. Reassemble up to 632 bytes including the authenticated envelope
+before validating this [response](rf-commands.md#asynchronous-native-lf-rfid).
+Screen, UART and Host Link share admission and retain
+independent terminal results. Disconnect discards the host result after cleanup.
+All native LF POLL versions reject inconsistent snapshots. A record on a
+failed or stopping write is diagnostic. The workbench leaves the editor
+unchanged and never reports verification from those bytes.
+Read tickets support an optional v2 POLL with the last receiver mode and
+cumulative ASK, PSK, signal and candidate counts. Tune v2 POLL adds the
+quantized timer frequency and duty alongside target and CL feedback.
+Tune v6 adds the first sample eligible for the latest adjustment. The
+browser negotiates v6, then v2 and v1 on explicit refusal. It confirms a
+change only after an eligible sample with matching settings.
+TIMER returns a separate preview. Its two timer counts supply the
+four-decimal estimates in the browser without starting or adjusting a job.
+Read and Load support v3 POLL for a short format description on Done.
+Read also keeps the activity counts in v3. Read v4 appends the number of
+events observed and up to eight recent event codes. The workbench requests
+v7 for Read and v9 for Load and Edit. Load keeps the v7 display summary.
+Load and Edit append the parser issue and line. The summary shows the same ID
+as Info on FDX-A and FDX-B records while preserving the v4 Read history.
+The older v5 omits the FDX-B number when the animal flag is clear.
+On FDX-B, a trailing `?` marks a temperature code without the additional
+block flag. Earlier versions retain their original descriptions. The WebUI
+shows event ordinals and labels in the report area. It displays the summary
+below the protocol until local editing invalidates it. Record details
+uses Info. The reviewed path above the report comes from local state when
+the folder, filename and editor still match the confirmed file. A normal four-byte
+POLL continues to return v1. The browser keeps unsaved results until the user
+confirms replacement or exit. It uses the original selector for Retry.
+After confirmed release or disconnect, dismissal clears the editor and
+returns control to the workbench caller even if the browser delays the
+`close` event. An older dialog cannot clear a newly opened one.
+The [workbench](../rfid/README.md) keeps Stop, Close and the operation
+status outside the scrollable form. The file confirmation area shows the
+current path and, when available, the last protocol confirmed at that path.
+Checking deletion can preview the first seven bytes of an unmodified
+local review. SUGGEST v1 keeps the original token. Version 2 adds date
+and word styles in either order with the protocol name.
+The existing START, POLL, STOP and CATALOG IDs remain stable. Both SPI
+headers reserve ADJUST (0x24), SUGGEST (0x25) and TIMER (0x26) on the P4.
+The browser's Timer preview converts Hz and duty to or from LEDC settings.
+The estimate is separate from register feedback. No conversion submits
+an adjustment or starts a job.
 These categories are dispatched before the generic handler registry, preserving
 the existing native app registration ABI. Disconnect/reset/HELLO cleanup also
 retries any retained RF shutdown through the core worker.
@@ -793,7 +870,10 @@ Power & battery → Power off also waits for acknowledgement, disconnection and
 successful cleanup before publishing a one-shot UI request. The UI invokes the
 existing confirmed shutdown path: bridge maintenance admission, checked BATFET
 request, output shutdown and microSD flush/unmount. With USB power present, the
-device can remain on its shutdown screen until unplugged. Charger or bridge
+device can remain on its shutdown screen until unplugged. The
+[screen](../ui/README.md#companion-power-off-handoff) waits for RFID cleanup
+and card release before displaying the unplug prompt. The transport has
+already disconnected by then. Charger or bridge
 errors remain visible on Highboy; the browser reports acceptance, not proof of
 power loss. Physical BACK, expiry and cancellation suppress the request. Host
 tests cover these gates and confirmation ordering; physical acceptance is pending.
@@ -1048,6 +1128,27 @@ originating panel and authenticated connection epoch before acting. Old handlers
 cannot change pagination, open a picker or cancel a transfer after navigation,
 replacement or reconnect. Cancellation remains available during an active
 transfer; the upload picker remains blocked for read-only assets and busy state.
+
+Inside `/sdcard/rfid` and [`/sdcard/lfrfid`](../rfid/README.md#archive-on-microsd),
+**RFID info** opens record metadata and **RAW statistics** checks the
+selected file in place. Only the second directory uses RFID START v3.
+The LF RFID workbench also offers **Search RFID files > Browse archive**.
+It keeps the selected root with each results page. A blank archive filter
+shows files of both types, including those in subfolders.
+If a filename cannot fit the 255-byte UTF-8 field, Files explains the
+limit and points to the RFID search for that directory tree. Previous
+page stays available when there is an earlier page. The browser never
+selects a shortened filename.
+A refused archive request never switches to the library. A RAW format
+error offers **File information** for the original path. **Analyze ASK + PSK**
+checks both files in place and points to the affected part on failure. These actions
+use the P4 storage worker and return no file contents. Neither action
+opens the editor, downloads a file or enables RF. The file name remains
+the download control. Recognized RAW rows omit the text tools.
+The P4 [converts OEM names](protocol.md#browser-file-transfers) in these
+two directory trees for the same UTF-8 selection in Files and LF RFID.
+**Back to files** or Escape returns focus to the original row while the
+page and connection are still current.
 
 MP3/WAV rows offer Open in Player for both permitted volumes. The handoff drains
 the previous page, checks its connection/panel again, then selects the exact path

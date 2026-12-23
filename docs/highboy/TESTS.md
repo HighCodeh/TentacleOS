@@ -221,13 +221,15 @@ seal remains the exact hash of the formatted file. Original import and earlier
 formatting evidence is retained.
 
 The offline runner also executes `test_rf_ownership.py`. It compiles the actual
-RF frontend plus the production NFC HAL write/field/deinit functions and RFID
-reader lifecycle functions with explicit hardware and scheduler fakes. Host
-mutexes exercise 200 simultaneous LF/HF claim rounds. Failure injection covers
-OFF errors, uncertain startup transfers, oscillator/gain rollback errors and
-retained transport on failed deinit. Reader cases cover coherent results,
-cancellation before/during a read, reopening while busy and task creation failure.
-No RF field, GPIO, account or serial device is accessed.
+RF frontend plus the production NFC HAL write/field/deinit functions with
+explicit hardware and scheduler fakes. Host mutexes exercise 200 simultaneous
+LF/HF claim rounds. Failure injection covers OFF errors, uncertain startup
+transfers, oscillator/gain rollback errors and retained transport on failed
+deinit. The frontend test also checks that final shutdown rejects new LF
+claims while allowing cleanup. The separate [RFID service test](../../tools/highboy/test_rfid_service.py)
+covers coherent results, cancellation before and during a read, reopening
+while busy and task creation failure. No RF field, GPIO, account or serial
+device is accessed.
 
 The preexisting canonical Muse suites cover the portable app and adapters, not
 the complete native P4/C5 worker implementation. Firmware acceptance requires
@@ -1378,6 +1380,111 @@ performance/heap/stack acceptance as unfulfilled release gates. No manual
 version change, public release, device access, security activation, flash/eFuse
 write or push occurred.
 
+
+## LF RFID and Host Link session cleanup
+
+The [host suite](../../tools/highboy/test.command) runs the [session retirement
+test](../../tools/host_link/test_session_retirement.py) with production session
+and LF ticket functions. It checks that the old connection loses its ticket,
+a local console job keeps its result, and another writer cannot take a
+reserved transport during cleanup. The scheduler and other peripherals are
+simulated. The [supervisor test](../../tools/host_link/test_companion_session.py)
+delays BLE reservation release, and the [USB route test](../../tools/host_link/test_usb_route.py)
+checks read-only status and a busy route change. The [compatibility store
+test](../../tools/host_link/test_rfid_store.py) covers the volatile table,
+including concurrent snapshots. These four runners use ASan and UBSan.
+The [RFID service runner](../../tools/highboy/test_rfid_service.py) also
+pairs the maintenance client with the P4 frame parser and its RFID worker.
+The [signed session fixture](../../tools/highboy/tests/rfid_session.c)
+uses temporary files, fake NVS, simulated CDC and GATT and synchronous
+dispatch. It checks automatic selection of the default CDC interface
+alongside Storage and unrelated ports, maximum-length requests and
+replies, a disconnect after a rename and retirement of tickets across
+a second pairing. The signed USB and BLE fixtures inspect historical
+I40134 files under a 63-byte folder and a 63-byte basename. The client
+distinguishes archived, wrong-length and malformed data, and the test
+checks line numbers, lengths and omission of file contents. Inspection
+preserves both the original bytes and modification time. The file tests
+check comments, CRLF, duplicated and missing fields, embedded NUL, RAW
+header offsets and read counts. Load and Edit v9 tests compare issues and
+line numbers through the P4 worker and browser decoder. They verify the
+original file, v1 and v7 compatibility and a single Edit submission when
+a peer rejects v9. The browser fixture expands reports and
+checks Escape, scroll restoration, disconnect and stale actions.
+Files tests exercise direct RFID reports on the current connection and
+reject replaced rows. Archive fixtures run the WebUI adapter against the
+P4 worker on FAT16, FAT32 and exFAT images containing only `/lfrfid`.
+The production Files handler lists a CP437 subfolder, checks the file size
+and passes the UTF-8 name through the browser to the inspector. Search
+checks the same paths with an exclusive cursor, a filter with no matches
+and an independent empty library. POSIX tests cover file transfers, the
+exact page capacity, archive entries beyond the Files page, reserved
+folders, allocation failures, cancellation and sandbox checks.
+The archive-only volumes retain the record and both RAW files after
+remount and never gain a library. Checking the pair from either mixed-case
+name yields identical results. The file tests also cancel on the second
+part and reject a pair split across different roots. A threaded fixture
+stops inside the second file and repeats with a disconnect. It checks
+lease release, retirement of the ticket and unchanged bytes.
+A second set of volumes contains both directories. The WebUI
+adapter checks an exact 255-byte UTF-8 name and rejection of an oversized
+one through Files. RFID search walks 105 matches across 27 pages, filters the last entries and
+checks that identical relative names in the two roots yield different
+reports. Tests also cover refused v3 requests and Stop during a delayed
+RAW query. The WebUI session checks two 4 MiB files in one report, then
+a truncated and an oversized second file. Neither error returns a partial
+report. RAW scans also cover split counters, progress and cancellation.
+WebUI and Host Link fixtures check v8 offsets,
+v1 compatibility and rejection of inconsistent job state.
+A passive measurement runs on a separate worker and pauses at its second
+counter window. Both transports exercise pending STOP, final status, reuse,
+contention, reauthentication and disconnect without a STOP. A Pin can
+also pause with the SD lease held, before the index write. Cancellation
+and link loss preserve the existing index and source file. A subsequent
+session can pin the same file. The signed fixtures also simulate RMT events
+for ASK and PSK analysis and a public EM4305 configuration reply. Cancellation
+and disconnect during analysis leave no report. A conflicting name fails before
+the worker reserves LF. The file test covers a second conflict at exclusive
+creation, including a destination that appears after the first check.
+The desktop Qt suite also builds this fixture for offscreen UI tests. It is registered
+in the desktop CTest project and adds no Qt dependency to the firmware gate.
+The [RFID validation guide](../rfid/README.md#validation-and-delivery)
+distinguishes these host checks from physical transport acceptance.
+
+## Console input in the ESP-IDF v6.1 host suite
+
+The current host suite registers [the real editor test](../../tools/console/test_console.py)
+with `--idf`. It covers 92 fast and slow input cases including empty-prompt
+Ctrl+C. The [RFID service test](../../tools/highboy/test_rfid_service.py)
+connects the generated editor to an active simulated measurement, requests
+cancellation and verifies cleanup before a second run. The same editor
+interrupts RAW listing, exact lookup and file analysis while the storage
+lease is held. The test also verifies that
+final power-off refuses the next UART admission. Its transport fixture uses
+the P4 service and C5 frame handlers with a simulated counter to check the
+last sample, cancellation and a busy reply to the next WebUI request.
+The [shutdown runner](../../tools/highboy/tests/test_shutdown.py) tests the
+charger and UI timer separately with the LF service and storage simulated.
+The [driver test](../../tools/power_policy/test_lf_counter.py) races a checked
+stop against unreserved manual controls. It also exercises the LF portion
+of kernel startup with the real boot map, the production GPIO map, shutdown
+before LEDC reactivation, long diagnostic waits and timer feedback failures.
+It checks that a stuck output prevents manual or final shutdown confirmation
+and that a status query does not repeat the alert. The service integration
+injects both high outputs separately after releasing the remote worker.
+The [RMT runner](../../tools/highboy/test_rfid_rmt.py) checks shutdown with
+an open channel and both GPIO restoration attempts under injected failures.
+The [native LVGL runner](../../tools/highboy/tests/test_rfid_native_ui.py)
+checks the pending, error, completion and battery-only shutdown screens.
+It also navigates archive search, paging, inspection and return to the
+library. Portrait and landscape use independent LVGL processes with a
+60-second limit each. The landscape process also exercises SD theme
+changes across resolutions. Intermediate input ticks process LVGL timers and layout. The
+runner checks the active screen and draws each RGB snapshot. Archive
+page and action tests also check partial display flush bounds and frame
+completion for each orientation and palette.
+CI also checks the selected file with `--build` after building P4. These host checks require
+no serial hardware. The hashes and counts under issue 158 are historical.
 
 ## Issue 158 UART Backspace reproduction and editor correction
 

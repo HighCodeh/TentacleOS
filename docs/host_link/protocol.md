@@ -80,24 +80,25 @@ crypto/auth is on the P4.** The app never sees this internal hop.
 ## 3. Transports
 
 ### 3.1 USB - CDC-ACM (dedicated)
-- A dedicated **CDC-ACM** interface in the P4's TinyUSB composite (alongside the
-  existing BadUSB HID). The raw developer console (`idf.py monitor`) stays on the
-  **USB-Serial-JTAG**, so dev logs and the companion link don't collide.
-- Bidirectional, framed: app→device = `CMD`; device→app = `RESP`/`STREAM`/`LOG`.
-- **TBD:** VID/PID for auto-detect.
+- The P4 exposes **Highboy Companion** on native USB. The developer console
+  has a separate serial connection. DTR requests ownership of the CDC session.
+- For [USB discovery](./app-guide.md#11-usb-cdc-acm) use VID `0xCAFE` and
+  PID `0x4004`, `0x4001`, `0x4002` or `0x4006`. Exclude Storage (`0x4005`).
+- Authenticated requests carry `CMD` and replies carry `RESP`, `STREAM` or `LOG`.
 
 ### 3.2 BLE - GATT companion service (on the C5)
 - A GATT service with a **write** characteristic (app→device) and a **notify**
   characteristic (device→app). Frames larger than the MTU span multiple
   notifications and are reassembled by `LEN`.
-- **TBD:** service/characteristic UUIDs, advertised name / scan-match, target
-  MTU, bonding requirement (LE Secure Connections recommended on top of the PSK).
+- Match the [Companion service UUID](./app-guide.md#12-ble-gatt) in the
+  scan response. The advertised name is `Tentacle-XXXX`. Enable notifications
+  before starting [pairing v2](./pairing.md).
 
 ### WebUI relay on the C5
 
 The local browser uses HTTP polling with the same authenticated frame envelope.
 The HTTP API, expiry and bounded memory policy are described in the
-[Host Link overview](README.md#browser-client-implementation-in-progress).
+[Host Link overview](README.md#browser-companion).
 P4/C5 share these additional `SPI_CAT_HOST` operations:
 
 | Op | Request | Response |
@@ -409,7 +410,58 @@ The backend is the trust boundary; the UI layer only ever sees validated state.
 
 Muse RPC retains category `0x11`. NFC `0x12` and LF RFID `0x13` expose bounded
 READ, STATUS and RECOVER operations, intercepted by the P4 after normal
-authentication and generation validation. See [rf-commands.md](./rf-commands.md).
+authentication and generation validation. LF also exposes START, POLL, STOP,
+CATALOG, ADJUST, SUGGEST and TIMER at `0x20`–`0x26` on all three transports.
+START supports fixed-mode reads, record details, signal statistics, memory
+plans, public EM4305 settings, passive detection, active tuning and file
+management. Version 2 START addresses library subfolders. Version 3
+selects an [archive](../rfid/README.md#archive-on-microsd) report.
+POLL defaults to version 1 and includes the applicable folder mask, live
+reader flags or sample data. A Read POLL can append `02` to the ticket for
+a v2 status with an eight-byte summary after any record. It preserves
+phase, signal and candidate counts through timeout and cancellation.
+The same suffix for Tune inserts LEDC frequency and duty after the
+measurement and before the report length. For a short format description,
+Read or Load can instead append `03` to the ticket. This returns a v3
+status with a length byte after the Read activity block or the Load record.
+The description is present only on Done. For Read, suffix `04` selects v4
+and appends a four-byte event count and the last eight or fewer ordered
+event codes after the description. For Read or Load, suffix `05` returns
+a v5 display summary, including the animal ID for FDX-A and animal-marked
+FDX-B. Suffix `07` for Read or Load requests a v7 summary. It also shows
+the ISO number for FDX-B records with the animal flag clear. Both versions
+preserve the trailing `?` on an unconfirmed FDX-B temperature. Their
+responses follow Read v4 or Load v3 field order. Tune alone supports
+suffix `06`. Its v6 reply uses the v2 length with a little-endian u16 at
+byte 42 for the first sample eligible to confirm the last adjustment.
+A zero means no adjustment has been accepted. RawAnalyze and RawPair
+accept suffix `08`. Their [v8 replies](rf-commands.md#asynchronous-native-lf-rfid)
+add file size and byte position as little-endian u32 values and a u8
+issue code. RawPair adds one more byte identifying the current part
+before the report length. Load and Edit accept suffix `09`. Both append
+a [file issue and line](rf-commands.md#asynchronous-native-lf-rfid) to
+every response. Load retains the v7 summary ahead of those three bytes.
+Edit places them directly after the header. Other operations use v1.
+Info, Signal, Layout, Config, RawAnalyze, RawPair, FileInfo, Field and Tune return length-prefixed reports.
+Locate, RawList, RawAnalyze, FileInfo, Search, CreateFolder, Move, Favorites,
+RawRename, RawDelete, RawLocate and RawPair use START v2 for the library, including
+its root, and support POLL v1. RawAnalyze, RawPair, FileInfo and Search also support
+START v3 with byte 11 set to 1 for `/sdcard/lfrfid`. Keep the selected
+root with the ticket and every search cursor. Other operations reject v3.
+CreateFolder, Move, RawRename and RawDelete return a
+header only. Favorites returns the selected position, total and ordered
+paths after a successful list or change. Confirm the final status before updating local file lists.
+Search returns up to four relative paths, each split into folder and filename.
+RawList uses the folder-aware List response with a separate `.raw` filter.
+RawLocate applies that filter to the Locate response. Both lookup operations
+return the position of the exact name and the page's preceding cursor.
+CATALOG can include display labels. ADJUST accepts only the owner's live Tune
+ticket. SUGGEST v1 proposes a filename with a random token. Its v2 form
+accepts a date or word style. Neither version reserves the name.
+TIMER previews a frequency and duty or a divider and high time. The counts
+in its 24-byte reply supply the four-decimal model display. The calculation
+does not request a ticket or change the active carrier.
+See [rf-commands.md](./rf-commands.md#asynchronous-native-lf-rfid).
 No host envelope version or existing command identity changes.
 
 ### Browser file transfers
@@ -417,7 +469,15 @@ No host envelope version or existing command identity changes.
 Directory filenames are decoded as strict UTF-8 and preserve an initial U+FEFF
 character as part of the filename. Invalid byte sequences reject the listing
 instead of silently replacing bytes and selecting a different path. Valid accents,
-non-Latin names and literal replacement characters round-trip unchanged.
+non-Latin names and literal replacement characters round-trip on UTF-8 volumes.
+
+Under `/sdcard/rfid` and `/sdcard/lfrfid`, the P4 converts between the
+configured FatFS code page and UTF-8 for all six FILE operations. On CP437
+media, for example, `Café` occupies four bytes on the card and five on
+the wire. A path that cannot round-trip returns INVALID_ARG before I/O.
+The list counts UTF-8 bytes when deciding whether an entry fits. An entry
+that cannot fit in the one-byte name length returns UNSUPPORTED for the
+page. Other directory trees keep their existing encoding.
 
 `FILE_LIST` retains path-only and legacy paged requests
 `[0][skip:u32 LE][path bytes]`, returning `[count:u16 LE][entries...]`.

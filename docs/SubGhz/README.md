@@ -827,14 +827,10 @@ validate antenna power, on-air timing or range. The longest pulse is 32,700 us,
 below the TX half-symbol limit. Native configured replay still requests the
 existing nominal +10 dBm; it has not been increased.
 
-The local Momentum/Flipper reference starts decoded TX on OK press and stops on
-release (`applications/main/subghz/views/transmitter.c`). Its RAW view ends the
-repeat request on release while letting the current file finish; Highboy retains
-its requested immediate PTT cancellation for both RAW and decoded files. RAW
-recording in the reference streams batches of 512 pulses to a temporary file.
-Highboy now follows that storage model, with explicit Save and bounded PSRAM
-rings for RX and TX. The hardware acquisition and stop timing remain different;
-this is not a claim of byte-for-byte identical peripheral behavior.
+Highboy starts decoded TX on OK press. Releasing OK requests immediate
+PTT cancellation for both RAW and decoded files. RAW recording streams
+batches to a temporary file with explicit Save and bounded PSRAM rings
+for RX and TX. Physical acquisition and stop timing require board checks.
 
 Host validation covers 131072 file pulses with exact signed duration/order and
 rewind, more than 1.3 million simulated RX pulses beyond the old time/block bounds,

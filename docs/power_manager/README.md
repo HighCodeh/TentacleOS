@@ -463,6 +463,31 @@ See [charger shutdown](../bq25896/README.md#manual-shutdown) for sequencing and
 host-test scope. The restart/shutdown hook additionally disables new automatic
 C5 recovery. See [bridge manager](../bridge_manager/README.md).
 
+Once the charger acknowledges the delayed cut, the power policy also closes
+[LF RFID admission](../rfid/README.md#architecture-and-ownership) until reboot.
+This happens before the outgoing screen closes. The final screen can
+remain powered via USB. The normal UI power timer now
+checks pending LF shutdown at most once per second, without reissuing the
+charger command. A pending owner keeps its reservation for cleanup. The
+[LF driver](../lf_rfid/README.md) checks the shutdown flag before reactivation,
+further RMT submissions and each new diagnostic wait. This is independent
+of the one-second UI retry. After the worker releases its reservation, the
+power task checks both digital LF outputs low. A high level or failure
+to read either output keeps the USB shutdown screen in the error state.
+A new field-off error produces a log, LED alert and notification. The same
+outstanding error does not repeat the alert. If the original timer was
+unavailable and cleanup is pending, the policy attempts to create that
+same timer once. A second allocation failure remains visible on USB.
+
+The normal storage unmount still runs immediately. If the RFID worker was
+active and unmount returned `ESP_ERR_INVALID_STATE`, the policy retries
+unmount once after that worker finishes, provided the card remains mounted.
+If the card has disappeared, unmount remains unconfirmed. The
+[USB screen](../ui/README.md#companion-power-off-handoff) reports pending
+cleanup or a failure and withholds the unplug prompt. The single retry
+never repeats a file mutation. Bridge or charger refusal leaves RFID
+admission unchanged. Sleep and normal screen changes also leave it open.
+
 ## Ethernet-sharing leases
 
 The [P4 sharing service](../ethernet_share/README.md) retains its no-sleep lease

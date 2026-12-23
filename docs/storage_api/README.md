@@ -146,13 +146,21 @@ errors, mixed EIO/ENOENT results, persistent faults, temp files and save failure
 
 ### Default Directory Structure
 
-On first boot, `tos_first_boot_setup()` creates the full directory tree on the SD card:
+On a normal boot with mounted storage, `tos_first_boot_setup()` reconciles
+the SD directory tree even when the setup marker already exists.
+`test_first_boot_retry.py` exercises the production directory list with
+simulated storage. It checks the order of `/sdcard/rfid` and its `assets`
+directory and injects failures at each path. The [RFID application](../rfid/README.md#persistent-files)
+can also recreate its root on a card mounted later. The optional
+[LF archive](../rfid/README.md#archive-on-microsd) in `/sdcard/lfrfid`
+is user-supplied. Setup leaves it alone.
 
 ```
 <mount_point>/
 ├── config/            - Modular .conf files (screen, wifi, ble, lora, system)
 ├── nfc/assets/        - NFC card data + protocol databases
-├── rfid/assets/       - RFID key data + protocol databases
+├── rfid/              - RFID records and signal reports
+│   └── assets/        - Reserved for protocol resources
 ├── subghz/assets/     - Sub-GHz captures + frequency lists
 ├── ir/assets/         - IR remote files + universal remotes DB
 ├── wifi/

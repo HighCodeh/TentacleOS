@@ -378,11 +378,14 @@ icon_coverflow=original
 icon_info=FFFFFF
 ```
 
-For existing themes without these fields, each load derives `icon_coverflow`
-from that theme's `border_accent` (the legacy default purple `834EC6` preserves original artwork) and `icon_info` from `text_main`, rather than
-retaining the previous theme's icon colors. No SD file is rewritten. The fallback
-also works with older flash assets after an application-only update; the explicit
-built-in palette fields are installed by an assets/full deployment.
+For themes without these fields, each load derives `icon_coverflow` from
+`border_accent`. The legacy default purple `834EC6` preserves original artwork.
+The default `icon_info` follows the [main text on black](#black-page-backgrounds).
+A dark `text_main` that resolves to white therefore gives the clock and SD
+indicator the same visible color. Explicit icon colors still take precedence,
+including black. No SD file is rewritten. The fallback works with older flash
+assets after an application-only update. An assets/full deployment installs
+the explicit built-in fields.
 
 Native theme selection and Companion BLE/USB/embedded WebUI use the same P4
 loader. Custom files can be uploaded/edited through the existing file protocol,
@@ -406,7 +409,7 @@ For `theme.json`, use `"border_selected": "00E676"` inside `colors`; built-in
 palette JSON accepts it on each theme. Six hexadecimal digits, optionally prefixed
 by `0x`, are required; black `000000` is an explicit value. Missing/malformed values
 are derived afresh from the loaded palette: legacy purple gets green, other
-palettes retain a highlight mixed from text and accent. A previous theme's custom
+palettes mix the resolved main text color with the accent. A previous theme's custom
 selection color is never retained accidentally. No existing SD theme is rewritten.
 The native selector and Companion SET_THEME use the same loader and supported
 screen rebuild; editing/uploading custom theme files uses existing Files controls.
@@ -936,8 +939,8 @@ status group fits the shared content bounds in both orientations; radio behavior
 is unchanged.
 The legacy unreferenced footer, spinner, chart, decorative Sub-GHz scope and
 `hb_signal` helpers have been removed after checking all source consumers,
-along with unreachable RFID mock-emulation/clone views. The active hardware read
-and explicit unsupported-action feedback remain unchanged.
+along with unreachable RFID mock-emulation/clone views. Native RFID now uses the shared asynchronous service for actual read, emulation
+and supported blank-tag programming; see [RFID](../rfid/README.md).
 
 `tools/highboy/tests/test_ui_components.py` exercises the production list,
 scrollbar, skin and file icons with real LVGL: long labels, all icon types, empty
@@ -1669,10 +1672,204 @@ with a suggested stem and an explicit extension hint. BACK cancels the name;
 Sub-GHz retains pending Read data in PSRAM and Read RAW data in a hidden temporary
 SD file until an explicit successful Save.
 Name conflicts are reported without replacing an existing destination. Missing
-Sub-GHz capture files no longer produce a false Saved confirmation. RFID read and
-manual-entry saves also request a name; this library still lasts only until reboot.
-Its records now belong to [rfid_store](../rfid_store/README.md); the screen uses
-a copied PSRAM snapshot and stable IDs for confirmed deletion.
+Sub-GHz capture files no longer produce a false Saved confirmation.
+
+Pinning RFID in Coverflow adds the application to Home. Opening that
+shortcut opens the RFID menu with the antenna idle, including after a
+visit from Files. The same worker checks or creates `/sdcard/rfid` once
+on entry after the screen and timer are ready. Failure shows a warning
+and leaves navigation available. Back detaches the storage check. A
+selection made during the check requires a fresh press after completion.
+Under `/sdcard/rfid`, Files sends `.rfid` entries directly to Load and
+opens `.raw` entries in the read-only statistics view after analysis and
+Continue. Under [`/sdcard/lfrfid`](../rfid/README.md#archive-on-microsd),
+Files opens record metadata or RAW statistics. The report focuses the
+filename for scrolling and identifies the archive on the next row.
+Back from any of these views returns to Files. Other directories keep
+their usual handling of `.raw` files. Files decodes the directory, list,
+grid and selection labels in the card's code page for both trees. It
+keeps the original bytes for opening entries and restoring the selection.
+RFID read and manual-entry saves propose an editable filename and persist complete native
+records under `/sdcard/rfid`. The shared worker confirms storage completion
+before changing the selected filename. The library includes existing
+subfolders and accepts mixed-case `.rfid` extensions. The first row in a
+subfolder opens the parent. A child starts on page one. Returning restores
+the parent's cursor after a successful scan and focuses the child if present.
+On a populated record or RAW page, Find in library accepts an exact filename including
+its extension or the name of a child folder. A successful search focuses
+the matching row without activating it. Previous page can restore an
+earlier page by looking up its last name. A failed search keeps the
+confirmed list, selection and parent history.
+A page that repeats the cursor, lists a hidden `assets` folder or offers
+a child beyond the 63-byte folder limit is invalid. A valid file can
+still be opened at that limit. Invalid file list returns to the last
+confirmed page with the previous selection. A malformed Info result shows No valid
+report. Continue or Back returns to the same record. Neither action
+automatically requests another page or report.
+A successful Load opens Record directly after validating the returned
+protocol and length. Returning home clears the library cache, including
+cursors from later root pages. A failed load from the library
+returns to the list on OK or to Saved files in the RFID menu on Back.
+Review, editing and deletion identify the relative path. The deletion
+prompt previews up to seven bytes from the open record. The Name style
+row selects Token, Date last, Date first, Words last or Words first before
+opening the Save editor. Date styles require a synchronized clock. Opening a
+record through Files returns there on Back. Files accepts any capitalization
+of the `rfid` and `lfrfid` directories on the microSD volume and blocks truncated names
+before descending into a folder or opening a record. Load and edit failures distinguish
+unsupported files, malformed content, invalid size and missing files.
+Parser errors show the original issue and line when available. An edit
+with a different protocol shows Protocol mismatch and the Key type line. Left
+opens File info for the submitted file. The previously confirmed record
+remains unchanged. Manufacturer labels preserve
+the canonical protocol names. The first row of Read or Add manually opens
+the two-page catalog. Left/Right also cycles protocols directly on that row.
+Only Read offers Automatic. On a manual protocol change Keep preserves
+entered data. The RFID home menu resets the reader but remembers the last
+manual protocol and clears record bytes. Live reading shows the ASK/PSK phase, signal
+and pending confirmation. Up, Down and taps on the activity card browse
+the last eight events. Advancing past either end restores the summary.
+An overwritten entry, a change of stage or a cleanup warning restores normal
+status. Stop and Back keep their original actions. Signal and candidate
+counts remain visible after a timeout or cancellation. After cleanup a successful read shows the protocol,
+display summary, stored length, phase counts and activity totals.
+The FDX-A summary includes the animal ID and parity status. The FDX-B
+summary keeps the ID on its own line in portrait so the temperature
+stays together below it. The number matches Details even when the
+`Animal` field there reads `No`. The Record details row scrolls the description when selected. A local
+edit regenerates it from the edited record. Retry or Left asks before
+starting another read. More, OK or Right opens the record. Back from the
+unsaved record restores the summary with the original counts. A locally
+changed record is labeled Edited record. Back from the summary asks before
+returning to the RFID menu. Keep is the default. A failed admission preserves
+the reading. A missing Retry touch button leaves the physical shortcut available.
+
+During Reading, [LED activity](../led/README.md#p4-ownership-and-feedback)
+uses a longer pulse on signal and a longer one again on confirmation.
+The screen and event history remain usable with brightness set to zero.
+Write and Emulate have a separate LED indication from preparation through
+confirmed radio close, even after leaving the screen. The screen distinguishes
+a busy worker from insufficient memory before admission, including when
+opening a record from Files. A result outside the accepted reader selection
+cannot replace the editor.
+Extra actions offers passive Detect external field and an idle Tune carrier
+editor. Explicit Start enables tuning for 15 s. Left/Right or OK/touch edits
+the target frequency and duty. Tap step selects direction and precision.
+Divider Q8 and High ticks change by one count in fine mode and ten in
+coarse mode. Increasing the divider lowers the target frequency. Est. Hz
+and Est. duty show the [timer model](../rfid/README.md#reader-phases-and-field-diagnostics)
+to four decimal places without changing the active sample. For example,
+counts 641 and 129 display 124804.9922 Hz and 50.3906% duty.
+Set Hz and Set duty reflect the requested settings of the last sample.
+Timer Hz and Timer duty show the quantized LEDC values. Pending stays
+visible until a window selected after the latest adjustment shows the
+requested pair, including after a quick change back to the previous setting.
+If the job finishes or is cancelled before that window, the result card
+warns that the last adjustment was not sampled. The Stop row
+shows the measured CL frequency. Stop or Back requests shutdown. Holding
+Left or Right repeats adjustments. Repeated OK and Back events do not start
+or stop jobs. If a measurement is inconsistent, the card shows `No valid report`.
+A detached worker retains its reservation until cleanup finishes.
+If the idle test detects a high control output, the result card shows
+`LF output high` and identifies GPIO2 and GPIO11 for inspection. Continue
+or Back returns to the previous menu without starting another measurement.
+Extra actions also offers ASK and PSK reads and two-second signal
+statistics with optional microSD text output. If a report name is taken,
+**Edit name** or OK restores the stem in the keyboard. Confirming a new name
+starts a new analysis in the same mode. Back returns to the selected action
+without activating the field. Analyze RAW file opens
+a browser for existing LF `.raw` files. Select a file and press
+Continue after completion for [statistics](../rfid/README.md#raw-file-statistics).
+For `.ask.raw` and `.psk.raw` files, both the statistics and File information
+screens offer **Analyze ASK + PSK** below the path. Select it with OK or
+touch. Progress identifies the file being checked. Continue opens both
+summaries. On a format or size error, File info opens the affected part.
+Back restores the selected row and leaves the antenna idle.
+Extra actions > [Search library](../rfid/README.md#search-library) searches
+record and RAW basenames across folders. OK or touch opens File actions
+for a result. Inspect the file, reveal it in Saved on microSD or the RAW
+browser, or analyze a RAW file. Show in folder highlights the selected
+file without opening it. Back from a report restores the selected match.
+Extra actions > [Browse archive](../rfid/README.md#archive-on-microsd)
+shows the first page of record and RAW filenames under `/sdcard/lfrfid`.
+New search filters that directory tree. The archive file menu offers File
+information and, for RAW files, Analyze RAW file. Back restores the page.
+In either RFID browser, Right or a long press on a file opens File actions.
+Select [File information](../rfid/README.md#file-information) and Continue
+for the path, format check, byte size and modification time. Scroll to the
+record line or RAW header offset on error. A recognized RAW header also
+shows its settings and the status of the unchecked body. Back returns
+to the actions, then to the same file selection. A format or size error
+during Load, Edit or RAW analysis also offers File info by touch or Left.
+The report returns to the originating page, including Files when it
+launched the job. Extra actions > New folder
+and File actions > [Move to folder](../rfid/README.md#organize-files) use
+relative paths. Rename file takes a basename including its extension.
+Delete file removes the file and its favorite. All three reviews show
+the source name and folder and start on Cancel. Back cancels the review.
+Use the final confirmation row to submit the change. These file actions
+are available for both record and RAW archives without opening them.
+Add to favorites opens the ordered [Favorites](../rfid/README.md#favorites)
+list with the selected file in focus. Extra actions > Favorites opens its
+first page. File actions includes Move up or Move down where available
+and Remove favorite. Back restores the selection or returns to Extra actions.
+Read EM4305 config starts one
+public settings inquiry only when selected. Continue opens the verified
+report or returns from an error. Add manually and RFID record offer Memory
+plan. This works with an empty hex editor and uses just the protocol.
+Details separates the stored bit count and frame length from the calculated
+tag layout. Reports scroll within the shared menu and fit the 20-row limit.
+The FDX-B country row shows the numeric code, both ISO abbreviations and
+the full name. An unassigned code keeps its number and shows Unknown.
+The ID row pairs at least three country digits with twelve national digits.
+Valid temperature codes appear in Celsius and Fahrenheit together.
+If the additional block flag is clear, the summary marks the value with
+a trailing `?`. Details shows `Extra data  No` and `Temp code` on adjacent
+rows. A parity or reserved-bit error gives `Unavailable`.
+Back restores the originating selection. Saved records
+support rename and confirmed edits. A saved record shows the scrolling filename
+and its protocol. In Record details the saved path and protocol label
+replace the protocol heading. OK or a tap on a row opens a popup with the
+bytes already in the editor. Closing it preserves the scroll position.
+Edit and Delete show the complete relative path and
+protocol label, then default to Cancel.
+File rows, rename text, confirmations and FDX-B country names support all
+128 extended CP437 characters through [RFID font data](../rfid/README.md#validation-and-delivery)
+embedded in the P4 application. A long row uses the original text to choose
+its font, even if the accent is outside the initially visible portion.
+The library can navigate up to 512 pages with a bounded PSRAM history. OK
+refreshes an empty library. A cancelled scan keeps the last confirmed page.
+The name editor shows the suffix it adds. For characters unsupported by the
+FatFS profile the screen suggests ASCII. On a Save or Rename collision,
+Edit name reopens the submitted stem. A storage error offers a card check
+instead. Returning to manual entry keeps the
+bytes and clears the saved filename.
+RFID activity shows the detected protocol, file action or
+readback result. The screen distinguishes an unsupported target, timeout
+and readback mismatch. A submitted or uncertain write warns that the tag may
+have changed. A lost ticket, contradictory completion or readback differing
+from the editor leaves the original record in place. Only a matching readback
+on an inactive, successful ticket counts as verified.
+A successful file change or verified write returns automatically
+after 1.5 seconds. Back returns immediately. OK allows early review or target
+selection. On deletion it opens the library. Only the native screen has this
+timer. After Save, Rename, Edit or a verified write of a saved record, the
+return to the built-in library looks up the confirmed basename. It focuses the file even if the new order has
+moved it to a different page. A folder substituted for the file is rejected.
+Errors and unverified results stay visible. Failed page requests preserve confirmed rows and the cursor.
+A failed refresh of an empty page marks it unavailable until a successful
+retry. The activity card distinguishes the directory scan limit from an
+error accessing the microSD library.
+The [RFID UI test](../../tools/highboy/tests/test_rfid_native_ui.py) uses the
+P4 theme loader, status widgets, clock font and icon assets. In both orientations
+it checks the menu, focus, field readings, failure card and timer preview with
+two simulated SD themes. It locates an accented filename on the second
+page next to a folder, checks the focus border and both label colors and
+verifies that the cursor allocation is released on exit. A queued Host Link theme change during passive field
+detection checks cancellation and return to the idle screen after a rebuild.
+The test simulates status readings, settings storage and navigation.
+See [native RFID](../rfid/README.md#native-navigation) for
+read/emulate/write flows, copied snapshots, cancellation and file deletion.
 NFC identification uses the contextual name editor. Successful NFC/IR saves update
 the result card's title to the chosen name. Saved NFC cards open explicit actions
 without a timed transition; the emulation picker retains their identity and name.
@@ -1878,6 +2075,22 @@ transport and power ownership before the screen consumes its one-shot request.
 using the same guarded shutdown as the native Power screen. A failed charger or
 bridge request leaves the Power screen usable and shows the native error. USB
 power can keep the final shutdown screen alive until the cable is removed.
+After an acknowledged power-off, the UI requests [LF shutdown](../rfid/README.md#architecture-and-ownership)
+for all clients before closing the application. The existing power timer
+handles pending cleanup at one-second intervals and alerts once per new
+field-off error. The [storage retry](../power_manager/README.md#v203-shutdown-and-c5-recovery)
+runs at most once after a busy unmount.
+
+While LF releases the field or the card, the USB screen asks the user to
+keep the cable connected. It reports a retry, missing timer or unconfirmed
+microSD unmount separately. The cable removal prompt requires successful
+LF shutdown and no pending or failed unmount. On battery power the screen
+shows the shutdown reason and the panel turns off after 1.6 s. Failure to
+allocate the display timer turns off the panel immediately. Neither screen
+claims that pending data was saved. The centered labels use the active
+theme. The [RFID LVGL runner](../../tools/highboy/tests/test_rfid_native_ui.py)
+checks the six states in both orientations and three palettes, including
+a deleted label and screen, label and display timer allocation failures.
 
 ### NFC configuration ownership
 

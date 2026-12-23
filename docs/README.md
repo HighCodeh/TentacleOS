@@ -101,8 +101,10 @@ below; in-tree READMEs point to it.
 | `power_manager` | [README.md](power_manager/README.md) - battery, USB input budget and power-state management service |
 | `qmi8658a` | [README.md](qmi8658a/README.md) - synchronized six-axis SPI driver |
 | `recovery` | [README.md](recovery/README.md)  |
+| `rfid` | [README.md](rfid/README.md) - native LF protocols, RMT, field detection, carrier tuning, signal reports, file metadata, search, folders, favorites, record and RAW file management, read-only RAW statistics, memory plans, public EM4305 settings, record details, emulation, programming and microSD files |
 | `rfid_store` | [README.md](rfid_store/README.md) - shared in-memory RFID session tags |
-| `rf_frontend` | [README.md](rf_frontend/README.md) - shared NFC/LF antenna and native RFID ownership |
+| `lf_rfid` | [README.md](lf_rfid/README.md) - native LF GPIO, LEDC, PCNT and RMT driver |
+| `rf_frontend` | [README.md](rf_frontend/README.md) - NFC/LF interlock, native RFID driver and reader service |
 | `sd_card` | [README.md](sd_card/README.md)  |
 | `security` | [README.md](security/README.md) - isolated paired security configuration and provisioning boundary |
 | `spi` | [README.md](spi/README.md)  |
@@ -121,4 +123,3 @@ below; in-tree READMEs point to it.
 | `tusb_desc` | [README.md](tusb_desc/README.md)  |
 | `ui` | [README.md](ui/README.md) [input-migration.md](ui/input-migration.md)  |
 | `wifi` | [README.md](wifi/README.md)  |
-| `ys_rfid2` | [README.md](ys_rfid2/README.md) - YS-RFID2 125 kHz RFID reader driver |

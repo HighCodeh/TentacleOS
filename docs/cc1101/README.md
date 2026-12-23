@@ -122,8 +122,8 @@ The custom bandwidth/rate/deviation/gain controls remain available.
 | FM952 | `CC1101_PRESET_2FSK_95KHZ` | 2-FSK | 541.67 kHz | 4.798 kBaud | 95.21 kHz |
 
 AM270, AM650, FM238 and FM476 use the modem register values from
-[Flipper Zero/Momentum's CC1101 profiles](https://github.com/Next-Flip/Momentum-Firmware/blob/d3f89dfe2ef6b01839201598e9be1590cba80322/lib/subghz/devices/cc1101_configs.c)
-(GPL-3.0). These are adapted register data, not an imported driver. Changing a
+the GPL-3.0 profiles in `lib/subghz/devices/cc1101_configs.c` at revision
+`d3f89dfe2ef6b01839201598e9be1590cba80322`. High Boy adapts the register data. Changing a
 preset resets the chip and restores modulation, rate, bandwidth, deviation,
 channel spacing, packet mode, FIFO/ADC retention, frequency compensation, AGC,
 front-end and WOR controls before calibration. In particular, AM270 uses
@@ -415,7 +415,7 @@ The supplied driver checkouts were consulted for comparison:
 
 - [SmartRC-CC1101-Driver-Lib](https://github.com/LSatan/SmartRC-CC1101-Driver-Lib/tree/de6757ef633b3e626dae5c7835cdb66ab53f9a1d): band-specific TEST0 and PA handling.
 - [esp-idf-cc1101](https://github.com/nopnop2002/esp-idf-cc1101/tree/1a8f0c7842828acb82b3e20127b60756ad03910f): ESP-IDF register configuration.
-- [Momentum](https://github.com/next-flip/momentum-firmware/tree/d3f89dfe2ef6b01839201598e9be1590cba80322): bounded calibration/state sequencing. Its board's RF-switch GPIO mapping is not used on High Boy.
+- The same GPL-3.0 reference also informed bounded calibration and state sequencing. High Boy uses its own RF-switch GPIO mapping.
 
 `python3 tools/subghz_api/test_subghz_api.py` compiles the production driver with
 explicit SPI/GPIO/clock fakes and address/undefined-behavior sanitizers. It checks

@@ -80,8 +80,10 @@ a fresh build. Without `--test`, the existing build behavior is unchanged.
 Tests automatically use the project's `.git/highboy-tools/tests` Python environment
 when prepared by setup; otherwise they validate the caller's Python environment
 (for example in CI). Node and native tools are resolved from PATH. UI/image tests additionally require `pypng`, `lz4`, `Pillow`
-and `numpy`. UI tests require the pinned LVGL dependency already resolved; a
-fresh checkout must prepare dependencies first. The gate checks Python imports, native libraries through `pkg-config`, and build
+and `numpy`. The UI suite uses the P4 managed copies of LVGL and cJSON.
+The [RFID UI test](../rfid/README.md#validation-and-delivery) uses cJSON
+to load the shipped palettes and simulated SD themes through the P4 loader.
+A fresh checkout must prepare dependencies first. The gate checks Python imports, native libraries through `pkg-config`, and build
 tools before starting suites. Homebrew library prefixes are exposed automatically
 without replacing explicit `PKG_CONFIG_PATH` entries. Missing dependencies stop
 the gate immediately and identify the Python interpreter in use. No test
@@ -187,7 +189,11 @@ different directories. Nested helpers inherit a shorter shutdown grace period
 (half of their parent's budget), so the UI owner can stop its isolated child
 group and remove its workspace before the outer runner escalates to SIGKILL.
 The wait loop and final cleanup share one deadline; cleanup does not restart
-the grace period after an interruption. The workspace regressions cover SIGINT
+the grace period after an interruption. On macOS, if the group leader has
+already exited and the kernel returns a permission error during teardown,
+the helper checks for group disappearance once after 20 ms. It never repeats
+the failed signal. Only a confirmed missing group permits cleanup to continue.
+The workspace regressions cover SIGINT
 and SIGTERM with a nested owner configured for a longer local timeout and a
 child ignoring both signals. A forced kill of the helper itself, power loss or OS
 crash cannot execute cleanup. Using `/tmp` also makes leftovers eligible for

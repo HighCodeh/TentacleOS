@@ -41,7 +41,7 @@ not the product string, can trigger macOS Keyboard Setup Assistant.
 |-------|-------|
 | USB Version | 2.0 (`bcdUSB` `0x0200`) |
 | Vendor ID | `0xCAFE` |
-| Product ID | `0x4004` (CDC), `0x4001` (HID), `0x4005` (Storage) |
+| Product ID | `0x4004` (CDC), `0x4001` (HID), `0x4002` (optional voice), `0x4005` (Storage), `0x4006` (Authenticator) |
 | Device Class | Miscellaneous / Common / IAD (`TUSB_CLASS_MISC`) - required so the host groups the CDC interfaces |
 | Configurations | 1 |
 
@@ -282,8 +282,10 @@ USB dependencies now use compatible ranges (`esp_tinyusb ^2.4.0`,
 `tinyusb ^0.21.0`); the Component Manager resolved 2.4.0 and 0.21.0~2 during
 validation. `idf.py update-dependencies` refreshes an existing local lockfile.
 
-Storage has PID `0x4005`, separate from CDC `0x4004`, HID/CDC `0x4001` and optional voice
-`0x4002`, so host descriptor caches do not mix the layouts. Manufacturer/product
+Storage has PID `0x4005`, separate from CDC `0x4004`, HID/CDC `0x4001`,
+optional voice `0x4002` and Authenticator `0x4006`, so host descriptor caches
+do not mix the layouts. [Companion clients](../host_link/app-guide.md#11-usb-cdc-acm)
+exclude Storage because its CDC port only carries logs. Manufacturer/product
 remain Highboy. The serial is the factory MAC rendered as twelve hexadecimal
 digits. A device qualifier is supplied explicitly, and Other Speed Configuration
 uses the active interface layout with opposite-speed bulk packet sizes and
