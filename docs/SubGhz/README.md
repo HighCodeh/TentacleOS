@@ -616,10 +616,13 @@ power, sensitivity, gap-free RAW acquisition or superiority to Flipper hardware.
 ## Protocol codecs
 
 The native registry delegates to the [RogueMaster codec component](../flipper_subghz/README.md).
-It includes all 68 non-RAW catalog entries, plus the existing native continuous
-RAW recorder/replayer. The old RCSwitch implementation and legacy fixed-code
-plugins have been removed. Exact upstream names are used for decoding, display,
-serialization and replay. RX-only codecs expose no native encoder.
+An ordered list binds each exact file name to its decoder and optional encoder.
+One ordered registry serves native Read and Send, the app ABI, console and
+Host Link. It covers 68 named protocols alongside streaming RAW. RX-only
+protocols expose no encoder. `subghz_protocol_registry_encode_fields()` prepares
+decoded file pulses. `subghz_protocol_registry_describe()` formats the same
+fields without generating pulses. Both use the existing radio-independent
+workspace. File names, protocol identifiers and presets stay compatible.
 
 Protocol-specific serialized fields are retained alongside the full textual Key;
 `raw_value` is only the low 32-bit summary for the existing app ABI. Native files

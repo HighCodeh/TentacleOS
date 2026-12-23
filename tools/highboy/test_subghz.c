@@ -187,12 +187,12 @@ static void test_catalog(void) {
   flipper_subghz_result_t result;
   const char *fields = "Protocol: Hormann HSM\nBit: 44\nKey: 00 00 0F E0 DE F0 12 33\n";
   size_t count = 0;
-  assert(flipper_subghz_encode(fields, pulses, 2048, &count) == ESP_OK);
+  assert(subghz_protocol_registry_encode_fields(fields, pulses, 2048, &count) == ESP_OK);
   assert(flipper_subghz_decode_named("Hormann HSM", pulses, count, &result) == ESP_OK);
   assert(result.bits == 44 && result.key == UINT64_C(0xFE0DEF01233));
   assert(strstr(result.fields, "Key: 00 00 0F E0 DE F0 12 33") != NULL);
   const char *wide = "Protocol: Hormann BiSecur\nBit: 176\nKey: 50 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 10 11 12 13 14 15\n";
-  assert(flipper_subghz_encode(wide, pulses, 2048, &count) == ESP_OK && count > 176);
+  assert(subghz_protocol_registry_encode_fields(wide, pulses, 2048, &count) == ESP_OK && count > 176);
   subghz_data_t data = {.protocol_name = "Hormann BiSecur", .bit_count = 176};
   snprintf(data.protocol_fields, sizeof(data.protocol_fields), "%s", wide);
   assert(subghz_protocol_serialize_decoded(&data, TEST_FREQUENCY_HZ, 0, s_capture, sizeof(s_capture)) > 0);
@@ -593,12 +593,12 @@ static void test_flipper_princeton_timing(void) {
   char description[SUBGHZ_REPLAY_DETAILS_SIZE];
   const char *details_fixture = "Protocol: Princeton\nBit: 24\n"
       "Key: 00 00 00 00 00 55 55 03\nTE: 465\nGuard_time: 31\n";
-  assert(flipper_subghz_describe(details_fixture, description, sizeof(description)) == ESP_OK);
+  assert(subghz_protocol_registry_describe(details_fixture, description, sizeof(description)) == ESP_OK);
   assert(strstr(description, "Key:0x00555503"));
   assert(strstr(description, "Yek:0x00C0AAAA"));
   assert(strstr(description, "Sn:0x05555 Btn:03 (8b)"));
   assert(strstr(description, "Te:465us  GT:Te*31"));
-  assert(flipper_subghz_describe(details_fixture, description, 4) == ESP_ERR_INVALID_SIZE);
+  assert(subghz_protocol_registry_describe(details_fixture, description, 4) == ESP_ERR_INVALID_SIZE);
   assert(description[0] == '\0');
   size_t header_length = strlen(s_capture);
   assert(replay_fixture("flipper_princeton") == ESP_OK);

@@ -14,7 +14,6 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "subghz_protocol_serializer.h"
-#include "flipper_subghz.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -423,7 +422,7 @@ esp_err_t subghz_protocol_parse_capture(const char *content,
     if (!parse_metadata(content, FREQ_KEY, UINT32_MAX, &frequency) ||
         (has_field(content, "Preset:") && !parse_preset(content, &preset)))
       return ESP_ERR_INVALID_ARG;
-    esp_err_t error = flipper_subghz_encode(content, out_pulses, capacity, &count);
+    esp_err_t error = subghz_protocol_registry_encode_fields(content, out_pulses, capacity, &count);
     if (error != ESP_OK)
       return error;
   }

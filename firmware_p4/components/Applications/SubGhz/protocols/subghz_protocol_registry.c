@@ -88,351 +88,93 @@ static size_t encode(const subghz_data_t *data, int32_t *pulses, size_t capacity
     text = fields;
   }
   size_t count = 0;
-  return flipper_subghz_encode(text, pulses, capacity, &count) == ESP_OK ? count : 0;
-}
-
-static bool decode_0(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("GateTX", pulses, count, out_data);
-}
-
-static bool decode_1(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("KeeLoq", pulses, count, out_data);
-}
-
-static bool decode_2(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Nice FLO", pulses, count, out_data);
-}
-
-static bool decode_3(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("CAME", pulses, count, out_data);
-}
-
-static bool decode_4(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Prastel", pulses, count, out_data);
-}
-
-static bool decode_5(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Faac SLH", pulses, count, out_data);
-}
-
-static bool decode_6(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Nice FloR-S", pulses, count, out_data);
-}
-
-static bool decode_7(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("CAME TWEE", pulses, count, out_data);
-}
-
-static bool decode_8(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("CAME Atomo", pulses, count, out_data);
-}
-
-static bool decode_9(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Nero Sketch", pulses, count, out_data);
-}
-
-static bool decode_10(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("iDo 117/111", pulses, count, out_data);
-}
-
-static bool decode_11(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Hormann HSM", pulses, count, out_data);
-}
-
-static bool decode_12(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Nero Radio", pulses, count, out_data);
-}
-
-static bool decode_13(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Somfy Telis", pulses, count, out_data);
-}
-
-static bool decode_14(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Somfy Keytis", pulses, count, out_data);
-}
-
-static bool decode_15(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Princeton", pulses, count, out_data);
-}
-
-static bool decode_16(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Linear", pulses, count, out_data);
-}
-
-static bool decode_17(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Security+ 2.0", pulses, count, out_data);
-}
-
-static bool decode_18(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Security+ 1.0", pulses, count, out_data);
-}
-
-static bool decode_19(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("MegaCode", pulses, count, out_data);
-}
-
-static bool decode_20(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Holtek", pulses, count, out_data);
-}
-
-static bool decode_21(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Cham_Code", pulses, count, out_data);
-}
-
-static bool decode_22(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Power Smart", pulses, count, out_data);
-}
-
-static bool decode_23(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Marantec", pulses, count, out_data);
-}
-
-static bool decode_24(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("BETT", pulses, count, out_data);
-}
-
-static bool decode_25(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Doitrand", pulses, count, out_data);
-}
-
-static bool decode_26(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Phoenix_V2", pulses, count, out_data);
-}
-
-static bool decode_27(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Honeywell Sec", pulses, count, out_data);
-}
-
-static bool decode_28(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Honeywell", pulses, count, out_data);
-}
-
-static bool decode_29(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Magellan", pulses, count, out_data);
-}
-
-static bool decode_30(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Intertechno_V3", pulses, count, out_data);
-}
-
-static bool decode_31(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Clemsa", pulses, count, out_data);
-}
-
-static bool decode_32(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Ansonic", pulses, count, out_data);
-}
-
-static bool decode_33(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("SMC5326", pulses, count, out_data);
-}
-
-static bool decode_34(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Holtek_HT12X", pulses, count, out_data);
-}
-
-static bool decode_35(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("LinearDelta3", pulses, count, out_data);
-}
-
-static bool decode_36(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Dooya", pulses, count, out_data);
-}
-
-static bool decode_37(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Alutech AT-4N", pulses, count, out_data);
-}
-
-static bool decode_38(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("KingGates Stylo4k", pulses, count, out_data);
-}
-
-static bool decode_39(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("BinRAW", pulses, count, out_data);
-}
-
-static bool decode_40(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Mastercode", pulses, count, out_data);
-}
-
-static bool decode_41(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("X10", pulses, count, out_data);
-}
-
-static bool decode_42(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Hormann BiSecur", pulses, count, out_data);
-}
-
-static bool decode_43(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Legrand", pulses, count, out_data);
-}
-
-static bool decode_44(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Dickert_MAHS", pulses, count, out_data);
-}
-
-static bool decode_45(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("GangQi", pulses, count, out_data);
-}
-
-static bool decode_46(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Marantec24", pulses, count, out_data);
-}
-
-static bool decode_47(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Hollarm", pulses, count, out_data);
-}
-
-static bool decode_48(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Hay21", pulses, count, out_data);
-}
-
-static bool decode_49(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Revers_RB2", pulses, count, out_data);
-}
-
-static bool decode_50(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Feron", pulses, count, out_data);
-}
-
-static bool decode_51(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Roger", pulses, count, out_data);
-}
-
-static bool decode_52(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Elplast", pulses, count, out_data);
-}
-
-static bool decode_53(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Treadmill37", pulses, count, out_data);
-}
-
-static bool decode_54(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Beninca ARC", pulses, count, out_data);
-}
-
-static bool decode_55(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Jarolift", pulses, count, out_data);
-}
-
-static bool decode_56(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Ditec GOL4", pulses, count, out_data);
-}
-
-static bool decode_57(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Doorbell32", pulses, count, out_data);
-}
-
-static bool decode_58(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("KeyFinder", pulses, count, out_data);
-}
-
-static bool decode_59(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("KeyFinder2", pulses, count, out_data);
-}
-
-static bool decode_60(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Nord ICE", pulses, count, out_data);
-}
-
-static bool decode_61(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Allstar Firefly", pulses, count, out_data);
-}
-
-static bool decode_62(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Telcoma/Cardin EDGE", pulses, count, out_data);
-}
-
-static bool decode_63(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Cardin S508", pulses, count, out_data);
-}
-
-static bool decode_64(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Freezer", pulses, count, out_data);
-}
-
-static bool decode_65(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Faac TM", pulses, count, out_data);
-}
-
-static bool decode_66(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("Proteco", pulses, count, out_data);
-}
-
-static bool decode_67(const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  return decode_named("BelKorn", pulses, count, out_data);
-}
-
-static const subghz_protocol_t REGISTERED_PROTOCOLS[] = {
-    {"GateTX", decode_0, encode},
-    {"KeeLoq", decode_1, encode},
-    {"Nice FLO", decode_2, encode},
-    {"CAME", decode_3, encode},
-    {"Prastel", decode_4, encode},
-    {"Faac SLH", decode_5, encode},
-    {"Nice FloR-S", decode_6, encode},
-    {"CAME TWEE", decode_7, encode},
-    {"CAME Atomo", decode_8, encode},
-    {"Nero Sketch", decode_9, encode},
-    {"iDo 117/111", decode_10, NULL},
-    {"Hormann HSM", decode_11, encode},
-    {"Nero Radio", decode_12, encode},
-    {"Somfy Telis", decode_13, encode},
-    {"Somfy Keytis", decode_14, encode},
-    {"Princeton", decode_15, encode},
-    {"Linear", decode_16, encode},
-    {"Security+ 2.0", decode_17, encode},
-    {"Security+ 1.0", decode_18, encode},
-    {"MegaCode", decode_19, encode},
-    {"Holtek", decode_20, encode},
-    {"Cham_Code", decode_21, encode},
-    {"Power Smart", decode_22, encode},
-    {"Marantec", decode_23, encode},
-    {"BETT", decode_24, encode},
-    {"Doitrand", decode_25, encode},
-    {"Phoenix_V2", decode_26, encode},
-    {"Honeywell Sec", decode_27, encode},
-    {"Honeywell", decode_28, encode},
-    {"Magellan", decode_29, encode},
-    {"Intertechno_V3", decode_30, encode},
-    {"Clemsa", decode_31, encode},
-    {"Ansonic", decode_32, encode},
-    {"SMC5326", decode_33, encode},
-    {"Holtek_HT12X", decode_34, encode},
-    {"LinearDelta3", decode_35, encode},
-    {"Dooya", decode_36, encode},
-    {"Alutech AT-4N", decode_37, encode},
-    {"KingGates Stylo4k", decode_38, encode},
-    {"BinRAW", decode_39, encode},
-    {"Mastercode", decode_40, encode},
-    {"X10", decode_41, NULL},
-    {"Hormann BiSecur", decode_42, encode},
-    {"Legrand", decode_43, encode},
-    {"Dickert_MAHS", decode_44, encode},
-    {"GangQi", decode_45, encode},
-    {"Marantec24", decode_46, encode},
-    {"Hollarm", decode_47, encode},
-    {"Hay21", decode_48, encode},
-    {"Revers_RB2", decode_49, encode},
-    {"Feron", decode_50, encode},
-    {"Roger", decode_51, encode},
-    {"Elplast", decode_52, encode},
-    {"Treadmill37", decode_53, encode},
-    {"Beninca ARC", decode_54, encode},
-    {"Jarolift", decode_55, encode},
-    {"Ditec GOL4", decode_56, encode},
-    {"Doorbell32", decode_57, encode},
-    {"KeyFinder", decode_58, encode},
-    {"KeyFinder2", decode_59, encode},
-    {"Nord ICE", decode_60, encode},
-    {"Allstar Firefly", decode_61, encode},
-    {"Telcoma/Cardin EDGE", decode_62, encode},
-    {"Cardin S508", decode_63, NULL},
-    {"Freezer", decode_64, encode},
-    {"Faac TM", decode_65, encode},
-    {"Proteco", decode_66, encode},
-    {"BelKorn", decode_67, encode},
-};
+  return subghz_protocol_registry_encode_fields(text, pulses, capacity, &count) == ESP_OK ? count
+                                                                                          : 0;
+}
+
+// Order is observable when multiple protocols recognize the same pulse train.
+#define PROTOCOLS(ENTRY)                                       \
+  ENTRY(gate_tx, "GateTX", false, encode)                      \
+  ENTRY(keeloq, "KeeLoq", true, encode)                        \
+  ENTRY(nice_flo, "Nice FLO", false, encode)                   \
+  ENTRY(came, "CAME", false, encode)                           \
+  ENTRY(prastel, "Prastel", true, encode)                      \
+  ENTRY(faac_slh, "Faac SLH", true, encode)                    \
+  ENTRY(nice_flor_s, "Nice FloR-S", true, encode)              \
+  ENTRY(came_twee, "CAME TWEE", false, encode)                 \
+  ENTRY(came_atomo, "CAME Atomo", true, encode)                \
+  ENTRY(nero_sketch, "Nero Sketch", false, encode)             \
+  ENTRY(ido, "iDo 117/111", true, NULL)                        \
+  ENTRY(hormann, "Hormann HSM", false, encode)                 \
+  ENTRY(nero_radio, "Nero Radio", false, encode)               \
+  ENTRY(somfy_telis, "Somfy Telis", true, encode)              \
+  ENTRY(somfy_keytis, "Somfy Keytis", true, encode)            \
+  ENTRY(princeton, "Princeton", false, encode)                 \
+  ENTRY(linear, "Linear", false, encode)                       \
+  ENTRY(secplus_v2, "Security+ 2.0", true, encode)             \
+  ENTRY(secplus_v1, "Security+ 1.0", true, encode)             \
+  ENTRY(megacode, "MegaCode", false, encode)                   \
+  ENTRY(holtek, "Holtek", false, encode)                       \
+  ENTRY(chamb_code, "Cham_Code", false, encode)                \
+  ENTRY(power_smart, "Power Smart", false, encode)             \
+  ENTRY(marantec, "Marantec", false, encode)                   \
+  ENTRY(bett, "BETT", false, encode)                           \
+  ENTRY(doitrand, "Doitrand", false, encode)                   \
+  ENTRY(phoenix_v2, "Phoenix_V2", true, encode)                \
+  ENTRY(honeywell, "Honeywell Sec", false, encode)             \
+  ENTRY(honeywell_wdb, "Honeywell", false, encode)             \
+  ENTRY(magellan, "Magellan", false, encode)                   \
+  ENTRY(intertechno_v3, "Intertechno_V3", false, encode)       \
+  ENTRY(clemsa, "Clemsa", false, encode)                       \
+  ENTRY(ansonic, "Ansonic", false, encode)                     \
+  ENTRY(smc5326, "SMC5326", false, encode)                     \
+  ENTRY(holtek_th12x, "Holtek_HT12X", false, encode)           \
+  ENTRY(linear_delta3, "LinearDelta3", false, encode)          \
+  ENTRY(dooya, "Dooya", false, encode)                         \
+  ENTRY(alutech_at_4n, "Alutech AT-4N", true, encode)          \
+  ENTRY(kinggates_stylo_4k, "KingGates Stylo4k", true, encode) \
+  ENTRY(bin_raw, "BinRAW", false, encode)                      \
+  ENTRY(mastercode, "Mastercode", false, encode)               \
+  ENTRY(x10, "X10", true, NULL)                                \
+  ENTRY(hormann_bisecur, "Hormann BiSecur", true, encode)      \
+  ENTRY(legrand, "Legrand", false, encode)                     \
+  ENTRY(dickert_mahs, "Dickert_MAHS", false, encode)           \
+  ENTRY(gangqi, "GangQi", false, encode)                       \
+  ENTRY(marantec24, "Marantec24", false, encode)               \
+  ENTRY(hollarm, "Hollarm", false, encode)                     \
+  ENTRY(hay21, "Hay21", true, encode)                          \
+  ENTRY(revers_rb2, "Revers_RB2", false, encode)               \
+  ENTRY(feron, "Feron", false, encode)                         \
+  ENTRY(roger, "Roger", false, encode)                         \
+  ENTRY(elplast, "Elplast", false, encode)                     \
+  ENTRY(treadmill37, "Treadmill37", false, encode)             \
+  ENTRY(beninca_arc, "Beninca ARC", true, encode)              \
+  ENTRY(jarolift, "Jarolift", true, encode)                    \
+  ENTRY(ditec_gol4, "Ditec GOL4", true, encode)                \
+  ENTRY(doorbell32, "Doorbell32", false, encode)               \
+  ENTRY(keyfinder, "KeyFinder", false, encode)                 \
+  ENTRY(keyfinder2, "KeyFinder2", false, encode)               \
+  ENTRY(nord_ice, "Nord ICE", false, encode)                   \
+  ENTRY(allstar_firefly, "Allstar Firefly", false, encode)     \
+  ENTRY(telcoma_edge, "Telcoma/Cardin EDGE", false, encode)    \
+  ENTRY(cardin_s508, "Cardin S508", true, NULL)                \
+  ENTRY(freezer, "Freezer", false, encode)                     \
+  ENTRY(faac_tm, "Faac TM", false, encode)                     \
+  ENTRY(proteco, "Proteco", false, encode)                     \
+  ENTRY(belkorn, "BelKorn", true, encode)
+
+#define DECLARE_CODEC(id, label, dynamic, encoder)                                        \
+  static bool decode_##id(const int32_t *pulses, size_t count, subghz_data_t *out_data) { \
+    return decode_named(label, pulses, count, out_data);                                  \
+  }
+PROTOCOLS(DECLARE_CODEC)
+#undef DECLARE_CODEC
+
+#define REGISTER_CODEC(id, label, dynamic, encoder) {label, decode_##id, encoder},
+
+static const subghz_protocol_t REGISTERED_PROTOCOLS[] = {PROTOCOLS(REGISTER_CODEC)};
+#undef REGISTER_CODEC
+#undef PROTOCOLS
 #define REGISTERED_PROTOCOLS_COUNT (sizeof(REGISTERED_PROTOCOLS) / sizeof(REGISTERED_PROTOCOLS[0]))
 
 void subghz_protocol_registry_init(void) {}
@@ -462,6 +204,17 @@ size_t subghz_protocol_registry_encode(const char *name,
       strcmp(name, data->protocol_name) != 0)
     return 0;
   return protocol->encode(data, out, capacity);
+}
+
+esp_err_t subghz_protocol_registry_encode_fields(const char *fields,
+                                                 int32_t *pulses,
+                                                 size_t capacity,
+                                                 size_t *out_count) {
+  return flipper_subghz_encode(fields, pulses, capacity, out_count);
+}
+
+esp_err_t subghz_protocol_registry_describe(const char *fields, char *out_text, size_t capacity) {
+  return flipper_subghz_describe(fields, out_text, capacity);
 }
 
 bool subghz_protocol_registry_selftest(char *report, size_t report_len) {

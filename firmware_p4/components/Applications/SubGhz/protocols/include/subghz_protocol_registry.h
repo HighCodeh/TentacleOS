@@ -16,6 +16,8 @@
 #ifndef SUBGHZ_PROTOCOL_REGISTRY_H
 #define SUBGHZ_PROTOCOL_REGISTRY_H
 
+#include "esp_err.h"
+
 #include "subghz_protocol_decoder.h"
 
 #ifdef __cplusplus
@@ -49,7 +51,7 @@ const subghz_protocol_t *subghz_protocol_registry_get_by_name(const char *name);
 
 /**
  * @brief Encode a decoded signal back to pulse timings via the named protocol's
- *        encoder. Uses exact RogueMaster protocol names.
+ *        encoder. Uses exact .sub protocol names.
  *
  * @param name       Exact protocol name.
  * @param data       Decoded values to encode (bit_count, raw_value, name).
@@ -61,6 +63,13 @@ size_t subghz_protocol_registry_encode(const char *name,
                                        const subghz_data_t *data,
                                        int32_t *out,
                                        size_t max_count);
+
+// Prepare a decoded .sub file in memory. No radio access or persistent updates.
+esp_err_t subghz_protocol_registry_encode_fields(const char *fields,
+                                                 int32_t *pulses,
+                                                 size_t capacity,
+                                                 size_t *out_count);
+esp_err_t subghz_protocol_registry_describe(const char *fields, char *out_text, size_t capacity);
 
 /**
  * @brief Offline Princeton encode/decode smoke test. No radio transmission.
