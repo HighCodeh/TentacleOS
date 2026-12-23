@@ -47,6 +47,8 @@
 #include "host_link_ethernet.h"
 #include "host_link_wallpaper.h"
 #include "host_link_rfid_store.h"
+#include "host_link_rfid.h"
+#include "rfid_service.h"
 #include "host_link_nfc_store.h"
 #include "host_link_nfc_mutation.h"
 #include "host_link_nfc_protocol.h"
@@ -332,7 +334,7 @@ bool host_link_peripherals_are_idle(void) {
          !host_nfc_mutation_is_active() && !host_nfc_protocol_is_active() &&
          !host_apdu_is_active() && !host_emv_is_active() && !host_nfc_config_is_active() &&
          !host_nfc_dictionary_is_active() && !host_nfc_p2p_is_active() &&
-         !host_nfc_catalog_is_active();
+         !host_nfc_catalog_is_active() && !rfid_service_is_active();
 }
 
 bool host_link_operations_are_idle(void) {
@@ -447,6 +449,7 @@ static void teardown_session(void) {
   host_subghz_stop();
   host_lora_stop();
   host_lora_lab_stop();
+  host_rfid_disconnect();
   host_rf_stop();
   host_usb_route_stop();
 }
@@ -809,6 +812,20 @@ static void process_frame(const uint8_t *frame, size_t total) {
                                  .capacity = sizeof(scratch)};
     uint8_t status = host_nfc_store_handle(&request);
     send_resp(category, op, status, scratch, request.out_length);
+    return;
+  }
+  if (cmd >= SPI_ID_RFID_START && cmd <= SPI_ID_RFID_TIMER) {
+    host_rf_request_t request = {.command = cmd,
+                                 .payload = payload,
+                                 .length = plen16,
+                                 .out = scratch,
+                                 .capacity = sizeof(scratch)};
+    uint8_t status = host_rfid_handle(&request);
+    send_resp(category, op, status, scratch, request.out_length);
+    return;
+  }
+  if ((category == SPI_CAT_NFC || category == SPI_CAT_RFID) && rfid_service_is_active()) {
+    send_resp(category, op, SPI_STATUS_BUSY, NULL, 0);
     return;
   }
   if (cmd == SPI_ID_RFID_STORE_LIST || cmd == SPI_ID_RFID_STORE_ADD ||

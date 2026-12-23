@@ -18,14 +18,22 @@
 
 #include <stdbool.h>
 
+#include "lvgl.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/** @brief Open the RFID menu screen. */
+/** @brief Open the RFID menu and check the microSD library asynchronously without RF. */
 void ui_rfid_menu_open(void);
 
-/** @brief Stop a pending LF read and force the 125 kHz field off. */
+/** @brief Open a library entry or inspect an archive entry from Files without starting RF. */
+bool ui_rfid_menu_open_file(const char *folder, const char *entry, bool is_archive);
+
+/** @brief Apply the shared extended alphabet to labels with non-ASCII text. */
+void ui_rfid_menu_apply_text_font(lv_obj_t *root, const char *text);
+
+/** @brief Detach the screen and request asynchronous cleanup of its pending operation. */
 void ui_rfid_menu_stop(void);
 
 #ifdef __cplusplus

@@ -44,6 +44,7 @@
 #include "esp_log.h"
 
 #include "led_control.h"
+#include "rfid_file.h"
 #include "spi_protocol.h"
 
 static const char *TAG = "HOST_LINK_FILES";
@@ -55,6 +56,7 @@ static const char *TAG = "HOST_LINK_FILES";
 #define FILE_PAGE_WITH_STATE  1
 #define FILE_PAGE_STATE_SIZE  1
 #define FILE_STAT_SIZE        6
+#define FILE_NAME_CAPACITY    (UINT8_MAX + 1U)
 
 // Filesystem roots the companion may touch. Anything else is rejected.
 static const char *const ALLOWED_ROOTS[] = {"/assets", "/littlefs", "/sdcard"};
@@ -88,6 +90,8 @@ static bool path_ok(const uint8_t *src, uint16_t src_len, char *out, size_t out_
   for (size_t i = 0; i < sizeof(ALLOWED_ROOTS) / sizeof(ALLOWED_ROOTS[0]); i++) {
     size_t rlen = strlen(ALLOWED_ROOTS[i]);
     if (strncmp(out, ALLOWED_ROOTS[i], rlen) == 0 && (out[rlen] == '\0' || out[rlen] == '/')) {
+      if (rfid_file_relative_path(out, NULL))
+        return rfid_file_path_to_vfs(out, out_cap) == ESP_OK;
       return true;
     }
   }
@@ -111,6 +115,7 @@ static uint8_t do_list(const char *path,
   uint16_t off = header_size;
   uint16_t count = 0;
   bool has_more = false;
+  bool is_rfid = rfid_file_relative_path(path, NULL) != NULL;
   struct dirent *e;
   while ((e = readdir(dir)) != NULL) {
     if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
@@ -119,7 +124,7 @@ static uint8_t do_list(const char *path,
       skip--;
       continue;
     }
-    uint8_t nlen = (uint8_t)strnlen(e->d_name, 255);
+    const char *name = e->d_name;
     char full[FILE_PATH_MAX + 260]; // path + '/' + entry name, no truncation
     struct stat st = {0};
     snprintf(full, sizeof(full), "%s/%s", path, e->d_name);
@@ -128,6 +133,15 @@ static uint8_t do_list(const char *path,
       return SPI_STATUS_ERROR;
     }
 
+    if (is_rfid) {
+      // Reuse the stat buffer so page limits count UTF-8 bytes without another stack buffer.
+      if (rfid_file_from_vfs(e->d_name, full, FILE_NAME_CAPACITY) != ESP_OK) {
+        closedir(dir);
+        return SPI_STATUS_UNSUPPORTED;
+      }
+      name = full;
+    }
+    uint8_t nlen = (uint8_t)strnlen(name, UINT8_MAX);
     uint16_t entry_len = (uint16_t)(1 + 4 + 1 + nlen);
     if ((uint32_t)off + entry_len > cap) {
       has_more = true;
@@ -137,7 +151,7 @@ static uint8_t do_list(const char *path,
     wr_u32(out + off, (uint32_t)st.st_size);
     off += 4;
     out[off++] = nlen;
-    memcpy(out + off, e->d_name, nlen);
+    memcpy(out + off, name, nlen);
     off += nlen;
     count++;
   }

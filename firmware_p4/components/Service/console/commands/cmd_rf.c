@@ -16,6 +16,7 @@
 #include "console_service.h"
 #include "nfc_protocol_service.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,13 +26,17 @@
 #include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_console.h"
+#include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "highboy_nfc.h"
+#include "led_control.h"
 #include "lf_rfid.h"
+#include "rfid_reader.h"
+#include "cmd_rfid_native.h"
 #include "lora_lab.h"
 #include "lora_session.h"
 #include "mf_classic_emu.h"
@@ -52,12 +57,22 @@
 #include "sx1262_hal.h"
 #include "sx1262_regs.h"
 
+static const char *TAG = "CMD_RF";
+
 #define LF_DEFAULT_MEASURE_MS    50U
+#define LF_DEFAULT_LISTEN_MS     100U
+#define LF_BENCH_LISTEN_MS       30U
+#define LF_TEST_SETTLE_MS        5U
+#define LF_SWEEP_SETTLE_MS       3U
+#define LF_SWEEP_START_HZ        118000U
+#define LF_SWEEP_END_HZ          132000U
+#define LF_SWEEP_STEP_HZ         1000U
+#define LF_SWEEP_WINDOW_MS       20U
+#define LF_MOD_TEST_RATE_HZ      1953U
+#define LF_MOD_TEST_MS           500U
 #define LF_DEFAULT_READ_MS       150U
 #define LF_DEFAULT_WATCH_S       10U
 #define LF_MAX_WATCH_S           60U
-#define LF_MOD_TEST_RATE_HZ      1953U
-#define LF_MOD_TEST_MS           500U
 #define NFC_MEASURE_DELAY_MS     10U
 #define CC1101_DEFAULT_TEST_HZ   433920000U
 #define CC1101_MAX_TEST_MS       60000U
@@ -1479,9 +1494,13 @@ static int cmd_cc1101(int argc, char **argv) {
 }
 
 static void print_lf_report(const lf_rfid_field_report_t *r) {
+  const char *state = r->carrier_present ? "LOCKED" : "NO CARRIER FEEDBACK";
+  if (!r->field_active && r->measured_hz) {
+    state = lf_rfid_external_field_present(r->measured_hz) ? "PRESENT" : "OUT OF BAND";
+  }
   printf("LF field: %s, source=%s reference=%lu Hz generated=%lu Hz "
          "measured=%lu Hz\n",
-         r->carrier_present ? "LOCKED" : "NO CARRIER FEEDBACK",
+         state,
          r->field_active ? "High Boy" : "external/passive",
          (unsigned long)r->requested_hz,
          (unsigned long)r->generated_hz,
@@ -1493,6 +1512,8 @@ static void print_lf_report(const lf_rfid_field_report_t *r) {
          (unsigned long)r->carrier_edges,
          (unsigned long)r->data_edges,
          (unsigned long)r->data_edge_rate_hz);
+  if (r->field_active)
+    printf("  LEDC timer duty=%u per thousand\n", r->carrier_duty_permille);
   printf("  Duty/jitter and coil voltage/current require J7/J8 + scope/probe.\n");
 }
 
@@ -1504,51 +1525,156 @@ static esp_err_t lf_start_default(uint32_t hz) {
   return err;
 }
 
-static int cmd_rfid(int argc, char **argv) {
-  if (argc < 2) {
-    printf("usage: rfid "
-           "<status|bench|selftest|field|sweep|raw|read|watch|listen|modtest|"
-           "on|off>\n");
-    printf("  bench                         safe hardware bring-up; Proxmark "
-           "field must be OFF\n");
-    printf("  field [window_ms]             short 125 kHz feedback/quality "
-           "measurement\n");
-    printf("  sweep [start end step win_ms] sweep resonance region (defaults "
-           "118k..132k)\n");
-    printf("  raw [duration_ms]             capture 125KHz_DA transition "
-           "intervals\n");
-    printf("  read [timeout_ms]             read parity-checked EM4100/EM4102\n");
-    printf("  watch [seconds]               live EM4100 reader loop (default "
-           "10, max 60 s)\n");
-    printf("  listen [window_ms]            passively measure a Proxmark 125 "
-           "kHz field\n");
-    printf("  modtest [rate_hz duration_ms] test T2 load path in external "
-           "field only\n");
-    return 1;
-  }
+static bool lf_parse_option(const char *text, uint32_t minimum, uint32_t maximum, uint32_t *out) {
+  if (!text || text[0] < '0' || text[0] > '9')
+    return false;
+  errno = 0;
+  char *end;
+  unsigned long value = strtoul(text, &end, 0);
+  if (errno == ERANGE || *end || value < minimum || value > maximum)
+    return false;
+  *out = (uint32_t)value;
+  return true;
+}
 
+static esp_err_t lf_measure_once(uint32_t hz,
+                                 uint32_t window,
+                                 uint32_t settle_ms,
+                                 lf_rfid_field_report_t *out_report) {
+  if (lf_rfid_field_is_on())
+    return ESP_ERR_INVALID_STATE;
+  esp_err_t error = lf_start_default(hz);
+  if (error != ESP_OK)
+    return error;
+  vTaskDelay(pdMS_TO_TICKS(settle_ms));
+  error = lf_rfid_measure(window, out_report);
+  esp_err_t cleanup = lf_rfid_field_stop_checked();
+  if (cleanup != ESP_OK) {
+    printf("RFID field shutdown not confirmed: %s. Retry rfid off.\n", esp_err_to_name(cleanup));
+    return cleanup;
+  }
+  return error;
+}
+
+static int lf_feedback_command(int argc, char **argv) {
   if (strcmp(argv[1], "status") == 0) {
+    if (argc != 2) {
+      puts("usage: rfid status");
+      return 1;
+    }
+    lf_rfid_idle_levels_t levels;
+    lf_rfid_feedback_levels_t feedback;
+    esp_err_t idle = lf_rfid_check_idle_outputs(&levels);
+    esp_err_t pins = lf_rfid_get_feedback_levels(&feedback);
     printf("RF frontend: %s\n", rf_frontend_mode_name(rf_frontend_get_mode()));
-    printf("LF: field=%s generated=%lu Hz EN(GPIO2)=%d MOD(GPIO11)=%d CL=%d "
-           "DA=%d\n",
-           lf_rfid_field_is_on() ? "ON" : "OFF",
-           (unsigned long)lf_rfid_field_frequency(),
-           gpio_get_level(GPIO_RFID_LF_COIL_PIN),
-           gpio_get_level(GPIO_RFID_LF_MOD_PIN),
-           gpio_get_level(GPIO_RFID_LF_CARRIER_PIN),
-           gpio_get_level(GPIO_RFID_LF_DATA_PIN));
+    const char *state = "UNCONFIRMED";
+    if (pins != ESP_ERR_NOT_FINISHED) {
+      if (lf_rfid_field_is_on())
+        state = "ON";
+      else if (lf_rfid_field_is_paused())
+        state = "PAUSED";
+      else if (idle == ESP_OK)
+        state = "OFF";
+    }
+    printf("LF: field=%s generated=%lu Hz ", state, (unsigned long)lf_rfid_field_frequency());
+    if (idle == ESP_OK || idle == LF_RFID_ERR_OUTPUT_HIGH) {
+      printf("EN(GPIO2)=%d MOD(GPIO11)=%d ", levels.is_coil_high, levels.is_load_high);
+    } else {
+      printf("EN(GPIO2)=n/a MOD(GPIO11)=n/a ");
+    }
+    if (pins == ESP_OK) {
+      printf("CL=%d DA=%d\n", feedback.is_carrier_high, feedback.is_data_high);
+    } else {
+      puts("CL=n/a DA=n/a");
+    }
+    if (cmd_rfid_native_report_idle_high(idle == LF_RFID_ERR_OUTPUT_HIGH))
+      return 1;
+    if (pins == ESP_ERR_NOT_FINISHED) {
+      puts("LF shutdown not confirmed. Retry rfid off.");
+      return 1;
+    }
+    if (idle != ESP_OK) {
+      printf("LF idle check unavailable: %s\n", esp_err_to_name(idle));
+      return idle == ESP_ERR_INVALID_STATE ? 0 : 1;
+    }
+    return pins == ESP_OK ? 0 : 1;
+  }
+
+  if (strcmp(argv[1], "modtest") == 0) {
+    uint32_t rate = LF_MOD_TEST_RATE_HZ, duration = LF_MOD_TEST_MS;
+    if (argc > 4 ||
+        (argc >= 3 &&
+         !lf_parse_option(argv[2], LF_RFID_MOD_RATE_MIN_HZ, LF_RFID_MOD_RATE_MAX_HZ, &rate)) ||
+        (argc == 4 &&
+         !lf_parse_option(
+             argv[3], LF_RFID_MOD_DURATION_MIN_MS, LF_RFID_MOD_DURATION_MAX_MS, &duration))) {
+      printf("rfid modtest: expected %u..%u Hz and %u..%u ms\n",
+             LF_RFID_MOD_RATE_MIN_HZ,
+             LF_RFID_MOD_RATE_MAX_HZ,
+             LF_RFID_MOD_DURATION_MIN_MS,
+             LF_RFID_MOD_DURATION_MAX_MS);
+      return 1;
+    }
+    esp_err_t err = lf_rfid_init();
+    lf_rfid_field_report_t external = {0};
+    if (err == ESP_OK) {
+      err = lf_rfid_modulation_test(rate, duration, &external);
+    }
+    if (cmd_rfid_native_report_idle_high(err == LF_RFID_ERR_OUTPUT_HIGH))
+      return 1;
+    if (err != ESP_OK) {
+      printf("rfid: T2 modulation-path test refused/failed: %s\n", esp_err_to_name(err));
+      if (err == ESP_ERR_NOT_FOUND) {
+        printf("  Start the Proxmark LF reader field, place both coils "
+               "together, then retry.\n");
+      }
+      return 1;
+    }
+    print_lf_report(&external);
+    printf("T2 load-path test: PASS command path, %lu Hz for %lu ms; High Boy "
+           "carrier stayed OFF.\n",
+           (unsigned long)rate,
+           (unsigned long)duration);
+    puts("Engineering pulse only. Electrical response requires a bench measurement.");
     return 0;
   }
 
-  if (strcmp(argv[1], "off") == 0) {
-    lf_rfid_field_stop();
-    printf("LF field OFF\n");
-    return 0;
+  if (strcmp(argv[1], "listen") == 0) {
+    uint32_t window = LF_DEFAULT_LISTEN_MS;
+    if (argc > 3 ||
+        (argc == 3 &&
+         !lf_parse_option(argv[2], LF_RFID_MEASURE_MIN_MS, LF_RFID_MEASURE_MAX_MS, &window))) {
+      printf("rfid listen: expected a %u..%u ms window\n",
+             LF_RFID_MEASURE_MIN_MS,
+             LF_RFID_MEASURE_MAX_MS);
+      return 1;
+    }
+    esp_err_t err = lf_rfid_init();
+    if (err == ESP_OK && lf_rfid_field_is_on()) {
+      err = ESP_ERR_INVALID_STATE;
+    }
+    lf_rfid_field_report_t external = {0};
+    if (err == ESP_OK) {
+      err = lf_rfid_listen_external(window, &external);
+    }
+    if (cmd_rfid_native_report_idle_high(err == LF_RFID_ERR_OUTPUT_HIGH))
+      return 1;
+    if (err != ESP_OK) {
+      printf("rfid: passive listen failed: %s (turn High Boy field OFF)\n", esp_err_to_name(err));
+      return 1;
+    }
+    print_lf_report(&external);
+    printf("GPIO2 and GPIO11 read low before and after the passive measurement.\n");
+    return lf_rfid_external_field_present(external.measured_hz) ? 0 : 1;
   }
 
   if (strcmp(argv[1], "on") == 0) {
-    uint32_t hz = argc >= 3 ? (uint32_t)strtoul(argv[2], NULL, 0) : LF_RFID_NOMINAL_HZ;
+    uint32_t hz = LF_RFID_NOMINAL_HZ;
+    if (argc > 3 || (argc == 3 && !lf_parse_option(argv[2], LF_RFID_MIN_HZ, LF_RFID_MAX_HZ, &hz)))
+      goto invalid;
     esp_err_t err = lf_start_default(hz);
+    if (cmd_rfid_native_report_idle_high(err == LF_RFID_ERR_OUTPUT_HIGH))
+      return 1;
     if (err != ESP_OK) {
       printf("rfid: field start failed: %s (frontend=%s)\n",
              esp_err_to_name(err),
@@ -1561,14 +1687,19 @@ static int cmd_rfid(int argc, char **argv) {
   }
 
   if (strcmp(argv[1], "selftest") == 0) {
-    lf_rfid_self_test_t test;
+    if (argc != 2)
+      goto invalid;
+    lf_rfid_self_test_t test = {0};
     esp_err_t err = lf_rfid_self_test(&test);
     printf("LF self-test: GPIO static=%s carrier=%s frequency=%s result=%s\n",
            test.gpio_static_ok ? "PASS" : "FAIL",
            test.carrier_present ? "PASS" : "FAIL",
            test.frequency_ok ? "PASS" : "FAIL",
            err == ESP_OK ? "PASS" : "FAIL");
-    print_lf_report(&test.field);
+    if (cmd_rfid_native_report_idle_high(test.is_idle_high))
+      return 1;
+    if (test.field.window_ms)
+      print_lf_report(&test.field);
     if (err != ESP_OK) {
       printf("  Check T2/T4/T5 Si2302 orientation, T3 pad 1/2 rework, coil "
              "continuity and J7/J8.\n");
@@ -1578,24 +1709,43 @@ static int cmd_rfid(int argc, char **argv) {
   }
 
   if (strcmp(argv[1], "bench") == 0) {
+    if (argc != 2)
+      goto invalid;
     esp_err_t err = lf_rfid_init();
     if (err != ESP_OK) {
       printf("LF bench: init FAIL (%s)\n", esp_err_to_name(err));
       return 1;
     }
-    lf_rfid_field_stop();
-    printf("LF bench: outputs safe EN(GPIO2)=%d MOD(GPIO11)=%d frontend=%s\n",
-           gpio_get_level(GPIO_RFID_LF_COIL_PIN),
-           gpio_get_level(GPIO_RFID_LF_MOD_PIN),
-           rf_frontend_mode_name(rf_frontend_get_mode()));
+    err = lf_rfid_field_stop_checked();
+    bool was_high = err == LF_RFID_ERR_OUTPUT_HIGH;
+    if (err != ESP_OK && !was_high) {
+      printf("LF bench: initial shutdown not confirmed: %s\n", esp_err_to_name(err));
+      return 1;
+    }
+    lf_rfid_idle_levels_t levels;
+    err = lf_rfid_check_idle_outputs(&levels);
+    if (err == ESP_OK || err == LF_RFID_ERR_OUTPUT_HIGH) {
+      printf("LF bench: EN(GPIO2)=%d MOD(GPIO11)=%d frontend=%s\n",
+             levels.is_coil_high,
+             levels.is_load_high,
+             rf_frontend_mode_name(rf_frontend_get_mode()));
+    }
+    if (cmd_rfid_native_report_idle_high(was_high || err == LF_RFID_ERR_OUTPUT_HIGH))
+      return 1;
+    if (err != ESP_OK) {
+      printf("LF bench: cannot read idle outputs (%s)\n", esp_err_to_name(err));
+      return 1;
+    }
 
     lf_rfid_field_report_t external = {0};
-    err = lf_rfid_listen_external(30U, &external);
+    err = lf_rfid_listen_external(LF_BENCH_LISTEN_MS, &external);
+    if (cmd_rfid_native_report_idle_high(err == LF_RFID_ERR_OUTPUT_HIGH))
+      return 1;
     if (err != ESP_OK) {
       printf("LF bench: passive precheck FAIL (%s)\n", esp_err_to_name(err));
       return 1;
     }
-    if (external.carrier_present) {
+    if (external.carrier_present || lf_rfid_external_field_present(external.measured_hz)) {
       print_lf_report(&external);
       printf("LF bench: active test SKIPPED. Stop the Proxmark reader field "
              "and retry.\n");
@@ -1604,13 +1754,15 @@ static int cmd_rfid(int argc, char **argv) {
 
     lf_rfid_self_test_t test = {0};
     err = lf_rfid_self_test(&test);
-    printf("LF bench: GPIO=%s carrier feedback=%s frequency=%s result=%s; "
-           "field now OFF\n",
+    printf("LF bench: GPIO=%s carrier feedback=%s frequency=%s result=%s\n",
            test.gpio_static_ok ? "PASS" : "FAIL",
            test.carrier_present ? "PASS" : "FAIL",
            test.frequency_ok ? "PASS" : "FAIL",
            err == ESP_OK ? "PASS" : "FAIL");
-    print_lf_report(&test.field);
+    if (cmd_rfid_native_report_idle_high(test.is_idle_high))
+      return 1;
+    if (test.field.window_ms)
+      print_lf_report(&test.field);
     if (err != ESP_OK) {
       printf("  Check T2/T4/T5 Si2302 orientation, T3 pad 1/2 rework, coil and "
              "J7/J8.\n");
@@ -1621,43 +1773,41 @@ static int cmd_rfid(int argc, char **argv) {
   }
 
   if (strcmp(argv[1], "field") == 0) {
-    uint32_t window = argc >= 3 ? (uint32_t)strtoul(argv[2], NULL, 0) : LF_DEFAULT_MEASURE_MS;
-    esp_err_t err = lf_start_default(LF_RFID_NOMINAL_HZ);
+    uint32_t window = LF_DEFAULT_MEASURE_MS;
+    if (argc > 3 ||
+        (argc == 3 &&
+         !lf_parse_option(argv[2], LF_RFID_MEASURE_MIN_MS, LF_RFID_MEASURE_MAX_MS, &window)))
+      goto invalid;
+    lf_rfid_field_report_t report = {0};
+    esp_err_t err = lf_measure_once(LF_RFID_NOMINAL_HZ, window, LF_TEST_SETTLE_MS, &report);
     if (err == ESP_OK) {
-      vTaskDelay(pdMS_TO_TICKS(5));
-      lf_rfid_field_report_t report;
-      err = lf_rfid_measure(window, &report);
-      lf_rfid_field_stop();
-      if (err == ESP_OK) {
-        print_lf_report(&report);
-        return report.carrier_present ? 0 : 1;
-      }
+      print_lf_report(&report);
+      return report.carrier_present ? 0 : 1;
     }
-    lf_rfid_field_stop();
+    if (cmd_rfid_native_report_idle_high(err == LF_RFID_ERR_OUTPUT_HIGH))
+      return 1;
     printf("rfid: field test failed: %s\n", esp_err_to_name(err));
     return 1;
   }
 
   if (strcmp(argv[1], "sweep") == 0) {
-    uint32_t start = argc >= 3 ? (uint32_t)strtoul(argv[2], NULL, 0) : 118000U;
-    uint32_t end = argc >= 4 ? (uint32_t)strtoul(argv[3], NULL, 0) : 132000U;
-    uint32_t step = argc >= 5 ? (uint32_t)strtoul(argv[4], NULL, 0) : 1000U;
-    uint32_t window = argc >= 6 ? (uint32_t)strtoul(argv[5], NULL, 0) : 20U;
-    if (start < LF_RFID_MIN_HZ || end > LF_RFID_MAX_HZ || start > end || step == 0) {
-      printf("rfid: invalid sweep; allowed %u..%u Hz\n", LF_RFID_MIN_HZ, LF_RFID_MAX_HZ);
-      return 1;
-    }
+    uint32_t start = LF_SWEEP_START_HZ, end = LF_SWEEP_END_HZ;
+    uint32_t step = LF_SWEEP_STEP_HZ, window = LF_SWEEP_WINDOW_MS;
+    if (argc > 6 ||
+        (argc >= 3 && !lf_parse_option(argv[2], LF_RFID_MIN_HZ, LF_RFID_MAX_HZ, &start)) ||
+        (argc >= 4 && !lf_parse_option(argv[3], LF_RFID_MIN_HZ, LF_RFID_MAX_HZ, &end)) ||
+        (argc >= 5 && !lf_parse_option(argv[4], 1, UINT32_MAX, &step)) ||
+        (argc >= 6 &&
+         !lf_parse_option(argv[5], LF_RFID_MEASURE_MIN_MS, LF_RFID_MEASURE_MAX_MS, &window)) ||
+        start > end)
+      goto invalid;
     printf("requested_hz,generated_hz,measured_hz,error_ppm,quality,data_edges\n");
     for (uint32_t hz = start; hz <= end; hz += step) {
       lf_rfid_field_report_t r = {0};
-      esp_err_t err = lf_start_default(hz);
-      if (err == ESP_OK) {
-        vTaskDelay(pdMS_TO_TICKS(3));
-        err = lf_rfid_measure(window, &r);
-      }
-      lf_rfid_field_stop();
+      esp_err_t err = lf_measure_once(hz, window, LF_SWEEP_SETTLE_MS, &r);
       if (err != ESP_OK) {
         printf("%lu,ERROR,%s\n", (unsigned long)hz, esp_err_to_name(err));
+        (void)cmd_rfid_native_report_idle_high(err == LF_RFID_ERR_OUTPUT_HIGH);
         return 1;
       }
       printf("%lu,%lu,%lu,%ld,%u,%lu\n",
@@ -1675,6 +1825,55 @@ static int cmd_rfid(int argc, char **argv) {
            "antenna-amplitude sweep.\n");
     return 0;
   }
+
+  return -1;
+invalid:
+  printf("rfid: expected %u..%u Hz, %u..%u ms and a positive sweep step\n",
+         LF_RFID_MIN_HZ,
+         LF_RFID_MAX_HZ,
+         LF_RFID_MEASURE_MIN_MS,
+         LF_RFID_MEASURE_MAX_MS);
+  return 1;
+}
+
+static int cmd_rfid(int argc, char **argv) {
+  int native = cmd_rfid_native_run(argc, argv);
+  if (native >= 0)
+    return native;
+  if (argc < 2) {
+    cmd_rfid_native_help();
+    printf("usage: rfid "
+           "<status|bench|selftest|field|sweep|raw|read|watch|listen|modtest|"
+           "on|off>\n");
+    printf("  status                        field and instantaneous pins (n/a if unavailable)\n");
+    printf("  bench                         safe hardware bring-up; Proxmark "
+           "field must be OFF\n");
+    printf("  field [window_ms]             10..1000 ms at 125 kHz, feedback/quality "
+           "measurement\n");
+    printf("  sweep [start end step win_ms] sweep resonance region (defaults "
+           "118k..132k)\n");
+    printf("  raw [duration_ms]             capture 125KHz_DA transition "
+           "intervals\n");
+    printf("  read [timeout_ms]             read parity-checked EM4100/EM4102\n");
+    printf("  watch [seconds]               live EM4100 reader loop (default "
+           "10, max 60 s)\n");
+    printf("  listen [window_ms]            passive %u..%u Hz, %u..%u ms (default %u)\n",
+           LF_RFID_DETECT_MIN_HZ,
+           LF_RFID_DETECT_MAX_HZ,
+           LF_RFID_MEASURE_MIN_MS,
+           LF_RFID_MEASURE_MAX_MS,
+           LF_DEFAULT_LISTEN_MS);
+    printf("  modtest [rate_hz duration_ms] external field only, %u..%u Hz, %u..%u ms\n",
+           LF_RFID_MOD_RATE_MIN_HZ,
+           LF_RFID_MOD_RATE_MAX_HZ,
+           LF_RFID_MOD_DURATION_MIN_MS,
+           LF_RFID_MOD_DURATION_MAX_MS);
+    return 1;
+  }
+
+  int feedback = lf_feedback_command(argc, argv);
+  if (feedback >= 0)
+    return feedback;
 
   if (strcmp(argv[1], "raw") == 0) {
     uint32_t duration = argc >= 3 ? (uint32_t)strtoul(argv[2], NULL, 0) : 50U;
@@ -1707,9 +1906,9 @@ static int cmd_rfid(int argc, char **argv) {
     uint32_t timeout = argc >= 3 ? (uint32_t)strtoul(argv[2], NULL, 0) : LF_DEFAULT_READ_MS;
     bool started_here = !lf_rfid_field_is_on();
     esp_err_t err = started_here ? lf_start_default(LF_RFID_NOMINAL_HZ) : ESP_OK;
-    lf_rfid_em4100_t card = {0};
+    rfid_em4100_record_t card = {0};
     if (err == ESP_OK) {
-      err = lf_rfid_read_em4100(timeout, &card);
+      err = rfid_reader_read_em4100(timeout, &card);
     }
     if (started_here) {
       lf_rfid_field_stop();
@@ -1751,8 +1950,8 @@ static int cmd_rfid(int argc, char **argv) {
     uint32_t attempts = 0;
     uint32_t valid_frames = 0;
     while (esp_timer_get_time() < end_us) {
-      lf_rfid_em4100_t card = {0};
-      err = lf_rfid_read_em4100(LF_DEFAULT_READ_MS, &card);
+      rfid_em4100_record_t card = {0};
+      err = rfid_reader_read_em4100(LF_DEFAULT_READ_MS, &card);
       attempts++;
       if (err == ESP_OK) {
         valid_frames++;
@@ -1786,51 +1985,6 @@ static int cmd_rfid(int argc, char **argv) {
            (unsigned long)valid_frames,
            last_id == UINT64_MAX ? "none" : "captured");
     return valid_frames > 0U ? 0 : 1;
-  }
-
-  if (strcmp(argv[1], "listen") == 0) {
-    uint32_t window = argc >= 3 ? (uint32_t)strtoul(argv[2], NULL, 0) : 100U;
-    esp_err_t err = lf_rfid_init();
-    if (err == ESP_OK && lf_rfid_field_is_on()) {
-      err = ESP_ERR_INVALID_STATE;
-    }
-    lf_rfid_field_report_t external = {0};
-    if (err == ESP_OK) {
-      err = lf_rfid_listen_external(window, &external);
-    }
-    if (err != ESP_OK) {
-      printf("rfid: passive listen failed: %s (turn High Boy field OFF)\n", esp_err_to_name(err));
-      return 1;
-    }
-    print_lf_report(&external);
-    printf("High Boy outputs stayed OFF during the passive measurement.\n");
-    return external.carrier_present ? 0 : 1;
-  }
-
-  if (strcmp(argv[1], "modtest") == 0) {
-    uint32_t rate = argc >= 3 ? (uint32_t)strtoul(argv[2], NULL, 0) : LF_MOD_TEST_RATE_HZ;
-    uint32_t duration = argc >= 4 ? (uint32_t)strtoul(argv[3], NULL, 0) : LF_MOD_TEST_MS;
-    esp_err_t err = lf_rfid_init();
-    lf_rfid_field_report_t external = {0};
-    if (err == ESP_OK) {
-      err = lf_rfid_modulation_test(rate, duration, &external);
-    }
-    if (err != ESP_OK) {
-      printf("rfid: T2 modulation-path test refused/failed: %s\n", esp_err_to_name(err));
-      if (err == ESP_ERR_NOT_FOUND) {
-        printf("  Start the Proxmark LF reader field, place both coils "
-               "together, then retry.\n");
-      }
-      return 1;
-    }
-    print_lf_report(&external);
-    printf("T2 load-path test: PASS command path, %lu Hz for %lu ms; High Boy "
-           "carrier stayed OFF.\n",
-           (unsigned long)rate,
-           (unsigned long)duration);
-    printf("This is an engineering modulation pulse, not yet a protocol-valid "
-           "EM4100 tag.\n");
-    return 0;
   }
 
   printf("rfid: unknown subcommand '%s'\n", argv[1]);
@@ -2222,7 +2376,12 @@ void register_rf_commands(void) {
 
   const esp_console_cmd_t rfid = {
       .command = "rfid",
-      .help = "Native 125 kHz RFID diagnostics and EM4100 reader",
+      .help = "Native LF RFID catalog, read/emulate/write, prepare, files, folders, locate, "
+              "search, mkdir, move, layout, config, raw_list, raw_locate, raw_analyze, raw_rename, "
+              "raw_delete, "
+              "file_info, timer preview, "
+              "detect and tune. Ctrl+C on an empty line stops LF radio, RAW, search, file info, "
+              "favorites (pin, unpin, fav_up, fav_down), mkdir or move jobs.",
       .hint = NULL,
       .func = &cmd_rfid,
   };
