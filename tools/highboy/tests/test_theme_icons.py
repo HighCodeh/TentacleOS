@@ -24,7 +24,9 @@ ui = ROOT / "firmware_p4/components/Applications/ui"
 source = (ui / "ui_theme.c").read_text()
 header = (ui / "include/ui_theme.h").read_text()
 colors = header[header.index("typedef struct {"):header.index("} ui_theme_t;") + len("} ui_theme_t;")]
-helpers = source[source.index("static uint32_t hex_to_int"):source.index("void ui_theme_load_settings")]
+helpers = source[source.index("static lv_color_t main_text_on_black("):
+                 source.index("static void apply_black_background(")]
+helpers += source[source.index("static uint32_t hex_to_int"):source.index("void ui_theme_load_settings")]
 parsers = source[source.index("static void apply_conf_color"):source.index("static char *read_file_alloc")]
 cjson = ROOT / "tools/dependencies/build/managed_components/espressif__cjson/cJSON"
 fixture = r"""
@@ -36,6 +38,7 @@ fixture = r"""
 #include <assert.h>
 #include "cJSON.h"
 typedef uint32_t lv_color_t;
+#define THEME_TEXT_MIN_LUMINANCE 96
 #define THEME_LEGACY_PURPLE_ACCENT 0x834EC6
 #define THEME_PURPLE_SELECTED 0x00E676
 #define THEME_SELECTION_MIX 96
@@ -47,6 +50,12 @@ static lv_color_t lv_color_mix(lv_color_t a,lv_color_t b,uint8_t ratio) {
 }
 static bool lv_color_eq(lv_color_t a, lv_color_t b) { return a == b; }
 static lv_color_t lv_color_hex(uint32_t value) { return value; }
+static lv_color_t lv_color_white(void) { return 0xFFFFFF; }
+// Only neutral grays here. The RFID LVGL test covers colored text with real luminance.
+static uint8_t lv_color_luminance(lv_color_t value) {
+ assert((value & 255) * 0x010101 == value);
+ return value & 255;
+}
 #define CONF_KV_BUF_SIZE 64
 #define CONF_SECTION_NONE 0
 #define CONF_SECTION_COLORS 1
@@ -88,11 +97,25 @@ int main(void) {
  assert(current_theme.icon_coverflow_original && current_theme.icon_coverflow==0x834EC6 && current_theme.icon_info==0xFFFFFF);
  parse_theme_conf("[colors]\nicon_coverflow=000000\nicon_info=000000\ntext_main=FFFFFF\nborder_accent=834EC6\n");
  assert(current_theme.icon_coverflow==0 && current_theme.icon_info==0);
+ parse_theme_json("{\"colors\":{\"border_accent\":\"43EEBB\",\"text_main\":\"5F5F5F\"}}");
+ assert(current_theme.icon_info==0xFFFFFF);
+ assert(current_theme.border_selected==lv_color_mix(0xFFFFFF,0x43EEBB,96));
+ parse_theme_conf("[colors]\nborder_accent=43EEBB\ntext_main=000000\n");
+ assert(current_theme.icon_info==0xFFFFFF);
+ assert(current_theme.border_selected==lv_color_mix(0xFFFFFF,0x43EEBB,96));
+ parse_theme_conf("[colors]\nborder_accent=43EEBB\ntext_main=606060\n");
+ assert(current_theme.icon_info==0x606060);
+ assert(current_theme.border_selected==lv_color_mix(0x606060,0x43EEBB,96));
+ parse_theme_json("{\"text_main\":\"000000\",\"border_selected\":\"000000\",\"icon_info\":\"000000\"}");
+ assert(current_theme.icon_info==0 && current_theme.border_selected==0);
+ parse_theme_conf("[colors]\ntext_main=010101\nicon_info=123456\nborder_selected=987654\n");
+ assert(current_theme.icon_info==0x123456 && current_theme.border_selected==0x987654);
 }
 '''
 with tempfile.TemporaryDirectory() as directory:
  path = Path(directory)
- (path / "test.c").write_text(fixture + colors + "\nstatic ui_theme_t current_theme;\n" + helpers + parsers + tests)
+ notice = source.split("#include", 1)[0]
+ (path / "test.c").write_text(notice + fixture + colors + "\nstatic ui_theme_t current_theme;\n" + helpers + parsers + tests)
  subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", "-fsanitize=address,undefined", "-I"+str(cjson), str(path/"test.c"), str(cjson/"cJSON.c"), "-o", str(path/"test")], check=True)
  subprocess.run([str(path/"test")], check=True)
 print("Independent icon/selection colors, invalid values and legacy theme transitions passed")

@@ -145,6 +145,61 @@ static void test_display_sleep_feedback(void) {
  }
 }
 
+static void test_lf_indications(void) {
+ const uint32_t saved_info=s_colors[SIG_INFO], saved_warning=s_colors[SIG_WARNING];
+ const uint32_t saved_error=s_colors[SIG_ERROR];
+ const int saved_brightness=s_brightness;
+ now=210000000;
+ led_set_power_state(LED_POWER_OFF);
+ led_set_signal_config(0x8888cc,0xff8800,0xcc0000,50);
+ const uint32_t info=0x444466;
+ led_set_activity(LED_ACTIVITY_RFID,true);
+ assert(desired_color(now)==info&&desired_color(now+9999)==info&&!desired_color(now+10000));
+ led_set_activity(LED_ACTIVITY_RFID_SIGNAL,true);
+ assert(desired_color(now+29999)==info&&!desired_color(now+30000));
+ led_set_activity(LED_ACTIVITY_RFID_CONFIRM,true);
+ assert(desired_color(now+59999)==info&&!desired_color(now+60000));
+ led_set_activity(LED_ACTIVITY_RFID_SIGNAL,false);
+ assert(desired_color(now+59999)==info&&!desired_color(now+60000));
+ led_status_t status;
+ assert(!led_get_status(&status)&&status.activity==(LED_ACTIVITY_RFID|LED_ACTIVITY_RFID_CONFIRM));
+ led_set_activity(LED_ACTIVITY_NFC,true);
+ assert(!desired_color(now+10000));
+ led_set_activity(LED_ACTIVITY_NFC,false);
+ led_set_activity(LED_ACTIVITY_SUBGHZ,true);
+ assert(!desired_color(now+10000));
+ led_set_activity(LED_ACTIVITY_SUBGHZ,false);
+ assert(!desired_color(now+10000)&&desired_color(now+110000)==info);
+ now+=100000;
+ led_set_color(0,3,5);assert(desired_color(now)==0x305);
+ led_signal_warning();assert(desired_color(now)==0x7f4400);
+ now+=400000;assert(desired_color(now)==0x305);
+ led_clear();assert(desired_color(now)==info);
+ led_set_signal_config(0x8888cc,0xff8800,0xcc0000,0);
+ assert(!desired_color(now));
+ is_isr=1;led_set_activity(LED_ACTIVITY_RFID_MASK,false);is_isr=0;
+ assert(s_activity==(LED_ACTIVITY_RFID|LED_ACTIVITY_RFID_CONFIRM));
+ led_set_activity(LED_ACTIVITY_NFC,true);led_set_activity(LED_ACTIVITY_RFID_MASK,false);
+ assert(s_activity==LED_ACTIVITY_NFC);
+ led_set_activity(LED_ACTIVITY_NFC,false);assert(!s_activity);
+ led_set_activity(LED_ACTIVITY_RFID_TX,true);
+ assert(!desired_color(now));
+ led_set_signal_config(0x8888cc,0xff8800,0xcc0000,50);
+ assert(desired_color(now)==info&&desired_color(now+49999)==info&&!desired_color(now+50000));
+ led_set_activity(LED_ACTIVITY_RFID,true);
+ led_set_activity(LED_ACTIVITY_RFID_CONFIRM,true);
+ assert(!desired_color(now+50000));
+ led_set_activity(LED_ACTIVITY_RFID_READ_MASK,false);
+ assert(!led_get_status(&status)&&status.activity==LED_ACTIVITY_RFID_TX);
+ led_set_activity(LED_ACTIVITY_NFC,true);
+ assert(!desired_color(now+10000));
+ led_set_activity(LED_ACTIVITY_NFC,false);
+ led_signal_error();assert(desired_color(now)==0x660000);
+ now+=400000;
+ assert(desired_color(now)==info);
+ led_set_activity(LED_ACTIVITY_RFID_TX,false);assert(!s_activity);
+ led_set_signal_config(saved_info,saved_warning,saved_error,saved_brightness);
+}
 int main(void) {
  fail_at=3;assert(led_rgb_init()==ESP_FAIL && s_task==NULL);
  fail_at=-1;task_failure=1;assert(led_rgb_init()==ESP_ERR_NO_MEM && s_task==NULL);
@@ -258,6 +313,7 @@ int main(void) {
  assert(desired_color(start+1500000)==0);
  led_set_signal_config(1,2,3,0);assert(desired_color(start)==0);
  led_set_display_active(true);assert(s_sleep_sequence_until==0);
+ test_lf_indications();
  test_display_sleep_feedback();
  s_wake_guard=false;s_display_hold_owner=NULL;
  g_config_screen.auto_lock_seconds=0;
@@ -276,6 +332,6 @@ int main(void) {
  assert(strcmp(test_sleep_notice,"Sleep failed before entry")==0);
  display_sleep(0);test_sleep_stats.completed++;test_sleep_stats.slept_us+=15000;display_wake();
  assert(strcmp(test_sleep_notice,"Light sleep: 15 ms")==0);
- puts("PASS: LED charge screen gating, 200ms/10s cadence, one-shot full, backlight failures, app priority, dimming/mute and ISR rejection");
+ puts("PASS: LED LF progress and isolation, charge screen gating, 200ms/10s cadence, one-shot full, backlight failures, app priority, dimming/mute and ISR rejection");
  puts("PASS: display sleep preserves charging pulses across repeated policy ticks, with/without auto-dim and guarded input wake");
 }

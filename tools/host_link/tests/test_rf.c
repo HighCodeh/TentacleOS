@@ -21,6 +21,7 @@
 
 #include "highboy_nfc.h"
 #include "lf_rfid.h"
+#include "rfid_reader.h"
 #include "nfc_manager.h"
 #include "mf_classic.h"
 #include "power_manager.h"
@@ -102,8 +103,13 @@ esp_err_t lf_rfid_field_start(uint32_t hz,uint16_t duty) {
   assert(hz==LF_RFID_NOMINAL_HZ && duty==LF_RFID_DEFAULT_DUTY_PERMILLE && s_locks==1);
   return rf_frontend_claim(RF_FRONTEND_LF_125KHZ);
 }
-void lf_rfid_field_stop(void) { ++s_stops; rf_frontend_release(RF_FRONTEND_LF_125KHZ); }
-esp_err_t lf_rfid_read_em4100(uint32_t milliseconds,lf_rfid_em4100_t *out) {
+esp_err_t lf_rfid_field_stop_checked(void) {
+  ++s_stops;
+  if (s_off_error != ESP_OK) return s_off_error;
+  rf_frontend_release(RF_FRONTEND_LF_125KHZ);
+  return ESP_OK;
+}
+esp_err_t rfid_reader_read_em4100(uint32_t milliseconds,rfid_em4100_record_t *out) {
   assert(milliseconds==500 && rf_frontend_get_mode()==RF_FRONTEND_LF_125KHZ);
   ++s_reads;
   if(s_poll_error!=ESP_OK) return s_poll_error;
@@ -183,6 +189,15 @@ int main(void) {
   assert(host_rf_handle(&request)==SPI_STATUS_OK && request.out_length==9);
   assert(memcmp(output+1,"ABCDE",5)==0 && output[6]==1 && output[7]==0x34 && output[8]==0x12);
   payload[1]=2; assert(host_rf_handle(&request)==SPI_STATUS_INVALID_ARG); payload[1]=1;
+  s_off_error=ESP_FAIL;
+  assert(host_rf_handle(&request)==SPI_STATUS_ERROR && !request.out_length && s_locks==1);
+  assert(rf_frontend_get_mode()==RF_FRONTEND_LF_125KHZ);
+  assert(host_rf_handle(&request)==SPI_STATUS_BUSY);
+  request.command=SPI_ID_RFID_RECOVER;request.length=0;
+  assert(host_rf_handle(&request)==SPI_STATUS_ERROR && s_locks==1);
+  s_off_error=ESP_OK;
+  assert(host_rf_handle(&request)==SPI_STATUS_OK && !s_locks);
+  request.command=SPI_ID_RFID_READ;request.length=2;
   s_pm_release_error=ESP_FAIL;
   assert(host_rf_handle(&request)==SPI_STATUS_ERROR && s_locks==1);
   assert(rf_frontend_get_mode()==RF_FRONTEND_IDLE);

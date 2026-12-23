@@ -27,7 +27,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 MANAGER = ROOT / "tools/highboy/test_workspace.py"
@@ -167,6 +167,32 @@ fi
                 self.assertNotEqual(workspace, value)
                 self.assertFalse(Path(workspace).exists())
                 self.assertEqual(self.sentinel.read_text(), "caller-owned")
+
+    def test_darwin_rechecks_disappearing_group_after_reaping_leader(self):
+        process = Mock(pid=4242, returncode=-signal.SIGTERM)
+        for signum in (0, signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(signum=signum), patch.object(manager.sys, "platform", "darwin"), \
+                 patch.object(manager.time, "sleep") as sleep, \
+                 patch.object(manager.os, "killpg", side_effect=[PermissionError(),
+                                                               ProcessLookupError()]) as send:
+                if signum:
+                    self.assertFalse(manager.signal_group(process, signum))
+                else:
+                    self.assertFalse(manager.group_exists(process))
+                self.assertEqual(send.call_args_list, [call(process.pid, signum), call(process.pid, 0)])
+                sleep.assert_called_once_with(manager.GROUP_RECHECK_SECONDS)
+
+    def test_group_permission_errors_still_fail_cleanup(self):
+        for platform, status, probe in (("darwin", None, []), ("linux", 0, []),
+                                        ("darwin", 0, [PermissionError()]), ("darwin", 0, [None])):
+            process = Mock(pid=4242, returncode=status)
+            with self.subTest(platform=platform, status=status, probe=probe), \
+                 patch.object(manager.sys, "platform", platform), patch.object(manager.time, "sleep"), \
+                 patch.object(manager.os, "killpg", side_effect=[PermissionError(), *probe]) as send:
+                with self.assertRaises(PermissionError):
+                    manager.signal_group(process, signal.SIGTERM)
+                self.assertEqual(send.call_args_list, [call(process.pid, signal.SIGTERM)] +
+                                 [call(process.pid, 0)] * len(probe))
 
     def test_nested_ui_interruption_cleans_both_workspaces(self):
         code = """

@@ -76,7 +76,9 @@ static const screen_id_t catalog[]={SCREEN_WIFI_MENU,SCREEN_BLE_MENU,SCREEN_NFC_
  SCREEN_GPIO,SCREEN_SETTINGS,SCREEN_FILES,SCREEN_PLAYER,SCREEN_DEV_MENU};
 static int menu_ui_catalog_count(void) {return sizeof(catalog)/sizeof(catalog[0]);}
 static screen_id_t menu_ui_catalog_target(int index) {return catalog[index];}
-static const char *menu_ui_catalog_name(int index) {(void)index;return "Pinned application";}
+static const char *menu_ui_catalog_name(int index) {
+ return catalog[index]==SCREEN_RFID_MENU?"RFID":"Pinned application";
+}
 static bool favorites_is(screen_id_t screen) {return pins[screen];}
 static void ui_feedback(int type) {assert(type==UI_FB_NAV);}
 static int last_open;
@@ -151,13 +153,14 @@ int main(void) {
       current_theme.icon_coverflow=lv_color_hex(light?0x005599:0x834ec6);
       current_theme.border_accent=lv_color_hex(light?0x005599:0x66bbff);
       current_theme.border_inactive=lv_color_hex(0x888888);
-      for(int mode=0;mode<3;mode++) {
-        memset(pins,0,sizeof(pins)); has_art=mode!=0;
+      for(int mode=0;mode<5;mode++) {
+        memset(pins,0,sizeof(pins)); has_art=mode!=0&&mode!=4;
+        if(mode>=3)pins[SCREEN_RFID_MENU]=true;
         g_config_screen.wallpaper.kind=mode==2?TOS_WALLPAPER_OCTOBIT:mode==1?TOS_WALLPAPER_FILE:TOS_WALLPAPER_THEME;
         if(mode==1)pins[SCREEN_NFC_MENU]=true;
         if(mode==2)for(int i=0;i<SCREEN_COUNT;i++)pins[i]=true;
         ui_home_open();lv_obj_update_layout(s_screen_home);
-        assert(s_clock && s_focus==0 && s_shortcut_count==(mode==0?1:mode==1?2:menu_ui_catalog_count()));
+        assert(s_clock && s_focus==0 && s_shortcut_count==(mode==0?1:mode==2?menu_ui_catalog_count():2));
         assert(!strcmp(lv_label_get_text(s_name),"Settings"));
         for(int icon=0;icon<s_visible;icon++) {
           assert(lv_color_eq(lv_obj_get_style_image_recolor(s_icons[icon],0),current_theme.text_main));
@@ -189,6 +192,12 @@ int main(void) {
           const char *name;screen_id_t target=shortcut_at(i,&name);
           assert(target==SCREEN_SETTINGS || pins[target]);
           assert(!strcmp(lv_label_get_text(s_name),name));
+          if(mode>=3&&i==1){
+            assert(target==SCREEN_RFID_MENU&&!strcmp(name,"RFID"));
+            assert(!strcmp(icon_for_screen(target),"/assets/icons/contactless.bin"));
+            assert(lv_obj_has_flag(s_icons[i],LV_OBJ_FLAG_HIDDEN)==!has_art);
+            assert(lv_obj_has_flag(s_fallbacks[i],LV_OBJ_FLAG_HIDDEN)==has_art);
+          }
           press(INPUT_BTN_OK,INPUT_ACTION_PRESS);assert(last_open==target);
           press(INPUT_BTN_RIGHT,INPUT_ACTION_PRESS);
         }

@@ -230,10 +230,32 @@ int main(void){
  lv_display_set_buffers(display,buffer,NULL,sizeof(buffer),LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(display,flush);
  unsigned hid=0;while(hid<MENU_ITEM_COUNT&&menu_ui_catalog_target(hid)!=SCREEN_HID_MENU)hid++;
  assert(hid<MENU_ITEM_COUNT&&!strcmp(menu_ui_catalog_name(hid),"HID"));s_selected=hid;
+ unsigned rfid=MENU_ITEM_COUNT;
+ for(unsigned i=0;i<MENU_ITEM_COUNT;i++)if(menu_ui_catalog_target(i)==SCREEN_RFID_MENU){
+  assert(rfid==MENU_ITEM_COUNT);rfid=i;
+ }
+ assert(rfid<MENU_ITEM_COUNT&&!strcmp(menu_ui_catalog_name(rfid),"RFID"));
  for(unsigned wide=0;wide<2;wide++)for(unsigned palette_index=0;palette_index<2;palette_index++){
   lv_display_set_resolution(display,wide?320:240,wide?240:320);
   current_theme=palette_index == 0 ? (ui_theme_t)""" + colors[0] + " : (ui_theme_t)" + colors[1] + ";" + r"""
-  apply_black_background();current_screen=SCREEN_MENU;ui_menu_open();ui_menu_close();
+  apply_black_background();current_screen=SCREEN_MENU;
+  s_selected=rfid;ui_menu_open();
+  unsigned entered=transitions;
+  assert(!pins[SCREEN_RFID_MENU]);
+  lv_obj_send_event(coverflow_screen,LV_EVENT_LONG_PRESSED,NULL);
+  assert(pins[SCREEN_RFID_MENU]&&transitions==entered);
+  lv_obj_update_layout(coverflow_screen);inside(s_label,coverflow_screen);
+  assert(strstr(lv_label_get_text(s_label),LV_SYMBOL_LEFT "   RFID   " LV_SYMBOL_RIGHT));
+  snapshot(coverflow_screen,"rfid-entry",wide,palette_index);
+  lv_obj_send_event(coverflow_screen,LV_EVENT_SHORT_CLICKED,NULL);
+  assert(last_screen==SCREEN_RFID_MENU&&transitions==entered+1);
+  ui_menu_close();lv_obj_delete(coverflow_screen);
+  current_screen=SCREEN_MENU;ui_menu_open();
+  assert(s_selected==rfid&&pins[SCREEN_RFID_MENU]);
+  lv_obj_send_event(coverflow_screen,LV_EVENT_LONG_PRESSED,NULL);
+  assert(!pins[SCREEN_RFID_MENU]&&transitions==entered+1);
+  ui_menu_close();lv_obj_delete(coverflow_screen);
+  s_selected=hid;ui_menu_open();ui_menu_close();
   name_and_arrows(coverflow_screen,s_label,MENU_ITEM_COUNT*2+2);
   snapshot(coverflow_screen,"coverflow",wide,palette_index);
   lv_obj_send_event(coverflow_screen,LV_EVENT_SHORT_CLICKED,NULL);assert(last_screen==SCREEN_HID_MENU);

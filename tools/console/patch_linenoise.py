@@ -19,6 +19,8 @@ import argparse
 import hashlib
 from pathlib import Path
 
+_HEADER = Path(__file__).read_text(encoding='utf-8').split('\n\n', 1)[0].splitlines()[1:]
+NOTICE = ('\n'.join('//' + line[1:] for line in _HEADER) + '\n\n').encode()
 SOURCE_SHA256 = '07a402902a665eb49e65140db116438ed3c69191ccfc8ae469853690c1a7f6ab'
 ORIGINAL = b'if ( (getMillis() - t1) < LINENOISE_PASTE_KEY_DELAY && c != ENTER) {'
 CORRECTED = b'''if ((getMillis() - t1) < LINENOISE_PASTE_KEY_DELAY &&
@@ -30,8 +32,27 @@ def patched_source(source):
     if hashlib.sha256(source).hexdigest() != SOURCE_SHA256 or source.count(ORIGINAL) != 1:
         raise ValueError('Unreviewed linenoise source; expected the pinned ESP-IDF v6.1 file')
     result = source.replace(ORIGINAL, CORRECTED)
-    # Rendering only: ANSI bytes never enter the editable command or its cursor length.
     helper = br"""
+static bool (*s_empty_interrupt)(void);
+
+void highboy_linenoise_set_interrupt(bool (*callback)(void));
+void highboy_linenoise_set_interrupt(bool (*callback)(void)) {
+    s_empty_interrupt = callback;
+}
+
+static bool highboy_is_prompt(const char *prompt) {
+    const char prefix[] = "highboy>";
+    if (strncmp(prompt, "\033[", 2) == 0) {
+        const char *end = strchr(prompt, 'm');
+        if (!end) return false;
+        prompt = end + 1;
+    }
+    if (strncmp(prompt, prefix, sizeof(prefix) - 1) != 0) return false;
+    prompt += sizeof(prefix) - 1;
+    prompt += strspn(prompt, " ");
+    return !*prompt || !strcmp(prompt, "\033[0m");
+}
+
 static void highboyAppendInput(struct abuf *ab, struct linenoiseState *l,
                                 const char *buf, size_t len) {
     size_t command_end = strcspn(l->buf, " ");
@@ -45,13 +66,28 @@ static void highboyAppendInput(struct abuf *ab, struct linenoiseState *l,
 }
 """
     marker = b'/* Helper of refreshSingleLine()'
+    ansi = b'        case CTRL_C:     /* ctrl-c */\n'
+    plain = b'        } else if (c <= UNIT_SEP) {'
+    if any(result.count(key) != 1 for key in (marker, ansi, plain, b'    l.prompt = prompt;')):
+        raise ValueError('Unexpected console prompt or interrupt handlers')
     result = result.replace(marker, helper + b'\n' + marker, 1)
+    result = result.replace(ansi, ansi + b'''            if (!l.len && s_empty_interrupt && highboy_is_prompt(prompt)) {
+                (void)s_empty_interrupt();
+            }
+''')
+    result = result.replace(plain, b'''        } else if (c == CTRL_C && !count && s_empty_interrupt &&
+                   highboy_is_prompt(prompt) && s_empty_interrupt()) {
+            errno = EAGAIN;
+            nread = -1;
+            break;
+''' + plain)
+    # Rendering only: ANSI bytes never enter the editable command or its cursor length.
     result = result.replace(b'abAppend(&ab,buf,len);', b'highboyAppendInput(&ab,l,buf,len);')
     result = result.replace(b'abAppend(&ab,l->buf,l->len);', b'highboyAppendInput(&ab,l,l->buf,l->len);')
     # Only the ANSI editor uses color; the dumb terminal path stays plain.
     result = result.replace(b'    l.prompt = prompt;',
-        b'    if (strstr(prompt, "highboy>") != NULL) prompt = "\\033[95mhighboy> \\033[0m";\n    l.prompt = prompt;')
-    return result
+        b'    if (highboy_is_prompt(prompt)) prompt = "\\033[95mhighboy> \\033[0m";\n    l.prompt = prompt;')
+    return NOTICE + result
 
 
 def main():

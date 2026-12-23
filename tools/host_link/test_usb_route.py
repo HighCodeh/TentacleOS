@@ -62,7 +62,17 @@ int main(void){
  request.command=SPI_ID_HOST_USB_ROUTE_SET;request.payload=&value;request.length=1;
  exclusive=false;assert(host_usb_route_handle(&request)==SPI_STATUS_BUSY);exclusive=true;
  transport=0;assert(host_usb_route_handle(&request)==SPI_STATUS_BUSY);transport=1;
- idle=false;assert(host_usb_route_handle(&request)==SPI_STATUS_BUSY);idle=true;
+ int previous_calls=calls;
+ idle=false;
+ for(unsigned poll=0;poll<3;++poll){
+   assert(host_usb_route_handle(&request)==SPI_STATUS_BUSY&&request.out_length==0);
+   assert(!host_usb_route_is_active()&&leases==0&&previous_calls==calls);
+ }
+ request.command=SPI_ID_HOST_USB_ROUTE_STATUS;request.length=0;
+ assert(host_usb_route_handle(&request)==SPI_STATUS_OK&&request.out_length==8);
+ assert(out[1]==native&&out[2]==0&&!out[3]&&calls==previous_calls&&leases==0);
+ request.command=SPI_ID_HOST_USB_ROUTE_SET;request.length=1;
+ idle=true;
  value=2;assert(host_usb_route_handle(&request)==SPI_STATUS_INVALID_ARG);value=0;
  assert(host_usb_route_handle(&request)==SPI_STATUS_OK);finish();host_usb_route_stop();finish();host_usb_route_stop();
  assert(leases==0);
@@ -78,15 +88,15 @@ int main(void){
 fixture += '\nvoid companion_session_get(companion_session_snapshot_t *s){*s=(companion_session_snapshot_t){exclusive,transport,3};}\nbool host_link_peripherals_are_idle(void){return idle;}\n'
 with tempfile.TemporaryDirectory() as directory:
  p=Path(directory)
- (p/'esp_err.h').write_text('#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_ERR_INVALID_STATE 1\n#define ESP_ERR_NOT_FINISHED 2\n')
- (p/'esp_log.h').write_text('#define ESP_LOGW(tag,...) ((void)(tag))\n#define ESP_LOGI(tag,...) ((void)(tag))\n')
- (p/'host_link.h').write_text('esp_err_t host_link_cdc_init(void);bool host_link_peripherals_are_idle(void);\n')
- (p/'led_control.h').write_text('void led_signal_info(void);void led_signal_warning(void);\n')
- (p/'power_manager.h').write_text('esp_err_t power_manager_no_sleep_acquire(void);esp_err_t power_manager_no_sleep_release(void);\n')
- (p/'tusb_desc.h').write_text('bool busb_host_owned(void);bool busb_hid_is_exposed(void);bool busb_msc_is_exposed(void);bool busb_voice_is_exposed(void);bool usb_mux_is_native(void);esp_err_t usb_mux_result(void);esp_err_t usb_mux_request_native(bool);\n')
- (p/'companion_session.h').write_text('typedef struct {bool is_exclusive;int transport;int state;} companion_session_snapshot_t;\n#define COMPANION_TRANSPORT_WEB 1\n#define COMPANION_SESSION_CONNECTED 3\nvoid companion_session_get(companion_session_snapshot_t *);\n')
- (p/'spi_protocol.h').write_text('#define SPI_ID_HOST_USB_ROUTE_SET 0x87\n#define SPI_ID_HOST_USB_ROUTE_STATUS 0x88\n#define SPI_STATUS_OK 0\n#define SPI_STATUS_INVALID_ARG 1\n#define SPI_STATUS_BUSY 2\n')
+ (p/'esp_err.h').write_text(notice+'#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_ERR_INVALID_STATE 1\n#define ESP_ERR_NOT_FINISHED 2\n')
+ (p/'esp_log.h').write_text(notice+'#define ESP_LOGW(tag,...) ((void)(tag))\n#define ESP_LOGI(tag,...) ((void)(tag))\n')
+ (p/'host_link.h').write_text(notice+'esp_err_t host_link_cdc_init(void);bool host_link_peripherals_are_idle(void);\n')
+ (p/'led_control.h').write_text(notice+'void led_signal_info(void);void led_signal_warning(void);\n')
+ (p/'power_manager.h').write_text(notice+'esp_err_t power_manager_no_sleep_acquire(void);esp_err_t power_manager_no_sleep_release(void);\n')
+ (p/'tusb_desc.h').write_text(notice+'bool busb_host_owned(void);bool busb_hid_is_exposed(void);bool busb_msc_is_exposed(void);bool busb_voice_is_exposed(void);bool usb_mux_is_native(void);esp_err_t usb_mux_result(void);esp_err_t usb_mux_request_native(bool);\n')
+ (p/'companion_session.h').write_text(notice+'typedef struct {bool is_exclusive;int transport;int state;} companion_session_snapshot_t;\n#define COMPANION_TRANSPORT_WEB 1\n#define COMPANION_SESSION_CONNECTED 3\nvoid companion_session_get(companion_session_snapshot_t *);\n')
+ (p/'spi_protocol.h').write_text(notice+'#define SPI_ID_HOST_USB_ROUTE_SET 0x87\n#define SPI_ID_HOST_USB_ROUTE_STATUS 0x88\n#define SPI_STATUS_OK 0\n#define SPI_STATUS_INVALID_ARG 1\n#define SPI_STATUS_BUSY 2\n')
  (p/'test.c').write_text(notice+fixture)
- subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I'+str(p),'-I'+str(source.parent/'include'),'-I'+str(root/'firmware_p4/components/Drivers/st25r3916/include'),str(source),str(p/'test.c'),'-o',str(p/'test')],check=True)
- subprocess.run([str(p/'test')],check=True)
+ subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(p),'-I'+str(source.parent/'include'),'-I'+str(root/'firmware_p4/components/Drivers/st25r3916/include'),str(source),str(p/'test.c'),'-o',str(p/'test')],check=True,timeout=60)
+ subprocess.run([str(p/'test')],check=True,timeout=60)
 print('USB routing pending switch, disconnect, CDC failure and previous-route restoration passed')

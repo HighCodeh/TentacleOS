@@ -36,7 +36,7 @@ HOST_CC = os.environ.get("HIGHBOY_HOST_CC", "/usr/bin/cc")
 def test_auto_sequence_compiles_and_cycles():
     source = SOURCE.read_text(encoding="utf-8")
     match = re.search(
-        r"static wifi_deauther_frame_type_t resolve_deauth_frame_type\([^;]+\) \{.*?\n\}\n",
+        r"static wifi_deauther_frame_type_t\s+resolve_deauth_frame_type\([^;]+\) \{.*?\n\}\n",
         source,
         re.DOTALL,
     )

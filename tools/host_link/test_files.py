@@ -23,6 +23,13 @@ source = (ROOT / "firmware_p4/components/Service/host_link/host_link_files.c").r
 source = source.replace('#include "host_link_files.h"', '#include <stdbool.h>\n#include <stdint.h>')
 source = source.replace('#include "esp_log.h"', '#define ESP_LOGW(...) ((void)TAG)')
 source = source.replace('#include "spi_protocol.h"', "")
+# Only unrelated roots here. The RFID file and volume suites use the real path codec.
+source = source.replace('#include "rfid_file.h"', """
+#define rfid_file_relative_path(path, archive) NULL
+#define rfid_file_path_to_vfs(path, cap) ESP_OK
+#define rfid_file_from_vfs(entry, out, cap) ESP_OK
+#define ESP_OK 0
+""")
 source = source.replace('#include "led_control.h"', '#define led_signal_warning() ((void)0)')
 fixture = r"""
 #include <assert.h>

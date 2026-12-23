@@ -86,10 +86,19 @@ int i2c_master_transmit_receive(void *,const uint8_t *,size_t,uint8_t *,size_t,i
 
 def main():
     source = (ROOT / "firmware_p4/components/Applications/ui/components/power_policy/power_policy.c").read_text()
-    start = source.index("static void begin_shutdown(")
+    lf_policy = "\n".join(line for line in source.splitlines() if line.startswith((
+        "#define LF_SHUTDOWN_RETRY_MS ", "#define POWER_POLL_MS ", "#define BATT_CHECK_MS ",
+        "static esp_err_t s_lf_shutdown_status", "static uint32_t s_lf_last_attempt_ms",
+        "static bool s_is_lf_unmount_pending", "static bool s_is_unmount_failed",
+        "static lv_obj_t *s_usb_shutdown_detail")))
+    start = source.index("static void unmount_shutdown_storage(")
     end = source.index("\nstatic void shutdown_confirm_cb", start)
     fixture = Path(__file__).with_suffix(".c").read_text()
-    fixture = fixture.replace("/* SHUTDOWN_POLICY */", source[start:end])
+    tick = source[source.index("static void tick_cb("):source.index("bool power_policy_is_asleep(")]
+    clock = source[source.index("static uint32_t monotonic_ms("):source.index("static bool any_button_down(")]
+    init = source[source.index("void power_policy_init(void) {"):]
+    policy = "\n".join((lf_policy, clock, source[start:end], tick, init))
+    fixture = fixture.replace("/* SHUTDOWN_POLICY */", policy)
     with tempfile.TemporaryDirectory(prefix="highboy-shutdown-") as temporary:
         work = Path(temporary)
         mocks = dict(MOCKS)

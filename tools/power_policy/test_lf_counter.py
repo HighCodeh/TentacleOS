@@ -22,52 +22,39 @@ ROOT = Path(__file__).resolve().parents[2]
 src = (ROOT / "firmware_p4/components/Drivers/lf_rfid/lf_rfid.c").read_text()
 init = src[src.index("esp_err_t lf_rfid_init"):src.index("void lf_rfid_deinit")]
 assert "pcnt_unit_enable(" not in init
-# Compile the measurement lifecycle verbatim; report arithmetic is outside this test.
-body = src[src.index("static esp_err_t measure_feedback("):src.index("  out->requested_hz = reference_hz;")]+"return ESP_OK;\n}\n"
-fixture = r"""
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <string.h>
-typedef int esp_err_t;
-typedef struct { int unused; } lf_rfid_field_report_t;
-#define ESP_OK 0
-#define ESP_ERR_INVALID_ARG 2
-#define ESP_ERR_INVALID_STATE 3
-#define LF_MEASURE_MIN_MS 1
-#define LF_MEASURE_MAX_MS 1000
-#define LF_PCNT_CHUNK_MS 100
-#define pdMS_TO_TICKS(x) (x)
-#define ESP_LOGE(...) ((void)0)
-static bool s_initialized=true, enabled, interrupts;
-static int s_carrier_counter, step, fail, acquired, released;
-static int op(void) { return ++step==fail ? 9 : ESP_OK; }
-static void reset_measurement_state(void) {}
-static int set_measurement_interrupts(bool a,bool b) { interrupts=b;return 0; }
-static int pcnt_unit_enable(int u) { int r=op();if(!r){assert(!enabled);enabled=true;acquired++;}return r; }
-static int pcnt_unit_disable(int u) { assert(enabled);enabled=false;released++;return 0; }
-static int pcnt_unit_clear_count(int u) {assert(enabled);return op();}
-static int pcnt_unit_start(int u) {assert(enabled);return op();}
-static int pcnt_unit_stop(int u) {assert(enabled);return op();}
-static int pcnt_unit_get_count(int u,int *n) {*n=12500;return op();}
-static int64_t esp_timer_get_time(void) { static int64_t t;return t+=100000; }
-static void vTaskDelay(int t) {}
-"""
-main = r"""
-int main(void) {
- for(fail=0;fail<=9;fail++) {
-  step=acquired=released=0;enabled=interrupts=false;
-  lf_rfid_field_report_t report;
-  int r=measure_feedback(200,125000,125000,true,&report);
-  assert(r==(fail ? 9 : 0));assert(!enabled && !interrupts);
-  assert(acquired==released);
- }
-}
-"""
-with tempfile.TemporaryDirectory() as directory:
-    source=Path(directory)/"test.c"
-    binary=Path(directory)/"test"
-    source.write_text(fixture+body+main)
-    subprocess.run(["cc","-std=c11","-fsanitize=address,undefined",str(source),"-o",str(binary)],check=True)
-    subprocess.run([str(binary)],check=True)
-print("PASS: LF PCNT idle at boot, balanced power lock across success and SDK failures")
+# Exercise the installed GPIO callback, including interrupts delivered during shutdown.
+production = src[src.index("#define LF_LEDC_MODE"):src.index("esp_err_t lf_rfid_sample_read(")]
+production += src[src.index("esp_err_t lf_rfid_self_test("):]
+fixture = (ROOT / "tools/power_policy/lf_driver_test.c").read_text().replace("/* PRODUCTION */", production)
+if __name__ == "__main__":
+    components = ROOT / "firmware_p4/components"
+    kernel = (components / "Core/kernel.c").read_text()
+    startup = kernel[kernel.index("esp_err_t isr_ret = gpio_install_isr_service"):kernel.index("  spi_init();")]
+    boot = components / "Service/boot_report"
+    report = (boot / "boot_report.c").read_text()
+    state = report[report.index("static boot_stage_t s_stages"):report.index("static crash_info_t s_crash")]
+    api = report[report.index("void boot_report_reset("):report.index("const char *boot_report_reason_str(")]
+    fixture = fixture.replace("/* KERNEL LF */", startup).replace("/* BOOT MAP */", state + api)
+    console = (components / "Service/console/commands/cmd_rf.c").read_text()
+    handler = console[console.index("#define LF_DEFAULT_MEASURE_MS"):console.index("#define LF_DEFAULT_READ_MS")]
+    native = (components / "Service/console/commands/cmd_rfid_native.c").read_text()
+    handler += native[native.index("bool cmd_rfid_native_report_idle_high("):native.index("bool cmd_rfid_native_interrupt(")]
+    handler += console[console.index("static void print_lf_report("):console.index("static int cmd_rfid(")]
+    fixture = fixture.replace("/* CONSOLE */", handler)
+    with tempfile.TemporaryDirectory(prefix="lf-driver-") as directory:
+        source = Path(directory) / "test.c"
+        binary = Path(directory) / "test"
+        source.write_text(fixture)
+        notice = src.split("#include", 1)[0]
+        (Path(directory) / "esp_err.h").write_text(notice + "typedef int esp_err_t;\n")
+        (Path(directory) / "esp_system.h").write_text(notice + "typedef int esp_reset_reason_t;\n")
+        (Path(directory) / "driver").mkdir()
+        (Path(directory) / "driver/gpio.h").write_text(notice + "#pragma once\ntypedef int gpio_num_t;\n")
+        includes = [Path(directory), components / "Drivers/lf_rfid", components / "Drivers/lf_rfid/include",
+                    components / "Drivers/pins/include", boot / "include"]
+        subprocess.run(["cc", "-std=c11", "-pthread", "-Wall", "-Wextra", "-Werror",
+                        "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        *["-I" + str(path) for path in includes], str(source), "-o", str(binary)],
+                       check=True, timeout=60)
+        subprocess.run([str(binary)], check=True, timeout=30)
+    print("PASS: P4 LF boot stage, optional failures, production pin map, idle pad checks, UART status and load test, init/field stop, GPIO ISR retirement, passive and active PCNT, overflow and delayed windows, UART feedback and sweep, concurrent shutdown during manual controls, load timer and cancellation, bench shutdown and route restoration, failure injection, retained power and cleanup")

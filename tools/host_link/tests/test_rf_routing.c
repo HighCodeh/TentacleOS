@@ -43,7 +43,9 @@ static bool host_link_sec_finish(const uint8_t *span,size_t length,const uint8_t
 static void emit_frame(uint32_t generation,uint8_t type,uint8_t category,uint8_t op,const uint8_t *payload,uint16_t length) {
   assert(generation==1 && type==HOST_TYPE_HELLO_READY && category==0 && op==0 && !payload && !length);++s_ready_responses;
 }
-static unsigned s_calls, s_responses, s_relays, s_store_calls;
+static unsigned s_calls, s_responses, s_relays, s_store_calls, s_native_calls;
+static bool s_rfid_active;
+static bool rfid_service_is_active(void) {return s_rfid_active;}
 static bool host_link_sec_is_authenticated(void) { return s_is_authenticated; }
 static bool host_link_sec_verify_inbound(const uint8_t *data,size_t length,const uint8_t *mac,uint32_t counter) {
   assert(data!=NULL && length>0 && mac!=NULL && counter==1);
@@ -101,6 +103,11 @@ uint8_t host_rf_handle(host_rf_request_t *request) {
   assert(request->capacity==HOST_RF_IDENTIFIED_RESPONSE_MAX);
   request->out[0]=0; request->out_length=1; ++s_calls; return SPI_STATUS_OK;
 }
+static uint8_t host_rfid_handle(host_rf_request_t *request) {
+  assert(request->command>=SPI_ID_RFID_START && request->command<=SPI_ID_RFID_TIMER);
+  assert(request->capacity>=626);request->out[0]=0;request->out_length=1;s_native_calls++;
+  return SPI_STATUS_OK;
+}
 /* PROCESS_FRAME */
 int main(void) {
   uint8_t frame[HOST_LINK_HDR_SIZE+HOST_LINK_BODY_HDR+HOST_LINK_MAC_SIZE]={0};
@@ -126,6 +133,15 @@ int main(void) {
   process_frame(frame,sizeof(frame)); assert(s_calls==1 && s_responses==1 && s_relays==0);
   frame[11]=SPI_CAT_RFID;
   process_frame(frame,sizeof(frame)); assert(s_calls==2 && s_responses==2 && s_relays==0);
+  unsigned busy_before=s_busy_responses;s_rfid_active=true;
+  process_frame(frame,sizeof(frame));assert(s_busy_responses==busy_before+1&&s_calls==2);
+  for(unsigned op=0x20;op<=0x26;op++) {
+    frame[12]=op;s_is_authenticated=false;process_frame(frame,sizeof(frame));assert(s_native_calls==op-0x20);
+    s_is_authenticated=true;s_is_valid_mac=false;process_frame(frame,sizeof(frame));assert(s_native_calls==op-0x20);
+    s_is_valid_mac=true;s_dispatch_generation=2;process_frame(frame,sizeof(frame));assert(s_native_calls==op-0x20);
+    s_dispatch_generation=1;process_frame(frame,sizeof(frame));assert(s_native_calls==op-0x20+1&&!s_relays);
+  }
+  s_rfid_active=false;
   frame[11]=SPI_CAT_NFC;frame[12]=0x10;
   s_is_authenticated=false;process_frame(frame,sizeof(frame));assert(s_store_calls==0);
   s_is_authenticated=true;s_is_valid_mac=false;process_frame(frame,sizeof(frame));assert(s_store_calls==0);

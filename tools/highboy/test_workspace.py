@@ -28,21 +28,31 @@ import time
 PLACEHOLDER = "{workspace}"
 STOP_TIMEOUT = 5
 STOP_GRACE_ENV = "HIGHBOY_TEST_STOP_GRACE"
+GROUP_RECHECK_SECONDS = 0.02
+
+
+def _check_or_signal_group(process, signum):
+    try:
+        os.killpg(process.pid, signum)
+    except PermissionError:
+        if sys.platform != "darwin" or process.returncode is None:
+            raise
+        # Darwin may report EPERM while the last group member exits. Never resend a signal.
+        time.sleep(GROUP_RECHECK_SECONDS)
+        os.killpg(process.pid, 0)
+        raise
 
 
 def signal_group(process, signum):
     try:
-        os.killpg(process.pid, signum)
-    except ProcessLookupError:
-        pass
-
-
-def group_exists(process):
-    try:
-        os.killpg(process.pid, 0)
+        _check_or_signal_group(process, signum)
         return True
     except ProcessLookupError:
         return False
+
+
+def group_exists(process):
+    return signal_group(process, 0)
 
 
 def run(command, *, prefix="highboy-tests.", label="test", on_exit=None):
