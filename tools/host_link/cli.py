@@ -14,12 +14,8 @@
 # You should have received a copy of the GNU General Public License
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
-# TentacleOS is free software: you can redistribute it and/or modify it under
-# the terms of the GNU General Public License as published by the Free Software
-# Foundation, either version 3 of the License, or (at your option) any later
-# version. See <https://www.gnu.org/licenses/>.
 """
-cli - one terminal tester for the whole TentacleOS host link (USB CDC). Handshakes,
+cli - one terminal tester for the TentacleOS host link (USB CDC, plus BLE for RFID maintenance). Handshakes,
 then drives every command group (system / wifi / bt / ir) and shows the
 RESP / STREAM / LOG frames. For validating the app link end to end without the app.
 
@@ -29,6 +25,8 @@ Usage:
     python cli.py list                          # print all groups + commands
 
 Examples:
+    python cli.py rfid browse
+    python cli.py --ble --device NAME rfid favorites
     python cli.py system ping
     python cli.py wifi scan_ap
     python cli.py bt spam 0
@@ -36,17 +34,23 @@ Examples:
     python cli.py ir rx                         # stream captures (Ctrl-C stops)
     python cli.py raw 0x02 0x53                 # any category/op + hex payload
 
-PSK from --psk, $HB_PSK, or a prompt (Settings -> PAIRING, or `hostlink psk`).
-Requires: pip install -r tools/host_link/requirements.txt. Wire contracts: docs/host_link/*-commands.md.
+Use the PSK prompt or $HB_PSK. Keep the Companion screen open on Highboy.
+USB requires tools/host_link/requirements.txt. BLE uses tools/host_link/pc_monitor_requirements.txt.
+Wire contracts are in docs/host_link/*-commands.md.
 """
 
 import argparse
 import hashlib
 import hmac
 import os
+import shlex
+import signal
 import struct
 import sys
+import threading
 import time
+
+import rfid_maintenance
 
 try:
     import serial  # pyserial
@@ -96,7 +100,8 @@ LOG_SRC = {0: "P4", 1: "C5"}
 LOG_LVL = {0: "E", 1: "W", 2: "I", 3: "D", 4: "V"}
 
 USB_VID = 0xCAFE
-USB_PID = 0x4001
+USB_PID = 0x4004
+USB_COMPANION_PIDS = frozenset((USB_PID, 0x4001, 0x4002, 0x4006))
 
 
 # --- crypto (stdlib only) -----------------------------------------------------
@@ -116,8 +121,8 @@ def hkdf_sha256(ikm, salt, info, length=32):
 
 # --- framing ------------------------------------------------------------------
 class Link:
-    def __init__(self, port, timeout=1.0):
-        self.ser = serial.Serial(port, timeout=timeout)
+    def __init__(self, port, timeout=1.0, *, stream=None):
+        self.ser = serial.Serial(port, timeout=timeout) if stream is None else stream
         self.buf = bytearray()
         self.rx_counter = None
         self.k_a2d = None
@@ -125,6 +130,8 @@ class Link:
         self.tx_counter = 0
 
     def close(self):
+        self.k_a2d = self.k_d2a = None
+        self.buf.clear()
         self.ser.close()
 
     def _send(self, msg_type, category, op, payload, authed):
@@ -134,7 +141,13 @@ class Link:
         frame = header + body
         if authed:
             frame += hmac16(self.k_a2d, frame[2:])
-        self.ser.write(frame)
+        try:
+            sent = self.ser.write(frame)
+            if sent != len(frame):
+                raise OSError("Partial Host Link write, reconnect")
+        except (Exception, KeyboardInterrupt):
+            self.k_a2d = self.k_d2a = None
+            raise
         if authed:
             self.tx_counter += 1
 
@@ -174,18 +187,25 @@ class Link:
         return perform_handshake(self, psk)
 
     def cmd(self, category, op, payload=b"", timeout=6.0):
+        if self.k_a2d is None or self.k_d2a is None:
+            raise PermissionError("Host Link authentication required")
         self._send(TYPE_CMD, category, op, payload, authed=True)
         deadline = time.monotonic() + timeout
-        while True:
+        while time.monotonic() < deadline:
             frame = self._read_frame(deadline)
             if frame is None:
-                raise TimeoutError(f"no RESP for cat=0x{category:02X} op=0x{op:02X}")
+                break
             body = self._body(frame)
             if not body:
                 continue
             if body[0] == TYPE_RESP:
+                if body[1:3] != bytes([category, op]):
+                    continue
+                if len(body) < 4:
+                    raise ValueError("Missing Host Link response status")
                 return body[3], body[4:]
             self._show_async(body)
+        raise TimeoutError(f"no RESP for cat=0x{category:02X} op=0x{op:02X}")
 
     def drain(self, seconds, heartbeat=None, decoder=None):
         """Print STREAM/LOG for a while. heartbeat=session_id keeps a session alive;
@@ -800,6 +820,9 @@ NFC_CMDS = {
     "recover": (_simple(CAT_NFC, RF_RECOVER), "retry failed NFC field shutdown"),
 }
 RFID_CMDS = {
+    **{name: (lambda link, args, command=name:
+              rfid_maintenance.execute(link, rfid_maintenance.prepare([command, *args])), help_text)
+       for name, help_text in rfid_maintenance.HELP.items()},
     "read": (rfid_read, "read [timeout_ms 40..500] — one EM4100 capture"),
     "status": (lambda link, args: rf_status(link, CAT_RFID), "antenna / retained cleanup state"),
     "recover": (_simple(CAT_RFID, RF_RECOVER), "retry retained LF cleanup"),
@@ -873,36 +896,36 @@ def interactive(link):
         if line in ("quit", "exit", "q"):
             return
         try:
-            dispatch(link, line.split())
-        except (ValueError, KeyboardInterrupt) as e:
+            dispatch(link, shlex.split(line) if line.split(maxsplit=1)[0] == "rfid" else line.split())
+        except OSError as e:
+            print(f"  connection closed: {e}")
+            return
+        except KeyboardInterrupt:
+            if line.split(maxsplit=1)[0] == "rfid":
+                return
+            print()
+        except ValueError as e:
             print(f"  {e}")
         except Exception as e:  # keep the REPL alive
             print(f"  error: {e}")
 
 
+def companion_ports():
+    # Storage (4005) also has a CDC interface, but only emits diagnostic text.
+    return [port.device for port in list_ports.comports()
+            if port.vid == USB_VID and port.pid in USB_COMPANION_PIDS]
+
+
 def find_port():
-    for p in list_ports.comports():
-        if (p.vid, p.pid) == (USB_VID, USB_PID):
-            return p.device
-    cands = [p.device for p in list_ports.comports()]
-    if len(cands) == 1:
-        return cands[0]
-    hint = ", ".join(cands) if cands else "none found"
-    sys.exit(f"could not auto-detect the device port (candidates: {hint}). Pass --port.")
+    candidates = companion_ports()
+    if len(candidates) == 1:
+        return candidates[0]
+    hint = ", ".join(candidates) if candidates else "none found"
+    sys.exit(f"Expected one Highboy Companion CDC port ({hint}). Check USB mode or pass --port.")
 
 
-def main():
-    ap = argparse.ArgumentParser(description="TentacleOS host-link tester (USB CDC).")
-    ap.add_argument("words", nargs="*", help="<group> <command> [args], or 'list'")
-    ap.add_argument("--port", help="serial port (auto-detected if omitted)")
-    ap.add_argument("--psk", help="64-char hex PSK (else $HB_PSK, else prompt)")
-    args = ap.parse_args()
-
-    if args.words and args.words[0] == "list":
-        print_table()
-        return
-
-    psk_hex = args.psk or os.environ.get("HB_PSK")
+def read_psk(value):
+    psk_hex = value or os.environ.get("HB_PSK")
     if not psk_hex:
         import getpass
 
@@ -913,6 +936,79 @@ def main():
         sys.exit("PSK must be 64 hex characters")
     if len(psk) != PSK_SIZE:
         sys.exit(f"PSK must be {PSK_SIZE} bytes ({PSK_SIZE * 2} hex chars)")
+    return psk
+
+
+def run_maintenance(args, request):
+    # BLE I/O is on the main event loop. Let the worker finish STOP before closing GATT.
+    active, cancelled = threading.Event(), threading.Event()
+
+    def interrupt(_signum, _frame):
+        if not active.is_set() or cancelled.is_set():
+            raise KeyboardInterrupt
+        cancelled.set()
+
+    def session(stream, port, psk):
+        link = Link(port, timeout=0.1, stream=stream)
+        try:
+            if stream is None:
+                link.ser.write_timeout = 3
+            device = link.handshake(psk)
+            print(f"connected: {port}  device {device}", file=sys.stderr)
+            active.set()
+            rfid_maintenance.execute(link, request, cancelled=cancelled.is_set)
+        finally:
+            active.clear()
+            link.close()
+
+    previous = signal.signal(signal.SIGINT, interrupt)
+    try:
+        if args.ble:
+            import pc_monitor_ble
+
+            return pc_monitor_ble.run(args.device, session, lambda: read_psk(args.psk),
+                                      screen="Companion > Bluetooth")
+        return session(None, args.port or find_port(), read_psk(args.psk))
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="TentacleOS host-link tester (USB CDC, BLE RFID maintenance).",
+                                 allow_abbrev=False)
+    ap.add_argument("words", nargs="*", help="<group> <command> [args], or 'list'")
+    transport = ap.add_mutually_exclusive_group()
+    transport.add_argument("--port", help="Highboy CDC port (auto-detect only a unique Companion interface)")
+    transport.add_argument("--ble", action="store_true", help="one RFID maintenance command over BLE")
+    ap.add_argument("--device", help="BLE device name or address (selection prompt if omitted)")
+    ap.add_argument("--confirm", action="store_true", help="confirm an RFID file move, rename or deletion")
+    ap.add_argument("--psk", help="64-char hex PSK (else $HB_PSK, else prompt)")
+    args = ap.parse_args()
+    if args.device is not None and (not args.ble or not args.device.strip()):
+        ap.error("--device requires --ble")
+    if len(args.words) >= 2 and args.words[0] == "rfid" and args.words[1] in rfid_maintenance.HELP:
+        index = 3 if args.words[1] == "folder" else 1
+        needs_confirm = (len(args.words) > index and
+                         args.words[index] in rfid_maintenance.REQUIRES_CONFIRMATION)
+        if args.confirm != needs_confirm:
+            ap.error("RFID file moves, renames and deletions require --confirm, other commands reject it")
+        try:
+            request = rfid_maintenance.prepare(args.words[1:] + (["--confirm"] if args.confirm else []))
+            return run_maintenance(args, request)
+        except (KeyboardInterrupt, InterruptedError) as error:
+            print(str(error) or "RFID interrupted", file=sys.stderr)
+            raise SystemExit(130) from None
+        except ImportError as error:
+            raise SystemExit(f"Missing {error.name}. Install tools/host_link/pc_monitor_requirements.txt") from None
+        except (ValueError, OSError, RuntimeError, EOFError) as error:
+            raise SystemExit(f"RFID: {error}") from None
+    if args.ble or args.confirm:
+        ap.error("--ble and --confirm require a supported RFID maintenance command")
+    if args.words and args.words[0] == "list":
+        print_table()
+        return
+
+    psk = read_psk(args.psk)
 
     port = args.port or find_port()
     link = Link(port)

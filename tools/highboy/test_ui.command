@@ -55,6 +55,7 @@ run_test python3 "$repo/tools/highboy/tests/test_gb_library_ui.py" "$ui_test_dir
 run_test python3 "$repo/tools/highboy/tests/test_game_layout_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_wav_player_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_time_settings_ui.py" "$ui_test_dir"
+run_test python3 "$repo/tools/highboy/tests/test_rfid_native_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_authentication_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_octobit_lifecycle_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_gatt_lifecycle_ui.py" "$ui_test_dir"
