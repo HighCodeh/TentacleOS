@@ -17,6 +17,7 @@
 """Native production EM4100 reader with explicit sampling and allocator fakes."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 ROOT=Path(__file__).resolve().parents[2]
@@ -174,7 +175,7 @@ with tempfile.TemporaryDirectory(prefix="native-lf-") as directory:
     subprocess.run([compiler,*flags,str(tmp/"test.c"),str(SERVICE/"rfid_em4100.c"),str(tmp/"reader.o"),"-o",str(tmp/"test")],check=True,timeout=60)
     subprocess.run([str(tmp/"test")],check=True,timeout=60)
     driver=(ROOT/"firmware_p4/components/Drivers/lf_rfid/lf_rfid.c").read_text()
-    start=driver.index("esp_err_t lf_rfid_sample_read(")
+    start=re.search(r"\besp_err_t\s+lf_rfid_sample_read\(",driver).start()
     end=driver.index("esp_err_t lf_rfid_self_test(",start)
     (tmp/"sampling.c").write_text(license_c+sampling_fixture.replace("/* SAMPLE_FUNCTION */",driver[start:end]))
     subprocess.run([compiler,*flags,str(tmp/"sampling.c"),"-o",str(tmp/"sampling")],check=True,timeout=60)

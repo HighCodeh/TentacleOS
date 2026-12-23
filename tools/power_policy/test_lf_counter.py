@@ -16,6 +16,7 @@
 
 """Exercise production LF counter lifecycle with injected SDK failures."""
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,7 +24,8 @@ src = (ROOT / "firmware_p4/components/Drivers/lf_rfid/lf_rfid.c").read_text()
 init = src[src.index("esp_err_t lf_rfid_init"):src.index("void lf_rfid_deinit")]
 assert "pcnt_unit_enable(" not in init
 # Exercise the installed GPIO callback, including interrupts delivered during shutdown.
-production = src[src.index("#define LF_LEDC_MODE"):src.index("esp_err_t lf_rfid_sample_read(")]
+sample_start = re.search(r"\besp_err_t\s+lf_rfid_sample_read\(", src).start()
+production = src[src.index("#define LF_LEDC_MODE"):sample_start]
 production += src[src.index("esp_err_t lf_rfid_self_test("):]
 fixture = (ROOT / "tools/power_policy/lf_driver_test.c").read_text().replace("/* PRODUCTION */", production)
 if __name__ == "__main__":
