@@ -30,6 +30,9 @@
 
 #include "assets_manager.h"
 #include "notify_ui.h"
+#include "rfid_file.h"
+#include "rfid_menu_ui.h"
+#include "led_control.h"
 #include "storage_assets.h"
 #include "ui_feedback.h"
 #include "ui_manager.h"
@@ -74,11 +77,12 @@ static const char *TAG = "FILES_UI";
 #define ASSETS_ROOT "/assets"
 #define SDCARD_ROOT "/sdcard"
 
-enum { FT_DIR = 0, FT_IR, FT_SUB, FT_NFC, FT_LOG };
+enum { FT_DIR = 0, FT_IR, FT_SUB, FT_NFC, FT_LOG, FT_RFID, FT_RFID_RAW };
 
 typedef struct {
   char name[MAX_NAME];
   bool is_dir;
+  bool is_truncated;
   long size;
   uint8_t type;
 } entry_t;
@@ -96,6 +100,8 @@ static const char *ICON_OF[] = {
     [FT_IR] = "/assets/icons/settings_remote.bin",
     [FT_SUB] = "/assets/icons/settings_input_antenna.bin",
     [FT_NFC] = "/assets/icons/nfc.bin",
+    [FT_RFID] = "/assets/icons/contactless.bin",
+    [FT_RFID_RAW] = "/assets/icons/contactless.bin",
     [FT_LOG] = "/assets/icons/description.bin",
 };
 
@@ -109,6 +115,10 @@ static const char *tag_of(uint8_t t) {
       return "SUB";
     case FT_NFC:
       return "NFC";
+    case FT_RFID:
+      return "RFID";
+    case FT_RFID_RAW:
+      return "RAW";
     default:
       return "TXT";
   }
@@ -123,6 +133,10 @@ static const char *type_desc(uint8_t t) {
       return "Sub-GHz capture";
     case FT_NFC:
       return "NFC dump";
+    case FT_RFID:
+      return "RFID record";
+    case FT_RFID_RAW:
+      return "RFID statistics";
     default:
       return "File";
   }
@@ -202,11 +216,29 @@ static void copy_str(char *dst, size_t n, const char *src) {
   dst[i] = '\0';
 }
 
+static const char *display_name(const char *name, char *out_text, size_t capacity) {
+  if (!rfid_file_relative_path(s_cwd, NULL))
+    return name;
+  return rfid_file_from_vfs(name, out_text, capacity) == ESP_OK ? out_text : "Name unavailable";
+}
+
+static void set_file_label(lv_obj_t *label, const char *name) {
+  char text[MAX_PATH];
+  const char *shown = display_name(name, text, sizeof(text));
+  lv_label_set_text(label, shown);
+  if (shown == text)
+    ui_rfid_menu_apply_text_font(label, shown);
+}
+
 static uint8_t type_from_ext(const char *name) {
   const char *dot = strrchr(name, '.');
   if (dot == NULL) {
     return FT_LOG;
   }
+  if (strcasecmp(dot, RFID_FILE_EXTENSION) == 0)
+    return FT_RFID;
+  if (strcasecmp(dot, RFID_FILE_RAW_EXTENSION) == 0 && rfid_file_relative_path(s_cwd, NULL))
+    return FT_RFID_RAW;
   if (strcasecmp(dot, ".nfc") == 0) {
     return FT_NFC;
   }
@@ -286,6 +318,7 @@ static void scan_dir(void) {
       continue;
     }
     entry_t *e = &s_entries[s_count];
+    e->is_truncated = strnlen(ent->d_name, sizeof(e->name)) == sizeof(e->name);
     copy_str(e->name, sizeof(e->name), ent->d_name);
     e->is_dir = (ent->d_type == DT_DIR);
     e->size = 0;
@@ -336,7 +369,7 @@ static void fill_peek(int idx) {
   if (ic && s_pk_icon) {
     lv_image_set_src(s_pk_icon, ic);
   }
-  lv_label_set_text(s_pk_name, e->name);
+  set_file_label(s_pk_name, e->name);
   lv_label_set_text(s_pk_tag, s_depth == 0 ? "VOL" : tag_of(e->type));
   lv_obj_set_style_text_color(s_pk_tag, c, 0);
   lv_obj_set_style_border_color(s_pk_tag, c, 0);
@@ -365,7 +398,7 @@ static void fill_glabel(int idx) {
     return;
   }
   const entry_t *e = &s_entries[idx];
-  lv_label_set_text(s_gl_name, e->name);
+  set_file_label(s_gl_name, e->name);
   if (e->is_dir) {
     lv_label_set_text(s_gl_type, s_depth == 0 ? "Volume" : "Folder");
   } else {
@@ -409,10 +442,12 @@ static void populate_row(int j) {
     kind = FILE_ICON_SUBGHZ;
   else if (e->type == FT_NFC)
     kind = FILE_ICON_NFC;
+  else if (e->type == FT_RFID || e->type == FT_RFID_RAW)
+    kind = FILE_ICON_RFID;
   else
     kind = FILE_ICON_TEXT;
   file_icon_ui_set(s_row_icon[j], kind);
-  lv_label_set_text(s_row_name[j], e->name);
+  set_file_label(s_row_name[j], e->name);
   char detail[32];
   if (e->is_dir) {
     snprintf(detail, sizeof(detail), "%s", s_depth == 0 ? "Volume" : "Folder");
@@ -436,7 +471,7 @@ static void populate_tile(int j) {
   if (ic) {
     lv_image_set_src(s_tile_icon[j], ic);
   }
-  lv_label_set_text(s_tile_name[j], e->name);
+  set_file_label(s_tile_name[j], e->name);
   lv_obj_set_style_text_color(s_tile_name[j], current_theme.text_main, 0);
   style_item(tile, entry_color(idx), idx == s_sel);
 }
@@ -516,7 +551,11 @@ static lv_obj_t *plain(lv_obj_t *parent) {
 }
 
 static void build_header(void) {
-  ui_chrome_header(s_screen, cur_name(), "/assets/icons/folder.bin");
+  char text[MAX_PATH];
+  const char *title = display_name(cur_name(), text, sizeof(text));
+  lv_obj_t *header = ui_chrome_header(s_screen, title, "/assets/icons/folder.bin");
+  if (title == text)
+    ui_rfid_menu_apply_text_font(header, title);
 }
 
 static void build_pathbar(void) {
@@ -535,9 +574,9 @@ static void build_pathbar(void) {
   lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   lv_obj_t *lbl = lv_label_create(bar);
-  lv_label_set_text(lbl, s_depth == 0 ? "root" : s_cwd);
   lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
+  set_file_label(lbl, s_depth == 0 ? "root" : s_cwd);
   lv_obj_set_style_text_color(lbl, current_theme.text_secondary, 0);
   lv_obj_set_width(lbl, 0);
   lv_obj_set_height(lbl, lv_font_get_line_height(&lv_font_montserrat_12));
@@ -922,6 +961,30 @@ static void enter_dir(const char *path, bool absolute) {
   build_screen();
 }
 
+static bool handle_rfid_entry(const entry_t *entry) {
+  bool is_archive = false;
+  const char *folder = rfid_file_relative_path(s_cwd, &is_archive);
+  if (!folder)
+    return false;
+  if (entry->is_truncated) {
+    s_resume = false;
+    ESP_LOGW(TAG, "RFID library entry name truncated");
+    led_signal_warning();
+    notify(NOTIFY_WARNING, "RFID entry name too long");
+    return true;
+  }
+  if (entry->is_dir || (entry->type != FT_RFID && entry->type != FT_RFID_RAW))
+    return false;
+  s_resume = true;
+  if (!ui_rfid_menu_open_file(folder, entry->name, is_archive)) {
+    s_resume = false;
+    ESP_LOGW(TAG, "RFID file unavailable");
+    led_signal_warning();
+    notify(NOTIFY_WARNING, "Cannot open this RFID file");
+  }
+  return true;
+}
+
 static void do_enter(void) {
   if (s_count <= 0) {
     return;
@@ -936,6 +999,8 @@ static void do_enter(void) {
     return;
   }
   const entry_t *e = &s_entries[s_sel];
+  if (handle_rfid_entry(e))
+    return;
   if (e->is_dir) {
     enter_dir(e->name, false);
     return;

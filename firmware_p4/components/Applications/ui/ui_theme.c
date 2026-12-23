@@ -60,12 +60,18 @@ static void clear_image_cache(void) {
     lv_image_cache_drop(NULL);
 }
 
+// Derive missing icon and focus colors from the same text shown on the black page.
+static lv_color_t main_text_on_black(void) {
+  if (lv_color_luminance(current_theme.text_main) < THEME_TEXT_MIN_LUMINANCE)
+    return lv_color_white();
+  return current_theme.text_main;
+}
+
 static void apply_black_background(void) {
   clear_image_cache();
   current_theme.screen_base = lv_color_black();
   current_theme.bg_primary = lv_color_black();
-  if (lv_color_luminance(current_theme.text_main) < THEME_TEXT_MIN_LUMINANCE)
-    current_theme.text_main = lv_color_white();
+  current_theme.text_main = main_text_on_black();
   if (lv_color_luminance(current_theme.text_secondary) < THEME_TEXT_MIN_LUMINANCE)
     current_theme.text_secondary = lv_color_hex(THEME_SECONDARY_TEXT_COLOR);
 }
@@ -86,7 +92,7 @@ static void load_default_selection(void) {
   current_theme.border_selected =
       lv_color_eq(current_theme.border_accent, lv_color_hex(THEME_LEGACY_PURPLE_ACCENT))
           ? lv_color_hex(THEME_PURPLE_SELECTED)
-          : lv_color_mix(current_theme.text_main, current_theme.border_accent, THEME_SELECTION_MIX);
+          : lv_color_mix(main_text_on_black(), current_theme.border_accent, THEME_SELECTION_MIX);
 }
 
 static bool parse_selection_color(const char *value, lv_color_t *out_color) {
@@ -114,7 +120,7 @@ static void load_icon_colors(cJSON *colors) {
   cJSON *info = cJSON_GetObjectItem(colors, "icon_info");
   cJSON *coverflow = cJSON_GetObjectItem(colors, "icon_coverflow");
   current_theme.icon_info =
-      cJSON_IsString(info) ? lv_color_hex(hex_to_int(info->valuestring)) : current_theme.text_main;
+      cJSON_IsString(info) ? lv_color_hex(hex_to_int(info->valuestring)) : main_text_on_black();
   load_default_coverflow();
   if (cJSON_IsString(coverflow)) {
     current_theme.icon_coverflow_original = strcmp(coverflow->valuestring, "original") == 0;
@@ -378,7 +384,7 @@ static void parse_theme_conf(const char *data) {
     p = eol ? eol + 1 : NULL;
   }
   if (!has_icon_info)
-    current_theme.icon_info = current_theme.text_main;
+    current_theme.icon_info = main_text_on_black();
   if (!has_icon_coverflow)
     load_default_coverflow();
   load_default_selection();

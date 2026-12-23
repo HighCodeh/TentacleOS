@@ -16,6 +16,7 @@
 #include "wifi_sniffer.h"
 
 #include <arpa/inet.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,6 +26,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 #include "sys_prio.h"
 
@@ -52,6 +54,7 @@ _Static_assert(sizeof(spi_sniffer_stats_t) <= SPI_MAX_PAYLOAD,
 #define SNIFFER_STREAM_DELAY_MS   50
 #define SNIFFER_STOP_DELAY_MS     200
 #define SNIFFER_TASK_STACK_SIZE   4096
+#define SNIFFER_STREAM_QUEUE_LEN  16
 #define MAX_TRACKED_SESSIONS      16
 #define MAX_KNOWN_APS             128
 #define DEFAULT_SNAPLEN           65535
@@ -182,12 +185,27 @@ static StackType_t *s_stream_task_stack = NULL;
 static StaticTask_t *s_stream_task_tcb = NULL;
 static volatile uint32_t s_rb_read_offset = 0;
 
+typedef struct {
+  uint32_t session_id;
+  uint8_t length;
+  uint8_t payload[SPI_MAX_PAYLOAD];
+} wifi_sniffer_stream_item_t;
+
+static QueueHandle_t s_stream_queue = NULL;
+static TaskHandle_t s_stream_dispatch_task_handle = NULL;
+static atomic_bool s_stream_dispatch_running = false;
+static atomic_bool s_stream_dispatch_finished = false;
+
 static bool write_pcap_global_header(void);
 static void register_known_ap(const uint8_t *bssid);
 static void track_handshake(const uint8_t *bssid, const uint8_t *station, const uint8_t *eapol);
 static bool check_pmkid_presence(const uint8_t *payload, int len, const uint8_t *bssid);
 static void sniffer_callback(void *buf, wifi_promiscuous_pkt_type_t type);
 static void stream_task(void *arg);
+static void stream_dispatch_task(void *arg);
+static bool start_stream_dispatcher(void);
+static void stop_stream_dispatcher(void);
+static bool enqueue_stream_frame(const uint8_t *payload, uint8_t length, uint32_t session_id);
 static bool save_to_file(const char *path, bool use_sd);
 
 static int spectrum_bin_for_channel(uint8_t channel) {
@@ -298,9 +316,14 @@ static bool start_capture(wifi_sniffer_type_t type, uint8_t channel, bool preser
   memset(s_sessions, 0, MAX_TRACKED_SESSIONS * sizeof(*s_sessions));
   memset(s_known_aps, 0, MAX_KNOWN_APS * sizeof(*s_known_aps));
 
+  if (!start_stream_dispatcher())
+    return false;
+
   if (!preserve_channel && channel > 0) {
-    if (esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE) != ESP_OK)
+    if (esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE) != ESP_OK) {
+      stop_stream_dispatcher();
       return false;
+    }
   } else if (!preserve_channel) {
     wifi_service_set_capture_action(wifi_deauther_send_capture_frame);
     wifi_service_start_channel_hopping();
@@ -312,6 +335,7 @@ static bool start_capture(wifi_sniffer_type_t type, uint8_t channel, bool preser
   if (wifi_service_promiscuous_start_checked(sniffer_callback, &filter) != ESP_OK) {
     if (!preserve_channel && channel == 0)
       wifi_service_stop_channel_hopping();
+    stop_stream_dispatcher();
     return false;
   }
   s_preserve_channel = preserve_channel;
@@ -385,6 +409,13 @@ bool wifi_sniffer_start_stream_sd(wifi_sniffer_type_t type, uint8_t channel, con
 
   memset(s_sessions, 0, MAX_TRACKED_SESSIONS * sizeof(*s_sessions));
   memset(s_known_aps, 0, MAX_KNOWN_APS * sizeof(*s_known_aps));
+
+  if (!start_stream_dispatcher()) {
+    s_is_streaming_sd = false;
+    s_is_pcap_enabled = false;
+    s_is_sniffing = false;
+    return false;
+  }
 
   s_is_pcap_enabled = true;
   s_is_streaming_sd = true;
@@ -464,6 +495,7 @@ void wifi_sniffer_stop(void) {
   if (!s_preserve_channel)
     wifi_service_stop_channel_hopping();
   wifi_service_promiscuous_stop();
+  stop_stream_dispatcher();
   if (!s_preserve_channel)
     wifi_service_set_analysis_band(SPI_WIFI_BAND_DUAL);
   s_preserve_channel = false;
@@ -805,6 +837,95 @@ static bool check_pmkid_presence(const uint8_t *payload, int len, const uint8_t 
   return false;
 }
 
+static bool start_stream_dispatcher(void) {
+  if (s_stream_dispatch_task_handle != NULL)
+    return false;
+  if (s_stream_queue != NULL) {
+    if (!atomic_load(&s_stream_dispatch_finished))
+      return false;
+    vQueueDelete(s_stream_queue);
+    s_stream_queue = NULL;
+  }
+
+  s_stream_queue = xQueueCreate(SNIFFER_STREAM_QUEUE_LEN, sizeof(wifi_sniffer_stream_item_t));
+  if (s_stream_queue == NULL) {
+    ESP_LOGE(TAG, "Failed to create stream dispatch queue");
+    return false;
+  }
+
+  atomic_store(&s_stream_dispatch_finished, false);
+  atomic_store(&s_stream_dispatch_running, true);
+  if (xTaskCreatePinnedToCore(stream_dispatch_task,
+                              "sniff_dispatch",
+                              SNIFFER_TASK_STACK_SIZE,
+                              NULL,
+                              SYS_PRIO_SERVICE_HI,
+                              &s_stream_dispatch_task_handle,
+                              SYS_CORE_MAIN) != pdPASS) {
+    ESP_LOGE(TAG, "Failed to create stream dispatch task");
+    atomic_store(&s_stream_dispatch_running, false);
+    vQueueDelete(s_stream_queue);
+    s_stream_queue = NULL;
+    return false;
+  }
+  return true;
+}
+
+static void stop_stream_dispatcher(void) {
+  if (s_stream_queue == NULL)
+    return;
+
+  atomic_store(&s_stream_dispatch_running, false);
+  if (s_stream_dispatch_task_handle != NULL)
+    xTaskNotifyGive(s_stream_dispatch_task_handle);
+
+  for (uint32_t wait_ms = 0; wait_ms < SNIFFER_STOP_DELAY_MS; ++wait_ms) {
+    if (atomic_load(&s_stream_dispatch_finished))
+      break;
+    vTaskDelay(pdMS_TO_TICKS(1));
+  }
+
+  if (!atomic_load(&s_stream_dispatch_finished)) {
+    ESP_LOGW(TAG, "Stream dispatch task did not stop before timeout");
+    return;
+  }
+
+  vQueueDelete(s_stream_queue);
+  s_stream_queue = NULL;
+  s_stream_dispatch_task_handle = NULL;
+}
+
+static bool enqueue_stream_frame(const uint8_t *payload, uint8_t length, uint32_t session_id) {
+  if (payload == NULL || s_stream_queue == NULL || !atomic_load(&s_stream_dispatch_running))
+    return false;
+
+  wifi_sniffer_stream_item_t item = {.session_id = session_id, .length = length};
+  memcpy(item.payload, payload, length);
+  return xQueueSend(s_stream_queue, &item, 0) == pdTRUE;
+}
+
+static void stream_dispatch_task(void *arg) {
+  (void)arg;
+  wifi_sniffer_stream_item_t item;
+
+  while (atomic_load(&s_stream_dispatch_running)) {
+    if (xQueueReceive(s_stream_queue, &item, pdMS_TO_TICKS(SNIFFER_STOP_DELAY_MS)) != pdTRUE)
+      continue;
+    if (!atomic_load(&s_stream_dispatch_running))
+      break;
+
+    if (item.session_id != SPI_SESSION_INVALID_ID) {
+      (void)session_manager_try_emit(item.session_id, item.payload, item.length);
+    } else {
+      (void)spi_bridge_stream_push(SPI_ID_WIFI_APP_SNIFFER, item.payload, item.length);
+    }
+  }
+
+  atomic_store(&s_stream_dispatch_finished, true);
+  s_stream_dispatch_task_handle = NULL;
+  vTaskDelete(NULL);
+}
+
 static void stream_task(void *arg) {
   uint8_t *chunk_buf = (uint8_t *)heap_caps_malloc(SNIFFER_STREAM_CHUNK_SIZE, MALLOC_CAP_SPIRAM);
   if (chunk_buf == NULL) {
@@ -1043,9 +1164,7 @@ static void sniffer_callback(void *buf, wifi_promiscuous_pkt_type_t type) {
       memcpy(frag->data, ppkt->payload + off, chunk);
 
       uint8_t buf_len = (uint8_t)(sizeof(spi_wifi_sniffer_frame_t) + chunk);
-      bool ok = (s_session_id != SPI_SESSION_INVALID_ID)
-                    ? (session_manager_try_emit(s_session_id, stream_buf, buf_len) == ESP_OK)
-                    : spi_bridge_stream_push(SPI_ID_WIFI_APP_SNIFFER, stream_buf, buf_len);
+      bool ok = enqueue_stream_frame(stream_buf, buf_len, s_session_id);
       if (!ok)
         break; // backpressure: drop the rest; the P4 discards the partial frame
 

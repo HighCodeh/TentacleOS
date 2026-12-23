@@ -25,11 +25,16 @@
 #include "esp_log.h"
 #include "linenoise/linenoise.h"
 
+#include "cmd_rfid_native.h"
+
+void highboy_linenoise_set_interrupt(bool (*callback)(void));
+
 static const char *TAG = "CONSOLE_EDITOR";
-#define LINE_CAPACITY    512
-#define COMPLETION_LIMIT 32
-#define ENTRY_LIMIT      256
-#define HINT_COLOR       90
+#define LINE_CAPACITY      512
+#define COMPLETION_LIMIT   32
+#define ENTRY_LIMIT        256
+#define HINT_COLOR         90
+#define RFID_FOLDER_PREFIX "rfid folder "
 
 typedef struct {
   const char *prefix;
@@ -51,6 +56,22 @@ static const console_editor_options_t OPTIONS[] = {
     {"hostlink ble ", "on off"},
     {"led ", "status color clear blink signal"},
     {"sd ", "status toexfat"},
+    {"rfid ",
+     "catalog name scan job stop emulate write save load files file_info browse locate prepare "
+     "folder delete rename edit info layout config signal detect tune adjust timer status bench "
+     "selftest search field sweep raw raw_list raw_locate raw_analyze raw_rename raw_delete read "
+     "watch listen modtest mkdir move on off favorites pin unpin fav_up fav_down"},
+    {RFID_FOLDER_PREFIX,
+     "browse locate load save edit rename delete file_info raw_list raw_locate raw_analyze "
+     "raw_rename raw_delete move pin unpin fav_up fav_down"},
+    {"rfid catalog ", "labels"},
+    {"rfid timer ", "ticks"},
+    {"rfid name ", "date date-first words words-first"},
+    {"rfid scan ", "auto ask psk normal indala"},
+    {"rfid read ", "normal ask indala psk"},
+    {"rfid signal ", "ask psk"},
+    {"rfid config ", "em4305"},
+    {"rfid write ", "t5577 em4305"},
     {"ir ", "rx send flash"},
     {"ir flash ", "on off"},
     {"badusb ", "run type layout stop status"},
@@ -60,22 +81,46 @@ static const console_editor_options_t OPTIONS[] = {
     {"auth passkey ", "start stop"},
     {"p4 ", "boot"}};
 
+// Keep the folder as typed. Only complete an action after a complete path argument.
+static const char *folder_action_start(const char *path) {
+  path += strspn(path, " ");
+  bool is_quoted = *path == '"';
+  if (is_quoted)
+    ++path;
+  const char *end = path + strcspn(path, is_quoted ? "\"\\" : " \"\\");
+  if (end == path || (is_quoted && *end != '"'))
+    return NULL;
+  if (is_quoted)
+    ++end;
+  if (*end != ' ')
+    return NULL;
+  return end + strspn(end, " ");
+}
+
 static void add_words(const char *line, linenoiseCompletions *out) {
+  if (strnlen(line, LINE_CAPACITY) >= LINE_CAPACITY)
+    return;
   char candidate[LINE_CAPACITY];
   for (size_t i = 0; i < sizeof(OPTIONS) / sizeof(OPTIONS[0]); ++i) {
     size_t prefix = strlen(OPTIONS[i].prefix);
     if (strncmp(line, OPTIONS[i].prefix, prefix) != 0)
       continue;
     const char *partial = line + prefix;
+    if (strcmp(OPTIONS[i].prefix, RFID_FOLDER_PREFIX) == 0) {
+      partial = folder_action_start(partial);
+      if (!partial)
+        continue;
+      prefix = (size_t)(partial - line);
+    }
     if (strchr(partial, ' ') != NULL)
       continue;
     const char *word = OPTIONS[i].words;
     while (*word != 0 && out->len < COMPLETION_LIMIT) {
       size_t length = strcspn(word, " ");
       if (strlen(partial) <= length && strncmp(word, partial, strlen(partial)) == 0) {
-        int n =
-            snprintf(candidate, sizeof(candidate), "%s%.*s", OPTIONS[i].prefix, (int)length, word);
-        if (n > 0 && n < sizeof(candidate))
+        int n = snprintf(
+            candidate, sizeof(candidate), "%.*s%.*s", (int)prefix, line, (int)length, word);
+        if (n > 0 && (size_t)n < sizeof(candidate))
           linenoiseAddCompletion(out, candidate);
       }
       word += length;
@@ -109,7 +154,7 @@ static void add_paths(const char *line, linenoiseCompletions *out) {
                    *token == '/' ? "" : "/",
                    (int)directory_length,
                    token);
-  if (n < 0 || n >= sizeof(directory))
+  if (n < 0 || (size_t)n >= sizeof(directory))
     return;
   DIR *dir = opendir(directory);
   if (dir == NULL)
@@ -123,7 +168,7 @@ static void add_paths(const char *line, linenoiseCompletions *out) {
       continue;
     n = snprintf(full, sizeof(full), "%s%s", directory, entry->d_name);
     struct stat st;
-    if (n < 0 || n >= sizeof(full) || stat(full, &st) != 0)
+    if (n < 0 || (size_t)n >= sizeof(full) || stat(full, &st) != 0)
       continue;
     if (command == 2 && !strncmp(line, "cd", command) && !S_ISDIR(st.st_mode))
       continue;
@@ -136,7 +181,7 @@ static void add_paths(const char *line, linenoiseCompletions *out) {
                  token,
                  entry->d_name,
                  S_ISDIR(st.st_mode) ? "/" : "");
-    if (n > 0 && n < sizeof(candidate))
+    if (n > 0 && (size_t)n < sizeof(candidate))
       linenoiseAddCompletion(out, candidate);
   }
   closedir(dir);
@@ -183,5 +228,6 @@ static char *hint(const char *line, int *color, int *bold) {
 void console_editor_init(void) {
   linenoiseSetCompletionCallback(complete);
   linenoiseSetHintsCallback(hint);
+  highboy_linenoise_set_interrupt(cmd_rfid_native_interrupt);
   ESP_LOGD(TAG, "Completion and hints ready");
 }
