@@ -15,10 +15,6 @@ You should have received a copy of the GNU General Public License
 along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 -->
 
-# YS-RFID2 - P4 (UART RFID reader)
+# Native LF antenna driver
 
-Documentation for this component lives in the project docs hub (single source of truth):
-
-- [docs/ys_rfid2/README.md](../../../../docs/ys_rfid2/README.md)
-
-This file is only a pointer: edit the docs there to keep things from drifting.
+See the [canonical LF driver documentation](../../../../docs/lf_rfid/README.md).

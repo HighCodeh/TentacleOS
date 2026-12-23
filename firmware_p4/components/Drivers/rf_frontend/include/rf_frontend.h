@@ -24,7 +24,7 @@ extern "C" {
 
 #include "esp_err.h"
 
-/** The LF and HF stages share one physical antenna on High Boy V2. */
+/** The LF and HF stages share an interlock on High Boy V2. */
 typedef enum {
   RF_FRONTEND_IDLE = 0,
   RF_FRONTEND_LF_125KHZ,
@@ -39,11 +39,19 @@ esp_err_t rf_frontend_claim(rf_frontend_mode_t mode);
 /** Release the antenna if it is owned by mode. */
 void rf_frontend_release(rf_frontend_mode_t mode);
 
+// Final power-off only. Refuse new LF claims and reservations until reboot.
+// Existing owners retain access to turn the outputs off and release resources.
+void rf_frontend_begin_lf_shutdown(void);
+// A previously acquired claim remains valid for cleanup only after shutdown begins.
+bool rf_frontend_is_lf_shutting_down(void);
+
 // Reserve a currently idle antenna for the calling task, including same-mode exclusion.
 esp_err_t rf_frontend_reserve(rf_frontend_mode_t mode);
 // Release only after the driver confirmed its field is off. A failed OFF retains the reservation.
 esp_err_t rf_frontend_unreserve(rf_frontend_mode_t mode);
 bool rf_frontend_can_access(rf_frontend_mode_t mode);
+// True only for the task that reserved this mode, including while its output is paused.
+bool rf_frontend_owns_reservation(rf_frontend_mode_t mode);
 
 /** Return the currently active RF stage. */
 rf_frontend_mode_t rf_frontend_get_mode(void);

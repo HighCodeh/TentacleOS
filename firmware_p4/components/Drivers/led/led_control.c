@@ -34,6 +34,9 @@
 #define LED_STACK_BYTES          3072
 #define LED_ACTIVITY_PERIOD_MS   100
 #define LED_ACTIVITY_ON_MS       10
+#define LED_RFID_SIGNAL_ON_MS    30
+#define LED_RFID_CONFIRM_ON_MS   60
+#define LED_RFID_TX_ON_MS        50
 #define LED_SUBGHZ_PULSE_US      100000
 #define LED_RGB_MASK             0xFFFFFF
 #define LED_COLOR_CHARGING       0xFF1800
@@ -92,10 +95,18 @@ static uint32_t desired_color(int64_t now) {
   } else if (s_manual)
     color = s_manual_color;
   else if (s_activity || now < s_subghz_until_us) {
-    int64_t phase = (s_activity & LED_ACTIVITY_SUBGHZ) || now < s_subghz_until_us
-                        ? now - s_subghz_started_us
-                        : now;
-    if ((phase / 1000) % LED_ACTIVITY_PERIOD_MS < LED_ACTIVITY_ON_MS)
+    bool is_subghz = (s_activity & LED_ACTIVITY_SUBGHZ) || now < s_subghz_until_us;
+    int64_t phase = is_subghz ? now - s_subghz_started_us : now;
+    int32_t on_ms = LED_ACTIVITY_ON_MS;
+    if (!is_subghz && !(s_activity & LED_ACTIVITY_NFC)) {
+      if (s_activity & LED_ACTIVITY_RFID_TX)
+        on_ms = LED_RFID_TX_ON_MS;
+      else if (s_activity & LED_ACTIVITY_RFID_CONFIRM)
+        on_ms = LED_RFID_CONFIRM_ON_MS;
+      else if (s_activity & LED_ACTIVITY_RFID_SIGNAL)
+        on_ms = LED_RFID_SIGNAL_ON_MS;
+    }
+    if ((phase / 1000) % LED_ACTIVITY_PERIOD_MS < on_ms)
       color = scale_color(s_colors[SIG_INFO], s_brightness);
   } else {
     int brightness = s_brightness;

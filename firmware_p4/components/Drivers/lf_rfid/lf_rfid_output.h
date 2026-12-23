@@ -13,37 +13,28 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
-#ifndef YS_RFID2_PARSER_H
-#define YS_RFID2_PARSER_H
+#ifndef LF_RFID_OUTPUT_H
+#define LF_RFID_OUTPUT_H
+
+#include "driver/gpio.h"
+#include "esp_err.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#include <stdbool.h>
-#include <stdint.h>
-
-#include "ys_rfid2_types.h"
-
-/**
- * @brief Reset the parser state, discarding any accumulated bytes.
- */
-void ys_rfid2_parser_reset(void);
-
-/**
- * @brief Feed a byte into the parser.
- *
- * Accumulates bytes until the '@' delimiter is found, then attempts to
- * extract a valid card ID from the "card number: xxxxxxxxxx@" frame.
- *
- * @param      byte     Byte received from UART.
- * @param[out] out_raw  Filled with card data if a valid frame was parsed.
- * @return true if a valid card ID was extracted, false otherwise.
- */
-bool ys_rfid2_parser_feed(uint8_t byte, ys_rfid2_raw_data_t *out_raw);
+// gpio_reset_pin() selects a pull-up. Prepare the low latch before changing the matrix.
+static inline esp_err_t lf_rfid_output_restore_low(gpio_num_t pin) {
+  esp_err_t level = gpio_set_level(pin, 0);
+  esp_err_t pull = gpio_set_pull_mode(pin, GPIO_PULLDOWN_ONLY);
+  if (level != ESP_OK)
+    return level;
+  esp_err_t output = gpio_set_direction(pin, GPIO_MODE_OUTPUT);
+  return pull != ESP_OK ? pull : output;
+}
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // YS_RFID2_PARSER_H
+#endif
