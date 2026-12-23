@@ -113,8 +113,7 @@ below; in-tree READMEs point to it.
 | `storage_api` | [README.md](storage_api/README.md)  |
 | `storage_assets` | [README.md](storage_assets/README.md)  |
 | `storage_vfs` | [README.md](storage_vfs/README.md)  |
-| `SubGhz` | [README.md](SubGhz/README.md)  |
-| `flipper_subghz` | [README.md](flipper_subghz/README.md) |
+| `SubGhz` | [README.md](SubGhz/README.md) · [Protocol codecs](SubGhz/codecs.md) |
 | `sx1262` | [README.md](sx1262/README.md) - Semtech SX1262 LoRa radio transceiver driver |
 | `sys_metrics` | [README.md](sys_metrics/README.md) - shared P4 die-temperature sensor |
 | `sys_monitor` | [README.md](sys_monitor/README.md)  |

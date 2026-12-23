@@ -551,7 +551,7 @@ esp_err_t subghz_protocol_parse_radio(const char *content, cc1101_preset_t prese
 Reviewed `origin/lab/rf` at `edc3182a`, with protocol/replay corrections from
 `37709da5`, driver corrections from `9c84ed6e` and RX improvements from `5be71db9`.
 Princeton requires a complete 24-bit frame and stop, retaining measured TE and
-guard time. Codec behavior now comes from the RogueMaster integration below. Flipper standard preset names and multiple
+guard time. See the [protocol codecs](codecs.md) for decoding and compatibility details. Flipper standard preset names and multiple
 `RAW_Data:` lines are accepted; malformed metadata and oversized expanded bursts
 are rejected before TX. The local `Radio:` overrides remain supported.
 
@@ -615,8 +615,7 @@ power, sensitivity, gap-free RAW acquisition or superiority to Flipper hardware.
 
 ## Protocol codecs
 
-The native registry delegates to the [RogueMaster codec component](../flipper_subghz/README.md).
-An ordered list binds each exact file name to its decoder and optional encoder.
+The [native codecs](codecs.md) live in `Applications/SubGhz/protocols`.
 One ordered registry serves native Read and Send, the app ABI, console and
 Host Link. It covers 68 named protocols alongside streaming RAW. RX-only
 protocols expose no encoder. `subghz_protocol_registry_encode_fields()` prepares
@@ -624,14 +623,15 @@ decoded file pulses. `subghz_protocol_registry_describe()` formats the same
 fields without generating pulses. Both use the existing radio-independent
 workspace. File names, protocol identifiers and presets stay compatible.
 
-Protocol-specific serialized fields are retained alongside the full textual Key;
-`raw_value` is only the low 32-bit summary for the existing app ABI. Native files
-and replay retain the complete key. Read still performs deferred burst analysis
-and uses RAW fallback if no decoder matches. Princeton now follows upstream's
-repeated-frame recognition rather than the former single-frame heuristic.
+The decoder publishes a complete `subghz_data_t` only on success. It retains
+protocol fields and the full textual Key. For keys up to 64 bits the app ABI
+also receives the low 32 bits in `raw_value`. Wider keys leave that summary at
+zero. Native files and replay retain the complete key. Read performs deferred burst analysis
+and uses RAW fallback if no decoder matches. Princeton requires matching repeated
+frames and preserves the [pulse ambiguity rule](codecs.md#princeton-pulse-ambiguity).
 
-The old `subghz_keeloq` cipher diagnostics remain available to console tests;
-native KeeLoq RX/TX uses the imported RogueMaster codec and keystore adapter.
+Console tests retain the `subghz_keeloq` cipher diagnostics.
+Native KeeLoq RX/TX uses the protocol module and shared key reader.
 See the codec document for asset requirements, catalog, memory bounds and current
 rolling-counter persistence limitations.
 
@@ -750,7 +750,7 @@ radio. The native replay UI and ABI 1.19 use this same parser and native encoder
 registry. Complete metadata is validated before stopping the native receiver or
 starting TX; malformed fields and over-capacity pulses fail. Legacy fixed-code
 files may omit Serial/Btn/Preset (key-derived serial, button zero, OOK 800 kHz).
-Decoded keys with nonzero upper four bytes are rejected instead of truncated.
+Decoded files preserve the complete Key field, including protocols wider than 32 bits.
 Native storage replay rejects a full 65535-byte read because that API cannot prove
 the file was complete; embedded NUL is rejected too. App replay independently
 checks the complete file up to 8192 bytes and bounds the resulting transmission.

@@ -25,7 +25,6 @@ set(IDF_TARGET "esp32p4")
 
 set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/ota_migration"
-    "${CMAKE_CURRENT_LIST_DIR}/components/Service/flipper_subghz"
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/firmware_crypto"
     "${CMAKE_CURRENT_LIST_DIR}/components/Applications/gameboy"
     "${CMAKE_CURRENT_LIST_DIR}/components/Applications/doom"

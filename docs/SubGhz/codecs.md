@@ -1,0 +1,244 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
+-->
+
+# Sub-GHz protocol codecs
+
+The [SubGhz application](README.md#protocol-codecs) owns the P4 codec registry,
+frame parsing and pulse processing under
+[Applications/SubGhz/protocols](../../firmware_p4/components/Applications/SubGhz/protocols).
+Its 68 entries cover the non-streaming protocols in the reference catalog.
+The native RAW recorder and streaming replay complete the 69 entries.
+BinRAW supports file replay and explicitly requested offline burst classification.
+Synthetic RSSI boundaries delimit the supplied pulse buffer. Automatic detection
+skips BinRAW so an unrecognized capture still falls back to RAW.
+
+## Credits
+
+The protocol algorithms and Manchester helpers are derived from
+[RogueMaster and the Flipper Zero firmware contributors](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/subghz),
+revision `4670a4cbe84a6e540eaaec5f9f943bfa8fee048a` (paths `lib/subghz` and
+`lib/toolbox`). Credit belongs to those projects and the original protocol
+authors. The derived code retains their
+[GNU GPL v3.0 license](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/LICENSE).
+High Boy supplies the native registry, execution and file handling, plus the
+protocol adaptations described here.
+
+## Integration and maintenance
+
+The single ordered list in
+[subghz_protocol_registry.c](../../firmware_p4/components/Applications/SubGhz/protocols/subghz_protocol_registry.c)
+binds exact file names to the existing `subghz_protocol_t` callbacks. Order resolves
+ambiguous bursts. A receive-only entry has no encoder. `subghz_codec.c` runs
+the selected operations, bounds inputs, merges neighboring pulses of equal
+polarity and publishes complete results. `subghz_frame.c` handles shared frame
+layouts. `subghz_fields.c` reads and writes protocol fields. The application
+serializer owns file headers, carrier and radio metadata. The codecs never
+access CC1101, RMT, LVGL or the SPI bridge.
+
+Each module under `codecs/` exports one operations descriptor and keeps its
+state machine private. Fixed layouts use the shared frame reader and waveform
+builder. Protocols with extra state embed `subghz_codec_state_t` first.
+The native workspace owns the state and pulse buffers. No Furi environment,
+Flipper UI, SDK allocator aliases, copied source tree or external generator is
+needed. File compatibility still requires exact identifiers such as
+`FuriHalSubGhzPresetOok650Async`.
+
+The frame reader accepts the key length requested by the codec. BiSecur
+reads and writes all 22 bytes directly. Nice FloR-S owns the extra `Data`
+field of its 72-bit variant. For compatibility the receive-only X10
+formatter rejects incomplete or overlong keys for a 32-bit frame but can
+still show metadata at other declared widths. A description alone does
+not establish that a file can be transmitted.
+
+When updating a protocol, review its reference changes and adapt only the
+relevant timings, fields or state machine. Keep attribution with the code.
+For a new entry, add its descriptor and ordered registry row, update the table
+and add independently checked vectors. The Applications component and host
+tests both collect the sources recursively. Reconfigure through
+`./tools/build.sh p4 --test` after source changes.
+
+### Princeton pulse ambiguity
+
+The upstream Princeton decoder's short/long timing windows overlap. A recorded
+868.35 MHz OOK270 capture of the public lab key `5AA55A`, with nominal TE250,
+contained complete frames whose long marks had shortened into that overlap.
+The upstream decision order selected zero even when the mark was longer than
+the space. This was also observed in reference RM `392a65c3`.
+
+The [Princeton decoder](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/princeton.c)
+disambiguates only pairs accepted by both windows. A mark/space contrast of
+at least 3:2 selects the longer half as the long pulse. Smaller contrasts
+are rejected as ambiguous. The original
+absolute timing bounds, header/guard handling, 24-bit length and repeated nonzero
+code check remain. Unambiguous pairs retain their original decisions. The
+decoder estimates TE from measured durations and preserves each original pulse.
+This policy does not repair missing edges or
+preserve decoder state between separate capture blocks.
+
+## Memory and lifecycle
+
+Each codec operation holds a process-wide atomic guard and a temporary 512 KiB
+PSRAM arena. The registry tries one decoder at a time and reclaims its storage
+before trying the next. The key reader can hold up to 512 entries inside this
+arena for automatic detection and dynamic protocols. The registry writes the
+result directly to the caller's `subghz_data_t` after confirming the frame fits.
+No internal-RAM fallback is used. The arena is
+released on success, malformed input, allocation failure and internal bounds errors.
+Large input processing yields periodically to FreeRTOS. The radio worker still owns
+capture cancellation, RX shutdown and transmission. A competing codec request
+returns `ESP_ERR_INVALID_STATE`. The guard also protects shared protocol state and cached tables.
+
+Decoded results retain up to 1024 bytes of complete protocol fields and a 96-byte
+key string. Oversized serialization is rejected, allowing native Read to retain RAW
+instead of saving truncated protocol data. File encoding reserves 16 KiB for protocol text, including the
+terminator and any fields added during preparation. RAW files use the independent streaming reader and are not limited
+by that text buffer. A failed encoder publishes zero valid output pulses.
+
+`subghz_protocol_registry_describe()` reads a capture and runs the selected
+formatter inside the same guarded PSRAM workspace. It does
+not invoke the encoder or transmit. The native replay owns a separate optional
+1 KiB PSRAM description until freed. Unsupported or oversized descriptions fall back
+to basic metadata without blocking replay.
+
+## Files, assets and capabilities
+
+RCSwitch and decorated legacy protocol names are no longer registered. Files use
+exact upstream names, complete Key bytes and protocol-specific fields such as
+Data, Seed, Manufacture, TE and Guard_time. The existing Highboy frequency/preset
+and custom Radio metadata remain supported. Hardware capabilities, antenna paths
+and regional TX restrictions are not changed by a codec name.
+
+The keystore accepts both `hex:type:name` rows and Highboy's existing
+Manufacturer / Key (Hex) / Type asset format. It first reads
+`/sdcard/config/subghz/keeloq_mfcodes.txt` and falls back to
+`/assets/config/subghz/keeloq_mfcodes.txt` in bundled flash assets.
+A codec alone cannot supply missing manufacturer secrets or seeds.
+Nice FloR-S and Alutech additionally require appropriate plaintext binary lookup
+tables at `/sdcard/subghz/assets/nice_flor_s` and
+`/sdcard/subghz/assets/alutech_at_4n`. Encrypted Flipper device-bound table files are
+rejected. These optional tables are not installed
+by an application-only flash. Protocols remain subject to their upstream
+receive/transmit and key/table requirements.
+
+Native Send encodes a loaded file once and repeats that prepared waveform while
+held. Rolling encoders may advance a code during preparation. The native replay
+layer does not persist counter updates across separate loads.
+Do not assume generic rolling-code remote pairing or replay
+acceptance from codec availability alone.
+
+## Catalog
+
+The table lists registry capabilities in detection order. Physical interoperability requires board tests.
+
+| Protocol | Decoder | Encoder |
+| --- | --- | --- |
+| GateTX | Yes | Yes |
+| KeeLoq | Yes | Yes |
+| Nice FLO | Yes | Yes |
+| CAME | Yes | Yes |
+| Prastel | Yes | Yes |
+| Faac SLH | Yes | Yes |
+| Nice FloR-S | Yes | Yes |
+| CAME TWEE | Yes | Yes |
+| CAME Atomo | Yes | Yes |
+| Nero Sketch | Yes | Yes |
+| iDo 117/111 | Yes | No |
+| Hormann HSM | Yes | Yes |
+| Nero Radio | Yes | Yes |
+| Somfy Telis | Yes | Yes |
+| Somfy Keytis | Yes | Yes |
+| Princeton | Yes | Yes |
+| Linear | Yes | Yes |
+| Security+ 2.0 | Yes | Yes |
+| Security+ 1.0 | Yes | Yes |
+| MegaCode | Yes | Yes |
+| Holtek | Yes | Yes |
+| Cham_Code | Yes | Yes |
+| Power Smart | Yes | Yes |
+| Marantec | Yes | Yes |
+| BETT | Yes | Yes |
+| Doitrand | Yes | Yes |
+| Phoenix_V2 | Yes | Yes |
+| Honeywell Sec | Yes | Yes |
+| Honeywell | Yes | Yes |
+| Magellan | Yes | Yes |
+| Intertechno_V3 | Yes | Yes |
+| Clemsa | Yes | Yes |
+| Ansonic | Yes | Yes |
+| SMC5326 | Yes | Yes |
+| Holtek_HT12X | Yes | Yes |
+| LinearDelta3 | Yes | Yes |
+| Dooya | Yes | Yes |
+| Alutech AT-4N | Yes | Yes |
+| KingGates Stylo4k | Yes | Yes |
+| BinRAW | Yes | Yes |
+| Mastercode | Yes | Yes |
+| X10 | Yes | No |
+| Hormann BiSecur | Yes | Yes |
+| Legrand | Yes | Yes |
+| Dickert_MAHS | Yes | Yes |
+| GangQi | Yes | Yes |
+| Marantec24 | Yes | Yes |
+| Hollarm | Yes | Yes |
+| Hay21 | Yes | Yes |
+| Revers_RB2 | Yes | Yes |
+| Feron | Yes | Yes |
+| Roger | Yes | Yes |
+| Elplast | Yes | Yes |
+| Treadmill37 | Yes | Yes |
+| Beninca ARC | Yes | Yes |
+| Jarolift | Yes | Yes |
+| Ditec GOL4 | Yes | Yes |
+| Doorbell32 | Yes | Yes |
+| KeyFinder | Yes | Yes |
+| KeyFinder2 | Yes | Yes |
+| Nord ICE | Yes | Yes |
+| Allstar Firefly | Yes | Yes |
+| Telcoma/Cardin EDGE | Yes | Yes |
+| Cardin S508 | Yes | No |
+| Freezer | Yes | Yes |
+| Faac TM | Yes | Yes |
+| Proteco | Yes | Yes |
+| BelKorn | Yes | Yes |
+
+## Validation
+
+`python3 tools/highboy/test_workspace.py -- python3 tools/highboy/test_subghz.py`
+compiles the production codecs, registry, serializer and replay with ASan and
+UBSan. OpenSSL supplies the host AES primitive (`OPENSSL_ROOT` selects its
+installation). ESP-IDF uses PSA Crypto. The host simulates the radio and uses
+temporary files for storage.
+
+`tools/highboy/test_subghz_codecs.c` freezes one synthetic input per protocol
+against the previous P4 implementation at `1ffe8b90`. The suite compares names,
+order, dynamic and TX flags, result codes, pulse counts, signed pulse
+fingerprints, descriptions and serialized fields. It also checks automatic
+detection. The Freezer and Faac TM test bursts match CAME and Holtek_HT12X
+respectively before reaching their named decoders. These two fixtures preserve
+the original precedence when timing windows overlap. Some inputs intentionally
+exercise rejection, including missing fields or optional assets. These checks
+are independent of the registry list and require no reference checkout.
+
+The measured 909-pulse Princeton fixture must decode to `5AA55A`. Tests also
+cover the 3:2 boundary, absolute timing windows, measured TE, incomplete and
+mismatching frames, noise, and nominal keys. Other cases cover 44-bit Hormann,
+72-bit Nice, 176-bit BiSecur, X10 key lengths, RAW streaming and ownership,
+both keystore formats, AES
+known-answer vectors, contention and recovery after workspace exhaustion.
+These checks cannot establish on-air timing, range or behavior with every
+manufacturer key and optional lookup table.

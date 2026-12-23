@@ -68,7 +68,7 @@ The host response confirms local transmission completion, not reception by a pee
 The synchronous command can wait up to 4 seconds before the native stop deadline
 (up to another 2.5 seconds); clients must allow that response interval.
 
-`0x18` reuses the same guarded RogueMaster description formatter as the native
+`0x18` reuses the same guarded [SubGhz formatter](../SubGhz/codecs.md#memory-and-lifecycle) as the native
 send screen. It does not generate TX pulses or access the radio. The temporary
 NUL-terminated input is explicitly allocated in PSRAM and freed on all outcomes.
 Active Companion capture, replay, spectrum or RF Audio returns BUSY. Invalid,

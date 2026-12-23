@@ -20,11 +20,7 @@
 #include <string.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "flipper_subghz.h"
-
-_Static_assert(SUBGHZ_PROTOCOL_FIELDS_SIZE == FLIPPER_SUBGHZ_FIELDS_SIZE,
-               "Protocol field capacity mismatch");
-_Static_assert(SUBGHZ_KEY_TEXT_SIZE == FLIPPER_SUBGHZ_KEY_SIZE, "Protocol key capacity mismatch");
+#include "subghz_codec.h"
 
 #define FIELD_TEXT_SIZE  384U
 #define DEFAULT_TE_US    350U
@@ -32,36 +28,6 @@ _Static_assert(SUBGHZ_KEY_TEXT_SIZE == FLIPPER_SUBGHZ_KEY_SIZE, "Protocol key ca
 #define SELFTEST_PULSES  256U
 #define SELFTEST_REPEATS 4U
 static const char *TAG = "PROTOCOL_REGISTRY";
-
-static bool
-decode_named(const char *name, const int32_t *pulses, size_t count, subghz_data_t *out_data) {
-  if (out_data == NULL)
-    return false;
-  flipper_subghz_result_t *result =
-      heap_caps_calloc(1, sizeof(*result), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (result == NULL) {
-    ESP_LOGE(TAG, "Cannot allocate decoded fields");
-    return false;
-  }
-  esp_err_t error = flipper_subghz_decode_named(name, pulses, count, result);
-  if (error == ESP_OK) {
-    memset(out_data, 0, sizeof(*out_data));
-    out_data->protocol_name = result->name;
-    out_data->bit_count = result->bits;
-    out_data->raw_value = (uint32_t)result->key;
-    out_data->serial = (uint32_t)result->key;
-    memcpy(out_data->key_text, result->key_text, sizeof(out_data->key_text));
-    memcpy(out_data->protocol_fields, result->fields, sizeof(out_data->protocol_fields));
-    const char *te = strstr(result->fields, "\nTE: ");
-    const char *guard = strstr(result->fields, "\nGuard_time: ");
-    if (te != NULL)
-      out_data->te_us = (uint32_t)strtoul(te + strlen("\nTE: "), NULL, 10);
-    if (guard != NULL)
-      out_data->guard_time = (uint32_t)strtoul(guard + strlen("\nGuard_time: "), NULL, 10);
-  }
-  free(result);
-  return error == ESP_OK;
-}
 
 static size_t encode(const subghz_data_t *data, int32_t *pulses, size_t capacity) {
   if (data == NULL || data->protocol_name == NULL)
@@ -163,36 +129,52 @@ static size_t encode(const subghz_data_t *data, int32_t *pulses, size_t capacity
   ENTRY(proteco, "Proteco", false, encode)                     \
   ENTRY(belkorn, "BelKorn", true, encode)
 
+// Bind the existing callback ABI without maintaining a second table of names.
 #define DECLARE_CODEC(id, label, dynamic, encoder)                                        \
+  extern const subghz_codec_ops_t g_subghz_##id;                                          \
   static bool decode_##id(const int32_t *pulses, size_t count, subghz_data_t *out_data) { \
-    return decode_named(label, pulses, count, out_data);                                  \
+    return subghz_codec_decode_named(label, pulses, count, out_data) == ESP_OK;           \
   }
 PROTOCOLS(DECLARE_CODEC)
 #undef DECLARE_CODEC
 
-#define REGISTER_CODEC(id, label, dynamic, encoder) {label, decode_##id, encoder},
+#define REGISTER_CODEC(id, label, dynamic, encoder) \
+  {{label, decode_##id, encoder}, dynamic, &g_subghz_##id},
 
-static const subghz_protocol_t REGISTERED_PROTOCOLS[] = {PROTOCOLS(REGISTER_CODEC)};
+static const subghz_codec_t CODECS[] = {PROTOCOLS(REGISTER_CODEC)};
 #undef REGISTER_CODEC
 #undef PROTOCOLS
-#define REGISTERED_PROTOCOLS_COUNT (sizeof(REGISTERED_PROTOCOLS) / sizeof(REGISTERED_PROTOCOLS[0]))
+#define CODECS_COUNT SUBGHZ_COUNT_OF(CODECS)
+
+size_t subghz_codec_count(void) {
+  return CODECS_COUNT;
+}
+
+const subghz_codec_t *subghz_codec_at(size_t index) {
+  return index < CODECS_COUNT ? &CODECS[index] : NULL;
+}
+
+const subghz_codec_t *subghz_codec_find(const char *name) {
+  if (name == NULL)
+    return NULL;
+  for (size_t i = 0; i < CODECS_COUNT; ++i) {
+    if (strcmp(name, CODECS[i].protocol.name) == 0)
+      return &CODECS[i];
+  }
+  return NULL;
+}
 
 void subghz_protocol_registry_init(void) {}
 
 bool subghz_protocol_registry_decode_all(const int32_t *pulses,
                                          size_t count,
                                          subghz_data_t *out_data) {
-  return decode_named(NULL, pulses, count, out_data);
+  return subghz_codec_decode_named(NULL, pulses, count, out_data) == ESP_OK;
 }
 
 const subghz_protocol_t *subghz_protocol_registry_get_by_name(const char *name) {
-  if (name == NULL)
-    return NULL;
-  for (size_t i = 0; i < REGISTERED_PROTOCOLS_COUNT; ++i) {
-    if (strcmp(name, REGISTERED_PROTOCOLS[i].name) == 0)
-      return &REGISTERED_PROTOCOLS[i];
-  }
-  return NULL;
+  const subghz_codec_t *codec = subghz_codec_find(name);
+  return codec == NULL ? NULL : &codec->protocol;
 }
 
 size_t subghz_protocol_registry_encode(const char *name,
@@ -204,17 +186,6 @@ size_t subghz_protocol_registry_encode(const char *name,
       strcmp(name, data->protocol_name) != 0)
     return 0;
   return protocol->encode(data, out, capacity);
-}
-
-esp_err_t subghz_protocol_registry_encode_fields(const char *fields,
-                                                 int32_t *pulses,
-                                                 size_t capacity,
-                                                 size_t *out_count) {
-  return flipper_subghz_encode(fields, pulses, capacity, out_count);
-}
-
-esp_err_t subghz_protocol_registry_describe(const char *fields, char *out_text, size_t capacity) {
-  return flipper_subghz_describe(fields, out_text, capacity);
 }
 
 bool subghz_protocol_registry_selftest(char *report, size_t report_len) {
@@ -234,8 +205,9 @@ bool subghz_protocol_registry_selftest(char *report, size_t report_len) {
     goto cleanup;
   for (size_t i = 1; i < SELFTEST_REPEATS; ++i)
     memcpy(pulses + count * i, pulses, count * sizeof(*pulses));
-  passed = decode_named("Princeton", pulses, count * SELFTEST_REPEATS, data) &&
-           data->raw_value == 0x108FA1 && data->bit_count == 24;
+  passed =
+      subghz_codec_decode_named("Princeton", pulses, count * SELFTEST_REPEATS, data) == ESP_OK &&
+      data->raw_value == 0x108FA1 && data->bit_count == 24;
 cleanup:
   free(data);
   free(pulses);

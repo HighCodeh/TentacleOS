@@ -19,7 +19,7 @@
 #include <string.h>
 
 #include "subghz_keeloq.h"
-#include "flipper_subghz.h"
+#include "subghz_codec.h"
 #include "subghz_protocol_registry.h"
 #include "subghz_protocol_serializer.h"
 #include "subghz_protocol_utils.h"
@@ -173,24 +173,20 @@ esp_err_t storage_assets_read_file(const char *path, uint8_t *out, size_t size, 
   return ESP_OK;
 }
 
+void test_codec_vectors(void);
+
 static void test_catalog(void) {
-  assert(flipper_subghz_count() == 68);
-  for (size_t i = 0; i < flipper_subghz_count(); ++i) {
-    flipper_subghz_protocol_info_t info;
-    assert(flipper_subghz_info(i, &info));
-    const subghz_protocol_t *protocol = subghz_protocol_registry_get_by_name(info.name);
-    assert(protocol != NULL && protocol->decode != NULL);
-    assert((protocol->encode != NULL) == info.can_encode);
-  }
+  test_codec_vectors();
   assert(subghz_protocol_registry_get_by_name("RCSwitch") == NULL);
   int32_t pulses[2048];
-  flipper_subghz_result_t result;
+  subghz_data_t result = {0};
   const char *fields = "Protocol: Hormann HSM\nBit: 44\nKey: 00 00 0F E0 DE F0 12 33\n";
   size_t count = 0;
   assert(subghz_protocol_registry_encode_fields(fields, pulses, 2048, &count) == ESP_OK);
-  assert(flipper_subghz_decode_named("Hormann HSM", pulses, count, &result) == ESP_OK);
-  assert(result.bits == 44 && result.key == UINT64_C(0xFE0DEF01233));
-  assert(strstr(result.fields, "Key: 00 00 0F E0 DE F0 12 33") != NULL);
+  assert(subghz_codec_decode_named("Hormann HSM", pulses, count, &result) == ESP_OK);
+  assert(result.bit_count == 44 && result.raw_value == UINT32_C(0xDEF01233));
+  assert(strcmp(result.key_text, "00 00 0F E0 DE F0 12 33") == 0);
+  assert(strstr(result.protocol_fields, "Key: 00 00 0F E0 DE F0 12 33") != NULL);
   const char *wide = "Protocol: Hormann BiSecur\nBit: 176\nKey: 50 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 10 11 12 13 14 15\n";
   assert(subghz_protocol_registry_encode_fields(wide, pulses, 2048, &count) == ESP_OK && count > 176);
   subghz_data_t data = {.protocol_name = "Hormann BiSecur", .bit_count = 176};
@@ -205,7 +201,7 @@ static void test_catalog(void) {
       int32_t duration = (int32_t)(random % 40000U + 1U);
       pulses[i] = i % 2 ? -duration : duration;
     }
-    esp_err_t error = flipper_subghz_decode(pulses, 2048, &result);
+    esp_err_t error = subghz_codec_decode_named(NULL, pulses, 2048, &result);
     assert(error == ESP_OK || error == ESP_ERR_NOT_FOUND);
   }
   puts("PASS: 68-entry catalog/capabilities, 44-bit round-trip, 176-bit file replay, noisy bursts");
@@ -269,15 +265,12 @@ static void test_princeton_complete_frame(void) {
     assert(strcmp(out.protocol_name, "Princeton") == 0);
     assert(out.bit_count == 24 && out.raw_value == values[v]);
     assert(strstr(out.protocol_fields, "Protocol: Princeton\n") != NULL);
-    flipper_subghz_result_t binary;
-    assert(flipper_subghz_decode_named("BinRAW", pulses, 200, &binary) == ESP_OK);
-    assert(strcmp(binary.name, "BinRAW") == 0);
-    assert(strstr(binary.fields, "Data_RAW:") != NULL);
+    subghz_data_t binary = {0};
+    assert(subghz_codec_decode_named("BinRAW", pulses, 200, &binary) == ESP_OK);
+    assert(strcmp(binary.protocol_name, "BinRAW") == 0);
+    assert(strstr(binary.protocol_fields, "Data_RAW:") != NULL);
   }
 }
-
-esp_err_t test_princeton_upstream_decode(const int32_t *pulses, size_t count,
-                                         uint64_t *out_key, unsigned *out_bits);
 
 static void princeton_overlap_frame(int32_t *pulses, uint32_t key,
                                      uint32_t short_us, uint32_t long_us) {
@@ -291,15 +284,11 @@ static void princeton_overlap_frame(int32_t *pulses, uint32_t key,
 }
 
 static void test_princeton_overlap(void) {
-  flipper_subghz_result_t result;
-  uint64_t upstream_key = 0;
-  unsigned upstream_bits = 0;
+  subghz_data_t result = {0};
   size_t captured_count = sizeof(PRINCETON_OOK270_OVERLAP) / sizeof(PRINCETON_OOK270_OVERLAP[0]);
-  assert(test_princeton_upstream_decode(PRINCETON_OOK270_OVERLAP, captured_count,
-                                        &upstream_key, &upstream_bits) == ESP_ERR_NOT_FOUND);
-  assert(flipper_subghz_decode_named("Princeton", PRINCETON_OOK270_OVERLAP,
+  assert(subghz_codec_decode_named("Princeton", PRINCETON_OOK270_OVERLAP,
                                      captured_count, &result) == ESP_OK);
-  assert(result.key == 0x5AA55A && result.bits == 24);
+  assert(result.raw_value == 0x5AA55A && result.bit_count == 24);
   subghz_data_t decoded = {0};
   assert(subghz_protocol_registry_decode_all(PRINCETON_OOK270_OVERLAP, captured_count, &decoded));
   assert(strcmp(decoded.protocol_name, "Princeton") == 0 && decoded.raw_value == 0x5AA55A);
@@ -311,42 +300,42 @@ static void test_princeton_overlap(void) {
     pulses[0] = -12000;
     for (unsigned frame = 0; frame < 3; ++frame)
       princeton_overlap_frame(pulses + 1 + frame * 50, keys[key], 400, 1200);
-    assert(test_princeton_upstream_decode(pulses, 151, &upstream_key, &upstream_bits) == ESP_OK);
-    assert(upstream_key == keys[key] && upstream_bits == 24);
+    assert(subghz_codec_decode_named("Princeton", pulses, 151, &result) == ESP_OK);
+    assert(result.raw_value == keys[key] && result.bit_count == 24);
     for (unsigned timing = 0; timing < sizeof(long_times) / sizeof(long_times[0]); ++timing) {
       pulses[0] = -12000;
       for (unsigned frame = 0; frame < 3; ++frame)
         princeton_overlap_frame(pulses + 1 + frame * 50, keys[key], 400, long_times[timing]);
       esp_err_t expected = long_times[timing] >= 600 ? ESP_OK : ESP_ERR_NOT_FOUND;
-      assert(flipper_subghz_decode_named("Princeton", pulses, 151, &result) == expected);
-      if (expected == ESP_OK) assert(result.key == keys[key] && result.bits == 24);
+      assert(subghz_codec_decode_named("Princeton", pulses, 151, &result) == expected);
+      if (expected == ESP_OK) assert(result.raw_value == keys[key] && result.bit_count == 24);
     }
   }
   /* The measured trace contains one complete good frame in this slice: still insufficient. */
-  assert(flipper_subghz_decode_named("Princeton", PRINCETON_OOK270_OVERLAP + 437,
+  assert(subghz_codec_decode_named("Princeton", PRINCETON_OOK270_OVERLAP + 437,
                                      51, &result) == ESP_ERR_NOT_FOUND);
   pulses[0] = -12000;
   princeton_overlap_frame(pulses + 1, 0x5AA55A, 400, 600);
-  assert(flipper_subghz_decode_named("Princeton", pulses, 51, &result) == ESP_ERR_NOT_FOUND);
+  assert(subghz_codec_decode_named("Princeton", pulses, 51, &result) == ESP_ERR_NOT_FOUND);
   princeton_overlap_frame(pulses + 51, 0xA1B2C3, 400, 600);
-  assert(flipper_subghz_decode_named("Princeton", pulses, 101, &result) == ESP_ERR_NOT_FOUND);
+  assert(subghz_codec_decode_named("Princeton", pulses, 101, &result) == ESP_ERR_NOT_FOUND);
   princeton_overlap_frame(pulses + 51, 0x5AA55A, 400, 600);
-  assert(flipper_subghz_decode_named("Princeton", pulses, 100, &result) == ESP_ERR_NOT_FOUND);
-  assert(flipper_subghz_decode_named("Princeton", pulses, 101, &result) == ESP_OK);
-  assert(result.key == 0x5AA55A && strstr(result.fields, "TE: 251\n") != NULL);
+  assert(subghz_codec_decode_named("Princeton", pulses, 100, &result) == ESP_ERR_NOT_FOUND);
+  assert(subghz_codec_decode_named("Princeton", pulses, 101, &result) == ESP_OK);
+  assert(result.raw_value == 0x5AA55A && strstr(result.protocol_fields, "TE: 251\n") != NULL);
 
   /* Balanced or near-balanced repeated pulses have no defensible PWM bit value. */
   for (unsigned long_us = 500; long_us <= 501; ++long_us) {
     for (unsigned frame = 0; frame < 3; ++frame)
       princeton_overlap_frame(pulses + 1 + frame * 50, 0x5AA55A, 500, long_us);
-    assert(flipper_subghz_decode_named("Princeton", pulses, 151, &result) == ESP_ERR_NOT_FOUND);
+    assert(subghz_codec_decode_named("Princeton", pulses, 151, &result) == ESP_ERR_NOT_FOUND);
   }
   /* No ratio-based decision may admit a pulse outside the original timing windows. */
   for (unsigned frame = 0; frame < 3; ++frame) {
     princeton_overlap_frame(pulses + 1 + frame * 50, 0x5AA55A, 400, 1200);
     pulses[1 + frame * 50] = 2070;
   }
-  assert(flipper_subghz_decode_named("Princeton", pulses, 151, &result) == ESP_ERR_NOT_FOUND);
+  assert(subghz_codec_decode_named("Princeton", pulses, 151, &result) == ESP_ERR_NOT_FOUND);
   uint32_t random = 0xBADC0DE;
   for (unsigned trial = 0; trial < 64; ++trial) {
     for (unsigned frame = 0; frame < 3; ++frame) {
@@ -359,9 +348,9 @@ static void test_princeton_overlap(void) {
       pulses[49 + frame * 50] = 400;
       pulses[50 + frame * 50] = -12000;
     }
-    assert(flipper_subghz_decode_named("Princeton", pulses, 151, &result) == ESP_ERR_NOT_FOUND);
+    assert(subghz_codec_decode_named("Princeton", pulses, 151, &result) == ESP_ERR_NOT_FOUND);
   }
-  puts("PASS: measured Princeton ambiguity vs original upstream, 3:2 contrast boundaries,");
+  puts("PASS: measured Princeton ambiguity, 3:2 contrast boundaries,");
   puts("      unchanged timing limits/TE, complete repeated frames, balanced pulses and deterministic noise");
 }
 
@@ -692,21 +681,21 @@ static void test_external_raw(const char *path) {
   puts("");
 }
 
-void test_flipper_platform(const char *path);
+void test_codec_workspace(const char *path);
 static void test_fsk_partial_windows(void) {
-  flipper_subghz_result_t result;
-  assert(flipper_subghz_decode(SUBGHZ_FSK_PARTIAL_433, 8192, &result) == ESP_ERR_NOT_FOUND);
+  subghz_data_t result = {0};
+  assert(subghz_codec_decode_named(NULL, SUBGHZ_FSK_PARTIAL_433, 8192, &result) == ESP_ERR_NOT_FOUND);
   for (size_t offset = 0; offset < SUBGHZ_FSK_PARTIAL_433_COUNT; offset += 512)
-    assert(flipper_subghz_decode(SUBGHZ_FSK_PARTIAL_433 + offset, 512, &result) == ESP_ERR_NOT_FOUND);
-  assert(flipper_subghz_decode(SUBGHZ_FSK_PARTIAL_433 + 7168, 8192, &result) == ESP_OK);
-  assert(strcmp(result.name, "Princeton") == 0 && result.bits == 24 && result.key == 0xA1B2C3);
-  assert(flipper_subghz_decode(SUBGHZ_FSK_PARTIAL_433 + SUBGHZ_FSK_PARTIAL_433_MATCH_OFFSET,
+    assert(subghz_codec_decode_named(NULL, SUBGHZ_FSK_PARTIAL_433 + offset, 512, &result) == ESP_ERR_NOT_FOUND);
+  assert(subghz_codec_decode_named(NULL, SUBGHZ_FSK_PARTIAL_433 + 7168, 8192, &result) == ESP_OK);
+  assert(strcmp(result.protocol_name, "Princeton") == 0 && result.bit_count == 24 && result.raw_value == 0xA1B2C3);
+  assert(subghz_codec_decode_named(NULL, SUBGHZ_FSK_PARTIAL_433 + SUBGHZ_FSK_PARTIAL_433_MATCH_OFFSET,
                                SUBGHZ_FSK_PARTIAL_433_MATCH_COUNT, &result) == ESP_OK);
-  assert(strcmp(result.name, "Princeton") == 0 && result.bits == 24 && result.key == 0xA1B2C3);
+  assert(strcmp(result.protocol_name, "Princeton") == 0 && result.bit_count == 24 && result.raw_value == 0xA1B2C3);
   puts("PASS: measured synthetic FSK partial callbacks require overlap across8192; ALL-decoder recovers exact Princeton without pulse edits");
 }
 int main(int argc, char **argv) {
-  test_flipper_platform(TOS_PATH_SUBGHZ "_keystore.txt");
+  test_codec_workspace(TOS_PATH_SUBGHZ "_keystore.txt");
   test_capture_storage();
   test_stream_file();
   test_catalog();
