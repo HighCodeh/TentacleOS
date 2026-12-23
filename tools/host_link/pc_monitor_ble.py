@@ -112,23 +112,23 @@ def matching_devices(found, selector=None):
     return sorted(candidates, key=lambda item: (item[1].casefold(), item[0].address))
 
 
-def select_device(found, selector):
+def select_device(found, selector, screen="PC Monitor"):
     candidates = matching_devices(found, selector)
     if len(candidates) != 1:
         available = ", ".join(f"{name} [{device.address}]" for device, name, _ in candidates)
-        raise ValueError("Open PC Monitor and select one Highboy with --device NAME_OR_ADDRESS. "
+        raise ValueError(f"Open {screen} and select one Highboy with --device NAME_OR_ADDRESS. "
                          f"Matches: {available or 'none'}")
     return candidates[0][0]
 
 
-def prompt_device(found):
+def prompt_device(found, screen="PC Monitor"):
     candidates = matching_devices(found)
     print("\nHighboys found:")
     for index, (device, name, rssi) in enumerate(candidates, 1):
         signal = f"{rssi} dBm" if rssi is not None else "signal unavailable"
         print(f"  {index}. {name}  [{device.address}]  {signal}")
     if not candidates:
-        print("  None. Open Developer > PC Monitor on Highboy and enable Bluetooth on the PC.")
+        print(f"  None. Open {screen} on Highboy and enable Bluetooth on the PC.")
     if not sys.stdin.isatty():
         raise ValueError("Interactive selection requires a terminal; use --device NAME_OR_ADDRESS")
     while True:
@@ -142,17 +142,17 @@ def prompt_device(found):
         print("Invalid selection. Enter a listed number, R or Q.")
 
 
-async def _run(selector, callback, prepare):
+async def _run(selector, callback, prepare, screen="PC Monitor"):
     from bleak import BleakClient, BleakScanner
     from bleak.exc import BleakError
 
     stream = None
     try:
         while True:
-            print("Scanning for Highboy BLE (10s); keep PC Monitor open...", flush=True)
+            print(f"Scanning for Highboy BLE (10s). Keep {screen} open...", flush=True)
             found = await BleakScanner.discover(timeout=SCAN_SECONDS, return_adv=True,
                                                service_uuids=[SERVICE_UUID])
-            device = select_device(found, selector) if selector else prompt_device(found)
+            device = select_device(found, selector, screen) if selector else prompt_device(found, screen)
             if device is not None:
                 break
         print(f"Selected: {device.name or 'Highboy'} [{device.address}]")
@@ -176,7 +176,7 @@ async def _run(selector, callback, prepare):
                             f"(GATT writes accepted: {stream.tx_bytes} bytes; "
                             f"notifications received: {stream.rx_bytes} bytes). "
                             "This does not prove the PSK is wrong. Check the selected device's PSK "
-                            "and keep PC Monitor open while retrying. A valid PSK connects "
+                            f"and keep {screen} open while retrying. A valid PSK connects "
                             "automatically; no confirmation code or OK press is required."
                         ) from error
                     raise
@@ -186,5 +186,5 @@ async def _run(selector, callback, prepare):
         raise OSError(f"BLE: {error}") from error
 
 
-def run(selector, callback, prepare):
-    return asyncio.run(_run(selector, callback, prepare))
+def run(selector, callback, prepare, *, screen="PC Monitor"):
+    return asyncio.run(_run(selector, callback, prepare, screen))
