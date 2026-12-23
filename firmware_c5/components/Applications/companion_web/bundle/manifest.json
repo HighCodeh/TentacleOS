@@ -1,7 +1,7 @@
 {
   "sources": {
-    "src/app.css": "ff1068da3603595c366b23b75e00f82a9f06e9db7ee755794332bdfedd66dc0c",
-    "src/app.mjs": "d7ec00e8c0c8c41c678b4d73ecb14835d393fbcf9862d831b1a18d3a55c02cdf",
+    "src/app.css": "a6abd150c23aed47017b917d2089a2434b6536f09a5933572d62cc9950b0f1d6",
+    "src/app.mjs": "52200c480f921a3b55bb068df180245ad4512b853275d85ddbb2e42685c20ee2",
     "src/audio_spectrum.mjs": "e9cde5607fecd49aaece1a7d3b1aba13414b1c8e1c64b9356675c52f46a891fc",
     "src/authenticator.mjs": "b9d5392ee1d6b11ca30d9a28f7f418d3c9082c8066a035cd5a9ab44c46cc234a",
     "src/badusb.mjs": "abddfca6062a96cf84c2682e2bad27cbdf44d054ae8c8a78564e6192419e49ba",
@@ -20,7 +20,7 @@
     "src/checked_update.mjs": "af396eb62261944ac848e905d92e887ad6094d761d135fd05dda51c478ce8593",
     "src/clock_settings.mjs": "045f1f90b6f68f1bea85b8271fbe548aa8675614e8212af61c5e91d635dcfed1",
     "src/confirmation.mjs": "57eb59fb9556e065140fd880bd726d243a5d6077518cf332111413ade8d525d1",
-    "src/connection.mjs": "4ef8e89781665f4812362aac7dd52aa40d500abb95047131f9010f9930d690b3",
+    "src/connection.mjs": "98e7d9416d0d04e4bd82ab41caf275b58d2cfcdbbb8adf11c3ca5c84268f2bd2",
     "src/diagnostic_history.mjs": "e23ab432737499da52c67c7c35586ec396182ddc2d8f5f1c3ee850256eea7b62",
     "src/diagnostics.mjs": "42a2c74c45427642bb0c12b07f99cb47652abaf17b6dd5ba2534dda728d31b2b",
     "src/ethernet.mjs": "9c4a7e76666d257f298eda4c2a491ffd268fadebb167ecfbbda0ada9f1fb95a0",
@@ -97,6 +97,8 @@
     "src/rf_audio.mjs": "b33879af2b9a9d2a0209bcfc16e8514f48435e0ce806ededa49bbc0ee3921f02",
     "src/rf_tags.mjs": "1318b2e173b71fed0f242b3f0c802a1a1cde3be6098fdb5d05e051b17b9b9dc0",
     "src/rfid_library.mjs": "6640848cb09d3e2aa095defca80f1839ad0de6c52a061ce4c7fe1524bc5fcd6a",
+    "src/rfid_native.mjs": "675006808f598d9130c50d342c839522e4e64e9f1d59c13dc594260062ca46f8",
+    "src/rfid_native_dialog.mjs": "92ae24e6294db6895b04fbcf095ea76bab2045a334d6b590c5b37db0573e8f41",
     "src/saved_networks.mjs": "1a17b878e5dcc804eb8a2ad68225a60ecfc483f129199ba034d0b6b08b85fc67",
     "src/screen.mjs": "f26022cd97e3d12616ef0ab3abf87c3f9b9488d5529d0441e3eb2e1e955b36a9",
     "src/script_status.mjs": "904f8567ec02b4b66ea2bb5b39015453d66b7f0b01b2416067836ef7f03ae50f",
@@ -133,7 +135,7 @@
   },
   "outputs": {
     "companion.html.gz": "bc6cfd316ccbe08ade78bb0dc0f2af6de8ce6711b2d54fbcecbfe4aa282ec34b",
-    "companion.css.gz": "002ecd845e3b51b344d224b4ff51699903491afc91cc3ea744b34528bf4fc3a7",
-    "companion.js.gz": "3d6958ac648fbc3486fba8e61bf3e8f65c286aa6d63be2eae6df449955cb86d0"
+    "companion.css.gz": "19b9c1bd57df2cdd8ffd71d9fc5095a438574427fc9554299c29d41a6a5eb2fa",
+    "companion.js.gz": "0918da51683e637528fc34f59cde2000f8cb32b919a1ac2a148502e21bab42b0"
   }
 }

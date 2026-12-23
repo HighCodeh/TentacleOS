@@ -17,7 +17,76 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
+import {rfidFileListHint,rfidFileRequest} from '../src/rfid_native.mjs';
 const source=readFileSync(new URL('../src/app.mjs',import.meta.url),'utf8');
+for(const mode of ['archive','library','other','busy','retired','renamed','room'])
+test('Files explains unrepresentable RFID names only on the affected page '+mode,async()=>{
+ const folder=mode==='other'?'/sdcard/lfrfid2':mode==='library'?'/sdcard/RFID/Box':'/sdcard/LfRFID/Café';
+ const offset=mode==='library'?0:12;
+ const previous={},next={onclick:()=>{}},target={textContent:'prior'},field={value:folder};
+ const nodes=new Map([['#file-path',field],['#file-results',target],['#file-next',next],['#file-previous',previous]]);
+ const reason=Object.assign(new Error('Refused'),{deviceStatus:mode==='busy'?1:mode==='room'?4:3});
+ let calls=0;
+ const ctx=vm.createContext({page:'folder',connectionEpoch:1,fileOffset:offset,filePages:offset?[0]:[],
+  filePath:folder,$:id=>nodes.get(id),link:{connected:true},rfidFileListHint,
+  listPageInfo:async(_,path,start)=>{
+   calls++;assert.equal(path,folder);assert.equal(start,offset);
+   if(mode==='retired')ctx.connectionEpoch++;
+   if(mode==='renamed')field.value='/sdcard/rfid';
+   throw reason;
+  }});
+ vm.runInContext(source.slice(source.indexOf('async function loadFiles(){'),source.indexOf('function showEditor(')),ctx);
+ if(mode==='retired'||mode==='renamed')await ctx.loadFiles();
+ else if(mode==='other'||mode==='busy'||mode==='room')await assert.rejects(ctx.loadFiles(),error=>error===reason);
+ else{
+  await assert.rejects(ctx.loadFiles(),error=>error.cause===reason&&error.deviceStatus===3);
+  assert.match(target.textContent,/255 UTF-8 bytes/);
+  assert.match(target.textContent,mode==='archive'?/Browse archive/:/Search library/);
+  assert.equal(previous.disabled,!offset);assert.equal(next.disabled,true);assert.equal(next.onclick,null);
+ }
+ if(!['archive','library'].includes(mode)){
+  assert.equal(target.textContent,'prior');assert.equal(typeof next.onclick,'function');
+ }
+ assert.equal(ctx.fileOffset,offset);assert.equal(calls,1);
+});
+for(const mode of ['record','raw','archivedRecord','archivedRaw','directory','outside','hidden','reserved','overlong','retired','queued','lost'])
+test('Files launches the RFID inspector only for current library rows: '+mode,async()=>{
+ const element=()=>({children:[],append(...items){this.children.push(...items);},
+  replaceChildren(...items){this.children=items;this.firstElementChild=items[0];},
+  focus(options){this.focused=options.preventScroll;}});
+ const directory=mode==='directory',folder=mode==='outside'?'/assets/rfid':mode==='hidden'?'/sdcard/rfid/.skip':
+  mode==='reserved'?'/sdcard/rfid/ASSETS':mode.startsWith('archived')?'/sdcard/LfRFID/Box/Café/':'/sdcard/RfId/Box/Café/';
+ const record=mode==='record'||mode==='archivedRecord';
+ const name=record?'Letter.RfId':mode==='overlong'?'A'.repeat(60)+'.raw':'Bench.ask.RAW';
+ const nodes=new Map([['#file-path',{value:folder}],['#file-results',element()],['#file-next',{}],['#file-previous',{}]]);
+ const opened=[];
+ let queued,finish;
+ const ctx=vm.createContext({page:'folder',connectionEpoch:1,fileOffset:16,filePages:[0],filePath:folder,
+  $:id=>nodes.get(id),link:{connected:true},document:{createElement:element},rfidFileRequest,
+  listPageInfo:async()=>({entries:[{name,size:20,directory}],hasMore:false}),
+  runInteractive:work=>mode==='queued'?(queued=work):work(),showRfidNative:async(link,file)=>{
+   assert.equal(link,ctx.link);opened.push([file.directory,file.name]);
+   if(mode==='lost')await new Promise(resolve=>finish=resolve);
+  }});
+ vm.runInContext(source.slice(source.indexOf('async function loadFiles(){'),source.indexOf('function showEditor(')),ctx);
+ await ctx.loadFiles();
+ const actions=nodes.get('#file-results').children[0].children[0].children[0].children[2].children;
+ const inspect=actions.find(button=>['RFID info','RAW statistics'].includes(button.textContent));
+ if(['directory','outside','hidden','reserved','overlong'].includes(mode)){
+  assert.equal(inspect,undefined);return;
+ }
+ const labels=actions.map(item=>item.textContent);
+ assert.deepEqual(labels,record?['RFID info','Edit text','View text','Delete']:['RAW statistics','Delete']);
+ if(mode==='retired')await ctx.loadFiles();
+ const pending=inspect.onclick();
+ if(mode==='queued'){nodes.get('#file-path').value='/sdcard';await queued();}
+ if(mode==='lost'){ctx.connectionEpoch++;finish();}
+ await pending;
+ assert.deepEqual(opened,['retired','queued'].includes(mode)?[]:[[folder,name]]);
+ assert.equal(!!inspect.focused,['record','raw','archivedRecord','archivedRaw'].includes(mode));
+ assert.equal(ctx.fileOffset,16);assert.deepEqual(ctx.filePages,[0]);
+ ctx.connectionEpoch++;await inspect.onclick();assert.ok(opened.length<=1);
+});
 for(const change of ['none','navigation','replacement','disconnect','reconnect','path','offset'])test('file list retires reply after '+change,async()=>{
  const nodes=new Map([['#file-path',{value:'/sdcard/a'}],['#file-results',{replaceChildren(){}}],['#file-next',{}],['#file-previous',{}]]);
  let resolve,created=0,requested;

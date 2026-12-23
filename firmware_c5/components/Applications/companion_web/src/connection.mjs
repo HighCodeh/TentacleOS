@@ -152,8 +152,12 @@ export class Connection extends EventTarget {
               if (!pending || frame.category !== pending.category || frame.op !== pending.op || !frame.payload.length)
                 throw new Error('Unexpected command response.');
               this.#pending = null; clearTimeout(pending.timer);
-              if (frame.payload[0]) pending.reject(new Error(`Operation failed (status ${frame.payload[0]}).`));
-              else pending.resolve(frame.payload.slice(1));
+              if (frame.payload[0]) {
+                const deviceStatus = frame.payload[0];
+                const error = new Error(`Operation failed (status ${deviceStatus}).`);
+                error.deviceStatus = deviceStatus;
+                pending.reject(error);
+              } else pending.resolve(frame.payload.slice(1));
             } else if ([TYPE.STREAM, TYPE.LOG].includes(frame.type)) {
               this.dispatchEvent(new CustomEvent(frame.type === TYPE.LOG ? 'log' : 'stream', { detail: frame }));
             }

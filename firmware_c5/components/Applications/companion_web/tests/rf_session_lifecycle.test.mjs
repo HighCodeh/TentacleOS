@@ -36,7 +36,7 @@ function admissionFixture(page){
 for(const [page,ids] of [
  ['nfc',['nfc-config','nfc-dictionary','nfc-p2p','nfc-classic','nfc-classic-write','nfc-protocol','nfc-create-t4',
   'nfc-apdu','nfc-emv','nfc-load-profile','nfc-library','nfc-archives','nfc-read','rf-status','rf-recover']],
- ['rfid',['rfid-refresh','rfid-save-read','rfid-add','lf-read','rf-status','rf-recover']]
+ ['rfid',['rfid-native','rfid-refresh','rfid-save-read','rfid-add','lf-read','rf-status','rf-recover']]
 ])for(const id of ids)test(`RF ${page} ${id} explains foreground contention without deferred actions`,async()=>{
  const {ctx,$,events}=admissionFixture(page);let release;
  const foreground=ctx.run(()=>new Promise(resolve=>release=resolve));

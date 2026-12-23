@@ -62,7 +62,7 @@ test('failed first TX closes the transport and rejects pending pairing', async c
   await link.close(); assert.equal(closed, 1);
 });
 
-function httpPeer(context, {answer=true,replayReady=false}={}) {
+function httpPeer(context, {answer=true,replayReady=false,deviceStatus=0}={}) {
   const incoming=new FrameReader(),outgoing=[],commands=[],chunks=[],hellos=[];
   const ascii=value=>new TextEncoder().encode(value);
   const mac=(secret,bytes)=>new Uint8Array(createHmac('sha256',secret).update(bytes).digest().subarray(0,16));
@@ -93,7 +93,7 @@ function httpPeer(context, {answer=true,replayReady=false}={}) {
         if(frame.type===TYPE.FINISH){const ready=encodeFrame(TYPE.READY,0,0,new Uint8Array(),++serverCounter,serverKey);outgoing.push(replayReady?concat(ready,ready):ready);}
         else{
           assert.equal(frame.type,TYPE.CMD);commands.push(frame);
-          if(answer)outgoing.push(encodeFrame(TYPE.RESP,frame.category,frame.op,Uint8Array.of(0,42),++serverCounter,serverKey));
+          if(answer)outgoing.push(encodeFrame(TYPE.RESP,frame.category,frame.op,Uint8Array.of(deviceStatus,42),++serverCounter,serverKey));
         }
       }
     }
@@ -101,6 +101,15 @@ function httpPeer(context, {answer=true,replayReady=false}={}) {
   });
   return {commands,chunks,hellos,get closed(){return closed;}};
 }
+
+test('authenticated command rejection retains the device status for RFID admission',async context=>{
+ const peer=httpPeer(context,{deviceStatus:3}),link=new Connection();
+ try{
+  await link.open(key);
+  await assert.rejects(link.command(0x13,0x20),{message:'Operation failed (status 3).',deviceStatus:3});
+  assert.ok(link.connected);assert.equal(peer.commands.length,1);
+ }finally{await link.close();}
+});
 
 test('same client reconnect respects the device authentication retry floor',async context=>{
  const peer=httpPeer(context),link=new Connection();

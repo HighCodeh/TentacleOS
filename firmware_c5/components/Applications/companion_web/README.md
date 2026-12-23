@@ -17,7 +17,8 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # Companion WebUI
 
-Canonical documentation: [Host Link](../../../../../docs/host_link/README.md#browser-client-implementation-in-progress).
+See [Browser Companion](../../../../docs/host_link/README.md#browser-companion) and the
+[LF RFID workbench](../../../../docs/rfid/README.md#native-navigation).
 
 The project notice above also applies to `package.json`, `package-lock.json`
 and the generated `bundle/manifest.json`. Compressed HTML, CSS and JavaScript

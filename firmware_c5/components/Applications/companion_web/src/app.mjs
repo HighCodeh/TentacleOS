@@ -48,6 +48,8 @@ import {showPlayerVolume} from './player_volume.mjs';
 import {adjacentTrack,switchTrack} from './player_queue.mjs';
 import {pickMusicLibrary} from './music_library.mjs';
 import {PlayerSequence} from './player_sequence.mjs';
+import { showRfidNative } from './rfid_native_dialog.mjs';
+import { rfidFileListHint, rfidFileRequest } from './rfid_native.mjs';
 import { encodeTagRecord, parseTagLibrary, encodeTagID } from './rfid_library.mjs';
 import { parseTag, parseAntennaStatus, renderTag } from './rf_tags.mjs';
 import {parseIdentifiedNFC,showNFCIdentificationSave} from './nfc_identified.mjs';
@@ -364,7 +366,17 @@ async function loadFiles(){
   const writable=folder==='/sdcard'||folder.startsWith('/sdcard/');
   for(const id of ['#file-upload','#file-mkdir']){const control=$(id);if(control)control.disabled=!writable;}
   const access=$('#file-access');if(access)access.textContent=writable?'MicroSD · read and write':'Internal assets · read-only';
-  const {entries,hasMore}=await listPageInfo(link,folder,offset);
+  let entries,hasMore;
+  try{({entries,hasMore}=await listPageInfo(link,folder,offset));}
+  catch(error){
+    if(!current())return;
+    const hint=rfidFileListHint(folder,error);
+    if(!hint)throw error;
+    target.className='empty';target.textContent=hint;
+    $('#file-previous').disabled=!filePages.length;
+    $('#file-next').disabled=true;$('#file-next').onclick=null;
+    throw Object.assign(new Error(hint,{cause:error}),{deviceStatus:error.deviceStatus});
+  }
   if(!current())return;
   const table=document.createElement('table');table.className='file-list';table.innerHTML='<thead><tr><th>Name</th><th>Size</th><th>Action</th></tr></thead>';
   const body=document.createElement('tbody');table.append(body);
@@ -377,8 +389,19 @@ async function loadFiles(){
       if(!current())return;
       const url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download=name;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);record(`Downloaded ${name}`);
     });};
+    const rfid=!directory&&/\.(rfid|raw)$/i.test(name)&&rfidFileRequest(folder,name);
+    if(rfid){
+      const inspect=document.createElement('button');
+      inspect.textContent=rfid.operation==='rawAnalyze'?'RAW statistics':'RFID info';
+      inspect.onclick=()=>act(async()=>{
+        if(!current()||target.firstElementChild!==table)return;
+        await showRfidNative(link,{directory:folder,name});
+        if(current()&&target.firstElementChild===table)inspect.focus({preventScroll:true});
+      });
+      actions.append(inspect);
+    }
     const media=/\.(jpe?g|png|gif|mp3|wav|mp4|m4v|mov)$/i.test(name);
-    const binary=media||name.startsWith('._')||/\.(pcap|pcapng|cap|bin|hb|elf|wad|gb|gbc|zip|gz|7z|pdf|ttf|otf)$/i.test(name);
+    const binary=media||rfid?.operation==='rawAnalyze'||name.startsWith('._')||/\.(pcap|pcapng|cap|bin|hb|elf|wad|gb|gbc|zip|gz|7z|pdf|ttf|otf)$/i.test(name);
     if(writable && !directory && !binary && size<=65536){
       const edit=document.createElement('button');edit.textContent='Edit text';
       edit.onclick=()=>act(async()=>{
@@ -765,7 +788,7 @@ function renderRadioTools(){
     let capturedTag=null;
     $('#radio-stop').hidden=true;
     $('#capture-detail').insertAdjacentHTML('beforeend','<div id="tag-details"></div>');
-    document.querySelector('.tool-controls').insertAdjacentHTML('beforeend',panel('Shared antenna','NFC and LF RFID use the same antenna','<div class="toolbar"><button id="rf-status">Check status</button><button id="rf-recover">Retry cleanup</button></div><p id="rf-state" role="status">Field ownership follows the active NFC or RFID operation.</p>'));
+    document.querySelector('.tool-controls').insertAdjacentHTML('beforeend',panel('RF frontend','NFC and LF RFID use separate coils. Only one can run at a time.','<div class="toolbar"><button id="rf-status">Check status</button><button id="rf-recover">Retry cleanup</button></div><p id="rf-state" role="status">Field ownership follows the active NFC or RFID operation.</p>'));
     if(page==='nfc'){
       document.querySelector('.tool-controls').insertAdjacentHTML('beforeend',panel('NFC configuration','RF field, poll timing and hardware diagnostics','<button id="nfc-config">Configure NFC</button>'));
       $('#nfc-config').onclick=()=>runInteractive(()=>showNfcConfig(link));
@@ -788,12 +811,15 @@ function renderRadioTools(){
       $('#nfc-library').onclick=()=>runInteractive(()=>showNFCLibrary(link));
       $('#nfc-archives').onclick=()=>runInteractive(async()=>{const file=await pickFile(link,{title:'Choose an NFC capture',root:'/sdcard/nfc/dumps',extensions:['.nfc']});if(file)await showNFCArchive(link,file);});
     }
-    if(page==='rfid')$('#rf-state').insertAdjacentHTML('afterend','<p class="notice">EM4100 / EM4102 identification. LF writing and emulation are not implemented in this firmware.</p>');
+    if(page==='rfid'){
+      document.querySelector('.tool-controls').insertAdjacentHTML('afterbegin',panel('LF RFID workbench','Native protocol catalog · read, emulate, write and microSD files','<button class="primary" id="rfid-native">Open RFID workbench</button>'));
+      $('#rfid-native').onclick=()=>runInteractive(()=>showRfidNative(link));
+    }
     const rfState=$('#rf-state'),rfEpoch=connectionEpoch,rfPage=page;
     const rfCurrent=()=>link.connected&&connectionEpoch===rfEpoch&&page===rfPage&&$('#rf-state')===rfState;
     const status=async()=>{if(!rfCurrent())return;const data=await link.command(category,3);if(!rfCurrent())return;const result=parseAntennaStatus(data);rfState.textContent=`${result.stage} · ${result.pending?'Cleanup pending; retry cleanup before another read':'No cleanup pending'}`;};
     if(category===0x13){
-      document.querySelector('.tool-controls').insertAdjacentHTML('beforeend',panel('Session library','Shared with the RFID screen · cleared at reboot','<div class="form"><label>Tag name<input id="rfid-name" maxlength="23" placeholder="My tag"></label><button id="rfid-save-read" disabled>Save captured tag</button><label>Protocol<select id="rfid-proto"><option>EM4100</option><option>HIDProx</option><option>Indala</option><option>T5577</option></select></label><label>Manual identifier<input id="rfid-uid" maxlength="23" placeholder="Hexadecimal identifier"></label><label>Format<select id="rfid-bits"><option>44-bit</option><option selected>64-bit</option><option>128-bit</option></select></label><button id="rfid-add">Add manual tag</button><button id="rfid-refresh">Refresh library</button><div id="rfid-library" class="actions"></div><p id="rfid-library-state" role="status">Refresh to read tags from Highboy.</p></div>'));
+      document.querySelector('.tool-controls').insertAdjacentHTML('beforeend',panel('Legacy session library','Compatibility records · cleared at reboot; use the workbench for microSD files','<div class="form"><label>Tag name<input id="rfid-name" maxlength="23" placeholder="My tag"></label><button id="rfid-save-read" disabled>Save captured tag</button><label>Protocol<select id="rfid-proto"><option>EM4100</option><option>HIDProx</option><option>Indala</option><option>T5577</option></select></label><label>Manual identifier<input id="rfid-uid" maxlength="23" placeholder="Hexadecimal identifier"></label><label>Format<select id="rfid-bits"><option>44-bit</option><option selected>64-bit</option><option>128-bit</option></select></label><button id="rfid-add">Add manual tag</button><button id="rfid-refresh">Refresh library</button><div id="rfid-library" class="actions"></div><p id="rfid-library-state" role="status">Refresh to read tags from Highboy.</p></div>'));
       const library=$('#rfid-library');
       const libraryCurrent=()=>rfCurrent()&&$('#rfid-library')===library;
       const loadLibrary=async()=>{if(!libraryCurrent())return;const data=await link.command(0x13,0x10);if(!libraryCurrent())return;const cards=parseTagLibrary(data);const list=library;list.replaceChildren();$('#rfid-library-state').textContent=`${cards.length}/16 tags · session only`;for(const card of cards){const button=document.createElement('button');button.textContent=card.name;button.title=`${card.proto} · ${card.uid}`;button.onclick=()=>{if(!libraryCurrent())return;renderTag($('#tag-details'),[['Name',card.name],['Protocol',card.proto],['Identifier',card.uid],['Format',card.bits]]);const remove=document.createElement('button');remove.textContent='Delete session tag';remove.onclick=()=>runInteractive(async()=>{if(!libraryCurrent())return;if(!await confirmAction(link,{title:'Delete session tag?',message:`Delete ${card.name} from the session library?`,accept:'Delete tag'}))return;if(!libraryCurrent()||!Array.from(list.children).includes(button))return;await link.command(0x13,0x12,encodeTagID(card.id));if(!libraryCurrent())return;renderTag($('#tag-details'),null);await loadLibrary();});$('#tag-details').append(remove);};list.append(button);}};
