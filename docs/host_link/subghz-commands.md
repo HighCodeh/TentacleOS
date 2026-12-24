@@ -113,19 +113,19 @@ The byte at offset 4 is the result kind. Widths and offsets are unchanged.
 | --- | --- | --- |
 | 0 | RAW capture | No recognized protocol |
 | 1 | Decoded frame | Existing protocol-specific values |
-| 2 | Framing-only observation | Name, frequency and bit count. Button, serial and raw value are unavailable and set to zero. The six payload codecs listed in the Sub-GHz catalog do not use this kind. |
+| 2 | Framing-only observation | Name, frequency and bit count. Button, serial and raw value are unavailable and set to zero. Decodable payload entries use kind 1. |
 
 Kind 2 is the framing-only observation kind. Clients should show a receive-only
-observation and suppress payload fields for that kind. The six
-new codecs return kind 1 and carry their serial, button, counter, pager and
-message fields in the decoded capture/detail contract. Older clients must still
+observation and suppress payload fields for that kind. Decodable payload
+entries return kind 1 and carry their protocol-specific fields in the decoded
+capture/detail contract. Older clients must still
 preserve the kind distinction. There are no new command IDs, permissions, radio
 tasks or filesystem assets.
 
 For kind 2, `SUBGHZ_CAPTURE_INFO` returns `Protocol`, `Bit`, `Capture`
 (`Format only`), `Frequency`, `Pulses`, `Frames` and `Duration`.
 The save operation persists the radio and format fields without any payload;
-submitting that reserved record to the native sender fails during preparation.
+submitting that format-only record to the native sender fails during preparation.
 Decoded kind 1 records use the normal protocol fields and can be sent when the
 selected codec has an encoder.
 

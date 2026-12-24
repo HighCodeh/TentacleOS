@@ -548,8 +548,6 @@ esp_err_t subghz_protocol_parse_radio(const char *content, cc1101_preset_t prese
 
 #### Selected lab/rf integration
 
-Reviewed `origin/lab/rf` at `edc3182a`, with protocol/replay corrections from
-`37709da5`, driver corrections from `9c84ed6e` and RX improvements from `5be71db9`.
 Princeton requires a complete 24-bit frame and stop, retaining measured TE and
 guard time. See the [protocol codecs](codecs.md) for decoding and compatibility details. Flipper standard preset names and multiple
 `RAW_Data:` lines are accepted; malformed metadata and oversized expanded bursts
@@ -557,8 +555,8 @@ are rejected before TX. The local `Radio:` overrides remain supported.
 
 The local deferred burst analysis, RSSI history and PTT UI remain. The lab
 receiver's fixed 315 MHz default and immediate per-block decoding are not imported.
-The dedicated frequency-discovery service/UI from `ed490290` replaces the old
-menu spectrum view, with checked per-point SPI batching and a 2 ms RSSI settle.
+The frequency-discovery service/UI provides the spectrum view, with checked
+per-point SPI batching and a 2 ms RSSI settle.
 Lab-only bench/chamber code and build/config reductions remain excluded.
 This integration does not claim faster physical scans or measured range.
 
@@ -617,20 +615,18 @@ power, sensitivity, gap-free RAW acquisition or superiority to Flipper hardware.
 
 The [native codecs](codecs.md) live in `Applications/SubGhz/protocols`.
 One ordered registry serves native Read and Send, the app ABI, console and
-Host Link. It covers 74 named entries alongside streaming RAW. RX-only
+Host Link. It covers the supported named protocol catalog alongside streaming RAW. RX-only
 protocols expose no encoder. `subghz_protocol_registry_encode_fields()` prepares
 decoded file pulses. `subghz_protocol_registry_describe()` formats the same
 fields without generating pulses. Both use the existing radio-independent
 workspace. File names, protocol identifiers and presets stay compatible.
 
-The decoder publishes a complete `subghz_data_t` only on success.
-PPA, Holtek_HT6P20B, Star Line, KIA Seed, Scher-Khan and POCSAG now publish
-decoded payload fields and have matching encoders. Their protocol-specific fields
-are available to native Read, Save/Send, console, Host Link and the embedded
-WebUI. Star Line manufacturer/counter enrichment uses the existing KeeLoq asset
-when available; the raw key remains usable when that optional asset is absent.
+The decoder publishes a complete `subghz_data_t` only on success. Decoded
+protocol fields are available to native Read, Save/Send, console, Host Link and
+the embedded WebUI. Optional protocol assets are used when available; a raw key
+remains usable when an enrichment asset is absent.
 The [Host Link result kind](../host_link/subghz-commands.md#2-streams)
-uses kind 2 for framing-only recognizers; these six codecs produce kind 1
+uses kind 2 for framing-only recognizers; payload codecs produce kind 1
 decoded results. No new C5 wire operation is needed.
 
 For payload decoders the receiver retains

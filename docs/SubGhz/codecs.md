@@ -20,78 +20,26 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 The [SubGhz application](README.md#protocol-codecs) owns the P4 codec registry,
 frame parsing and pulse processing under
 [Applications/SubGhz/protocols](../../firmware_p4/components/Applications/SubGhz/protocols).
-The registry contains 68 original non-streaming entries and six additional
-payload codecs. With the native RAW recorder, the catalog has 75 entries.
-BinRAW supports file replay and explicitly requested offline burst classification.
-Synthetic RSSI boundaries delimit the supplied pulse buffer. Automatic detection
-skips BinRAW so an unrecognized capture still falls back to RAW.
+The registry contains the supported named protocols alongside the native RAW
+recorder. BinRAW supports file replay and explicitly requested offline burst
+classification. Synthetic RSSI boundaries delimit the supplied pulse buffer.
+Automatic detection skips BinRAW so an unrecognized capture still falls back to
+RAW.
 
 ## Credits
 
 The protocol algorithms, bit operations and Manchester helpers build on work by
-**RogueMaster**, the [Flipper Zero firmware contributors](https://github.com/flipperdevices/flipperzero-firmware)
-and the original protocol authors. The base catalog follows RogueMaster revision
-`4670a4cbe84a6e540eaaec5f9f943bfa8fee048a`. The adapted sources retain the
+the [RogueMaster firmware](https://github.com/RogueMaster/flipperzero-firmware-wPlugins),
+the [Flipper Zero firmware](https://github.com/flipperdevices/flipperzero-firmware),
+the [Momentum Firmware](https://github.com/Next-Flip/Momentum-Firmware),
+the [Unleashed Firmware](https://github.com/DarkFlippers/unleashed-firmware),
+the [Xtreme Firmware](https://github.com/Flipper-XFW/Xtreme-Firmware),
+[rtl_433](https://github.com/merbanan/rtl_433), and the original protocol
+authors. The adapted sources retain the
 [GNU GPL v3.0 license](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/LICENSE)
-and individual credits. The HIGH CODE LLC notice covers TentacleOS contributions.
-
-- Each original [protocol module](../../firmware_p4/components/Applications/SubGhz/protocols/codecs)
-  identifies its [RogueMaster source](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/subghz/protocols).
-  The local names `chamb_code`, `holtek_th12x` and `subghz_keeloq_frame` correspond
-  to `chamberlain_code`, `holtek_ht12x` and `keeloq_common`, respectively.
-- The [bit operations](../../firmware_p4/components/Applications/SubGhz/protocols/subghz_bits.c)
-  and [parser types](../../firmware_p4/components/Applications/SubGhz/protocols/subghz_bits.h)
-  draw on the [decoder, encoder and math blocks](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/subghz/blocks)
-  and the [Manchester and level-duration helpers](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/toolbox).
-- The [frame and timing fields](../../firmware_p4/components/Applications/SubGhz/protocols/subghz_codec.h)
-  follow `blocks/generic.h` and `blocks/const.h` under
-  [lib/subghz](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/subghz).
-  The [key records](../../firmware_p4/components/Applications/SubGhz/protocols/subghz_keys.h)
-  adapt fields from `subghz_keystore.h` and `subghz_keystore_i.h` to bounded P4 storage.
-- The separate [KeeLoq diagnostics](../../firmware_p4/components/Applications/SubGhz/subghz_keeloq.c)
-  and [header](../../firmware_p4/components/Applications/SubGhz/include/subghz_keeloq.h)
-  credit the [Momentum firmware contributors](https://github.com/next-flip/momentum-firmware)
-  (GPLv3). TentacleOS adapted portions of `lib/subghz/protocols/keeloq_common.c`
-  and `keeloq.c` on 2026-09-01 (`c319b0fa`, `4e2dd568`). The original import
-  records no Momentum revision.
-- [PPA](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/ppa.c)
-  and [Holtek HT6P20B](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/holtek_ht6p20b.c)
-  share framing and payload rules adapted from @xMasterX and the Unleashed contributors,
-  [unlshd-098](https://github.com/DarkFlippers/unleashed-firmware/tree/unlshd-098/lib/subghz/protocols),
-  `ppa.c` and `holtek_ht6p20b.c`.
-- [Paired pulses](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/paired_frames.c)
-  adapts timing and framing from the Momentum and Flipper Zero contributors,
-  [mntm-012](https://github.com/Next-Flip/Momentum-Firmware/tree/mntm-012/lib/subghz/protocols),
-  `star_line.c`, `kia.c` and `scher_khan.c`.
-- [POCSAG](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/pocsag.c)
-  adapts the rate windows, sync checks and message layout from Xtreme Firmware contributors,
-  [XFW-0053_02022024](https://github.com/Flipper-XFW/Xtreme-Firmware/blob/XFW-0053_02022024/lib/subghz/protocols/pocsag.c).
-  All six payload codecs were adapted on 2026-12-24 under GPLv3. They use the
-  TentacleOS workspace and keep protocol-specific fields in the shared `.sub` contract.
-
-The following contributors and references are named in the protocol sources.
-The table preserves the distinction between authorship, fixes and technical help.
-
-| Protocol | Upstream credits |
-| --- | --- |
-| Allstar Firefly | `@jlaughter` and `@xMasterX` (MMX, adaptation) |
-| Beninca ARC, Ditec GOL4 | `@xMasterX` (MMX) and `@zero-mega` |
-| Elplast, Feron, Hay21, KeyFinder, Marantec24, Nord ICE, Revers_RB2, Roger, Treadmill37 | `@xMasterX` (MMX) |
-| GangQi | `@xMasterX` (MMX), with help from `@Skorpionm`, `@Drone1950` and `@mishamyte` |
-| Hollarm | `@xMasterX` (MMX), with support from `@Skorpionm` |
-| Honeywell Sec | HTotoo, with help from LiQuiDz, decoding references from `rtl_433` and Logan Lamb, and fixes by `@xMasterX` |
-| Hormann BiSecur, X10 | CodeAllNight (`@CodeAllNight`) shared a BiSecur fix and authored the X10 decoder |
-| Jarolift | `@xMasterX` (MMX), d82k and Steffen (`@bastelbudenbuben`) |
-| Phoenix_V2 | `@Skorpionm`, `@xMasterX` and `@RocketGod-git` |
-
-**TentacleOS modifications.** On 2026-12-23, the P4 integration moved the
-algorithms into the application registry with native frame handling, field
-parsing and a bounded workspace. It retained the local
-[Princeton timing rule](#princeton-pulse-ambiguity). On 2026-12-24, the P4
-port standardized private parser and encoder fields and consolidated BinRAW
-segment handling. These structures are internal to the application. A `.sub`
-file stores explicit fields such as `Bit_RAW` and `Data_RAW`, independent of
-the C type names and memory layout.
+We thank the maintainers, original protocol authors and all contributors to
+these repositories for their research, implementations, fixes and technical
+help. The HIGH CODE LLC notice covers TentacleOS contributions.
 
 ## Integration and maintenance
 
@@ -120,43 +68,13 @@ formatter rejects incomplete or overlong keys for a 32-bit frame but can
 still show metadata at other declared widths. A description alone does
 not establish that a file can be transmitted.
 
-When updating a protocol, review its reference changes and adapt only the
-relevant timings, fields or state machine. Preserve the original notices,
-record the source path and revision, and date the local changes.
+When updating a protocol, review its reference source and adapt only the
+relevant timings, fields or state machine. Preserve the original notices and
+record the source repository and path.
 For a new entry, add its descriptor and ordered registry row, update the table
 and add independently checked vectors. The Applications component and host
 tests both collect the sources recursively. Reconfigure through
 `./tools/build.sh p4 --test` after source changes.
-
-### Added payload codecs
-
-The six additional entries run after the base catalog. Each checks the complete
-framing sequence, publishes decoded fields and has a replay encoder. A successful
-decode still does not authenticate a transmitter or prove that a receiver will
-accept a rolling-code frame.
-
-- **PPA** decodes the four slow and three fast 28-bit sections, exposes the
-  22-bit serial, two-bit button and inferred 12-bit rolling counter, and replays
-  the paired 56-bit frame.
-- **Holtek_HT6P20B** decodes the 28-bit address/button/anti-code word after the
-  required repeated frames, preserves measured `TE`, and transmits eight static
-  repetitions.
-- **Star Line** decodes the 64-bit on-air KeeLoq key into fixed part, serial and
-  button. If the bundled KeeLoq manufacturer asset identifies the key, the
-  counter and manufacturer are also saved; otherwise the complete key remains
-  replayable as `Unknown`.
-- **KIA Seed** decodes the 61-bit frame into serial, button and counter fields,
-  retaining the original key for replay.
-- **Scher-Khan** accepts the 35, 51, 57, 63, 64, 81 and 82-bit variants. The
-  51-bit dynamic variant exposes serial, button and counter; other variants are
-  classified and replayed without truncating the 81/82-bit key.
-- **POCSAG** recognizes 512, 1200 and 2400 baud, reconstructs the RIC, function
-  and alphanumeric/numeric message, and builds a preamble, sync, address,
-  BCH/parity codewords and idle tail for transmission.
-
-All six use the same `subghz_data_t`, host-link, WebUI, native UI, console and
-`.sub` serializer paths. Protocol-specific fields are the source of truth for
-values wider than the legacy `raw_value` summary.
 
 ### Princeton pulse ambiguity
 
@@ -164,7 +82,7 @@ The upstream Princeton decoder's short/long timing windows overlap. A recorded
 868.35 MHz OOK270 capture of the public lab key `5AA55A`, with nominal TE250,
 contained complete frames whose long marks had shortened into that overlap.
 The upstream decision order selected zero even when the mark was longer than
-the space. This was also observed in reference RM `392a65c3`.
+the space. This was also observed in the reference implementation.
 
 The [Princeton decoder](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/princeton.c)
 disambiguates only pairs accepted by both windows. A mark/space contrast of
@@ -316,8 +234,8 @@ UBSan. OpenSSL supplies the host AES primitive (`OPENSSL_ROOT` selects its
 installation). ESP-IDF uses PSA Crypto. The host simulates the radio and uses
 temporary files for storage.
 
-`tools/highboy/test_subghz_codecs.c` freezes one synthetic input per base protocol
-against the previous P4 implementation at `1ffe8b90`. The suite compares names,
+`tools/highboy/test_subghz_codecs.c` freezes one synthetic input per protocol
+against the P4 implementation. The suite compares names,
 order, dynamic and TX flags, result codes, pulse counts, signed pulse
 fingerprints, descriptions and serialized fields. It also checks automatic
 detection. The Freezer and Faac TM test bursts match CAME and Holtek_HT12X
@@ -326,10 +244,9 @@ the original precedence when timing windows overlap. Some inputs intentionally
 exercise rejection, including missing fields or optional assets. These checks
 are independent of the registry list and require no reference checkout.
 
-Additional synthetic round-trip tests exercise all six codecs through named and
-automatic lookup, decoded metadata, description, malformed-field rejection and
-the transmit path, including Scher-Khan's wide key variants and POCSAG message
-content.
+Synthetic round-trip tests exercise the codecs through named and automatic
+lookup, decoded metadata, description, malformed-field rejection and the
+transmit path, including wide-key variants and message content.
 The optional `--capture` argument to the host test reports automatic recognition
 of a local RAW fixture without printing its contents or using radio hardware.
 
