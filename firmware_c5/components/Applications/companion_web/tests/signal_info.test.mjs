@@ -42,6 +42,13 @@ test('signal metadata retains keys and protocol fields without decoding RAW puls
  const raw=parseSignalHeader(encode('Filetype: Flipper SubGhz RAW File\nProtocol: RAW\nRAW_Data: '+ '-100 200 '.repeat(300)));assert.equal(raw.raw,true);assert.equal(raw.rows.length,2);
  const partial=parseSignalHeader(encode(header+'TE: 4'),{partial:true});assert.equal(partial.rows.length,5);
 });
+test('native format-only capture previews without inventing a key',()=>{
+ const file='Filetype: High Boy SubGhz File\nVersion: 1\nFrequency: 433920000\nPreset: 1\nProtocol: FramingOnly\nBit: 56\nCapture: Format only\n';
+ const info=parseSignalHeader(encode(file));
+ assert.equal(info.raw,false);
+ assert.deepEqual(formatSignalRows(info.rows).slice(-3),[['Protocol','FramingOnly'],['Bits','56'],['Capture','Format only']]);
+ assert.throws(()=>parseSignalHeader(encode(file.replace('SubGhz File','SubGhz File fake'))));
+});
 test('signal metadata rejects malformed and oversized headers',()=>{
  for(const bytes of [encode('Protocol: Princeton'),Uint8Array.of(0),new Uint8Array(4097),encode(header+'Big: '+'x'.repeat(257)),encode(header+'X: y\n'.repeat(33)),Uint8Array.of(0xff)])assert.throws(()=>parseSignalHeader(bytes));
 });

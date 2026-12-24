@@ -417,6 +417,10 @@ def main():
         cli = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cli)
     maintenance_ports(cli)
+    frame = struct.pack("<IBIBBIIB", 7, 2, 433920000, 56, 0, 0, 0, 11) + b"FramingOnly"
+    assert cli.dec_subghz_rx(9, 2, frame) == "SUBGHZ [7] FramingOnly 433920000Hz format only (RX) bits=56"
+    assert cli.dec_subghz_rx(9, 2, frame[:-1]) is None
+    assert "decoded=1" in cli.dec_subghz_rx(9, 2, frame[:4] + b"\x01" + frame[5:])
     maintenance_arguments(cli)
     maintenance_results()
     diagnostic_reports()

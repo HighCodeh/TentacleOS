@@ -55,6 +55,27 @@ test('actual analyzer controls send configured start then native stop',async()=>
  assert.deepEqual(commands[1],[9,operation('SPECTRUM_STOP')]);assert.equal(context.activeRadio,null);
 });
 
+test('Sub-GHz format recognition preserves metadata without a fictitious key',()=>{
+ let dispatch;
+ const messages=[],captures=[];
+ const context=vm.createContext({spectrumCommands,DataView,captures,renderCaptures:()=>{},
+  decode:bytes=>new TextDecoder().decode(bytes),radioResult:text=>messages.push(text),
+  link:{addEventListener:(_,callback)=>{dispatch=callback;}}});
+ const handler=source.split("link.addEventListener('stream',event=>{")[1].split("link.addEventListener('disconnected',")[0];
+ vm.runInContext("link.addEventListener('stream',event=>{"+handler,context);
+ const frame=new Uint8Array(34).subarray(3);
+ const view=new DataView(frame.buffer,frame.byteOffset,frame.byteLength);
+ view.setUint32(0,7,true);view.setUint32(5,433920000,true);frame[9]=56;frame[19]=11;
+ frame[4]=Number(protocol.match(/#define SPI_SUBGHZ_RX_FORMAT_ONLY\s+(\d+)U/)[1]);
+ frame.set(new TextEncoder().encode('FramingOnly'),20);
+ const send=payload=>dispatch({detail:{category:9,op:operation('RX_FRAME'),payload}});
+ send(frame.subarray(0,22));assert.equal(messages.length,0);
+ send(frame);assert.equal(captures[0].sequence,7);assert.equal(captures[0].protocol,'FramingOnly');
+ assert.match(messages[0],/FramingOnly \/ 56 bits.*433\.920 MHz\nFormat only/);
+ assert.doesNotMatch(messages[0],/Key|Serial|Button/);
+ frame[4]=1;send(frame);assert.match(messages[1],/Key 0x/);
+});
+
 test('actual stream dispatcher renders firmware sweeps only while analyzer owns radio',()=>{
  let dispatch,received=0;
  const context=vm.createContext({spectrumCommands,page:'subghz',activeRadio:[9,8],

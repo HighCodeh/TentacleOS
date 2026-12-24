@@ -1550,7 +1550,9 @@ link.addEventListener('stream',event=>{
     if(data.length<20||data.length!==20+data[19])return;
     const view=new DataView(data.buffer,data.byteOffset,data.byteLength);
     captures.unshift({sequence:view.getUint32(0,true),frequency:view.getUint32(5,true),bits:data[9],protocol:decode(data.slice(20))});captures.splice(32);renderCaptures();
-    radioResult(`${decode(data.slice(20))||'RAW'} / ${data[9]} bits · ${(view.getUint32(5,true)/1000000).toFixed(3)} MHz\nKey 0x${view.getUint32(15,true).toString(16).toUpperCase()} · Serial 0x${view.getUint32(11,true).toString(16).toUpperCase()} · Button ${data[10]}`);
+    const summary=`${decode(data.slice(20))||'RAW'} / ${data[9]} bits · ${(view.getUint32(5,true)/1000000).toFixed(3)} MHz`;
+    const detail=data[4]===2?'Format only (RX)':`Key 0x${view.getUint32(15,true).toString(16).toUpperCase()} · Serial 0x${view.getUint32(11,true).toString(16).toUpperCase()} · Button ${data[10]}`;
+    radioResult(summary+"\n"+detail);
   }else if(category===8&&op===8&&page==='infrared'&&isIrCapturing&&activeRadio?.[0]===8){
     try{const raw=parseIrRaw(data);lastIRRaw=data.slice();lastIRFrame=null;if($('#ir-repeat')){$('#ir-repeat').disabled=false;$('#ir-save').disabled=false;}renderTag($('#capture-detail'),[['Format','RAW'],['Pulses',String(raw.pulses.length)],['Duration',`${(raw.duration/1000).toFixed(1)} ms`],['Assumed carrier',`${raw.frequency/1000} kHz`]]);radioResult(`IR RAW · ${raw.pulses.length} pulses · ${(raw.duration/1000).toFixed(1)} ms · assumed ${raw.frequency/1000} kHz`);}catch(error){radioResult(error.message);}
   }else if(category===8&&op===5&&page==='infrared'&&isIrCapturing&&activeRadio?.[0]===8){

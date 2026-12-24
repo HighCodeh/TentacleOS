@@ -887,7 +887,10 @@ mutation. Host browser tests cover version framing, mismatch display, failed
 refresh and close/disconnect while a query is pending; device acceptance remains.
 
 Sub-GHz → Saved signals → Signal details reads at most the first 4 KiB of
-the selected `.sub` through the shared bounded file reader. It displays complete
+the selected `.sub` through the shared bounded file reader. It accepts
+`High Boy SubGhz File` and Flipper SubGhz Key/RAW headers. The browser lists
+[format-only observations](subghz-commands.md#2-streams) by name and width,
+and omits key, serial and button from their live summary. It displays complete
 header fields (including protocol-specific keys), stops before `RAW_Data`, and
 marks truncated previews. Captures and saved-file previews share hexadecimal key
 formatting without numeric conversion or loss of high bits, plus MHz/µs units.

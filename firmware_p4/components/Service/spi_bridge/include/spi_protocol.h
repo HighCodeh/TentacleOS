@@ -862,6 +862,11 @@ typedef enum {
   SPI_ID_SESSION_STOP = SPI_CMD(SPI_CAT_SESSION, 0xF2)
 } spi_id_t;
 
+// SUBGHZ_RX_FRAME result kind at offset 4. Format-only records omit payload details.
+#define SPI_SUBGHZ_RX_RAW         0U
+#define SPI_SUBGHZ_RX_DECODED     1U
+#define SPI_SUBGHZ_RX_FORMAT_ONLY 2U
+
 /**
  * @brief Config-cache file ids, shared by the P4 (master) and C5 (consumer).
  * Each id maps to a fixed config path on each chip; the P4 owns the master copy

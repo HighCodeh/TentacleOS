@@ -582,6 +582,10 @@ def dec_subghz_rx(cat, op, d):
     raw = struct.unpack("<I", d[15:19])[0]
     nlen = d[19] if len(d) > 19 else 0
     proto = d[20 : 20 + nlen].decode(errors="replace") if nlen else "raw"
+    if decoded == 2:
+        if not nlen or len(d) != 20 + nlen:
+            return None
+        return f"SUBGHZ [{seq}] {proto} {freq}Hz format only (RX) bits={bits}"
     return f"SUBGHZ [{seq}] {proto} {freq}Hz decoded={decoded} bits={bits} btn={btn} serial=0x{serial:X} raw=0x{raw:X}"
 
 
