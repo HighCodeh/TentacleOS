@@ -328,6 +328,7 @@ static bool start_capture(wifi_sniffer_type_t type, uint8_t channel, bool preser
       return false;
     }
   } else if (!preserve_channel) {
+    wifi_deauther_prepare_capture();
     wifi_service_set_capture_action(wifi_deauther_send_capture_frame);
     wifi_service_start_channel_hopping();
   }
@@ -336,8 +337,10 @@ static bool start_capture(wifi_sniffer_type_t type, uint8_t channel, bool preser
                                                      WIFI_PROMIS_FILTER_MASK_DATA |
                                                      WIFI_PROMIS_FILTER_MASK_CTRL};
   if (wifi_service_promiscuous_start_checked(sniffer_callback, &filter) != ESP_OK) {
-    if (!preserve_channel && channel == 0)
+    if (!preserve_channel && channel == 0) {
       wifi_service_stop_channel_hopping();
+      wifi_deauther_finish_capture();
+    }
     stop_stream_dispatcher();
     return false;
   }
@@ -458,6 +461,7 @@ bool wifi_sniffer_start_stream_sd(wifi_sniffer_type_t type, uint8_t channel, con
   if (channel > 0) {
     esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
   } else {
+    wifi_deauther_prepare_capture();
     wifi_service_set_capture_action(wifi_deauther_send_capture_frame);
     wifi_service_start_channel_hopping();
   }
@@ -495,8 +499,10 @@ void wifi_sniffer_stop(void) {
   if (!s_is_sniffing)
     return;
 
-  if (!s_preserve_channel)
+  if (!s_preserve_channel) {
     wifi_service_stop_channel_hopping();
+    wifi_deauther_finish_capture();
+  }
   wifi_service_promiscuous_stop();
   stop_stream_dispatcher();
   if (!s_preserve_channel)

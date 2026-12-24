@@ -102,6 +102,26 @@ def test_configured_type_is_authoritative_for_all_entry_points():
     assert '"deauth_type": 3' in (ROOT / "firmware_p4/assets/config/wifi/wifi_ap.conf").read_text(
         encoding="utf-8"
     )
+
+
+def test_capture_tx_uses_prepared_type_without_storage_io():
+    source = SOURCE.read_text(encoding="utf-8")
+    prepare_start = source.index("void wifi_deauther_prepare_capture(void)")
+    tx_start = source.index("esp_err_t wifi_deauther_send_capture_frame(")
+    tx_end = source.index("void wifi_deauther_send_raw_frame(", tx_start)
+    prepare = source[prepare_start:tx_start]
+    tx = source[tx_start:tx_end]
+    sniffer = (ROOT / "firmware_c5/components/Applications/wifi/wifi_sniffer.c").read_text(
+        encoding="utf-8"
+    )
+    assert "get_configured_frame_type()" in prepare
+    assert "get_configured_frame_type()" not in tx
+    assert "storage_assets_load_file" not in tx
+    assert "cJSON_" not in tx
+    assert sniffer.index("wifi_deauther_prepare_capture();") < sniffer.index(
+        "wifi_service_start_channel_hopping();"
+    )
+    assert "wifi_deauther_finish_capture();" in sniffer
     assert '"deauth_type": 3' in (ROOT / "firmware_c5/assets/config/wifi/wifi_ap.conf").read_text(
         encoding="utf-8"
     )
@@ -111,4 +131,5 @@ if __name__ == "__main__":
     test_auto_sequence_compiles_and_cycles()
     test_paired_headers_and_native_selection()
     test_configured_type_is_authoritative_for_all_entry_points()
+    test_capture_tx_uses_prepared_type_without_storage_io()
     print("PASS: deauth AUTO cycles concrete frame types and preserves paired headers")

@@ -37,7 +37,13 @@ typedef enum {
   WIFI_DEAUTHER_TYPE_COUNT
 } wifi_deauther_frame_type_t;
 
-/** Single broadcast on the already-owned channel; returns the driver result. */
+/** Snapshot the persisted frame type before starting a channel-hopping capture. */
+void wifi_deauther_prepare_capture(void);
+
+/** Clear the frame-type snapshot after a channel-hopping capture stops. */
+void wifi_deauther_finish_capture(void);
+
+/** Send a broadcast on the already-owned channel; returns the driver result. */
 esp_err_t wifi_deauther_send_capture_frame(const uint8_t *bssid, uint8_t channel);
 
 /**
