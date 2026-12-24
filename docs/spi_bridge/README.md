@@ -1520,8 +1520,12 @@ reports the latched haptic INTN event. See [AW8623](../aw8623/README.md).
 The [P4 supervisor](../bridge_manager/README.md) now coordinates bounded external
 C5 reset with transport exclusion, CS readback and callback draining. Recovery
 creates a fresh transport session and link generation; old session starts and
-stream batches are discarded. It does not change mode, clock, polling, CRC,
-FETCH size or DMA ownership. OTA/programming/shutdown guards and the P4-lifetime
+stream batches are discarded. Three consecutive failed PINGs retire the session
+after drain. Two additional failed probes and a fresh drain are required before
+the supervisor can reset a peer that might still be booting. After physical
+reset, only protocol checks that time out receive up to two boot retries.
+The supervisor keeps the same mode, clock, polling, CRC,
+FETCH size and DMA ownership. OTA/programming/shutdown guards and the P4-lifetime
 reset budget are described in the supervisor documentation.
 
 ## Radio configuration synchronization
