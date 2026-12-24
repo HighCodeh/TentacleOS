@@ -91,6 +91,7 @@ typedef struct {
   subghz_build_cb_t build;
   esp_err_t (*prepare)(void *context, subghz_fields_t *fields);
   subghz_pulse_t (*next)(void *context);
+  const uint8_t *format_bits; // Zero-terminated widths for framing-only receivers.
 } subghz_codec_ops_t;
 
 typedef struct {

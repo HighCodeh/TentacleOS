@@ -20,8 +20,8 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 The [SubGhz application](README.md#protocol-codecs) owns the P4 codec registry,
 frame parsing and pulse processing under
 [Applications/SubGhz/protocols](../../firmware_p4/components/Applications/SubGhz/protocols).
-Its 68 entries cover the non-streaming protocols in the reference catalog.
-The native RAW recorder and streaming replay complete the 69 entries.
+The registry contains 68 original non-streaming entries and six additional
+payload codecs. With the native RAW recorder, the catalog has 75 entries.
 BinRAW supports file replay and explicitly requested offline burst classification.
 Synthetic RSSI boundaries delimit the supplied pulse buffer. Automatic detection
 skips BinRAW so an unrecognized capture still falls back to RAW.
@@ -30,12 +30,12 @@ skips BinRAW so an unrecognized capture still falls back to RAW.
 
 The protocol algorithms, bit operations and Manchester helpers build on work by
 **RogueMaster**, the [Flipper Zero firmware contributors](https://github.com/flipperdevices/flipperzero-firmware)
-and the original protocol authors. The reference is RogueMaster revision
+and the original protocol authors. The base catalog follows RogueMaster revision
 `4670a4cbe84a6e540eaaec5f9f943bfa8fee048a`. The adapted sources retain the
 [GNU GPL v3.0 license](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/LICENSE)
 and individual credits. The HIGH CODE LLC notice covers TentacleOS contributions.
 
-- Each [protocol module](../../firmware_p4/components/Applications/SubGhz/protocols/codecs)
+- Each original [protocol module](../../firmware_p4/components/Applications/SubGhz/protocols/codecs)
   identifies its [RogueMaster source](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/subghz/protocols).
   The local names `chamb_code`, `holtek_th12x` and `subghz_keeloq_frame` correspond
   to `chamberlain_code`, `holtek_ht12x` and `keeloq_common`, respectively.
@@ -54,6 +54,20 @@ and individual credits. The HIGH CODE LLC notice covers TentacleOS contributions
   (GPLv3). TentacleOS adapted portions of `lib/subghz/protocols/keeloq_common.c`
   and `keeloq.c` on 2026-09-01 (`c319b0fa`, `4e2dd568`). The original import
   records no Momentum revision.
+- [PPA](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/ppa.c)
+  and [Holtek HT6P20B](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/holtek_ht6p20b.c)
+  share framing and payload rules adapted from @xMasterX and the Unleashed contributors,
+  [unlshd-098](https://github.com/DarkFlippers/unleashed-firmware/tree/unlshd-098/lib/subghz/protocols),
+  `ppa.c` and `holtek_ht6p20b.c`.
+- [Paired pulses](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/paired_frames.c)
+  adapts timing and framing from the Momentum and Flipper Zero contributors,
+  [mntm-012](https://github.com/Next-Flip/Momentum-Firmware/tree/mntm-012/lib/subghz/protocols),
+  `star_line.c`, `kia.c` and `scher_khan.c`.
+- [POCSAG](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/pocsag.c)
+  adapts the rate windows, sync checks and message layout from Xtreme Firmware contributors,
+  [XFW-0053_02022024](https://github.com/Flipper-XFW/Xtreme-Firmware/blob/XFW-0053_02022024/lib/subghz/protocols/pocsag.c).
+  All six payload codecs were adapted on 2026-12-24 under GPLv3. They use the
+  TentacleOS workspace and keep protocol-specific fields in the shared `.sub` contract.
 
 The following contributors and references are named in the protocol sources.
 The table preserves the distinction between authorship, fixes and technical help.
@@ -91,7 +105,7 @@ layouts. `subghz_fields.c` reads and writes protocol fields. The application
 serializer owns file headers, carrier and radio metadata. The codecs never
 access CC1101, RMT, LVGL or the SPI bridge.
 
-Each module under `codecs/` exports one operations descriptor and keeps its
+Modules under `codecs/` export one operations descriptor per protocol and keep their
 state machine private. Fixed layouts use the shared frame reader and waveform
 builder. Protocols with extra state embed `subghz_codec_state_t` first.
 The native workspace owns the state and pulse buffers. No Furi environment,
@@ -113,6 +127,36 @@ For a new entry, add its descriptor and ordered registry row, update the table
 and add independently checked vectors. The Applications component and host
 tests both collect the sources recursively. Reconfigure through
 `./tools/build.sh p4 --test` after source changes.
+
+### Added payload codecs
+
+The six additional entries run after the base catalog. Each checks the complete
+framing sequence, publishes decoded fields and has a replay encoder. A successful
+decode still does not authenticate a transmitter or prove that a receiver will
+accept a rolling-code frame.
+
+- **PPA** decodes the four slow and three fast 28-bit sections, exposes the
+  22-bit serial, two-bit button and inferred 12-bit rolling counter, and replays
+  the paired 56-bit frame.
+- **Holtek_HT6P20B** decodes the 28-bit address/button/anti-code word after the
+  required repeated frames, preserves measured `TE`, and transmits eight static
+  repetitions.
+- **Star Line** decodes the 64-bit on-air KeeLoq key into fixed part, serial and
+  button. If the bundled KeeLoq manufacturer asset identifies the key, the
+  counter and manufacturer are also saved; otherwise the complete key remains
+  replayable as `Unknown`.
+- **KIA Seed** decodes the 61-bit frame into serial, button and counter fields,
+  retaining the original key for replay.
+- **Scher-Khan** accepts the 35, 51, 57, 63, 64, 81 and 82-bit variants. The
+  51-bit dynamic variant exposes serial, button and counter; other variants are
+  classified and replayed without truncating the 81/82-bit key.
+- **POCSAG** recognizes 512, 1200 and 2400 baud, reconstructs the RIC, function
+  and alphanumeric/numeric message, and builds a preamble, sync, address,
+  BCH/parity codewords and idle tail for transmission.
+
+All six use the same `subghz_data_t`, host-link, WebUI, native UI, console and
+`.sub` serializer paths. Protocol-specific fields are the source of truth for
+values wider than the legacy `raw_value` summary.
 
 ### Princeton pulse ambiguity
 
@@ -257,6 +301,12 @@ The table lists registry capabilities in detection order. Physical interoperabil
 | Faac TM | Yes | Yes |
 | Proteco | Yes | Yes |
 | BelKorn | Yes | Yes |
+| PPA | Yes | Yes |
+| Holtek_HT6P20B | Yes | Yes |
+| Star Line | Yes | Yes |
+| KIA Seed | Yes | Yes |
+| Scher-Khan | Yes | Yes |
+| POCSAG | Yes | Yes |
 
 ## Validation
 
@@ -266,7 +316,7 @@ UBSan. OpenSSL supplies the host AES primitive (`OPENSSL_ROOT` selects its
 installation). ESP-IDF uses PSA Crypto. The host simulates the radio and uses
 temporary files for storage.
 
-`tools/highboy/test_subghz_codecs.c` freezes one synthetic input per protocol
+`tools/highboy/test_subghz_codecs.c` freezes one synthetic input per base protocol
 against the previous P4 implementation at `1ffe8b90`. The suite compares names,
 order, dynamic and TX flags, result codes, pulse counts, signed pulse
 fingerprints, descriptions and serialized fields. It also checks automatic
@@ -275,6 +325,13 @@ respectively before reaching their named decoders. These two fixtures preserve
 the original precedence when timing windows overlap. Some inputs intentionally
 exercise rejection, including missing fields or optional assets. These checks
 are independent of the registry list and require no reference checkout.
+
+Additional synthetic round-trip tests exercise all six codecs through named and
+automatic lookup, decoded metadata, description, malformed-field rejection and
+the transmit path, including Scher-Khan's wide key variants and POCSAG message
+content.
+The optional `--capture` argument to the host test reports automatic recognition
+of a local RAW fixture without printing its contents or using radio hardware.
 
 The measured 909-pulse Princeton fixture must decode to `5AA55A`. Tests also
 cover the 3:2 boundary, absolute timing windows, measured TE, incomplete and

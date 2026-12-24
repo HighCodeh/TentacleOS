@@ -16,6 +16,7 @@
 #ifndef SUBGHZ_TYPES_H
 #define SUBGHZ_TYPES_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define SUBGHZ_PROTOCOL_FIELDS_SIZE 1024U
@@ -38,6 +39,7 @@ typedef struct {
   uint32_t guard_time;       /**< @brief Princeton low guard in TE units; zero uses default. */
   char key_text[SUBGHZ_KEY_TEXT_SIZE];
   char protocol_fields[SUBGHZ_PROTOCOL_FIELDS_SIZE];
+  bool is_format_only; /**< Framing recognized without decoding a payload. */
 } subghz_data_t;
 
 #ifdef __cplusplus

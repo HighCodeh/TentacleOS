@@ -15,6 +15,7 @@
 
 #include "subghz_codec.h"
 #include "subghz_protocol_registry.h"
+#include "subghz_protocol_serializer.h"
 
 #include <assert.h>
 
@@ -250,6 +251,66 @@ static const codec_vector_t VECTORS[] = {
 #define VECTOR_CAPACITY 8192U
 #define VECTOR_REPEATS 4U
 
+static void check_codec_roundtrip(const char *name,
+                                  const char *fields,
+                                  unsigned bits,
+                                  const char *required_field) {
+  const subghz_codec_t *codec = subghz_codec_find(name);
+  assert(codec != NULL && codec->protocol.encode != NULL && codec->ops->format_bits == NULL);
+  int32_t pulses[8192];
+  int32_t replay[8192];
+  size_t count = 0;
+  esp_err_t encode_status =
+      subghz_protocol_registry_encode_fields(fields, pulses, SUBGHZ_COUNT_OF(pulses), &count);
+  assert(encode_status == ESP_OK);
+  assert(count > 0);
+  subghz_data_t result = {0};
+  assert(subghz_codec_decode_named(name, pulses, count, &result) == ESP_OK);
+  assert(result.protocol_name != NULL && strcmp(result.protocol_name, name) == 0);
+  assert(result.bit_count == bits && !result.is_format_only && result.key_text[0] != '\0');
+  assert(strstr(result.protocol_fields, required_field) != NULL);
+  size_t replay_count = 0;
+  assert(subghz_protocol_registry_encode_fields(result.protocol_fields,
+                                                replay,
+                                                SUBGHZ_COUNT_OF(replay),
+                                                &replay_count) == ESP_OK);
+  assert(replay_count > 0);
+  subghz_data_t replay_result = {0};
+  assert(subghz_codec_decode_named(name, replay, replay_count, &replay_result) == ESP_OK);
+  assert(replay_result.bit_count == result.bit_count);
+  char description[512];
+  esp_err_t describe_status =
+      subghz_protocol_registry_describe(result.protocol_fields, description, sizeof(description));
+  assert(describe_status == ESP_OK);
+  assert(strstr(description, name) != NULL);
+}
+
+static void test_codec_roundtrips(void) {
+  static const char PPA_FIELDS[] =
+      "Protocol: PPA\nBit: 56\nKey: 00 04 8D 16 5A BC DE F8\n";
+  static const char HOLTEK_FIELDS[] =
+      "Protocol: Holtek_HT6P20B\nBit: 28\nKey: 00 00 00 00 08 D1 59 D5\nTE: 500\n";
+  static const char STAR_FIELDS[] =
+      "Protocol: Star Line\nBit: 64\nKey: 01 23 45 67 89 AB CD EF\n";
+  static const char KIA_FIELDS[] =
+      "Protocol: KIA Seed\nBit: 61\nKey: 10 12 34 23 45 67 85 AA\n";
+  static const char SCHER_FIELDS[] =
+      "Protocol: Scher-Khan\nBit: 51\nKey: 01 55 55 55 55 55 55\n";
+  static const char SCHER_WIDE_FIELDS[] =
+      "Protocol: Scher-Khan\nBit: 81\nKey: 00 55 55 55 55 55 55 55 55 55 55\n";
+  static const char POCSAG_FIELDS[] =
+      "Protocol: POCSAG\nBit: 32\nKey: 00 00 00 00 7C D2 15 D8\n"
+      "Baud: 1200\nRIC: 12345\nFunction: 3\nMessage: HIGHBOY\n";
+  check_codec_roundtrip("PPA", PPA_FIELDS, 56, "Serial:");
+  check_codec_roundtrip("Holtek_HT6P20B", HOLTEK_FIELDS, 28, "Serial:");
+  check_codec_roundtrip("Star Line", STAR_FIELDS, 64, "Fix:");
+  check_codec_roundtrip("KIA Seed", KIA_FIELDS, 61, "Serial:");
+  check_codec_roundtrip("Scher-Khan", SCHER_FIELDS, 51, "Type:");
+  check_codec_roundtrip("Scher-Khan", SCHER_WIDE_FIELDS, 81, "Type:");
+  check_codec_roundtrip("POCSAG", POCSAG_FIELDS, 32, "Message: HIGHBOY");
+  puts("PASS: six decoded payloads and TX round-trips, including Scher-Khan wide keys");
+}
+
 static uint32_t fingerprint(const char *text) {
   uint32_t hash = FNV_OFFSET;
   while (*text)
@@ -344,7 +405,8 @@ void test_codec_vectors(void) {
   assert(subghz_protocol_registry_describe("Protocol: X10\nBit: 33\nKey: 00\n",
                                            description, sizeof(description)) == ESP_OK);
   assert(strstr(description, "X10 33bit") != NULL);
-  assert(subghz_codec_count() == SUBGHZ_COUNT_OF(VECTORS));
+  assert(subghz_codec_count() == SUBGHZ_COUNT_OF(VECTORS) + 6U);
+  test_codec_roundtrips();
   assert(subghz_codec_at(subghz_codec_count()) == NULL);
   for (size_t i = 0; i < SUBGHZ_COUNT_OF(VECTORS); ++i) {
     const codec_vector_t *vector = &VECTORS[i];

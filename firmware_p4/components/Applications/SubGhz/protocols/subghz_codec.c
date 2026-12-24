@@ -38,6 +38,7 @@
 #define MAX_TE_US       10000U
 #define MAX_GUARD_TIME  1000U
 #define FIELD_NAME_SIZE 32U
+#define FORMAT_LABEL    "Format only"
 
 struct subghz_decode_job {
   const int32_t *pulses;
@@ -68,6 +69,7 @@ static const char *TAG __attribute__((unused)) = "SUBGHZ_CODEC";
 static esp_err_t decode_job(void *context);
 static esp_err_t encode_job(void *context);
 static esp_err_t describe_job(void *context);
+static bool accepts_width(const uint8_t *widths, uint32_t bits);
 
 esp_err_t subghz_codec_decode_named(const char *name,
                                     const int32_t *pulses,
@@ -113,6 +115,26 @@ void subghz_codec_emit(subghz_codec_state_t *state) {
   if (job == NULL || job->found)
     return;
   subghz_fields_t *fields = job->fields;
+  const uint8_t *widths = job->codec->ops->format_bits;
+  if (widths != NULL) {
+    if (!accepts_width(widths, state->frame.data_count_bit))
+      return;
+    subghz_data_t *data = job->out_data;
+    int size = snprintf(fields->text,
+                        sizeof(fields->text),
+                        "Protocol: %s\nBit: %u\nCapture: " FORMAT_LABEL "\n",
+                        job->codec->protocol.name,
+                        (unsigned)state->frame.data_count_bit);
+    if (size < 0 || (size_t)size >= sizeof(data->protocol_fields))
+      return;
+    memset(data, 0, sizeof(*data));
+    data->protocol_name = job->codec->protocol.name;
+    data->bit_count = state->frame.data_count_bit;
+    data->is_format_only = true;
+    memcpy(data->protocol_fields, fields->text, (size_t)size + 1);
+    job->found = true;
+    return;
+  }
   fields->cursor = 0;
   fields->text[0] = 0;
   fields->failed = false;
@@ -169,7 +191,26 @@ void subghz_codec_emit(subghz_codec_state_t *state) {
     data->raw_value = (uint32_t)value;
     data->serial = data->raw_value;
   }
+  uint32_t serial = 0;
+  uint32_t button = 0;
+  subghz_fields_rewind(fields);
+  if (subghz_fields_read_uint32(fields, "Serial", &serial, 1))
+    data->serial = serial;
+  subghz_fields_rewind(fields);
+  if (subghz_fields_read_uint32(fields, "RIC", &serial, 1))
+    data->serial = serial;
+  subghz_fields_rewind(fields);
+  if (subghz_fields_read_uint32(fields, "Btn", &button, 1) ||
+      subghz_fields_read_uint32(fields, "Function", &button, 1))
+    data->btn = (uint8_t)button;
   job->found = true;
+}
+
+static bool accepts_width(const uint8_t *widths, uint32_t bits) {
+  for (; *widths != 0; ++widths)
+    if (*widths == bits)
+      return true;
+  return false;
 }
 
 static subghz_keys_t *load_keys(bool required) {
@@ -193,7 +234,8 @@ static esp_err_t decode_job(void *context) {
   subghz_decode_job_t *job = context;
   job->fields = subghz_workspace_alloc(sizeof(*job->fields));
   const subghz_codec_t *selected = subghz_codec_find(job->name);
-  subghz_keys_t *keys = load_keys(selected == NULL || selected->is_dynamic);
+  subghz_keys_t *keys =
+      load_keys(selected == NULL || (selected->is_dynamic && selected->ops->format_bits == NULL));
   const size_t mark = subghz_workspace_mark();
   for (size_t index = 0; index < subghz_codec_count(); ++index) {
     const subghz_codec_t *codec = subghz_codec_at(index);
@@ -363,6 +405,22 @@ static esp_err_t describe_job(void *context) {
   esp_err_t error = parse_fields(job->fields, fields, &codec);
   if (error != ESP_OK)
     return error;
+  if (codec->ops->format_bits != NULL) {
+    uint32_t bits = 0;
+    subghz_text_t *mode = subghz_text_alloc();
+    subghz_fields_rewind(fields);
+    if (!subghz_fields_read_uint32(fields, "Bit", &bits, 1) ||
+        !accepts_width(codec->ops->format_bits, bits) || !subghz_fields_rewind(fields) ||
+        !subghz_fields_read_string(fields, "Capture", mode) ||
+        strcmp(mode->text, FORMAT_LABEL) != 0)
+      return ESP_ERR_INVALID_ARG;
+    int length = snprintf(job->out_text,
+                          job->capacity,
+                          "%s %u bit\nRX only (no payload)",
+                          codec->protocol.name,
+                          (unsigned)bits);
+    return length >= 0 && (size_t)length < job->capacity ? ESP_OK : ESP_ERR_INVALID_SIZE;
+  }
   subghz_codec_state_t *state = new_decoder(codec, load_keys(codec->is_dynamic));
   subghz_fields_rewind(fields);
   const subghz_codec_ops_t *ops = codec->ops;

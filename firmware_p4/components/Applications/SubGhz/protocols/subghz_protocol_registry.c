@@ -127,7 +127,13 @@ static size_t encode(const subghz_data_t *data, int32_t *pulses, size_t capacity
   ENTRY(freezer, "Freezer", false, encode)                     \
   ENTRY(faac_tm, "Faac TM", false, encode)                     \
   ENTRY(proteco, "Proteco", false, encode)                     \
-  ENTRY(belkorn, "BelKorn", true, encode)
+  ENTRY(belkorn, "BelKorn", true, encode)                      \
+  ENTRY(ppa, "PPA", true, encode)                              \
+  ENTRY(holtek_ht6p20b, "Holtek_HT6P20B", false, encode)       \
+  ENTRY(star_line, "Star Line", true, encode)                  \
+  ENTRY(kia, "KIA Seed", true, encode)                         \
+  ENTRY(scher_khan, "Scher-Khan", true, encode)                \
+  ENTRY(pocsag, "POCSAG", false, encode)
 
 // Bind the existing callback ABI without maintaining a second table of names.
 #define DECLARE_CODEC(id, label, dynamic, encoder)                                        \

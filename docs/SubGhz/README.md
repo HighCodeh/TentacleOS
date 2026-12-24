@@ -617,13 +617,23 @@ power, sensitivity, gap-free RAW acquisition or superiority to Flipper hardware.
 
 The [native codecs](codecs.md) live in `Applications/SubGhz/protocols`.
 One ordered registry serves native Read and Send, the app ABI, console and
-Host Link. It covers 68 named protocols alongside streaming RAW. RX-only
+Host Link. It covers 74 named entries alongside streaming RAW. RX-only
 protocols expose no encoder. `subghz_protocol_registry_encode_fields()` prepares
 decoded file pulses. `subghz_protocol_registry_describe()` formats the same
 fields without generating pulses. Both use the existing radio-independent
 workspace. File names, protocol identifiers and presets stay compatible.
 
-The decoder publishes a complete `subghz_data_t` only on success. It retains
+The decoder publishes a complete `subghz_data_t` only on success.
+PPA, Holtek_HT6P20B, Star Line, KIA Seed, Scher-Khan and POCSAG now publish
+decoded payload fields and have matching encoders. Their protocol-specific fields
+are available to native Read, Save/Send, console, Host Link and the embedded
+WebUI. Star Line manufacturer/counter enrichment uses the existing KeeLoq asset
+when available; the raw key remains usable when that optional asset is absent.
+The [Host Link result kind](../host_link/subghz-commands.md#2-streams)
+continues to reserve kind 2 for future framing-only recognizers; these six
+codecs produce kind 1 decoded results. No new C5 wire operation is needed.
+
+For payload decoders the receiver retains
 protocol fields and the full textual Key. For keys up to 64 bits the app ABI
 also receives the low 32 bits in `raw_value`. Wider keys leave that summary at
 zero. Native files and replay retain the complete key. Read performs deferred burst analysis
@@ -651,6 +661,7 @@ typedef struct {
   uint32_t te_us, guard_time;
   char key_text[96];
   char protocol_fields[1024];
+  bool is_format_only;
 } subghz_data_t;
 ```
 
