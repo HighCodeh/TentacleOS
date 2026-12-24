@@ -43,7 +43,7 @@ void wifi_deauther_prepare_capture(void);
 /** Clear the frame-type snapshot after a channel-hopping capture stops. */
 void wifi_deauther_finish_capture(void);
 
-/** Send a broadcast on the already-owned channel; returns the driver result. */
+/** Send a three-frame broadcast batch on the already-owned channel. */
 esp_err_t wifi_deauther_send_capture_frame(const uint8_t *bssid, uint8_t channel);
 
 /**

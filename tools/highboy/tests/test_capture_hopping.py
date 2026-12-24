@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
-"""Run capture scheduling, lab filtering and one-shot TX with host radio mocks."""
+"""Run capture scheduling, lab filtering and three-frame TX batches with host radio mocks."""
 from pathlib import Path
 import re
 import subprocess
@@ -33,6 +33,7 @@ defines="\n".join(line for line in source.splitlines() if re.match(r"#define (CA
 fakes=r"""
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <assert.h>
 typedef int esp_err_t;
@@ -260,7 +261,7 @@ int main(void) {
 
 radio_source=(ROOT/"firmware_c5/components/Applications/wifi/wifi_deauther.c").read_text()
 radio_defines="\n".join(line for line in radio_source.splitlines()
-                         if re.match(r"#define (DEAUTH_FRAME_LEN|DEAUTH_SOURCE_OFFSET|DEAUTH_BSSID_OFFSET|BSSID_LEN)",line))
+                         if re.match(r"#define (DEAUTH_FRAME_LEN|DEAUTH_SOURCE_OFFSET|DEAUTH_BSSID_OFFSET|BSSID_LEN|DEAUTH_CAPTURE_FRAME_COUNT)",line))
 a=radio_source.index("static const uint8_t DEAUTH_FRAME_INACTIVITY[]")
 b=radio_source.index(";",a)+1
 radio_template=radio_source[a:b]
@@ -272,16 +273,29 @@ typedef enum {
  WIFI_DEAUTHER_TYPE_AUTO,
  WIFI_DEAUTHER_TYPE_COUNT
 } wifi_deauther_frame_type_t;
+static atomic_int s_capture_type = WIFI_DEAUTHER_TYPE_AUTO;
+static atomic_bool s_capture_prepared = false;
+static unsigned get_configured_calls;
+static wifi_deauther_frame_type_t configured_type = WIFI_DEAUTHER_TYPE_AUTO;
+static wifi_deauther_frame_type_t last_template_type;
+static wifi_deauther_frame_type_t template_types[DEAUTH_CAPTURE_FRAME_COUNT];
+static unsigned template_calls;
 static const uint8_t *get_deauth_frame_template(wifi_deauther_frame_type_t type) {
+ last_template_type=type;
+ if (template_calls < DEAUTH_CAPTURE_FRAME_COUNT) template_types[template_calls]=type;
+ template_calls++;
  (void)type;return DEAUTH_FRAME_INACTIVITY;
 }
 static wifi_deauther_frame_type_t get_configured_frame_type(void) {
- return WIFI_DEAUTHER_TYPE_INACTIVITY;
+ get_configured_calls++;return configured_type;
 }
 static wifi_deauther_frame_type_t resolve_deauth_frame_type(
- wifi_deauther_frame_type_t type,unsigned index) { (void)index;return type; }
+ wifi_deauther_frame_type_t type,unsigned index) {
+ if(type != WIFI_DEAUTHER_TYPE_AUTO)return type;
+ return (wifi_deauther_frame_type_t)(index % WIFI_DEAUTHER_TYPE_AUTO);
+ }
 """
-a=radio_source.index("esp_err_t wifi_deauther_send_capture_frame(")
+a=radio_source.index("void wifi_deauther_prepare_capture(void)")
 b=radio_source.index("void wifi_deauther_send_raw_frame(",a)
 radio_code=radio_source[a:b]
 radio_fakes=r"""
@@ -310,15 +324,36 @@ static void test_radio_adapter(void) {
  assert(wifi_deauther_send_capture_frame(ap,0)==ESP_ERR_INVALID_ARG);
  assert(wifi_deauther_send_capture_frame(ap,1)==ESP_ERR_INVALID_STATE);
  assert(sent_frames==0);
+ configured_type=WIFI_DEAUTHER_TYPE_CLASS3;
+ wifi_deauther_prepare_capture();
+ assert(get_configured_calls==1);
  get_result=ESP_FAIL;assert(wifi_deauther_send_capture_frame(ap,6)==ESP_FAIL);
  get_result=ESP_OK;s_is_running=true;
  assert(wifi_deauther_send_capture_frame(ap,6)==ESP_ERR_INVALID_STATE);
  s_is_running=false;
- assert(wifi_deauther_send_capture_frame(ap,6)==ESP_OK && sent_frames==1);
+ configured_type=WIFI_DEAUTHER_TYPE_INVALID_AUTH;
+ assert(wifi_deauther_send_capture_frame(ap,6)==ESP_OK &&
+        sent_frames==DEAUTH_CAPTURE_FRAME_COUNT);
+ assert(get_configured_calls==1 && last_template_type==WIFI_DEAUTHER_TYPE_CLASS3);
  for(unsigned i=4;i<10;i++)assert(sent_frame[i]==255);
  assert(memcmp(sent_frame+10,ap,6)==0 && memcmp(sent_frame+16,ap,6)==0);
  send_result=ESP_FAIL;
- assert(wifi_deauther_send_capture_frame(ap,6)==ESP_FAIL && sent_frames==2);
+ assert(wifi_deauther_send_capture_frame(ap,6)==ESP_FAIL &&
+        sent_frames==DEAUTH_CAPTURE_FRAME_COUNT*2);
+ wifi_deauther_finish_capture();
+ assert(wifi_deauther_send_capture_frame(ap,6)==ESP_ERR_INVALID_STATE);
+
+ configured_type=WIFI_DEAUTHER_TYPE_AUTO;
+ template_calls=0;sent_frames=0;send_result=ESP_OK;
+ wifi_deauther_prepare_capture();
+ assert(get_configured_calls==2);
+ assert(wifi_deauther_send_capture_frame(ap,6)==ESP_OK &&
+        sent_frames==DEAUTH_CAPTURE_FRAME_COUNT);
+ assert(template_calls==DEAUTH_CAPTURE_FRAME_COUNT);
+ assert(template_types[0]==WIFI_DEAUTHER_TYPE_INVALID_AUTH);
+ assert(template_types[1]==WIFI_DEAUTHER_TYPE_INACTIVITY);
+ assert(template_types[2]==WIFI_DEAUTHER_TYPE_CLASS3);
+ wifi_deauther_finish_capture();
 }
 """
 with tempfile.TemporaryDirectory(prefix="capture-hopping-") as tmp:
@@ -327,4 +362,4 @@ with tempfile.TemporaryDirectory(prefix="capture-hopping-") as tmp:
     subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-fsanitize=address,undefined",
                     str(c),"-o",str(binary)],check=True)
     subprocess.run([str(binary)],check=True)
-print("PASS: scheduling, RSN/WPA bounds and per-BSSID observations, deferred one-shot TX, failures, per-BSSID budget, cancellation and holds")
+print("PASS: scheduling, RSN/WPA bounds and per-BSSID observations, deferred three-frame TX batches, failures, per-BSSID budget, cancellation and holds")

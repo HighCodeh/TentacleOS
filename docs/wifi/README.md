@@ -101,6 +101,14 @@ type after the last one. The selected type is configured at **Settings →
 Connections → Wi-Fi → Deauth type** and is shared by native attacks, Evil Twin,
 console deauth and one-shot deauth sends.
 
+Handshake capture snapshots this persisted type once before starting channel
+hopping. Its deferred TX action uses the validated snapshot for the whole
+capture and does not open `wifi_ap.conf` or parse JSON from the hopping task;
+changes made during an active capture take effect on the next capture.
+Each selected AP receives a three-frame deauthentication batch. With `AUTO`, the
+batch uses Invalid authentication, Inactivity and Class 3 in that order; an
+explicit type is repeated for all three frames.
+
 Common Portal uses the same captive-portal and template flow without a target
 network. Its screen asks for the SSID to advertise, and C5 starts the AP with
 that name while retaining its configured AP MAC; no scanned SSID or BSSID is
@@ -1171,7 +1179,8 @@ in these filters. Beacon and probe-response forwarding is limited separately to
 one of each per AP every five seconds, within the existing 128-AP table. P4 caches
 an identifying frame and writes it with that AP's EAPOL traffic. This preserves
 SSID/BSSID metadata without saving every surrounding beacon. No probe injection
-or deauthentication is performed by this path. Both chips must be updated.
+is performed by this path; EAPOL/PMKID hopping additionally schedules the
+three-frame deauthentication batch described above. Both chips must be updated.
 
 An explicitly opened capture file retains the single-file radiotap path used by
 console callers; its header must be written and flushed before radio start.
@@ -1362,17 +1371,18 @@ consult P4 saved-record/error indicators separately.
 
 C5 reception only schedules a bounded action. The channel-hopper task invokes a
 registered application callback after releasing the observation lock. Service
-owns timing/budgets; Applications supplies the checked one-frame radio adapter.
+owns timing/budgets; Applications supplies the checked three-frame radio adapter.
 There is no Service-to-Applications include or P4 session API on C5. The adapter
-checks the actual channel, does not retune it, returns the SDK TX result, and does
-not start the continuous deauther worker or bypass the SDK's frame validation.
+checks the actual channel, does not retune it, attempts the three frames in order,
+returns the first SDK TX error while still attempting the rest of the batch, and
+does not start the continuous deauther worker or bypass the SDK's frame validation.
 A rejected transmission remains a failure, not a successful deauthentication.
 
 Each visit schedules at most one AP action and then listens for **15 seconds from
-the TX call's completion**, including failed calls. Repeated frames cannot extend
-the window. After expiry the ordinary channel selector resumes. A later attempt
-requires another identifying frame on a subsequent visit; three transmissions
-are not fired in a tight loop. Each BSSID has at most **three reserved attempts
+the batch's completion**, including failed calls. The three frames are attempted
+consecutively and cannot extend the window. After expiry the ordinary channel
+selector resumes. A later attempt requires another identifying frame on a
+subsequent visit; each BSSID has at most **three reserved attempts
 per C5 boot**, across channels, stop/restart and band changes. Cancellation of a
 pending action still consumes its reservation. The static 64-BSSID ledger never
 evicts; when full, additional APs remain passive until reboot.
