@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[3]
 UI = ROOT / "firmware_p4/components/Applications/ui"
 APPS = ROOT / "firmware_p4/components/Applications/SubGhz"
 BASE = Path(sys.argv[1]).resolve()
-WORK = BASE / "subghz-read"
+WORK = BASE / "subghz-single-read"
 WORK.mkdir(parents=True, exist_ok=True)
 NOTICE = (UI / "screens/subghz/subghz_single_read_ui.c").read_text().split("#include", 1)[0]
 for name in ("ui_chrome.h", "ui_metrics.h", "ui_feedback.h", "ui_manager.h", "ui_theme.h",
@@ -87,9 +87,11 @@ static lv_obj_t *ui_chrome_screen_create(void) {
 }
 static void ui_chrome_header(lv_obj_t *root, const char *title, const char *icon) {
   (void)icon; lv_obj_t *label = lv_label_create(root); lv_label_set_text(label, title);
+  lv_obj_set_style_text_color(label, current_theme.text_main, 0);
 }
 static lv_obj_t *ui_chrome_footer(lv_obj_t *root, const char *text) {
   lv_obj_t *label = lv_label_create(root); lv_label_set_text(label, text);
+  lv_obj_set_style_text_color(label, current_theme.text_secondary, 0);
   lv_obj_set_width(label, ui_screen_w()); lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
   lv_obj_set_style_text_font(label, &lv_font_montserrat_12, 0);
   lv_obj_align(label, LV_ALIGN_BOTTOM_MID, 0, 0); return label;
@@ -231,6 +233,25 @@ int main(void) {
       send_current(); assert(prepared > 0 && saves == old_saves);
       save_name_submit("Chosen name", NULL); assert(saves == old_saves + 1 && s_saved);
       ui_subghz_single_read_stop(); lv_screen_load(blank); lv_obj_delete(s_screen); assert(s_screen == NULL);
+      ready = false; ui_subghz_single_read_open(); assert(running);
+      fixture_result.data = (subghz_data_t){.is_format_only=true, .bit_count=28};
+      strcpy(fixture_result.name_buf, "FramingOnly");
+      ready = true; read_tick_cb(NULL); lv_obj_update_layout(s_screen);
+      assert(!strcmp(s_card_sub, "Format only / partial") && !strstr(s_card_value,"LIMITED"));
+      assert(!strcmp(s_card_title,"FramingOnly / 28 bits"));
+      lv_refr_now(NULL);
+      lv_draw_buf_t *shot = lv_snapshot_take(s_screen, LV_COLOR_FORMAT_RGB888);
+      assert(shot);
+      char path[64]; snprintf(path, sizeof(path), "format-%u-%u.bgr", wide, theme);
+      FILE *file = fopen(path, "wb"); assert(file);
+      for (unsigned row = 0; row < shot->header.h; ++row)
+        assert(fwrite(shot->data + row * shot->header.stride, 3, shot->header.w, file) == shot->header.w);
+      assert(!fclose(file)); lv_draw_buf_destroy(shot);
+      assert(capture_result_selected(&s_cr)==CAP_ACT_SAVE);
+      capture_result_next(&s_cr); assert(capture_result_selected(&s_cr)==CAP_ACT_AGAIN);
+      capture_result_next(&s_cr); assert(capture_result_selected(&s_cr)==CAP_ACT_DISCARD);
+      capture_result_next(&s_cr); assert(capture_result_selected(&s_cr)==CAP_ACT_SAVE);
+      ui_subghz_single_read_stop(); lv_screen_load(blank); lv_obj_delete(s_screen);
       ready = false; fail_load = true; ui_subghz_single_read_open(); assert(!running && s_has_rx_error);
       fixture_progress.rssi_count = 0; check_live();
       ui_subghz_single_read_stop(); lv_screen_load(blank); lv_obj_delete(s_screen); fail_load = false;
@@ -263,4 +284,11 @@ for folder in (UI / "include", UI / "screens/subghz/include", UI / "components/c
     command += ["-I" + str(folder)]
 command += [str(test), str(BASE / "build/lvgl-build/lib/liblvgl.a"), "-lm", "-o", str(WORK / "test")]
 subprocess.run(command, check=True, timeout=60)
-subprocess.run([str(WORK / "test")], check=True, timeout=30)
+subprocess.run([str(WORK / "test")], cwd=WORK, check=True, timeout=30)
+from PIL import Image
+for raw in WORK.glob("format-*.bgr"):
+    size = (320, 240) if raw.stem.startswith("format-1-") else (240, 320)
+    image = Image.frombytes("RGB", size, raw.read_bytes(), "raw", "BGR")
+    image.save(raw.with_suffix(".png"))
+    raw.with_suffix(".png.license").write_text(NOTICE)
+    raw.unlink()

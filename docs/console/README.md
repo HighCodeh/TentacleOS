@@ -780,6 +780,16 @@ RMT-backed IR receive/transmit. The `rx`/`send` channels are brought up on deman
 | `send` | Transmits a code (address/command accept `0x` hex). | `<proto> <addr> <cmd> [repeat]` | `ir send NEC 0x00 0x45` |
 | `flash` | Drives the IR emitter at full power (torch) / off. | `<on\|off>` | `ir flash on` |
 
+### Sub-GHz receive (`subghz rx`)
+
+`subghz rx <freq_hz> [seconds] [scan|read|raw] [preset1..4]` uses the same
+receiver as the [native app](../SubGhz/README.md#receiver-subghz_receiver).
+Decoded matches report the protocol, serial/button summary and bit width; the
+protocol-specific fields remain available through the native/Host Link save
+paths. A future framing-only match reports only a protocol name and width with
+`(format only, RX)`. The command does not save the result automatically. RAW
+remains a separate mode.
+
 ### Hardware / Diagnostics
 
 | Command | Description | Usage |

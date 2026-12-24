@@ -204,7 +204,7 @@ static void test_catalog(void) {
     esp_err_t error = subghz_codec_decode_named(NULL, pulses, 2048, &result);
     assert(error == ESP_OK || error == ESP_ERR_NOT_FOUND);
   }
-  puts("PASS: 68-entry catalog/capabilities, 44-bit round-trip, 176-bit file replay, noisy bursts");
+  puts("PASS: catalog/capabilities, 44-bit round-trip, 176-bit file replay, noisy bursts");
 }
 
 static void test_registry(void) {
@@ -674,6 +674,12 @@ static void test_external_raw(const char *path) {
   assert(fclose(file) == 0 && memchr(s_capture, '\0', length) == NULL);
   s_capture[length] = '\0';
   assert(replay_fixture("external_raw") == ESP_OK);
+  subghz_data_t result = {0};
+  if (subghz_protocol_registry_decode_all(s_sent, s_sent_count, &result))
+    printf("External RAW recognition: %s (%u bits%s)\n", result.protocol_name,
+           (unsigned)result.bit_count, result.is_format_only ? ", format only" : "");
+  else
+    puts("External RAW recognition: unknown");
   printf("CAPTURE_METADATA: %" PRIu32 " %u\n", s_frequency, (unsigned)s_sent_preset);
   printf("CAPTURE_PULSES:");
   for (size_t i = 0; i < s_sent_count; ++i)

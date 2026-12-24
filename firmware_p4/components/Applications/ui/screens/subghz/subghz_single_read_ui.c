@@ -256,7 +256,13 @@ static void show_result(void) {
              "%s / %u bits",
              s_result.data.protocol_name,
              (unsigned)s_result.data.bit_count);
-    format_key();
+    if (s_result.data.is_format_only)
+      snprintf(s_card_sub,
+               sizeof(s_card_sub),
+               "%s",
+               s_result.is_limited ? "Format only / partial" : "Format only");
+    else
+      format_key();
   } else {
     snprintf(s_card_title, sizeof(s_card_title), "RAW / Unknown protocol");
     snprintf(s_card_sub, sizeof(s_card_sub), "Raw waveform captured");
@@ -266,7 +272,7 @@ static void show_result(void) {
            "%s / %lu pulses%s",
            frequency,
            (unsigned long)s_result.pulse_count,
-           s_result.is_limited ? " / LIMITED" : "");
+           s_result.is_limited && !s_result.data.is_format_only ? " / LIMITED" : "");
   capture_result_cfg_t config = {
       .accent = current_theme.border_accent,
       .card_icon = "/assets/icons/graphic_eq.bin",
@@ -277,7 +283,17 @@ static void show_result(void) {
       .primary_label = "Send",
       .again_label = "Capture again",
   };
-  s_cr = capture_result_create(s_screen, &config);
+  if (s_result.data.is_format_only) {
+    const capture_result_action_cfg_t actions[] = {
+        {.id = CAP_ACT_SAVE, .symbol = LV_SYMBOL_SAVE, .label = "Save details"},
+        {.id = CAP_ACT_AGAIN, .symbol = LV_SYMBOL_REFRESH, .label = config.again_label},
+        {.id = CAP_ACT_DISCARD, .symbol = LV_SYMBOL_CLOSE, .label = "Discard"},
+    };
+    s_cr = capture_result_create_custom(
+        s_screen, &config, actions, sizeof(actions) / sizeof(*actions));
+  } else {
+    s_cr = capture_result_create(s_screen, &config);
+  }
   s_options = true;
   ui_chrome_footer_set_text(s_hint, "UP/DOWN  OK select  BACK");
   ESP_LOGI(TAG,

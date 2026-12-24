@@ -310,7 +310,9 @@ static void refresh_list(void) {
     }
     lv_label_set_text(s_names[i], entry.result.decoded ? entry.result.name_buf : "RAW signal");
     if (entry.result.decoded) {
-      if (entry.result.data.key_text[0])
+      if (entry.result.data.is_format_only)
+        lv_label_set_text(s_keys[i], "Format only");
+      else if (entry.result.data.key_text[0])
         lv_label_set_text(s_keys[i], entry.result.data.key_text);
       else
         lv_label_set_text_fmt(s_keys[i], "%08lX", (unsigned long)entry.result.data.raw_value);
@@ -421,7 +423,9 @@ static void render_detail(void) {
   lv_obj_set_size(
       hero, lv_pct(100), ui_screen_w() > ui_screen_h() ? HERO_LANDSCAPE_HEIGHT : HERO_HEIGHT);
   lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-  if (result->decoded && result->data.key_text[0])
+  if (result->data.is_format_only)
+    snprintf(text, sizeof(text), "Format only");
+  else if (result->decoded && result->data.key_text[0])
     snprintf(text, sizeof(text), "%s", result->data.key_text);
   else
     snprintf(text,
@@ -453,6 +457,10 @@ static void render_detail(void) {
     label(s_detail, result->save_name, current_theme.text_secondary);
   if (result->is_limited)
     label(s_detail, "Partial capture", current_theme.text_secondary);
+  if (result->data.is_format_only) {
+    keybar(CONTROL_GLYPH_RIGHT, "Info", s_selected_entry.is_saved ? "Saved" : "Save", "Back");
+    return;
+  }
   lv_obj_t *info = lv_obj_create(s_content);
   container(info, false);
   lv_obj_set_size(info, lv_pct(100), INFO_HINT_HEIGHT);
@@ -468,7 +476,9 @@ static void render_info(void) {
   detail_body(RECEIVE_INFO, "Signal info");
   subghz_rx_result_t *result = &s_selected_entry.result;
   char text[DETAIL_SIZE];
-  if (result->decoded) {
+  if (result->data.is_format_only) {
+    label(s_detail, "RX only (no payload)", current_theme.text_main);
+  } else if (result->decoded) {
     snprintf(text, sizeof(text), "%08lX", (unsigned long)result->data.serial);
     detail_pair(s_detail, "Serial", text);
     snprintf(text, sizeof(text), "%u", result->data.btn);
@@ -497,8 +507,10 @@ static void render_info(void) {
            (unsigned long)(result->elapsed_ms / MS_PER_SECOND),
            (unsigned long)(result->elapsed_ms % MS_PER_SECOND));
   detail_pair(s_detail, "First burst", text);
-  snprintf(text, sizeof(text), "%lu us", (unsigned long)result->analysis.estimated_te);
-  detail_pair(s_detail, "TE estimate", text);
+  if (!result->data.is_format_only) {
+    snprintf(text, sizeof(text), "%lu us", (unsigned long)result->analysis.estimated_te);
+    detail_pair(s_detail, "TE estimate", text);
+  }
   if (result->decoded && result->data.protocol_fields[0]) {
     label(s_detail, "Protocol fields", current_theme.text_secondary);
     label(s_detail, result->data.protocol_fields, current_theme.text_main);
@@ -662,7 +674,7 @@ static void input(const input_event_t *event, void *context) {
                                s_selected_entry.result.save_name,
                                sizeof(s_selected_entry.result.save_name) - 1,
                                save_submit);
-      } else if (event->button == INPUT_BTN_LEFT) {
+      } else if (event->button == INPUT_BTN_LEFT && !s_selected_entry.result.data.is_format_only) {
         esp_err_t error = ui_subghz_send_capture(s_selected_entry.result.seq);
         if (error == ESP_OK) {
           s_keep_history = true;

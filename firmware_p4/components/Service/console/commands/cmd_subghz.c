@@ -51,7 +51,13 @@ static void report_rx_result(uint32_t *last_seq) {
   if (!subghz_receiver_get_result(&res) || res.seq == 0 || res.seq == *last_seq)
     return;
   *last_seq = res.seq;
-  if (res.decoded)
+  if (res.data.is_format_only)
+    ESP_LOGI(TAG,
+             "[%lu] %s bits=%u (format only, RX)",
+             (unsigned long)res.seq,
+             res.data.protocol_name,
+             (unsigned)res.data.bit_count);
+  else if (res.decoded)
     printf("  [%lu] %s serial=0x%lX btn=%u bits=%u raw=0x%lX\n",
            (unsigned long)res.seq,
            res.data.protocol_name ? res.data.protocol_name : "?",

@@ -264,12 +264,20 @@ int main(void) {
    entries[i].result.data=(subghz_data_t){.raw_value=0xA1B200+i,.bit_count=24,.btn=i};
    entries[i].result.radio=subghz_settings_get().radio;
   }
+  strcpy(entries[0].result.name_buf,"FramingOnly");
+  entries[0].result.data=(subghz_data_t){.bit_count=56,.is_format_only=true};
+  strcpy(entries[0].result.data.protocol_fields,"Protocol: FramingOnly\nBit: 56\nCapture: Format only\n");
   strcpy(entries[6].result.name_buf,"Hormann BiSecur");
   entries[6].result.data.bit_count=176;
   strcpy(entries[6].result.data.key_text,"01 23 45 67 89 AB CD EF 01 23 45 67 89 AB CD EF 01 23 45 67 89 AB");
   strcpy(entries[6].result.data.protocol_fields,"Protocol: Hormann BiSecur\nBit: 176\nKey: 01 23 45 67 89 AB CD EF 01 23 45 67 89 AB CD EF 01 23 45 67 89 AB\n");
   history.count=8;history.revision++;tick(NULL);check();assert(s_listening==NULL && s_empty==NULL);
   assert(!lv_obj_has_flag(s_footer, LV_OBJ_FLAG_HIDDEN));snapshot("list",wide,theme);
+  assert(!strcmp(lv_label_get_text(s_keys[0]),"Format only"));
+  press(INPUT_BTN_OK);tick(NULL);assert(s_view==RECEIVE_DETAIL);check();snapshot("format",wide,theme);
+  press(INPUT_BTN_LEFT);assert(s_view==RECEIVE_DETAIL&&!s_keep_history);
+  press(INPUT_BTN_RIGHT);assert(s_view==RECEIVE_INFO);check();snapshot("format-info",wide,theme);
+  press(INPUT_BTN_BACK);press(INPUT_BTN_BACK);assert(s_view==RECEIVE_LIST&&s_selected==0);
   for(unsigned i=0;i<6;i++)press(INPUT_BTN_DOWN);check();assert(s_selected==6);
   history.revision++;entries[0].receptions++;tick(NULL);assert(s_selected==6);check();
   delayed_stop=true;press(INPUT_BTN_OK);assert(s_wants_detail&&s_view==RECEIVE_LIST);tick(NULL);assert(s_view==RECEIVE_LIST);

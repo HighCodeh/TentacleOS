@@ -1362,6 +1362,11 @@ Settings update immediately in RAM; BACK returns without an extra Apply step,
 and re-entry reflects current values. The screen uses the shared themed menu and
 live display metrics. Read passes a copied configuration to the receiver, which
 applies it after acquiring the radio; the screen performs no hardware access.
+For a decoded result, Read shows the protocol, width, key and the codec's
+protocol fields; Save details retains those fields for Send. Capture again and
+Discard retain their usual destinations. A future framing-only result still
+shows Format only in the list/details and cannot be sent. RIGHT opens Info, OK
+saves and BACK restores the selection.
 Saved ignores OK when no captures exist and invalidates pending delete/rebuild
 callbacks when its screen closes. Brute Force counts only completed transmissions;
 errors preserve the partial count. Its scope/readout use theme colors and fit both
@@ -1899,10 +1904,12 @@ the filename, transmit status and OK press/hold controls remain available. Long
 individual lines scroll horizontally. RAW keeps its waveform summary, and a codec
 without a usable description falls back to the file's protocol/key summary.
 
-Sub-GHz Read result cards show `Protocol / N bits`, a compact hexadecimal Key,
-and frequency/pulse count on three separate full-width lines. Only zero padding
-beyond the declared bit width is removed from the displayed key; stored data is
-unchanged. Long keys and metadata scroll horizontally within their own line,
+Sub-GHz Read result cards show `Protocol / N bits`, a compact hexadecimal Key
+when available, and frequency/pulse count on three separate full-width lines.
+Decoded results show their key and metadata on the second/detail lines. A
+framing-only result shows `Format only` and indicates partial captures when the
+receiver reached a limit. Only zero padding beyond the declared bit width is
+removed from the displayed key; stored data is unchanged. Long keys and metadata scroll horizontally within their own line,
 so they cannot wrap over the other fields. The standard action list remains
 vertically navigable in both orientations.
 

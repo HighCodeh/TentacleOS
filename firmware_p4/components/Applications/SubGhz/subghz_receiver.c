@@ -415,7 +415,7 @@ static void publish_rx_result(bool decoded,
   }
   s_latest.data.protocol_name = s_latest.name_buf;
 
-  if (analysis != NULL)
+  if (analysis != NULL && !s_latest.data.is_format_only)
     s_latest.analysis = *analysis;
   else
     memset(&s_latest.analysis, 0, sizeof(s_latest.analysis));
@@ -739,16 +739,23 @@ static bool handle_scan_mode(subghz_rx_burst_t *burst) {
     return true;
   }
   if (is_decoded) {
-    ESP_LOGI(TAG,
-             "DECODED: Protocol: %s | Serial: 0x%lX | Btn: 0x%X | Bits: %d | Freq: %lu",
-             decoded.protocol_name,
-             decoded.serial,
-             decoded.btn,
-             decoded.bit_count,
-             (unsigned long)s_rx_freq);
-
     subghz_analyzer_result_t analysis = {0};
-    subghz_analyzer_process(decode_buffer, decode_idx, &analysis);
+    if (decoded.is_format_only) {
+      ESP_LOGI(TAG,
+               "Format only: %s | Bits: %u | Freq: %lu",
+               decoded.protocol_name,
+               (unsigned)decoded.bit_count,
+               (unsigned long)s_rx_freq);
+    } else {
+      ESP_LOGI(TAG,
+               "DECODED: Protocol: %s | Serial: 0x%lX | Btn: 0x%X | Bits: %d | Freq: %lu",
+               decoded.protocol_name,
+               decoded.serial,
+               decoded.btn,
+               decoded.bit_count,
+               (unsigned long)s_rx_freq);
+      subghz_analyzer_process(decode_buffer, decode_idx, &analysis);
+    }
     if (s_state != SUBGHZ_RX_RUNNING)
       return true;
     if (retain_capture(decode_buffer, decode_idx, &decoded, analysis.estimated_te)) {

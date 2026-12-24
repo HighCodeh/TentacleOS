@@ -414,6 +414,10 @@ bool subghz_protocol_registry_decode_all(const int32_t *pulses, size_t count, su
   if (!s_burst_case) return false;
   assert(s_is_enabled && s_transaction_active && s_progress.phase == SUBGHZ_RX_PHASE_ANALYZING);
   ++s_decodes;
+  if (s_burst_case == 9) {
+    *out = (subghz_data_t){.protocol_name="FramingOnly", .bit_count=56, .is_format_only=true};
+    return true;
+  }
   if (s_burst_case >= 32) {
     *out = (subghz_data_t){.protocol_name="Princeton", .raw_value=42, .bit_count=24};
     return true;
@@ -450,6 +454,7 @@ bool subghz_protocol_registry_decode_all(const int32_t *pulses, size_t count, su
   return true;
 }
 bool subghz_analyzer_process(const int32_t *pulses, size_t count, subghz_analyzer_result_t *out) {
+  assert(s_burst_case != 9);
   if (s_burst_case == 32 || s_burst_case == 33)
     inject_commit_failure();
   return false;
@@ -459,6 +464,10 @@ size_t subghz_protocol_serialize_raw(const int32_t *pulses, size_t count, uint32
   strcpy(out, "RAW capture"); return strlen(out);
 }
 size_t subghz_protocol_serialize_decoded(const subghz_data_t *data, uint32_t frequency, uint32_t te, char *out, size_t size) {
+  if (s_burst_case == 9) {
+    assert(data->is_format_only && !data->key_text[0] && !data->raw_value);
+    strcpy(out, "format only"); return strlen(out);
+  }
   assert(s_is_enabled && s_decodes >= 3 && data->raw_value == 42);
   if (s_burst_case == 34 || s_burst_case == 35)
     inject_commit_failure();
@@ -582,6 +591,14 @@ int main(void) {
   assert(second.data.raw_value == 42 && second.matching_frames == 2);
   assert(second.frame_count == 3 && second.pulse_count == RX_BUFFER_SIZE * 2 + 64);
   assert(!second.is_limited && s_burst_blocks == 3 && !s_saves);
+  subghz_receiver_discard();
+  s_burst_case = 9;
+  s_burst_blocks = s_decodes = s_saves = s_now = 0;
+  assert(subghz_receiver_start(SUBGHZ_MODE_SCAN, 3, 0) == ESP_OK);
+  s_worker(NULL);
+  assert(subghz_receiver_get_result(&second) && second.decoded && second.data.is_format_only);
+  assert(!strcmp(second.name_buf, "FramingOnly") && second.matching_frames == 3);
+  assert(!second.analysis.bitstream_len && !strcmp(s_capture_text, "format only"));
   subghz_receiver_discard();
   s_burst_case = 0;
   for (s_hop_case = 1; s_hop_case <= 2; ++s_hop_case) {

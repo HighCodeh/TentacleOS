@@ -52,6 +52,7 @@ typedef struct {
   bool decoded;
   struct {
     const char *protocol_name;
+    bool is_format_only;
     uint32_t serial, raw_value;
     unsigned btn, bit_count;
   } data;
@@ -191,6 +192,15 @@ int main(void) {
       }
     }
   }
+  reset(FINISH_RESULT, 10);
+  uint32_t last = 0;
+  publish(true);
+  s_result.data.is_format_only = true;
+  s_result.data.protocol_name = "FramingOnly";
+  s_result.data.bit_count = 56;
+  report_rx_result(&last);
+  report_rx_result(&last);
+  assert(occurrences("FramingOnly bits=56 (format only, RX)") == 1 && !occurrences("serial="));
   reset(UNKNOWN_RESULT, 10);
   s_expected_mode=SUBGHZ_MODE_RAW;
   assert(subghz_rx(5, argv) == 0 && occurrences("RAW captured") == 1);
