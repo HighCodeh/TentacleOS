@@ -1177,8 +1177,8 @@ An explicitly opened capture file retains the single-file radiotap path used by
 console callers; its header must be written and flushed before radio start.
 The UI worker refreshes C5 statistics and checks storage status every second.
 Statistics, session or storage failures stop capture and keep Back available.
-Default per-AP capture copies each complete SPI frame into a bounded 64-slot
-PSRAM queue (2048 bytes per frame, about 132 KiB plus an 8 KiB writer stack).
+Default per-AP capture copies each complete SPI frame into a bounded 128-slot
+PSRAM queue (2048 bytes per frame, about 264 KiB plus an 8 KiB writer stack).
 A separate P4 service task serializes SD writes and close operations. The SPI
 callback never waits for SD or queue space. PCAP timestamps represent P4 frame
 receipt, including cached AP metadata, rather than delayed disk writes.
@@ -1289,7 +1289,9 @@ attributed separately below.
 
 Capture hopping uses recent activity to select revisits as described below. The default per-AP P4 path
 uses the writer queue described above; C5 stream queues can still drop frames
-when full. P4 loss counters do not account for losses before SPI frame assembly.
+when full. The Wi-Fi sniffer dispatch queue is bounded to 128 records and uses
+explicit PSRAM storage; the bridge stream ring remains a separate bounded stage.
+P4 loss counters do not account for losses before SPI frame assembly.
 Host tests (`test_capture_queue.py`, `test_ap_capture.py`) verify bounded storage,
 copy ownership, FIFO order, receipt timestamps, concurrent drain, SD failure and
 restart. These mocks do not establish capture performance on hardware. A broad scan listens on one channel

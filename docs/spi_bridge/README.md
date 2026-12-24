@@ -1119,7 +1119,7 @@ The P4 drains them by polling `SPI_ID_SYSTEM_STREAM`. To keep throughput high,
 the transport **batches many records into one transfer** instead of one record
 per round-trip:
 
-- The C5 buffers records in a ring (depth `SPI_STREAM_QUEUE_LEN = 64`). On a
+- The C5 buffers records in a ring (depth `SPI_STREAM_QUEUE_LEN = 128`). On a
   `SPI_ID_SYSTEM_STREAM` poll it packs as many as fit into a single large frame
   of `SPI_STREAM_FRAME_SIZE` (2048 B) and the P4 always clocks that fixed size.
 - Stream frame layout (after the 7-byte header, `type = STREAM`):

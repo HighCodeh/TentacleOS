@@ -26,6 +26,7 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "sys_prio.h"
@@ -54,7 +55,8 @@ _Static_assert(sizeof(spi_sniffer_stats_t) <= SPI_MAX_PAYLOAD,
 #define SNIFFER_STREAM_DELAY_MS   50
 #define SNIFFER_STOP_DELAY_MS     200
 #define SNIFFER_TASK_STACK_SIZE   4096
-#define SNIFFER_STREAM_QUEUE_LEN  16
+#define SNIFFER_STREAM_QUEUE_LEN  128
+#define SNIFFER_STREAM_QUEUE_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define MAX_TRACKED_SESSIONS      16
 #define MAX_KNOWN_APS             128
 #define DEFAULT_SNAPLEN           65535
@@ -844,11 +846,12 @@ static bool start_stream_dispatcher(void) {
   if (s_stream_queue != NULL) {
     if (!atomic_load(&s_stream_dispatch_finished))
       return false;
-    vQueueDelete(s_stream_queue);
+    vQueueDeleteWithCaps(s_stream_queue);
     s_stream_queue = NULL;
   }
 
-  s_stream_queue = xQueueCreate(SNIFFER_STREAM_QUEUE_LEN, sizeof(wifi_sniffer_stream_item_t));
+  s_stream_queue = xQueueCreateWithCaps(
+      SNIFFER_STREAM_QUEUE_LEN, sizeof(wifi_sniffer_stream_item_t), SNIFFER_STREAM_QUEUE_CAPS);
   if (s_stream_queue == NULL) {
     ESP_LOGE(TAG, "Failed to create stream dispatch queue");
     return false;
@@ -865,7 +868,7 @@ static bool start_stream_dispatcher(void) {
                               SYS_CORE_MAIN) != pdPASS) {
     ESP_LOGE(TAG, "Failed to create stream dispatch task");
     atomic_store(&s_stream_dispatch_running, false);
-    vQueueDelete(s_stream_queue);
+    vQueueDeleteWithCaps(s_stream_queue);
     s_stream_queue = NULL;
     return false;
   }
@@ -891,7 +894,7 @@ static void stop_stream_dispatcher(void) {
     return;
   }
 
-  vQueueDelete(s_stream_queue);
+  vQueueDeleteWithCaps(s_stream_queue);
   s_stream_queue = NULL;
   s_stream_dispatch_task_handle = NULL;
 }

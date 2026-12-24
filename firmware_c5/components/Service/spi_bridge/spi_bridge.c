@@ -61,7 +61,7 @@
 
 static const char *TAG = "SPI_BRIDGE_C5";
 
-#define SPI_STREAM_QUEUE_LEN  32
+#define SPI_STREAM_QUEUE_LEN  128
 #define SPI_BRIDGE_TASK_STACK 8192
 #define SPI_IRQ_PULSE_US      10
 #define SPI_RESTART_DELAY_MS  50
