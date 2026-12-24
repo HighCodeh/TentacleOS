@@ -16,6 +16,11 @@
 #include "ota_service.h"
 #include "ota_migration.h"
 
+#if __has_include("assets_contract.h")
+#include "assets_contract.h"
+#else
+#define HIGHBOY_ASSETS_CONTRACT "unavailable"
+#endif
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
@@ -47,17 +52,19 @@ static const char *TAG = "OTA_SVC";
 
 // UART transport: UART0 (U0RXD=GPIO12, U0TXD=GPIO11) carries the raw .bin from the
 // P4; control (begin/status) stays on SPI so the C5 never transmits on UART here.
-#define OTA_UART         UART_NUM_0
-#define OTA_UART_RX_PIN  12
-#define OTA_UART_TX_PIN  11
-#define OTA_UART_BAUD    115200
-#define OTA_UART_RINGBUF (16 * 1024)
+#define OTA_UART               UART_NUM_0
+#define OTA_UART_RX_PIN        12
+#define OTA_UART_TX_PIN        11
+#define OTA_UART_BAUD          115200
+#define OTA_UART_RINGBUF       (16 * 1024)
+#define ASSETS_CONTRACT_PREFIX "HIGHBOY_ASSETS_CONTRACT:"
 
 static volatile uint8_t s_state = SPI_OTA_STATE_IDLE;
 static volatile uint32_t s_bytes_written = 0;
 static uint32_t s_ota_size = 0;
 static uint8_t s_transport = SPI_OTA_TRANSPORT_SPI;
 static StreamBufferHandle_t s_stream = NULL;
+static const char s_assets_contract[] = ASSETS_CONTRACT_PREFIX HIGHBOY_ASSETS_CONTRACT;
 
 static void ota_reboot_task(void *arg) {
   (void)arg;
@@ -254,6 +261,7 @@ void ota_service_get_status(spi_ota_status_t *out) {
 }
 
 esp_err_t ota_post_boot_check(void) {
+  ESP_LOGI(TAG, "Assets contract: %s", s_assets_contract);
   const esp_partition_t *running = esp_ota_get_running_partition();
   if (running == NULL) {
     ESP_LOGE(TAG, "Could not determine running partition");

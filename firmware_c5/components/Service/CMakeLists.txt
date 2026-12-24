@@ -25,6 +25,20 @@ configure_file("${VERSION_META_DIR}/ota_version.h.in"
                "${GENERATED_VERSION_DIR}/ota_version.h" @ONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VERSION_INFO_FILE}")
 
+if(NOT PYTHON)
+  find_program(PYTHON NAMES python3 python REQUIRED)
+endif()
+set(ASSETS_CONTRACT_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../../../tools/highboy/assets_contract.py")
+set(ASSETS_CONTRACT_HEADER "${GENERATED_VERSION_DIR}/assets_contract.h")
+execute_process(
+  COMMAND "${PYTHON}" "${ASSETS_CONTRACT_SCRIPT}"
+          --header "${ASSETS_CONTRACT_HEADER}"
+          "${CMAKE_CURRENT_LIST_DIR}/../../assets"
+  RESULT_VARIABLE ASSETS_CONTRACT_RESULT)
+if(NOT ASSETS_CONTRACT_RESULT EQUAL 0)
+  message(FATAL_ERROR "Could not generate the High Boy assets contract")
+endif()
+
 file(GLOB_RECURSE SPI_BRIDGE_SRCS "spi_bridge/*.c")
 file(GLOB_RECURSE SD_CARD_SRCS "sd_card/*.c")
 file(GLOB_RECURSE MESHTASTIC_SRCS "meshtastic/*.c")

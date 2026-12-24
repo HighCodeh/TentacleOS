@@ -25,6 +25,28 @@ configure_file("${VERSION_META_DIR}/ota_version.h.in"
                "${GENERATED_VERSION_DIR}/ota_version.h" @ONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VERSION_INFO_FILE}")
 
+if(NOT PYTHON)
+  find_program(PYTHON NAMES python3 python REQUIRED)
+endif()
+set(ASSETS_CONTRACT_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../../../tools/highboy/assets_contract.py")
+set(ASSETS_CONTRACT_HEADER "${GENERATED_VERSION_DIR}/assets_contract.h")
+set(ASSETS_CONTRACT_ARGS
+    --header "${ASSETS_CONTRACT_HEADER}"
+    "${CMAKE_CURRENT_LIST_DIR}/../../assets")
+if(CMAKE_HOST_WIN32)
+  list(APPEND ASSETS_CONTRACT_ARGS --extra
+       "${CMAKE_CURRENT_LIST_DIR}/../../../tools/png_to_bin/png_conversor_to_bin.ps1")
+else()
+  list(APPEND ASSETS_CONTRACT_ARGS --extra
+       "${CMAKE_CURRENT_LIST_DIR}/../../../tools/png_to_bin/png_conversor_to_bin.sh")
+endif()
+execute_process(
+  COMMAND "${PYTHON}" "${ASSETS_CONTRACT_SCRIPT}" ${ASSETS_CONTRACT_ARGS}
+  RESULT_VARIABLE ASSETS_CONTRACT_RESULT)
+if(NOT ASSETS_CONTRACT_RESULT EQUAL 0)
+  message(FATAL_ERROR "Could not generate the High Boy assets contract")
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/app_runtime/trust_keys.cmake")
 
 file(GLOB_RECURSE SD_CARD_SERVICE_SRCS "sd_card/*.c")

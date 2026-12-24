@@ -32,6 +32,11 @@
 #include "esp_system.h"
 
 #include "cJSON.h"
+#if __has_include("assets_contract.h")
+#include "assets_contract.h"
+#else
+#define HIGHBOY_ASSETS_CONTRACT "unavailable"
+#endif
 #include "ota_version.h"
 #include "power_manager.h"
 #include "vfs_sdcard.h"
@@ -52,12 +57,14 @@ static const char *TAG = "OTA_SERVICE";
 // this window for the image to be confirmed. 3 s => ~12 ticks; require 4.
 #define OTA_VALIDATE_LVGL_MS        3000
 #define OTA_VALIDATE_LVGL_MIN_TICKS 4
+#define ASSETS_CONTRACT_PREFIX      "HIGHBOY_ASSETS_CONTRACT:"
 
 static _Atomic(ota_state_t) s_state = OTA_STATE_IDLE;
 static atomic_flag s_is_updating = ATOMIC_FLAG_INIT;
 static esp_ota_handle_t s_pending_handle;
 static bool s_has_pending_handle;
 static bool s_has_power_hold;
+static const char s_assets_contract[] = ASSETS_CONTRACT_PREFIX HIGHBOY_ASSETS_CONTRACT;
 
 const char *ota_get_current_version(void) {
   return FIRMWARE_VERSION;
@@ -354,6 +361,7 @@ static bool ota_local_health_ok(void) {
 
 esp_err_t ota_post_boot_check(void) {
   ota_audit_boot();
+  ESP_LOGI(TAG, "Assets contract: %s", s_assets_contract);
   const esp_partition_t *running = esp_ota_get_running_partition();
   if (running == NULL) {
     ESP_LOGE(TAG, "Could not determine running partition");
