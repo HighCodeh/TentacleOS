@@ -18,26 +18,32 @@
 // Modified for TentacleOS on 2026-12-23 and 2026-12-24.
 // See docs/SubGhz/codecs.md#credits and the adjacent LICENSE.
 
+#include <limits.h>
+
 #include "../subghz_codec.h"
 
 static const char *TAG __attribute__((unused)) = "SUBGHZ_BIN_RAW";
 
-#define BIN_RAW_BUF_RAW_SIZE  2048
-#define BIN_RAW_BUF_DATA_SIZE 512
+#define BIN_RAW_PULSE_CAPACITY    2048
+#define BIN_RAW_PAYLOAD_BYTES     512
+#define BIN_RAW_MAX_SEGMENTS      20
+#define BIN_RAW_BUCKET_COUNT      20
+#define BIN_RAW_TE_MIN_COUNT      40
+#define BIN_RAW_MIN_PULSES        128
+#define BIN_RAW_SAMPLE_LIMIT      512
+#define BIN_RAW_TRAILING_PULSES   100
+#define BIN_RAW_THRESHOLD_RSSI    -85.0f
+#define BIN_RAW_DELTA_RSSI        7.0f
+#define BIN_RAW_BUCKET_WEIGHT     0.05f
+#define BIN_RAW_BUCKET_TOLERANCE  0.25f
+#define BIN_RAW_MIN_GAP_UNITS     10
+#define BIN_RAW_MAX_BITS          (BIN_RAW_PAYLOAD_BYTES * CHAR_BIT)
+#define BIN_RAW_PREVIEW_BYTES     36
+#define BIN_RAW_WORKSPACE_RESERVE 256U
 
-#define BIN_RAW_THRESHOLD_RSSI     -85.0f
-#define BIN_RAW_DELTA_RSSI         7.0f
-#define BIN_RAW_SEARCH_CLASSES     20
-#define BIN_RAW_TE_MIN_COUNT       40
-#define BIN_RAW_BUF_MIN_DATA_COUNT 128
-#define BIN_RAW_MAX_MARKUP_COUNT   20
-
-// Allocate capture buffers only when BinRAW is used. RM keeps its existing
-// BIN_RAW_BUF_RAW_SIZE; allow for both buffers plus the upstream allocator slack.
-#define BIN_RAW_BUF_MIN_FREE_BLOCK \
-  (BIN_RAW_BUF_RAW_SIZE * (sizeof(int32_t) + sizeof(uint8_t)) + 256U)
-
-// #define BIN_RAW_DEBUG
+// Leave space for workspace alignment and the rest of the decode job.
+#define BIN_RAW_MIN_WORKSPACE \
+  (BIN_RAW_PULSE_CAPACITY * (sizeof(int32_t) + sizeof(uint8_t)) + BIN_RAW_WORKSPACE_RESERVE)
 
 static const subghz_timing_t TIMING = {
     .te_short = 30,
@@ -62,385 +68,287 @@ typedef enum {
   BIN_RAW_TYPE_GAP_UNKNOWN,
 } subghz_bin_raw_type_t;
 
-struct BinRAW_Markup {
-  uint16_t byte_bias;
+typedef struct {
+  uint16_t byte_offset;
   uint16_t bit_count;
-};
-typedef struct BinRAW_Markup BinRAW_Markup;
+} subghz_bin_raw_segment_t;
+
+typedef struct {
+  uint8_t *bytes;
+  subghz_bin_raw_segment_t segments[BIN_RAW_MAX_SEGMENTS];
+} subghz_bin_raw_payload_t;
+
+typedef struct {
+  float value;
+  uint16_t hits;
+} subghz_bin_raw_bucket_t;
 
 typedef struct {
   subghz_codec_state_t state;
-  int32_t *data_raw;
-  uint8_t *data;
-  BinRAW_Markup data_markup[BIN_RAW_MAX_MARKUP_COUNT];
-  size_t data_raw_ind;
-
-  float adaptive_threshold_rssi;
+  int32_t *pulses;
+  subghz_bin_raw_payload_t payload;
+  size_t pulse_count;
+  float threshold_dbm;
 } subghz_bin_raw_rx_t;
 
 typedef struct {
   subghz_codec_state_t state;
-  uint8_t *data;
-  BinRAW_Markup data_markup[BIN_RAW_MAX_MARKUP_COUNT];
+  subghz_bin_raw_payload_t payload;
 } subghz_bin_raw_tx_t;
 
-static uint16_t get_full_byte(uint16_t bit_count) {
-  if (bit_count & 0x7) {
-    return (bit_count >> 3) + 1;
-  } else {
-    return bit_count >> 3;
-  }
+static uint16_t bytes_for_bits(uint16_t bit_count) {
+  return (bit_count + CHAR_BIT - 1) / CHAR_BIT;
 }
 
-static bool build_waveform(subghz_bin_raw_tx_t *instance) {
-  // we glue all the pieces of the package into 1 long sequence with left alignment,
-  // in the uploaded data we have right alignment.
-
-  uint16_t i = 0;
-  uint16_t ind = 0;
-
-  while ((i < BIN_RAW_MAX_MARKUP_COUNT) && (instance->data_markup[i].bit_count != 0)) {
-    uint8_t bit_bias =
-        get_full_byte(instance->data_markup[i].bit_count) * 8 - instance->data_markup[i].bit_count;
-
-    for (uint16_t y = instance->data_markup[i].byte_bias * 8;
-         y < instance->data_markup[i].byte_bias * 8 +
-                 get_full_byte(instance->data_markup[i].bit_count) * 8 - bit_bias;
-         y++) {
-      subghz_bits_set_bit_array(subghz_bits_get_bit_array(instance->data, y + bit_bias),
-                                instance->data,
-                                ind++,
-                                BIN_RAW_BUF_DATA_SIZE);
-    }
-    i++;
+static esp_err_t read_payload(subghz_fields_t *fields,
+                              subghz_codec_state_t *state,
+                              subghz_bin_raw_payload_t *payload) {
+  uint32_t bits;
+  if (!subghz_fields_rewind(fields) || !subghz_fields_read_uint32(fields, "Bit", &bits, 1) ||
+      !subghz_fields_read_uint32(fields, "TE", &state->te, 1)) {
+    return ESP_ERR_INVALID_ARG;
   }
+  state->frame.data_count_bit = (uint16_t)bits;
+  memset(payload->segments, 0, sizeof(payload->segments));
 
+  // Keep the complete prefix when a trailing segment is incomplete or exceeds the file limits.
+  uint16_t offset = 0;
+  for (size_t i = 0; i < BIN_RAW_MAX_SEGMENTS; ++i) {
+    if (!subghz_fields_read_uint32(fields, "Bit_RAW", &bits, 1))
+      break;
+    uint16_t size = bytes_for_bits((uint16_t)bits);
+    if (size > BIN_RAW_PAYLOAD_BYTES - offset ||
+        !subghz_fields_read_hex(fields, "Data_RAW", payload->bytes + offset, size))
+      break;
+    payload->segments[i] =
+        (subghz_bin_raw_segment_t){.byte_offset = offset, .bit_count = (uint16_t)bits};
+    offset += size;
+  }
+  return ESP_OK;
+}
+
+static void build_waveform(subghz_bin_raw_tx_t *instance) {
+  // Each file segment is right-aligned. Pack its significant bits into one continuous stream.
+  subghz_bin_raw_payload_t *payload = &instance->payload;
+  size_t written = 0;
+  for (size_t i = 0; i < BIN_RAW_MAX_SEGMENTS; ++i) {
+    const subghz_bin_raw_segment_t *segment = &payload->segments[i];
+    if (segment->bit_count == 0)
+      break;
+    size_t end = (segment->byte_offset + bytes_for_bits(segment->bit_count)) * CHAR_BIT;
+    for (size_t bit = end - segment->bit_count; bit < end; ++bit) {
+      bool value = subghz_bits_get_bit_array(payload->bytes, bit);
+      subghz_bits_set_bit_array(value, payload->bytes, written++, BIN_RAW_PAYLOAD_BYTES);
+    }
+  }
   instance->state.tx.size_upload =
-      subghz_bits_pack(instance->data, ind, &instance->state.tx, instance->state.te);
-
-  return true;
+      subghz_bits_pack(payload->bytes, written, &instance->state.tx, instance->state.te);
 }
 
 static esp_err_t prepare(void *context, subghz_fields_t *fields) {
   subghz_bin_raw_tx_t *instance = context;
-
-  esp_err_t res = ESP_ERR_INVALID_ARG;
-  uint32_t temp_data = 0;
-
-  do {
-    if (!subghz_fields_rewind(fields)) {
-      res = ESP_ERR_INVALID_ARG;
-      break;
-    }
-    if (!subghz_fields_read_uint32(fields, "Bit", (uint32_t *)&temp_data, 1)) {
-      res = ESP_ERR_INVALID_ARG;
-      break;
-    }
-
-    instance->state.frame.data_count_bit = (uint16_t)temp_data;
-
-    if (!subghz_fields_read_uint32(fields, "TE", &instance->state.te, 1)) {
-      res = ESP_ERR_INVALID_ARG;
-      break;
-    }
-
-    temp_data = 0;
-    uint16_t ind = 0;
-    uint16_t byte_bias = 0;
-    uint16_t byte_count = 0;
-    memset(instance->data_markup, 0x00, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
-    while (subghz_fields_read_uint32(fields, "Bit_RAW", (uint32_t *)&temp_data, 1)) {
-      if (ind >= BIN_RAW_MAX_MARKUP_COUNT) {
-        res = ESP_ERR_INVALID_ARG;
-        break;
-      }
-      byte_count += get_full_byte(temp_data);
-      if (byte_count > BIN_RAW_BUF_DATA_SIZE) {
-        res = ESP_ERR_INVALID_ARG;
-        break;
-      }
-
-      instance->data_markup[ind].bit_count = temp_data;
-      instance->data_markup[ind].byte_bias = byte_bias;
-      byte_bias += get_full_byte(temp_data);
-
-      if (!subghz_fields_read_hex(fields,
-                                  "Data_RAW",
-                                  instance->data + instance->data_markup[ind].byte_bias,
-                                  get_full_byte(temp_data))) {
-        instance->data_markup[ind].bit_count = 0;
-
-        res = ESP_ERR_INVALID_ARG;
-        break;
-      }
-      ind++;
-    }
-
-    if (!subghz_fields_rewind(fields)) {
-      res = ESP_ERR_INVALID_ARG;
-      break;
-    }
-
-    subghz_fields_read_uint32(fields, "Repeat", &instance->state.tx.repeat, 1);
-
-    if (!build_waveform(instance)) {
-      res = ESP_ERR_INVALID_ARG;
-      break;
-    }
-
-    instance->state.tx.is_running = true;
-
-    res = ESP_OK;
-  } while (0);
-
-  return res;
+  esp_err_t error = read_payload(fields, &instance->state, &instance->payload);
+  if (error != ESP_OK)
+    return error;
+  if (!subghz_fields_rewind(fields))
+    return ESP_ERR_INVALID_ARG;
+  subghz_fields_read_uint32(fields, "Repeat", &instance->state.tx.repeat, 1);
+  build_waveform(instance);
+  instance->state.tx.is_running = true;
+  return ESP_OK;
 }
 
 static void reset(void *context) {
   subghz_bin_raw_rx_t *instance = context;
 
   instance->state.rx.step = BIN_RAW_NO_PARSE;
-  instance->data_raw_ind = 0;
+  instance->pulse_count = 0;
 }
 
 static bool rx_buffers(subghz_bin_raw_rx_t *instance) {
-  if (instance->data_raw != NULL)
+  if (instance->pulses != NULL)
     return true;
-  if (subghz_workspace_available() < BIN_RAW_BUF_MIN_FREE_BLOCK) {
+  if (subghz_workspace_available() < BIN_RAW_MIN_WORKSPACE) {
     return false;
   }
-  instance->data_raw = subghz_workspace_alloc(BIN_RAW_BUF_RAW_SIZE * sizeof(int32_t));
-  instance->data = subghz_workspace_alloc(BIN_RAW_BUF_RAW_SIZE * sizeof(uint8_t));
+  instance->pulses = subghz_workspace_alloc(BIN_RAW_PULSE_CAPACITY * sizeof(int32_t));
+  instance->payload.bytes = subghz_workspace_alloc(BIN_RAW_PULSE_CAPACITY * sizeof(uint8_t));
   return true;
 }
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_bin_raw_rx_t *instance = context;
 
-  if ((instance->state.rx.step == BIN_RAW_WRITE) && (instance->data_raw != NULL)) {
-    if (instance->data_raw_ind == BIN_RAW_BUF_RAW_SIZE) {
+  if ((instance->state.rx.step == BIN_RAW_WRITE) && (instance->pulses != NULL)) {
+    if (instance->pulse_count == BIN_RAW_PULSE_CAPACITY) {
       instance->state.rx.step = BIN_RAW_BUF_FULL;
     } else {
-      instance->data_raw[instance->data_raw_ind++] = (level ? duration : -duration);
+      instance->pulses[instance->pulse_count++] = (level ? duration : -duration);
     }
   }
 }
 
-static bool check_remote_controller(subghz_bin_raw_rx_t *instance) {
-  struct {
-    float data;
-    uint16_t count;
-  } classes[BIN_RAW_SEARCH_CLASSES];
+static bool classify_burst(subghz_bin_raw_rx_t *instance) {
+  subghz_bin_raw_bucket_t buckets[BIN_RAW_BUCKET_COUNT] = {0};
+  subghz_bin_raw_segment_t *segments = instance->payload.segments;
+  uint8_t *bytes = instance->payload.bytes;
+  uint16_t segment_count = 0;
+  memset(segments, 0, sizeof(instance->payload.segments));
 
-  size_t ind = 0;
-
-  memset(classes, 0x00, sizeof(classes));
-
-  uint16_t data_markup_ind = 0;
-  memset(instance->data_markup, 0x00, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
-
-  if (instance->data_raw_ind < 512) {
-    ind = instance->data_raw_ind - 100; // there is usually garbage at the end of the record, we
-                                        // exclude it from the classification
-  } else {
-    ind = 512;
-  }
-
-  // sort the durations to find the shortest correlated interval
-  for (size_t i = 0; i < ind; i++) {
-    for (size_t k = 0; k < BIN_RAW_SEARCH_CLASSES; k++) {
-      if (classes[k].count == 0) {
-        classes[k].data = (float)(abs(instance->data_raw[i]));
-        classes[k].count++;
-        break;
-      } else if (DURATION_DIFF((float)(abs(instance->data_raw[i])), (classes[k].data)) <
-                 (classes[k].data / 4)) { // if the test value does not differ by more than 25%
-        classes[k].data += ((float)(abs(instance->data_raw[i])) - classes[k].data) *
-                           0.05f; // running average k=0.05
-        classes[k].count++;
-        break;
+  // Short captures often end in noise. The minimum burst length covers the excluded tail.
+  const size_t samples = instance->pulse_count < BIN_RAW_SAMPLE_LIMIT
+                             ? instance->pulse_count - BIN_RAW_TRAILING_PULSES
+                             : BIN_RAW_SAMPLE_LIMIT;
+  for (size_t i = 0; i < samples; ++i) {
+    float duration = (float)abs(instance->pulses[i]);
+    for (size_t k = 0; k < BIN_RAW_BUCKET_COUNT; ++k) {
+      subghz_bin_raw_bucket_t *bucket = &buckets[k];
+      if (bucket->hits == 0) {
+        bucket->value = duration;
+      } else if (DURATION_DIFF(duration, bucket->value) <
+                 bucket->value * BIN_RAW_BUCKET_TOLERANCE) {
+        bucket->value += (duration - bucket->value) * BIN_RAW_BUCKET_WEIGHT;
+      } else {
+        continue;
       }
+      ++bucket->hits;
+      break;
     }
   }
 
-  // if (classes[BIN_RAW_SEARCH_CLASSES - 1].count != 0) {
-  //     //filling the classifier, it means that they received an unclean signal
-  //     return false;
-  // }
-
-  // looking for the minimum te with an occurrence greater than BIN_RAW_TE_MIN_COUNT
   instance->state.te = TIMING.te_long * 2;
 
-  bool te_ok = false;
-  uint16_t gap_ind = 0;
+  size_t gap_index = 0;
   uint16_t gap_delta = 0;
   uint32_t gap = 0;
-  int data_temp = 0;
   subghz_bin_raw_type_t bin_raw_type = BIN_RAW_TYPE_UNKNOWN;
 
-  // sort by number of occurrences
+  // Preserve whole-microsecond truncation when a bucket moves down in frequency.
   bool swap = true;
-  while (swap) { //-V1044
+  while (swap) {
     swap = false;
-    for (size_t i = 1; i < BIN_RAW_SEARCH_CLASSES; i++) {
-      if (classes[i].count > classes[i - 1].count) {
-        uint32_t data = classes[i - 1].data;
-        uint32_t count = classes[i - 1].count;
-        classes[i - 1].data = classes[i].data;
-        classes[i - 1].count = classes[i].count;
-        classes[i].data = data;
-        classes[i].count = count;
+    for (size_t i = 1; i < BIN_RAW_BUCKET_COUNT; i++) {
+      if (buckets[i].hits > buckets[i - 1].hits) {
+        uint32_t data = buckets[i - 1].value;
+        uint32_t count = buckets[i - 1].hits;
+        buckets[i - 1].value = buckets[i].value;
+        buckets[i - 1].hits = buckets[i].hits;
+        buckets[i].value = data;
+        buckets[i].hits = count;
         swap = true;
       }
     }
   }
 
-  if ((classes[0].count > BIN_RAW_TE_MIN_COUNT) && (classes[1].count == 0)) {
-    // adopted only the preamble
-    instance->state.te = (uint32_t)classes[0].data;
-    te_ok = true;
-    gap = 0; // gap no
+  if ((buckets[0].hits > BIN_RAW_TE_MIN_COUNT) && (buckets[1].hits == 0)) {
+    instance->state.te = (uint32_t)buckets[0].value;
   } else {
-    // take the 2 most common durations
-    // check that there are enough
-    if ((classes[0].count < BIN_RAW_TE_MIN_COUNT) ||
-        (classes[1].count < (BIN_RAW_TE_MIN_COUNT >> 1)))
+    if ((buckets[0].hits < BIN_RAW_TE_MIN_COUNT) || (buckets[1].hits < (BIN_RAW_TE_MIN_COUNT >> 1)))
       return false;
-    // arrange the first 2 date values in ascending order
-    if (classes[0].data > classes[1].data) {
-      uint32_t data = classes[1].data;
-      classes[0].data = classes[1].data;
-      classes[1].data = data;
+    if (buckets[0].value > buckets[1].value) {
+      uint32_t data = buckets[1].value;
+      buckets[0].value = buckets[1].value;
+      buckets[1].value = data;
     }
 
-    // determine the value to be corrected
+    bool te_ok = false;
+    // Look for a common time unit shared by the two most frequent durations.
     for (uint8_t k = 1; k < 5; k++) {
-      float delta = (classes[1].data / (classes[0].data / k));
+      float delta = (buckets[1].value / (buckets[0].value / k));
 
       delta -= (uint32_t)delta;
 
       if ((delta < 0.20f) || (delta > 0.80f)) {
-        instance->state.te = (uint32_t)classes[0].data / k;
+        instance->state.te = (uint32_t)buckets[0].value / k;
 
-        te_ok = true; // found a correlated duration
+        te_ok = true;
         break;
       }
     }
     if (!te_ok) {
-      // did not find the minimum TE satisfying the condition
       return false;
     }
 
-    // looking for a gap
-    for (size_t k = 2; k < BIN_RAW_SEARCH_CLASSES; k++) {
-      if ((classes[k].count > 2) && (classes[k].data > gap)) {
-        gap = (uint32_t)classes[k].data;
+    for (size_t k = 2; k < BIN_RAW_BUCKET_COUNT; k++) {
+      if ((buckets[k].hits > 2) && (buckets[k].value > gap)) {
+        gap = (uint32_t)buckets[k].value;
         gap_delta = gap / 5; // calculate 20% deviation from ideal value
       }
     }
 
-    if ((gap / instance->state.te) <
-        10) {  // make an assumption, the longest gap should be more than 10 TE
-      gap = 0; // check that our signal has a gap greater than 10*TE
+    if (gap / instance->state.te < BIN_RAW_MIN_GAP_UNITS) {
       bin_raw_type = BIN_RAW_TYPE_NO_GAP;
     } else {
       bin_raw_type = BIN_RAW_TYPE_GAP;
-      // looking for the last occurrence of gap
-      ind = instance->data_raw_ind - 1;
-      while ((ind > 0) && (DURATION_DIFF(abs(instance->data_raw[ind]), (int32_t)gap) > gap_delta)) {
-        ind--;
+      gap_index = instance->pulse_count - 1;
+      while (gap_index > 0 &&
+             DURATION_DIFF(abs(instance->pulses[gap_index]), (int32_t)gap) > gap_delta) {
+        --gap_index;
       }
-      gap_ind = ind;
     }
   }
 
-  // if we consider that there is a gap, then we divide the signal with respect to this gap
-  // processing input data from the end
+  // Work backwards from the last gap so each segment ends on a byte boundary.
   if (bin_raw_type == BIN_RAW_TYPE_GAP) {
-    ind = (BIN_RAW_BUF_DATA_SIZE * 8);
+    size_t bit_offset = BIN_RAW_MAX_BITS;
     uint16_t bit_count = 0;
-    do {
-      gap_ind--;
-      data_temp = (int)(roundf((float)(instance->data_raw[gap_ind]) / instance->state.te));
-
-      if (data_temp == 0)
-        bit_count++; // there is noise in the package
-      for (size_t i = 0; i < (size_t)abs(data_temp); i++) {
-        bit_count++;
-        if (ind) {
-          ind--;
-        } else {
+    while (gap_index > 0) {
+      int32_t pulse = instance->pulses[--gap_index];
+      int32_t units = (int32_t)roundf((float)pulse / instance->state.te);
+      if (units == 0)
+        ++bit_count;
+      for (size_t i = 0; i < (size_t)abs(units); ++i) {
+        ++bit_count;
+        if (bit_offset == 0)
           break;
-        }
-        if (data_temp > 0) {
-          subghz_bits_set_bit_array(true, instance->data, ind, BIN_RAW_BUF_DATA_SIZE);
-        } else {
-          subghz_bits_set_bit_array(false, instance->data, ind, BIN_RAW_BUF_DATA_SIZE);
-        }
+        subghz_bits_set_bit_array(units > 0, bytes, --bit_offset, BIN_RAW_PAYLOAD_BYTES);
       }
-      // split into full bytes if gap is caught
-      if (DURATION_DIFF(abs(instance->data_raw[gap_ind]), (int32_t)gap) < gap_delta) {
-        instance->data_markup[data_markup_ind].byte_bias = ind >> 3;
-        instance->data_markup[data_markup_ind++].bit_count = bit_count;
+      if (DURATION_DIFF(abs(pulse), (int32_t)gap) < gap_delta) {
+        segments[segment_count].byte_offset = bit_offset / CHAR_BIT;
+        segments[segment_count++].bit_count = bit_count;
         bit_count = 0;
-
-        if (data_markup_ind == BIN_RAW_MAX_MARKUP_COUNT)
+        if (segment_count == BIN_RAW_MAX_SEGMENTS)
           break;
-        ind &= 0xFFFFFFF8; // jump to the pre whole byte //-V784
+        bit_offset -= bit_offset % CHAR_BIT;
       }
-    } while (gap_ind != 0);
-    if ((data_markup_ind != BIN_RAW_MAX_MARKUP_COUNT) && (ind != 0)) {
-      instance->data_markup[data_markup_ind].byte_bias = ind >> 3;
-      instance->data_markup[data_markup_ind++].bit_count = bit_count;
+    }
+    if (segment_count != BIN_RAW_MAX_SEGMENTS && bit_offset != 0) {
+      segments[segment_count].byte_offset = bit_offset / CHAR_BIT;
+      segments[segment_count++].bit_count = bit_count;
     }
 
-    // reset the classifier and classify the received data
-    memset(classes, 0x00, sizeof(classes));
+    // Reuse the duration buckets for segment lengths in bits.
+    memset(buckets, 0x00, sizeof(buckets));
 
-    for (size_t i = 0; i < data_markup_ind; i++) {
-      for (size_t k = 0; k < BIN_RAW_SEARCH_CLASSES; k++) {
-        if (classes[k].count == 0) {
-          classes[k].data = instance->data_markup[i].bit_count;
-          classes[k].count++;
+    for (size_t i = 0; i < segment_count; i++) {
+      for (size_t k = 0; k < BIN_RAW_BUCKET_COUNT; k++) {
+        if (buckets[k].hits == 0) {
+          buckets[k].value = segments[i].bit_count;
+          buckets[k].hits++;
           break;
-        } else if (instance->data_markup[i].bit_count == (uint16_t)classes[k].data) {
-          classes[k].count++;
+        } else if (segments[i].bit_count == (uint16_t)buckets[k].value) {
+          buckets[k].hits++;
           break;
         }
       }
     }
 
-    // choose the value with the maximum repetition
-    data_temp = 0;
-    for (size_t i = 0; i < BIN_RAW_SEARCH_CLASSES; i++) {
-      if ((classes[i].count > 1) && (data_temp < classes[i].count))
-        data_temp = (int)classes[i].data;
+    int32_t repeated_bits = 0;
+    for (size_t i = 0; i < BIN_RAW_BUCKET_COUNT; i++) {
+      if ((buckets[i].hits > 1) && (repeated_bits < buckets[i].hits))
+        repeated_bits = (int32_t)buckets[i].value;
     }
 
-    // if (data_markup_ind == 0) return false;
-
-    // if (data_temp == 0) data_temp = (int)classes[0].data;
-
-    if (data_temp != 0) {
-      // check that data in transmission is repeated every packet
-      for (uint16_t i = 0; i < data_markup_ind - 1; i++) {
-        if ((instance->data_markup[i].bit_count == data_temp) &&
-            (instance->data_markup[i + 1].bit_count == data_temp)) {
-          // if the number of bits in adjacent parcels is the same, compare the data
-
-          uint16_t byte_count = get_full_byte(instance->data_markup[i].bit_count);
-          if (memcmp(instance->data + instance->data_markup[i].byte_bias,
-                     instance->data + instance->data_markup[i + 1].byte_bias,
+    if (repeated_bits != 0) {
+      for (uint16_t i = 0; i < segment_count - 1; i++) {
+        if (segments[i].bit_count == repeated_bits && segments[i + 1].bit_count == repeated_bits) {
+          uint16_t byte_count = bytes_for_bits(segments[i].bit_count);
+          if (memcmp(bytes + segments[i].byte_offset,
+                     bytes + segments[i + 1].byte_offset,
                      byte_count - 1) == 0) {
-            // place in 1 element the offset to valid data
-            instance->data_markup[0].bit_count = instance->data_markup[i].bit_count;
-            instance->data_markup[0].byte_bias = instance->data_markup[i].byte_bias;
-            // markup end sign
-            instance->data_markup[1].bit_count = 0;
-            instance->data_markup[1].byte_bias = 0;
-
+            segments[0] = segments[i];
+            segments[1] = (subghz_bin_raw_segment_t){0};
             bin_raw_type = BIN_RAW_TYPE_GAP_RECURRING;
-            i = data_markup_ind;
             break;
           }
         }
@@ -448,121 +356,75 @@ static bool check_remote_controller(subghz_bin_raw_rx_t *instance) {
     }
 
     if (bin_raw_type == BIN_RAW_TYPE_GAP) {
-      // check that retry occurs every n packets
-      for (uint16_t i = 0; i < data_markup_ind - 2; i++) {
-        uint16_t byte_count = get_full_byte(instance->data_markup[i].bit_count);
-        for (uint16_t y = i + 1; y < data_markup_ind - 1; y++) {
-          if (byte_count ==
-              get_full_byte(instance->data_markup[y].bit_count)) { // if the length in bytes matches
-
-            if ((memcmp(instance->data + instance->data_markup[i].byte_bias,
-                        instance->data + instance->data_markup[y].byte_bias,
+      // Test pairs of neighboring segments for a longer repeating sequence.
+      for (uint16_t i = 0; i < segment_count - 2 && bin_raw_type == BIN_RAW_TYPE_GAP; i++) {
+        uint16_t byte_count = bytes_for_bits(segments[i].bit_count);
+        for (uint16_t y = i + 1; y < segment_count - 1; y++) {
+          if (byte_count == bytes_for_bits(segments[y].bit_count)) {
+            if ((memcmp(bytes + segments[i].byte_offset,
+                        bytes + segments[y].byte_offset,
                         byte_count - 1) == 0) &&
-                (memcmp(instance->data + instance->data_markup[i + 1].byte_bias,
-                        instance->data + instance->data_markup[y + 1].byte_bias,
+                (memcmp(bytes + segments[i + 1].byte_offset,
+                        bytes + segments[y + 1].byte_offset,
                         byte_count - 1) == 0)) {
-              uint8_t index = 0;
-
-              BinRAW_Markup markup_temp[BIN_RAW_MAX_MARKUP_COUNT];
-              memcpy(markup_temp,
-                     instance->data_markup,
-                     BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
-              memset(instance->data_markup, 0x00, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
-
-              for (index = i; index < y; index++) {
-                instance->data_markup[index - i].bit_count = markup_temp[y - index - 1].bit_count;
-                instance->data_markup[index - i].byte_bias = markup_temp[y - index - 1].byte_bias;
+              subghz_bin_raw_segment_t saved[BIN_RAW_MAX_SEGMENTS];
+              memcpy(saved, segments, sizeof(saved));
+              memset(segments, 0, sizeof(saved));
+              for (size_t index = i; index < y; ++index) {
+                segments[index - i] = saved[y - index - 1];
               }
-
               bin_raw_type = BIN_RAW_TYPE_GAP_ROLLING;
-              i = data_markup_ind;
               break;
             }
           }
         }
       }
     }
-    if (bin_raw_type == BIN_RAW_TYPE_GAP) {
-      if (data_temp != 0) { // there are sequences with the same number of bits
-
-        BinRAW_Markup markup_temp[BIN_RAW_MAX_MARKUP_COUNT];
-        memcpy(
-            markup_temp, instance->data_markup, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
-        memset(instance->data_markup, 0x00, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
-        uint16_t byte_count = get_full_byte(data_temp);
-        uint16_t index = 0;
-        uint16_t it = BIN_RAW_MAX_MARKUP_COUNT;
-        do {
-          it--;
-          if (get_full_byte(markup_temp[it].bit_count) == byte_count) {
-            instance->data_markup[index].bit_count = markup_temp[it].bit_count;
-            instance->data_markup[index].byte_bias = markup_temp[it].byte_bias;
-            index++;
-            bin_raw_type = BIN_RAW_TYPE_GAP_UNKNOWN;
-          }
-        } while (it != 0);
-      }
-    }
-
-    if (bin_raw_type != BIN_RAW_TYPE_GAP)
-      return true;
-    else
-      return false;
-  } else {
-    // if bin_raw_type == BIN_RAW_TYPE_GAP
-
-    ind = 0;
-    for (size_t i = 0; i < instance->data_raw_ind; i++) {
-      int data_temp = (int)(roundf((float)(instance->data_raw[i]) / instance->state.te));
-      if (data_temp == 0)
-        break; // found an interval 2 times shorter than TE, this is noise
-
-      for (size_t k = 0; k < (size_t)abs(data_temp); k++) {
-        if (data_temp > 0) {
-          subghz_bits_set_bit_array(true, instance->data, ind++, BIN_RAW_BUF_DATA_SIZE);
-        } else {
-          subghz_bits_set_bit_array(false, instance->data, ind++, BIN_RAW_BUF_DATA_SIZE);
-        }
-        if (ind == BIN_RAW_BUF_DATA_SIZE * 8) {
-          i = instance->data_raw_ind;
-          break;
+    if (bin_raw_type == BIN_RAW_TYPE_GAP && repeated_bits != 0) {
+      subghz_bin_raw_segment_t saved[BIN_RAW_MAX_SEGMENTS];
+      memcpy(saved, segments, sizeof(saved));
+      memset(segments, 0, sizeof(saved));
+      uint16_t byte_count = bytes_for_bits(repeated_bits);
+      size_t index = 0;
+      for (size_t i = BIN_RAW_MAX_SEGMENTS; i > 0; --i) {
+        if (bytes_for_bits(saved[i - 1].bit_count) == byte_count) {
+          segments[index++] = saved[i - 1];
+          bin_raw_type = BIN_RAW_TYPE_GAP_UNKNOWN;
         }
       }
     }
+    return bin_raw_type != BIN_RAW_TYPE_GAP;
+  }
 
-    if (ind != 0) {
-      bin_raw_type = BIN_RAW_TYPE_NO_GAP;
-      // right alignment
-      uint8_t bit_bias = (get_full_byte(ind) << 3) - ind;
-
-      // checking that the received sequence contains useful data
-      bool data_check = false;
-      for (size_t i = 0; i < get_full_byte(ind); i++) {
-        if (instance->data[i] != 0) {
-          data_check = true;
-          break;
-        }
-      }
-
-      if (data_check) {
-        for (size_t i = get_full_byte(ind) - 1; i > 0; i--) {
-          instance->data[i] =
-              (instance->data[i - 1] << (8 - bit_bias)) | (instance->data[i] >> bit_bias);
-        }
-        instance->data[0] = (instance->data[0] >> bit_bias);
-
-        instance->data_markup[0].bit_count = ind;
-        instance->data_markup[0].byte_bias = 0;
-
-        return true;
-      } else {
-        return false;
-      }
-    } else {
-      return false;
+  size_t bit_count = 0;
+  for (size_t i = 0; i < instance->pulse_count && bit_count < BIN_RAW_MAX_BITS; ++i) {
+    int32_t units = (int32_t)roundf((float)instance->pulses[i] / instance->state.te);
+    if (units == 0)
+      break;
+    for (size_t k = 0; k < (size_t)abs(units) && bit_count < BIN_RAW_MAX_BITS; ++k) {
+      subghz_bits_set_bit_array(units > 0, bytes, bit_count++, BIN_RAW_PAYLOAD_BYTES);
     }
   }
-  return false;
+
+  uint16_t byte_count = bytes_for_bits(bit_count);
+  bool has_mark = false;
+  for (size_t i = 0; i < byte_count; ++i) {
+    if (bytes[i] != 0) {
+      has_mark = true;
+      break;
+    }
+  }
+  if (!has_mark)
+    return false;
+
+  // The file stores a partial leading byte with padding on the left.
+  uint8_t padding = byte_count * CHAR_BIT - bit_count;
+  for (size_t i = byte_count - 1; i > 0; --i) {
+    bytes[i] = (bytes[i - 1] << (CHAR_BIT - padding)) | (bytes[i] >> padding);
+  }
+  bytes[0] >>= padding;
+  segments[0].bit_count = bit_count;
+  return true;
 }
 
 static void burst(void *context, float rssi) {
@@ -570,44 +432,37 @@ static void burst(void *context, float rssi) {
 
   switch (instance->state.rx.step) {
     case BIN_RAW_RESET:
-
-      if (rssi > (instance->adaptive_threshold_rssi + BIN_RAW_DELTA_RSSI)) {
+      if (rssi > (instance->threshold_dbm + BIN_RAW_DELTA_RSSI)) {
         if (!rx_buffers(instance))
           break;
-        instance->data_raw_ind = 0;
-        memset(instance->data_raw, 0x00, BIN_RAW_BUF_RAW_SIZE * sizeof(int32_t));
-        memset(instance->data, 0x00, BIN_RAW_BUF_RAW_SIZE * sizeof(uint8_t));
+        instance->pulse_count = 0;
+        memset(instance->pulses, 0x00, BIN_RAW_PULSE_CAPACITY * sizeof(int32_t));
+        memset(instance->payload.bytes, 0x00, BIN_RAW_PULSE_CAPACITY * sizeof(uint8_t));
         instance->state.rx.step = BIN_RAW_WRITE;
       } else {
-        // adaptive noise level adjustment
-        instance->adaptive_threshold_rssi += (rssi - instance->adaptive_threshold_rssi) * 0.2f;
+        instance->threshold_dbm += (rssi - instance->threshold_dbm) * 0.2f;
       }
       break;
 
     case BIN_RAW_BUF_FULL:
     case BIN_RAW_WRITE:
-
-      if (rssi < instance->adaptive_threshold_rssi + BIN_RAW_DELTA_RSSI) {
+      if (rssi < instance->threshold_dbm + BIN_RAW_DELTA_RSSI) {
         instance->state.rx.step = BIN_RAW_RESET;
         instance->state.frame.data_count_bit = 0;
-        if (instance->data_raw_ind >= BIN_RAW_BUF_MIN_DATA_COUNT) {
-          if (check_remote_controller(instance)) {
-            uint16_t i = 0;
-            while ((i < BIN_RAW_MAX_MARKUP_COUNT) && (instance->data_markup[i].bit_count != 0)) {
-              instance->state.frame.data_count_bit += instance->data_markup[i].bit_count;
-
-              i++;
-            }
-
-            subghz_codec_emit(&instance->state);
+        if (instance->pulse_count >= BIN_RAW_MIN_PULSES && classify_burst(instance)) {
+          for (size_t i = 0; i < BIN_RAW_MAX_SEGMENTS; ++i) {
+            uint16_t bits = instance->payload.segments[i].bit_count;
+            if (bits == 0)
+              break;
+            instance->state.frame.data_count_bit += bits;
           }
+          subghz_codec_emit(&instance->state);
         }
       }
       break;
 
     default:
-      // if instance->state.rx.step == BIN_RAW_NO_PARSE or others, restore the initial state
-      if (rssi < instance->adaptive_threshold_rssi + BIN_RAW_DELTA_RSSI) {
+      if (rssi < instance->threshold_dbm + BIN_RAW_DELTA_RSSI) {
         instance->state.rx.step = BIN_RAW_RESET;
       }
       break;
@@ -616,7 +471,7 @@ static void burst(void *context, float rssi) {
 
 static esp_err_t save(void *context, subghz_fields_t *fields) {
   subghz_bin_raw_rx_t *instance = context;
-  if (instance->data == NULL)
+  if (instance->payload.bytes == NULL)
     return ESP_ERR_INVALID_ARG;
 
   esp_err_t res =
@@ -639,16 +494,17 @@ static esp_err_t save(void *context, subghz_fields_t *fields) {
     }
 
     uint16_t i = 0;
-    while ((i < BIN_RAW_MAX_MARKUP_COUNT) && (instance->data_markup[i].bit_count != 0)) {
-      temp = instance->data_markup[i].bit_count;
+    while (i < BIN_RAW_MAX_SEGMENTS && instance->payload.segments[i].bit_count != 0) {
+      const subghz_bin_raw_segment_t *segment = &instance->payload.segments[i];
+      temp = segment->bit_count;
       if (!subghz_fields_write_uint32(fields, "Bit_RAW", &temp, 1)) {
         res = ESP_ERR_INVALID_ARG;
         break;
       }
       if (!subghz_fields_write_hex(fields,
                                    "Data_RAW",
-                                   instance->data + instance->data_markup[i].byte_bias,
-                                   get_full_byte(instance->data_markup[i].bit_count))) {
+                                   instance->payload.bytes + segment->byte_offset,
+                                   bytes_for_bits(segment->bit_count))) {
         res = ESP_ERR_INVALID_ARG;
         break;
       }
@@ -662,72 +518,14 @@ static esp_err_t save(void *context, subghz_fields_t *fields) {
 
 static esp_err_t load(void *context, subghz_fields_t *fields) {
   subghz_bin_raw_rx_t *instance = context;
-
-  esp_err_t res = ESP_ERR_INVALID_ARG;
-  uint32_t temp_data = 0;
-
-  if (!rx_buffers(instance)) {
+  if (!rx_buffers(instance))
     return ESP_ERR_INVALID_ARG;
-  }
-
-  do {
-    if (!subghz_fields_rewind(fields)) {
-      res = ESP_ERR_INVALID_ARG;
-      break;
-    }
-    if (!subghz_fields_read_uint32(fields, "Bit", (uint32_t *)&temp_data, 1)) {
-      res = ESP_ERR_INVALID_ARG;
-      break;
-    }
-
-    instance->state.frame.data_count_bit = (uint16_t)temp_data;
-
-    if (!subghz_fields_read_uint32(fields, "TE", &instance->state.te, 1)) {
-      res = ESP_ERR_INVALID_ARG;
-      break;
-    }
-
-    temp_data = 0;
-    uint16_t ind = 0;
-    uint16_t byte_bias = 0;
-    uint16_t byte_count = 0;
-    memset(instance->data_markup, 0x00, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
-    while (subghz_fields_read_uint32(fields, "Bit_RAW", (uint32_t *)&temp_data, 1)) {
-      if (ind >= BIN_RAW_MAX_MARKUP_COUNT) {
-        res = ESP_ERR_INVALID_ARG;
-        break;
-      }
-      byte_count += get_full_byte(temp_data);
-      if (byte_count > BIN_RAW_BUF_DATA_SIZE) {
-        res = ESP_ERR_INVALID_ARG;
-        break;
-      }
-
-      instance->data_markup[ind].bit_count = temp_data;
-      instance->data_markup[ind].byte_bias = byte_bias;
-      byte_bias += get_full_byte(temp_data);
-
-      if (!subghz_fields_read_hex(fields,
-                                  "Data_RAW",
-                                  instance->data + instance->data_markup[ind].byte_bias,
-                                  get_full_byte(temp_data))) {
-        instance->data_markup[ind].bit_count = 0;
-
-        res = ESP_ERR_INVALID_ARG;
-        break;
-      }
-      ind++;
-    }
-
-    res = ESP_OK;
-  } while (0);
-
-  return res;
+  return read_payload(fields, &instance->state, &instance->payload);
 }
 
 static void describe(void *context, subghz_text_t *output) {
   subghz_bin_raw_rx_t *instance = context;
-  if (instance->data == NULL)
+  if (instance->payload.bytes == NULL)
     return;
   subghz_text_cat_printf(output,
                          "%s %dbit\r\n"
@@ -735,9 +533,9 @@ static void describe(void *context, subghz_text_t *output) {
                          instance->state.frame.protocol_name,
                          instance->state.frame.data_count_bit);
 
-  uint16_t byte_count = get_full_byte(instance->state.frame.data_count_bit);
-  for (size_t i = 0; (byte_count < 36 ? i < byte_count : i < 36); i++) {
-    subghz_text_cat_printf(output, "%02X", instance->data[i]);
+  uint16_t byte_count = bytes_for_bits(instance->state.frame.data_count_bit);
+  for (size_t i = 0; i < byte_count && i < BIN_RAW_PREVIEW_BYTES; ++i) {
+    subghz_text_cat_printf(output, "%02X", instance->payload.bytes[i]);
   }
 
   subghz_text_cat_printf(output, "\r\nTe:%luus\r\n", instance->state.te);
@@ -746,20 +544,20 @@ static void describe(void *context, subghz_text_t *output) {
 static void init_rx(void *context, subghz_keys_t *keys) {
   (void)keys;
   subghz_bin_raw_rx_t *instance = context;
-  instance->adaptive_threshold_rssi = BIN_RAW_THRESHOLD_RSSI;
+  instance->threshold_dbm = BIN_RAW_THRESHOLD_RSSI;
 }
 
 static void init_tx(void *context, subghz_keys_t *keys) {
   (void)keys;
   subghz_bin_raw_tx_t *instance = context;
-  instance->data = subghz_workspace_alloc(instance->state.tx.size_upload * sizeof(uint8_t));
+  instance->payload.bytes = subghz_workspace_alloc(instance->state.tx.size_upload);
 }
 
 const subghz_codec_ops_t g_subghz_bin_raw = {
     .decoder_size = sizeof(subghz_bin_raw_rx_t),
     .init_rx = init_rx,
     .encoder_size = sizeof(subghz_bin_raw_tx_t),
-    .capacity = BIN_RAW_BUF_DATA_SIZE * 5,
+    .capacity = BIN_RAW_PAYLOAD_BYTES * 5,
     .repeat = 3,
     .init_tx = init_tx,
     .reset = reset,

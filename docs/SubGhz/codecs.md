@@ -74,7 +74,10 @@ The table preserves the distinction between authorship, fixes and technical help
 algorithms into the application registry with native frame handling, field
 parsing and a bounded workspace. It retained the local
 [Princeton timing rule](#princeton-pulse-ambiguity). On 2026-12-24, the P4
-port standardized private parser and encoder fields.
+port standardized private parser and encoder fields and consolidated BinRAW
+segment handling. These structures are internal to the application. A `.sub`
+file stores explicit fields such as `Bit_RAW` and `Data_RAW`, independent of
+the C type names and memory layout.
 
 ## Integration and maintenance
 
@@ -275,7 +278,9 @@ are independent of the registry list and require no reference checkout.
 
 The measured 909-pulse Princeton fixture must decode to `5AA55A`. Tests also
 cover the 3:2 boundary, absolute timing windows, measured TE, incomplete and
-mismatching frames, noise, and nominal keys. Other cases cover 44-bit Hormann,
+mismatching frames, noise, and nominal keys. BinRAW tests cover right-aligned
+file segments, missing TE, output capacity, short bursts, repeated gaps and
+exact pulse round trips. Other cases cover 44-bit Hormann,
 72-bit Nice, 176-bit BiSecur, X10 key lengths, RAW streaming and ownership,
 both keystore formats, AES
 known-answer vectors, contention and recovery after workspace exhaustion.

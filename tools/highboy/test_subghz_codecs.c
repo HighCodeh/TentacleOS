@@ -257,7 +257,59 @@ static uint32_t fingerprint(const char *text) {
   return hash;
 }
 
+static void test_bin_raw_segments(void) {
+  // The first two right-aligned fragments join to form one byte, 0xB6.
+  const char *fields = "Protocol: BinRAW\nBit: 16\nTE: 350\n"
+                       "Bit_RAW: 3\nData_RAW: 05\nBit_RAW: 5\nData_RAW: 16\n"
+                       "Bit_RAW: 8\nData_RAW: 81\n";
+  const int32_t expected[] = {350, -350, 700, -350, 700, -350, 350, -2100, 350};
+  int32_t pulses[160];
+  char description[128];
+  size_t count = SIZE_MAX;
+  assert(subghz_protocol_registry_describe(fields, description, sizeof(description)) == ESP_OK);
+  assert(strstr(description, "BinRAW 16bit") && strstr(description, "Te:350us"));
+  assert(subghz_protocol_registry_encode_fields(fields, pulses, SUBGHZ_COUNT_OF(expected) - 1,
+                                                &count) == ESP_ERR_INVALID_SIZE);
+  assert(count == 0);
+  assert(subghz_protocol_registry_encode_fields(fields, pulses, SUBGHZ_COUNT_OF(expected),
+                                                &count) == ESP_OK);
+  assert(count == SUBGHZ_COUNT_OF(expected) && memcmp(pulses, expected, sizeof(expected)) == 0);
+
+  const char *missing_te = "Protocol: BinRAW\nBit: 8\nBit_RAW: 8\nData_RAW: AA\n";
+  assert(subghz_protocol_registry_describe(missing_te, description, sizeof(description)) ==
+         ESP_ERR_INVALID_ARG);
+  assert(description[0] == '\0');
+  assert(subghz_protocol_registry_encode_fields(missing_te, pulses, SUBGHZ_COUNT_OF(pulses),
+                                                &count) == ESP_ERR_INVALID_ARG);
+  assert(count == 0);
+
+  for (size_t i = 0; i < SUBGHZ_COUNT_OF(pulses); ++i)
+    pulses[i] = i % 2 == 0 ? 250 : -250;
+  subghz_data_t result = {.bit_count = UINT16_MAX};
+  assert(subghz_codec_decode_named("BinRAW", pulses, 127, &result) == ESP_ERR_NOT_FOUND);
+  assert(result.bit_count == UINT16_MAX);
+  assert(subghz_codec_decode_named("BinRAW", pulses, SUBGHZ_COUNT_OF(pulses), &result) == ESP_OK);
+  assert(result.bit_count == SUBGHZ_COUNT_OF(pulses) && result.te_us == 250);
+  assert(strstr(result.protocol_fields, "Bit_RAW: 160\nData_RAW: AA AA") != NULL);
+  int32_t replay[SUBGHZ_COUNT_OF(pulses)];
+  assert(subghz_protocol_registry_encode_fields(result.protocol_fields, replay,
+                                                SUBGHZ_COUNT_OF(replay), &count) == ESP_OK);
+  assert(count == SUBGHZ_COUNT_OF(pulses) && memcmp(pulses, replay, sizeof(pulses)) == 0);
+
+  // Repeated gaps delimit identical 66-bit segments, each starting with the gap.
+  int32_t burst[512];
+  for (size_t i = 0; i < SUBGHZ_COUNT_OF(burst); ++i)
+    burst[i] = i % 32 == 31 ? -5000 : (i % 2 == 0 ? 250 : -500);
+  assert(subghz_codec_decode_named("BinRAW", burst, SUBGHZ_COUNT_OF(burst), &result) == ESP_OK);
+  assert(result.bit_count == 66 && result.te_us == 250);
+  assert(subghz_protocol_registry_encode_fields(result.protocol_fields, replay,
+                                                SUBGHZ_COUNT_OF(replay), &count) == ESP_OK);
+  assert(count == 32 && replay[0] == -5000);
+  assert(memcmp(replay + 1, burst, (count - 1) * sizeof(*replay)) == 0);
+}
+
 void test_codec_vectors(void) {
+  test_bin_raw_segments();
   int32_t pulse = INT32_MIN;
   subghz_data_t result = {.bit_count = 1};
   assert(subghz_codec_decode_named(NULL, &pulse, 1, &result) == ESP_ERR_INVALID_ARG);
