@@ -1216,6 +1216,10 @@ not four-way completion, MIC verification or proof of a usable saved PCAP.
 M3+M4 alone may lack the SNonce needed by an offline verifier; preserve the other
 EAPOL records and validate the exported file separately.
 
+The receive path admits a bounded LLC/SNAP EAPOL frame to the PCAP even when its
+Protected bit or ToDS/FromDS direction is unconventional. Those frames still
+count as received, but are excluded from handshake classification unless they
+pass the stricter bounds, descriptor, length and direction checks below.
 Matching requires the same AP/station, key-descriptor type and key version,
 with each message no older than ten seconds. M1/M2 and M3/M4 require equal replay
 counters; M2/M3 requires the latter to be exactly one greater, checked across the

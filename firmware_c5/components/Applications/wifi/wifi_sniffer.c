@@ -200,6 +200,7 @@ static bool write_pcap_global_header(void);
 static void register_known_ap(const uint8_t *bssid);
 static void track_handshake(const uint8_t *bssid, const uint8_t *station, const uint8_t *eapol);
 static bool check_pmkid_presence(const uint8_t *payload, int len, const uint8_t *bssid);
+static bool is_eapol_frame(const uint8_t *payload, size_t length, size_t header_len);
 static void sniffer_callback(void *buf, wifi_promiscuous_pkt_type_t type);
 static void stream_task(void *arg);
 static void stream_dispatch_task(void *arg);
@@ -989,6 +990,14 @@ static bool should_save_metadata(const uint8_t *bssid, uint8_t subtype) {
   return false;
 }
 
+static bool is_eapol_frame(const uint8_t *payload, size_t length, size_t header_len) {
+  static const uint8_t EAPOL_SNAP[LLC_HEADER_LEN] = {
+      0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E};
+  if (payload == NULL || length < header_len + LLC_HEADER_LEN)
+    return false;
+  return memcmp(payload + header_len, EAPOL_SNAP, LLC_HEADER_LEN) == 0;
+}
+
 static void sniffer_callback(void *buf, wifi_promiscuous_pkt_type_t type) {
   if (!s_is_sniffing || buf == NULL || type == WIFI_PKT_MISC)
     return;
@@ -1098,18 +1107,20 @@ static void sniffer_callback(void *buf, wifi_promiscuous_pkt_type_t type) {
         is_save = should_save_metadata(mac_header->addr3, fc->subtype);
         break;
       }
-      if (fc->type == DATA_FRAME_TYPE && !fc->protected_frame && fc->to_ds != fc->from_ds &&
-          ppkt->rx_ctrl.sig_len >= header_len + LLC_HEADER_LEN + EAPOL_HEADER_LEN + FRAME_FCS_LEN) {
-        static const uint8_t EAPOL_SNAP[LLC_HEADER_LEN] = {
-            0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x88, 0x8E};
+      if (fc->type == DATA_FRAME_TYPE &&
+          is_eapol_frame(ppkt->payload, ppkt->rx_ctrl.sig_len, header_len)) {
         const uint8_t *llc = ppkt->payload + header_len;
+        is_save = s_current_type == WIFI_SNIFFER_TYPE_EAPOL;
+        if (ppkt->rx_ctrl.sig_len < header_len + LLC_HEADER_LEN + EAPOL_HEADER_LEN + FRAME_FCS_LEN)
+          break;
         const uint8_t *eapol = llc + LLC_HEADER_LEN;
         uint16_t body_len =
             ((uint16_t)eapol[EAPOL_BODY_LEN_OFFSET] << 8) | eapol[EAPOL_BODY_LEN_OFFSET + 1];
         size_t available = ppkt->rx_ctrl.sig_len - header_len - LLC_HEADER_LEN - FRAME_FCS_LEN;
-        if (memcmp(llc, EAPOL_SNAP, LLC_HEADER_LEN) != 0 || body_len > available - EAPOL_HEADER_LEN)
+        if (body_len > available - EAPOL_HEADER_LEN)
           break;
-        is_save = s_current_type == WIFI_SNIFFER_TYPE_EAPOL;
+        if (fc->protected_frame || fc->to_ds == fc->from_ds)
+          break;
         if (body_len < EAPOL_MIN_LEN - EAPOL_HEADER_LEN || eapol[1] != EAPOL_DESCRIPTOR_TYPE ||
             (eapol[EAPOL_KEY_DESC_OFFSET] != EAPOL_RSN_DESCRIPTOR &&
              eapol[EAPOL_KEY_DESC_OFFSET] != EAPOL_WPA_DESCRIPTOR))
