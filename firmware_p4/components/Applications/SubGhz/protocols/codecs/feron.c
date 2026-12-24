@@ -105,60 +105,60 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
   0110001100111000 0100000010111111 - G
   */
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case FERON_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_long * 6) < TIMING.te_delta * 4)) {
         // Found GAP
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.parser_step = FERON_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.step = FERON_SAVE_DURATION;
       }
       break;
     case FERON_SAVE_DURATION:
       if (level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = FERON_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = FERON_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = FERON_RESET;
+        instance->rx.step = FERON_RESET;
       }
       break;
     case FERON_CHECK_DURATION:
       if (!level) {
-        // Bit 0 is short and long timing = 350us HIGH (te_last) and 750us LOW
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        // Bit 0 is short and long timing = 350us HIGH and 750us LOW
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = FERON_SAVE_DURATION;
-          // Bit 1 is long and short timing = 750us HIGH (te_last) and 350us LOW
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->rx.step = FERON_SAVE_DURATION;
+          // Bit 1 is long and short timing = 750us HIGH and 350us LOW
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = FERON_SAVE_DURATION;
+          instance->rx.step = FERON_SAVE_DURATION;
         } else if (
             // End of the key 500Low(we are here)/500High us
             DURATION_DIFF(duration, (uint16_t)(TIMING.te_short + (uint16_t)150)) <
             TIMING.te_delta) {
-          if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta)) {
+          if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta)) {
             subghz_bits_add_bit(&instance->rx, 0);
           }
-          if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta)) {
+          if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta)) {
             subghz_bits_add_bit(&instance->rx, 1);
           }
           // If got 32 bits key reading is finished
-          if (instance->rx.decode_count_bit == TIMING.frame_bits &&
-              checksum(instance->rx.decode_data) == (instance->rx.decode_data & 0xFF)) {
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+          if (instance->rx.bit_count == TIMING.frame_bits &&
+              checksum(instance->rx.bits) == (instance->rx.bits & 0xFF)) {
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
             subghz_codec_emit(instance);
           }
-          instance->rx.decode_data = 0;
-          instance->rx.decode_count_bit = 0;
-          instance->rx.parser_step = FERON_RESET;
+          instance->rx.bits = 0;
+          instance->rx.bit_count = 0;
+          instance->rx.step = FERON_RESET;
         } else {
-          instance->rx.parser_step = FERON_RESET;
+          instance->rx.step = FERON_RESET;
         }
       } else {
-        instance->rx.parser_step = FERON_RESET;
+        instance->rx.step = FERON_RESET;
       }
       break;
   }

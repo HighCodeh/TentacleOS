@@ -76,61 +76,61 @@ static bool build_waveform(void *context) {
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case LINEAR_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 42) < TIMING.te_delta * 15)) {
         // Found header Linear
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.parser_step = LINEAR_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.step = LINEAR_SAVE_DURATION;
       }
       break;
     case LINEAR_SAVE_DURATION:
       if (level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = LINEAR_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = LINEAR_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = LINEAR_RESET;
+        instance->rx.step = LINEAR_RESET;
       }
       break;
     case LINEAR_CHECK_DURATION:
       if (!level) { // save interval
         if (duration >= (TIMING.te_short * 5)) {
-          instance->rx.parser_step = LINEAR_RESET;
+          instance->rx.step = LINEAR_RESET;
           // checking that the duration matches the guardtime
           if (DURATION_DIFF(duration, TIMING.te_short * 42) > TIMING.te_delta * 15) {
             break;
           }
-          if (DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) {
+          if (DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) {
             subghz_bits_add_bit(&instance->rx, 0);
-          } else if (DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) {
+          } else if (DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) {
             subghz_bits_add_bit(&instance->rx, 1);
           }
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
+          if (instance->rx.bit_count == TIMING.frame_bits) {
             instance->frame.serial = 0x0;
             instance->frame.btn = 0x0;
 
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
 
             subghz_codec_emit(instance);
           }
           break;
         }
 
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = LINEAR_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->rx.step = LINEAR_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = LINEAR_SAVE_DURATION;
+          instance->rx.step = LINEAR_SAVE_DURATION;
         } else {
-          instance->rx.parser_step = LINEAR_RESET;
+          instance->rx.step = LINEAR_RESET;
         }
       } else {
-        instance->rx.parser_step = LINEAR_RESET;
+        instance->rx.step = LINEAR_RESET;
       }
       break;
   }

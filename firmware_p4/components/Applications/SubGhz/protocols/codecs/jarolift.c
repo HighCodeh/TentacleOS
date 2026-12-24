@@ -205,81 +205,81 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_jarolift_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case JAROLIFT_RESET:
       if ((level) && DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
-        instance->state.rx.parser_step = JAROLIFT_CHECK_PREAMBULA;
+        instance->state.rx.step = JAROLIFT_CHECK_PREAMBULA;
         instance->header_count++;
       }
       break;
     case JAROLIFT_CHECK_PREAMBULA:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
-        instance->state.rx.parser_step = JAROLIFT_RESET;
+        instance->state.rx.step = JAROLIFT_RESET;
         break;
       }
       if ((!level) && (instance->header_count == 8) &&
           (DURATION_DIFF(duration, TIMING.te_long * 5) < TIMING.te_delta * 6)) {
         // Found gap after header - 4000us +- 996us
-        instance->state.rx.parser_step = JAROLIFT_SAVE_DURATION;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = JAROLIFT_SAVE_DURATION;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         instance->header_count = 0;
         break;
       } else {
-        instance->state.rx.parser_step = JAROLIFT_RESET;
+        instance->state.rx.step = JAROLIFT_RESET;
         instance->header_count = 0;
       }
       break;
     case JAROLIFT_SAVE_DURATION:
       if (level) {
-        instance->state.rx.te_last = duration;
-        instance->state.rx.parser_step = JAROLIFT_CHECK_DURATION;
+        instance->state.rx.last_us = duration;
+        instance->state.rx.step = JAROLIFT_CHECK_DURATION;
       } else {
         instance->header_count = 0;
-        instance->state.rx.parser_step = JAROLIFT_RESET;
+        instance->state.rx.step = JAROLIFT_RESET;
       }
       break;
     case JAROLIFT_CHECK_DURATION:
       if (!level) {
-        if (instance->state.rx.decode_count_bit == 64) {
-          instance->state.frame.data = instance->state.rx.decode_data;
-          instance->state.rx.decode_data = 0;
+        if (instance->state.rx.bit_count == 64) {
+          instance->state.frame.data = instance->state.rx.bits;
+          instance->state.rx.bits = 0;
         }
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = JAROLIFT_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->state.rx.step = JAROLIFT_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = JAROLIFT_SAVE_DURATION;
+          instance->state.rx.step = JAROLIFT_SAVE_DURATION;
         } else {
           if (duration >= ((uint32_t)TIMING.te_long * 3)) {
             // Add endbit
-            if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta)) {
+            if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta)) {
               subghz_bits_add_bit(&instance->state.rx, 0);
-            } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) <
+            } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) <
                         TIMING.te_delta)) {
               subghz_bits_add_bit(&instance->state.rx, 1);
             }
-            if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
-              instance->state.frame.data_2 = instance->state.rx.decode_data;
-              instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+            if (instance->state.rx.bit_count == TIMING.frame_bits) {
+              instance->state.frame.data_2 = instance->state.rx.bits;
+              instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
               subghz_codec_emit(&instance->state);
             }
 
-            instance->state.rx.parser_step = JAROLIFT_RESET;
-            instance->state.rx.decode_data = 0;
-            instance->state.rx.decode_count_bit = 0;
+            instance->state.rx.step = JAROLIFT_RESET;
+            instance->state.rx.bits = 0;
+            instance->state.rx.bit_count = 0;
             instance->header_count = 0;
             break;
           }
-          instance->state.rx.parser_step = JAROLIFT_RESET;
+          instance->state.rx.step = JAROLIFT_RESET;
           instance->header_count = 0;
         }
       } else {
-        instance->state.rx.parser_step = JAROLIFT_RESET;
+        instance->state.rx.step = JAROLIFT_RESET;
         instance->header_count = 0;
       }
       break;

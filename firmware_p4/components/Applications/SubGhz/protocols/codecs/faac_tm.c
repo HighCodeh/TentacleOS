@@ -106,12 +106,12 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case FAAC_TM_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * FAAC_TM_HEADER_TE) <
                        TIMING.te_delta * FAAC_TM_HEADER_TE)) {
         // Found header
-        instance->rx.parser_step = FAAC_TM_FOUND_START_BIT;
+        instance->rx.step = FAAC_TM_FOUND_START_BIT;
       }
       break;
     case FAAC_TM_FOUND_START_BIT:
@@ -119,52 +119,52 @@ static void feed(void *context, bool level, uint32_t duration) {
         break;
       } else if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
         // Found start bit
-        instance->rx.parser_step = FAAC_TM_SAVE_DURATION;
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
+        instance->rx.step = FAAC_TM_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
         instance->te = duration;
       } else {
-        instance->rx.parser_step = FAAC_TM_RESET;
+        instance->rx.step = FAAC_TM_RESET;
       }
       break;
     case FAAC_TM_SAVE_DURATION:
       if (!level) { // save interval
         if (duration >= (TIMING.te_short * 4)) {
-          instance->rx.parser_step = FAAC_TM_FOUND_START_BIT;
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
+          instance->rx.step = FAAC_TM_FOUND_START_BIT;
+          if (instance->rx.bit_count == TIMING.frame_bits) {
             // start bit plus 3 Te per bit
-            instance->te /= (instance->rx.decode_count_bit * 3 + 1);
+            instance->te /= (instance->rx.bit_count * 3 + 1);
 
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
 
             subghz_codec_emit(instance);
           }
           break;
         }
-        instance->rx.te_last = duration;
+        instance->rx.last_us = duration;
         instance->te += duration;
-        instance->rx.parser_step = FAAC_TM_CHECK_DURATION;
+        instance->rx.step = FAAC_TM_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = FAAC_TM_RESET;
+        instance->rx.step = FAAC_TM_RESET;
       }
       break;
     case FAAC_TM_CHECK_DURATION:
       if (level) {
         instance->te += duration;
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = FAAC_TM_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->rx.step = FAAC_TM_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = FAAC_TM_SAVE_DURATION;
+          instance->rx.step = FAAC_TM_SAVE_DURATION;
         } else {
-          instance->rx.parser_step = FAAC_TM_RESET;
+          instance->rx.step = FAAC_TM_RESET;
         }
       } else {
-        instance->rx.parser_step = FAAC_TM_RESET;
+        instance->rx.step = FAAC_TM_RESET;
       }
       break;
   }

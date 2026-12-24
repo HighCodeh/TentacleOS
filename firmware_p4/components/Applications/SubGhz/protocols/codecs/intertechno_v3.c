@@ -104,90 +104,90 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case INTERTECHNO_V3_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 37) < TIMING.te_delta * 15)) {
-        instance->rx.parser_step = INTERTECHNO_V3_START_SYNC;
+        instance->rx.step = INTERTECHNO_V3_START_SYNC;
       }
       break;
     case INTERTECHNO_V3_START_SYNC:
       if (level && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
-        instance->rx.parser_step = INTERTECHNO_V3_FOUND_SYNC;
+        instance->rx.step = INTERTECHNO_V3_FOUND_SYNC;
       } else {
-        instance->rx.parser_step = INTERTECHNO_V3_RESET;
+        instance->rx.step = INTERTECHNO_V3_RESET;
       }
       break;
 
     case INTERTECHNO_V3_FOUND_SYNC:
       if (!level && (DURATION_DIFF(duration, TIMING.te_short * 10) < TIMING.te_delta * 3)) {
-        instance->rx.parser_step = INTERTECHNO_V3_START_DURATION;
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
+        instance->rx.step = INTERTECHNO_V3_START_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
       } else {
-        instance->rx.parser_step = INTERTECHNO_V3_RESET;
+        instance->rx.step = INTERTECHNO_V3_RESET;
       }
       break;
 
     case INTERTECHNO_V3_START_DURATION:
       if (level && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
-        instance->rx.parser_step = INTERTECHNO_V3_SAVE_DURATION;
+        instance->rx.step = INTERTECHNO_V3_SAVE_DURATION;
       } else {
-        instance->rx.parser_step = INTERTECHNO_V3_RESET;
+        instance->rx.step = INTERTECHNO_V3_RESET;
       }
       break;
 
     case INTERTECHNO_V3_SAVE_DURATION:
       if (!level) { // save interval
         if (duration >= (TIMING.te_short * 11)) {
-          instance->rx.parser_step = INTERTECHNO_V3_START_SYNC;
-          if ((instance->rx.decode_count_bit == TIMING.frame_bits) ||
-              (instance->rx.decode_count_bit == INTERTECHNO_V3_DIMMING_COUNT_BIT)) {
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+          instance->rx.step = INTERTECHNO_V3_START_SYNC;
+          if ((instance->rx.bit_count == TIMING.frame_bits) ||
+              (instance->rx.bit_count == INTERTECHNO_V3_DIMMING_COUNT_BIT)) {
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
 
             subghz_codec_emit(instance);
           }
           break;
         }
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = INTERTECHNO_V3_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = INTERTECHNO_V3_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = INTERTECHNO_V3_RESET;
+        instance->rx.step = INTERTECHNO_V3_RESET;
       }
       break;
     case INTERTECHNO_V3_CHECK_DURATION:
       if (level) {
         // Add 0 bit
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = INTERTECHNO_V3_END_DURATION;
+          instance->rx.step = INTERTECHNO_V3_END_DURATION;
         } else if (
             // Add 1 bit
-            (DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta * 2) &&
+            (DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta * 2) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = INTERTECHNO_V3_END_DURATION;
+          instance->rx.step = INTERTECHNO_V3_END_DURATION;
         } else if (
             // Add dimm_state
-            (DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta * 2) &&
+            (DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta * 2) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) &&
-            (instance->rx.decode_count_bit == 27)) {
+            (instance->rx.bit_count == 27)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = INTERTECHNO_V3_END_DURATION;
+          instance->rx.step = INTERTECHNO_V3_END_DURATION;
         } else
-          instance->rx.parser_step = INTERTECHNO_V3_RESET;
+          instance->rx.step = INTERTECHNO_V3_RESET;
       } else {
-        instance->rx.parser_step = INTERTECHNO_V3_RESET;
+        instance->rx.step = INTERTECHNO_V3_RESET;
       }
       break;
 
     case INTERTECHNO_V3_END_DURATION:
       if (!level && ((DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) ||
                      (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 2))) {
-        instance->rx.parser_step = INTERTECHNO_V3_START_DURATION;
+        instance->rx.step = INTERTECHNO_V3_START_DURATION;
       } else {
-        instance->rx.parser_step = INTERTECHNO_V3_RESET;
+        instance->rx.step = INTERTECHNO_V3_RESET;
       }
       break;
   }

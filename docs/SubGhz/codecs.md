@@ -73,7 +73,8 @@ The table preserves the distinction between authorship, fixes and technical help
 **TentacleOS modifications.** On 2026-12-23, the P4 integration moved the
 algorithms into the application registry with native frame handling, field
 parsing and a bounded workspace. It retained the local
-[Princeton timing rule](#princeton-pulse-ambiguity).
+[Princeton timing rule](#princeton-pulse-ambiguity). On 2026-12-24, the P4
+port standardized private parser and encoder fields.
 
 ## Integration and maintenance
 

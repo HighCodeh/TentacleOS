@@ -81,50 +81,49 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_honeywell_wdb_rx_t *instance = context;
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case HONEYWELL_WDB_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 3) < TIMING.te_delta)) {
         // Found header Honeywell_WDB
-        instance->state.rx.decode_count_bit = 0;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.parser_step = HONEYWELL_WDB_SAVE_DURATION;
+        instance->state.rx.bit_count = 0;
+        instance->state.rx.bits = 0;
+        instance->state.rx.step = HONEYWELL_WDB_SAVE_DURATION;
       }
       break;
     case HONEYWELL_WDB_SAVE_DURATION:
       if (level) { // save interval
         if (DURATION_DIFF(duration, TIMING.te_short * 3) < TIMING.te_delta) {
-          if ((instance->state.rx.decode_count_bit == TIMING.frame_bits) &&
-              ((instance->state.rx.decode_data & 0x01) ==
-               subghz_bits_get_parity(instance->state.rx.decode_data >> 1,
-                                      TIMING.frame_bits - 1))) {
-            instance->state.frame.data = instance->state.rx.decode_data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+          if ((instance->state.rx.bit_count == TIMING.frame_bits) &&
+              ((instance->state.rx.bits & 0x01) ==
+               subghz_bits_get_parity(instance->state.rx.bits >> 1, TIMING.frame_bits - 1))) {
+            instance->state.frame.data = instance->state.rx.bits;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
             subghz_codec_emit(&instance->state);
           }
-          instance->state.rx.parser_step = HONEYWELL_WDB_RESET;
+          instance->state.rx.step = HONEYWELL_WDB_RESET;
           break;
         }
-        instance->state.rx.te_last = duration;
-        instance->state.rx.parser_step = HONEYWELL_WDB_CHECK_DURATION;
+        instance->state.rx.last_us = duration;
+        instance->state.rx.step = HONEYWELL_WDB_CHECK_DURATION;
       } else {
-        instance->state.rx.parser_step = HONEYWELL_WDB_RESET;
+        instance->state.rx.step = HONEYWELL_WDB_RESET;
       }
       break;
     case HONEYWELL_WDB_CHECK_DURATION:
       if (!level) {
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = HONEYWELL_WDB_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->state.rx.step = HONEYWELL_WDB_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = HONEYWELL_WDB_SAVE_DURATION;
+          instance->state.rx.step = HONEYWELL_WDB_SAVE_DURATION;
         } else
-          instance->state.rx.parser_step = HONEYWELL_WDB_RESET;
+          instance->state.rx.step = HONEYWELL_WDB_RESET;
       } else {
-        instance->state.rx.parser_step = HONEYWELL_WDB_RESET;
+        instance->state.rx.step = HONEYWELL_WDB_RESET;
       }
       break;
   }

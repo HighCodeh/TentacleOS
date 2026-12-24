@@ -98,7 +98,7 @@ static bool build_waveform(void *context) {
 
 static void reset(void *context) {
   subghz_freezer_rx_t *instance = context;
-  instance->state.rx.parser_step = FREEZER_RESET;
+  instance->state.rx.step = FREEZER_RESET;
   instance->last_data = 0;
 }
 
@@ -113,66 +113,66 @@ static bool is_long(uint32_t duration) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_freezer_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case FREEZER_RESET:
       if ((!level) && (duration >= FREEZER_GAP_MIN)) {
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
-        instance->state.rx.parser_step = FREEZER_START;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
+        instance->state.rx.step = FREEZER_START;
       }
       break;
 
     case FREEZER_START:
       if (level && is_short(duration)) {
-        instance->state.rx.parser_step = FREEZER_SAVE_DURATION;
+        instance->state.rx.step = FREEZER_SAVE_DURATION;
       } else {
-        instance->state.rx.parser_step = FREEZER_RESET;
+        instance->state.rx.step = FREEZER_RESET;
       }
       break;
 
     case FREEZER_SAVE_DURATION: // a cell opens on the low
       if (level) {
-        instance->state.rx.parser_step = FREEZER_RESET;
+        instance->state.rx.step = FREEZER_RESET;
         break;
       }
       if (duration >= FREEZER_GAP_MIN) {
         /* Only a code that arrived twice running is reported: a remote repeats its frame
          * for as long as the button is held, a stray run of plausible cells does not. */
-        if ((instance->state.rx.decode_count_bit == TIMING.frame_bits) &&
-            (instance->state.rx.decode_data == instance->last_data) && instance->last_data) {
-          instance->state.frame.data = instance->state.rx.decode_data;
-          instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+        if ((instance->state.rx.bit_count == TIMING.frame_bits) &&
+            (instance->state.rx.bits == instance->last_data) && instance->last_data) {
+          instance->state.frame.data = instance->state.rx.bits;
+          instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
           subghz_codec_emit(&instance->state);
         }
-        if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
-          instance->last_data = instance->state.rx.decode_data;
+        if (instance->state.rx.bit_count == TIMING.frame_bits) {
+          instance->last_data = instance->state.rx.bits;
         } else {
           instance->last_data = 0;
         }
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
-        instance->state.rx.parser_step = FREEZER_START;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
+        instance->state.rx.step = FREEZER_START;
         break;
       }
-      instance->state.rx.te_last = duration;
-      instance->state.rx.parser_step = FREEZER_CHECK_DURATION;
+      instance->state.rx.last_us = duration;
+      instance->state.rx.step = FREEZER_CHECK_DURATION;
       break;
 
     case FREEZER_CHECK_DURATION: // and closes on the high
       if (!level) {
-        instance->state.rx.parser_step = FREEZER_RESET;
+        instance->state.rx.step = FREEZER_RESET;
         break;
       }
-      if (is_short(instance->state.rx.te_last) && is_long(duration)) {
+      if (is_short(instance->state.rx.last_us) && is_long(duration)) {
         subghz_bits_add_bit(&instance->state.rx, 1);
-        instance->state.rx.parser_step = FREEZER_SAVE_DURATION;
-      } else if (is_long(instance->state.rx.te_last) && is_short(duration)) {
+        instance->state.rx.step = FREEZER_SAVE_DURATION;
+      } else if (is_long(instance->state.rx.last_us) && is_short(duration)) {
         subghz_bits_add_bit(&instance->state.rx, 0);
-        instance->state.rx.parser_step = FREEZER_SAVE_DURATION;
+        instance->state.rx.step = FREEZER_SAVE_DURATION;
       } else {
         instance->last_data = 0;
-        instance->state.rx.parser_step = FREEZER_RESET;
+        instance->state.rx.step = FREEZER_RESET;
       }
       break;
   }

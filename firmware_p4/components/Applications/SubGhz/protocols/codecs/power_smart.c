@@ -188,21 +188,20 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
         instance->manchester_saved_state, event, &instance->manchester_saved_state, &data);
 
     if (data_ok) {
-      instance->state.rx.decode_data = (instance->state.rx.decode_data << 1) | !data;
+      instance->state.rx.bits = (instance->state.rx.bits << 1) | !data;
     }
-    if ((instance->state.rx.decode_data & POWER_SMART_PACKET_HEADER_MASK) ==
-        POWER_SMART_PACKET_HEADER) {
-      if (check_valid(instance->state.rx.decode_data)) {
-        instance->state.frame.data = instance->state.rx.decode_data;
+    if ((instance->state.rx.bits & POWER_SMART_PACKET_HEADER_MASK) == POWER_SMART_PACKET_HEADER) {
+      if (check_valid(instance->state.rx.bits)) {
+        instance->state.frame.data = instance->state.rx.bits;
         instance->state.frame.data_count_bit = TIMING.frame_bits;
         subghz_codec_emit(&instance->state);
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
       }
     }
   } else {
-    instance->state.rx.decode_data = 0;
-    instance->state.rx.decode_count_bit = 0;
+    instance->state.rx.bits = 0;
+    instance->state.rx.bit_count = 0;
     subghz_manchester_advance(instance->manchester_saved_state,
                               SUBGHZ_MANCHESTER_EVENT_RESET,
                               &instance->manchester_saved_state,

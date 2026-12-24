@@ -45,10 +45,10 @@ extern "C" {
 #define DURATION_DIFF(x, y) (((x) < (y)) ? ((y) - (x)) : ((x) - (y)))
 
 typedef struct {
-  uint32_t parser_step;
-  uint32_t te_last;
-  uint64_t decode_data;
-  uint8_t decode_count_bit;
+  uint32_t step;
+  uint32_t last_us;
+  uint64_t bits;
+  uint8_t bit_count;
 } subghz_parser_t;
 
 typedef enum {
@@ -104,8 +104,8 @@ bool subghz_manchester_advance(subghz_manchester_state_t state,
                                bool *data);
 
 typedef struct {
-  bool prev_bit;
-  uint8_t step;
+  bool previous_bit;
+  uint8_t phase;
 } subghz_manchester_encoder_state_t;
 
 typedef enum {

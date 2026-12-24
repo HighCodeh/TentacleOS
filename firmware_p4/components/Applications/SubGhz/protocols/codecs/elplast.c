@@ -72,59 +72,59 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
   // 00110010110000001010 = 32C0A
   // 00110010110010000010 = 32C82
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case ELPLAST_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_long * 8) < TIMING.te_delta * 13)) {
         // Found GAP
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.parser_step = ELPLAST_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.step = ELPLAST_SAVE_DURATION;
       }
       break;
     case ELPLAST_SAVE_DURATION:
       if (level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = ELPLAST_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = ELPLAST_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = ELPLAST_RESET;
+        instance->rx.step = ELPLAST_RESET;
       }
       break;
     case ELPLAST_CHECK_DURATION:
       if (!level) {
-        // Bit 1 is long and short timing = 1550us HIGH (te_last) and 230us LOW
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+        // Bit 1 is long and short timing = 1550us HIGH and 230us LOW
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = ELPLAST_SAVE_DURATION;
-          // Bit 0 is short and long timing = 230us HIGH (te_last) and 1550us LOW
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+          instance->rx.step = ELPLAST_SAVE_DURATION;
+          // Bit 0 is short and long timing = 230us HIGH and 1550us LOW
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = ELPLAST_SAVE_DURATION;
+          instance->rx.step = ELPLAST_SAVE_DURATION;
         } else if (
             // End of the key
             DURATION_DIFF(duration, TIMING.te_long * 8) < TIMING.te_delta * 13) {
           // Found next GAP and add bit 0 or 1 (only bit 0 was found on the remotes)
-          if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta)) {
+          if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta)) {
             subghz_bits_add_bit(&instance->rx, 1);
           }
-          if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta)) {
+          if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta)) {
             subghz_bits_add_bit(&instance->rx, 0);
           }
           // If got 18 bits key reading is finished
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+          if (instance->rx.bit_count == TIMING.frame_bits) {
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
             subghz_codec_emit(instance);
           }
-          instance->rx.decode_data = 0;
-          instance->rx.decode_count_bit = 0;
-          instance->rx.parser_step = ELPLAST_RESET;
+          instance->rx.bits = 0;
+          instance->rx.bit_count = 0;
+          instance->rx.step = ELPLAST_RESET;
         } else {
-          instance->rx.parser_step = ELPLAST_RESET;
+          instance->rx.step = ELPLAST_RESET;
         }
       } else {
-        instance->rx.parser_step = ELPLAST_RESET;
+        instance->rx.step = ELPLAST_RESET;
       }
       break;
   }

@@ -587,49 +587,49 @@ static void reset(void *context) {
   instance->cert_cnt = 0;
   instance->o_code = false;
   instance->o_code_no_ic = false;
-  instance->state.rx.parser_step = 0;
+  instance->state.rx.step = 0;
 }
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_nice_flor_s_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case NICE_FLOR_S_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 38) < TIMING.te_delta * 38)) {
         // Found start header Nice Flor-S
-        instance->state.rx.parser_step = NICE_FLOR_S_CHECK_HEADER;
+        instance->state.rx.step = NICE_FLOR_S_CHECK_HEADER;
       }
       break;
     case NICE_FLOR_S_CHECK_HEADER:
       if ((level) && (DURATION_DIFF(duration, TIMING.te_short * 3) < TIMING.te_delta * 3)) {
         // Found next header Nice Flor-S
-        instance->state.rx.parser_step = NICE_FLOR_S_FOUND_HEADER;
+        instance->state.rx.step = NICE_FLOR_S_FOUND_HEADER;
       } else {
-        instance->state.rx.parser_step = NICE_FLOR_S_RESET;
+        instance->state.rx.step = NICE_FLOR_S_RESET;
       }
       break;
     case NICE_FLOR_S_FOUND_HEADER:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 3) < TIMING.te_delta * 3)) {
         // Found header Nice Flor-S
-        instance->state.rx.parser_step = NICE_FLOR_S_SAVE_DURATION;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = NICE_FLOR_S_SAVE_DURATION;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
       } else {
-        instance->state.rx.parser_step = NICE_FLOR_S_RESET;
+        instance->state.rx.step = NICE_FLOR_S_RESET;
       }
       break;
     case NICE_FLOR_S_SAVE_DURATION:
       if (level) {
         if (DURATION_DIFF(duration, TIMING.te_short * 3) < TIMING.te_delta) {
           // Found STOP bit
-          instance->state.rx.parser_step = NICE_FLOR_S_RESET;
-          if ((instance->state.rx.decode_count_bit == TIMING.frame_bits) ||
-              (instance->state.rx.decode_count_bit == NICE_ONE_COUNT_BIT) ||
-              (instance->state.rx.decode_count_bit == NICE_O_LONG_COUNT_BIT)) {
+          instance->state.rx.step = NICE_FLOR_S_RESET;
+          if ((instance->state.rx.bit_count == TIMING.frame_bits) ||
+              (instance->state.rx.bit_count == NICE_ONE_COUNT_BIT) ||
+              (instance->state.rx.bit_count == NICE_O_LONG_COUNT_BIT)) {
             instance->state.frame.data = instance->state.frame.data_2;
-            instance->state.frame.data_2 = instance->state.rx.decode_data;
-            instance->state.rx.decode_data = instance->state.frame.data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+            instance->state.frame.data_2 = instance->state.rx.bits;
+            instance->state.rx.bits = instance->state.frame.data;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
             const bool long_o = (instance->state.frame.data_count_bit == NICE_O_LONG_COUNT_BIT);
             if (long_o) {
@@ -679,29 +679,29 @@ static void feed(void *context, bool level, uint32_t duration) {
           break;
         } else {
           // save interval
-          instance->state.rx.te_last = duration;
-          instance->state.rx.parser_step = NICE_FLOR_S_CHECK_DURATION;
+          instance->state.rx.last_us = duration;
+          instance->state.rx.step = NICE_FLOR_S_CHECK_DURATION;
         }
       }
       break;
     case NICE_FLOR_S_CHECK_DURATION:
       if (!level) {
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = NICE_FLOR_S_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->state.rx.step = NICE_FLOR_S_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = NICE_FLOR_S_SAVE_DURATION;
+          instance->state.rx.step = NICE_FLOR_S_SAVE_DURATION;
         } else
-          instance->state.rx.parser_step = NICE_FLOR_S_RESET;
+          instance->state.rx.step = NICE_FLOR_S_RESET;
       } else {
-        instance->state.rx.parser_step = NICE_FLOR_S_RESET;
+        instance->state.rx.step = NICE_FLOR_S_RESET;
       }
-      if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
-        instance->state.frame.data_2 = instance->state.rx.decode_data;
-        instance->state.rx.decode_data = 0;
+      if (instance->state.rx.bit_count == TIMING.frame_bits) {
+        instance->state.frame.data_2 = instance->state.rx.bits;
+        instance->state.rx.bits = 0;
       }
       break;
   }

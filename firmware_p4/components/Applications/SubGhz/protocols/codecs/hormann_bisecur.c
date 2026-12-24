@@ -206,7 +206,7 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 
 static void reset(void *context) {
   subghz_hormann_bisecur_rx_t *instance = context;
-  instance->state.rx.parser_step = HORMANN_BI_SECUR_RESET;
+  instance->state.rx.step = HORMANN_BI_SECUR_RESET;
   memset(instance->data, 0, sizeof(instance->data));
   instance->state.frame.data_count_bit = 0;
   instance->manchester_saved_state = 0;
@@ -222,11 +222,11 @@ static void feed(void *context, bool level, uint32_t duration) {
 
   subghz_manchester_event_t event = SUBGHZ_MANCHESTER_EVENT_RESET;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case HORMANN_BI_SECUR_RESET:
       if (!level &&
           DURATION_DIFF(duration, duration_short + duration_half_short) < duration_delta) {
-        instance->state.rx.parser_step = HORMANN_BI_SECUR_FOUND_PREAMBLE_ALTERNATING_SHORT;
+        instance->state.rx.step = HORMANN_BI_SECUR_FOUND_PREAMBLE_ALTERNATING_SHORT;
       }
       break;
     case HORMANN_BI_SECUR_FOUND_PREAMBLE_ALTERNATING_SHORT:
@@ -236,20 +236,20 @@ static void feed(void *context, bool level, uint32_t duration) {
       }
 
       if (level && DURATION_DIFF(duration, duration_long * 4) < duration_delta) {
-        instance->state.rx.parser_step = HORMANN_BI_SECUR_FOUND_PREAMBLE_HIGH_VERY_LONG;
+        instance->state.rx.step = HORMANN_BI_SECUR_FOUND_PREAMBLE_HIGH_VERY_LONG;
         break;
       }
 
-      instance->state.rx.parser_step = HORMANN_BI_SECUR_RESET;
+      instance->state.rx.step = HORMANN_BI_SECUR_RESET;
       break;
     case HORMANN_BI_SECUR_FOUND_PREAMBLE_HIGH_VERY_LONG:
       if (!level && DURATION_DIFF(duration, duration_long) < duration_delta) {
         instance->sync_cnt = 3;
-        instance->state.rx.parser_step = HORMANN_BI_SECUR_FOUND_PREAMBLE_ALTERNATING_LONG;
+        instance->state.rx.step = HORMANN_BI_SECUR_FOUND_PREAMBLE_ALTERNATING_LONG;
         break;
       }
 
-      instance->state.rx.parser_step = HORMANN_BI_SECUR_RESET;
+      instance->state.rx.step = HORMANN_BI_SECUR_RESET;
       break;
     case HORMANN_BI_SECUR_FOUND_PREAMBLE_ALTERNATING_LONG:
       if (level == (instance->sync_cnt-- & 1) &&
@@ -257,14 +257,14 @@ static void feed(void *context, bool level, uint32_t duration) {
         if (!instance->sync_cnt) {
           manchester_advance_alt(
               instance->manchester_saved_state, event, &instance->manchester_saved_state, NULL);
-          instance->state.rx.parser_step = HORMANN_BI_SECUR_FOUND_DATA;
+          instance->state.rx.step = HORMANN_BI_SECUR_FOUND_DATA;
         }
 
         // stay on the same step, or advance to the next if enough transitions are found
         break;
       }
 
-      instance->state.rx.parser_step = HORMANN_BI_SECUR_RESET;
+      instance->state.rx.step = HORMANN_BI_SECUR_RESET;
       break;
     case HORMANN_BI_SECUR_FOUND_DATA:
       if (DURATION_DIFF(duration, duration_short) < duration_delta ||

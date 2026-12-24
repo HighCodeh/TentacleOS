@@ -199,7 +199,7 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void reset(void *context) {
   subghz_bin_raw_rx_t *instance = context;
 
-  instance->state.rx.parser_step = BIN_RAW_NO_PARSE;
+  instance->state.rx.step = BIN_RAW_NO_PARSE;
   instance->data_raw_ind = 0;
 }
 
@@ -217,9 +217,9 @@ static bool rx_buffers(subghz_bin_raw_rx_t *instance) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_bin_raw_rx_t *instance = context;
 
-  if ((instance->state.rx.parser_step == BIN_RAW_WRITE) && (instance->data_raw != NULL)) {
+  if ((instance->state.rx.step == BIN_RAW_WRITE) && (instance->data_raw != NULL)) {
     if (instance->data_raw_ind == BIN_RAW_BUF_RAW_SIZE) {
-      instance->state.rx.parser_step = BIN_RAW_BUF_FULL;
+      instance->state.rx.step = BIN_RAW_BUF_FULL;
     } else {
       instance->data_raw[instance->data_raw_ind++] = (level ? duration : -duration);
     }
@@ -568,7 +568,7 @@ static bool check_remote_controller(subghz_bin_raw_rx_t *instance) {
 static void burst(void *context, float rssi) {
   subghz_bin_raw_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case BIN_RAW_RESET:
 
       if (rssi > (instance->adaptive_threshold_rssi + BIN_RAW_DELTA_RSSI)) {
@@ -577,7 +577,7 @@ static void burst(void *context, float rssi) {
         instance->data_raw_ind = 0;
         memset(instance->data_raw, 0x00, BIN_RAW_BUF_RAW_SIZE * sizeof(int32_t));
         memset(instance->data, 0x00, BIN_RAW_BUF_RAW_SIZE * sizeof(uint8_t));
-        instance->state.rx.parser_step = BIN_RAW_WRITE;
+        instance->state.rx.step = BIN_RAW_WRITE;
       } else {
         // adaptive noise level adjustment
         instance->adaptive_threshold_rssi += (rssi - instance->adaptive_threshold_rssi) * 0.2f;
@@ -588,7 +588,7 @@ static void burst(void *context, float rssi) {
     case BIN_RAW_WRITE:
 
       if (rssi < instance->adaptive_threshold_rssi + BIN_RAW_DELTA_RSSI) {
-        instance->state.rx.parser_step = BIN_RAW_RESET;
+        instance->state.rx.step = BIN_RAW_RESET;
         instance->state.frame.data_count_bit = 0;
         if (instance->data_raw_ind >= BIN_RAW_BUF_MIN_DATA_COUNT) {
           if (check_remote_controller(instance)) {
@@ -606,9 +606,9 @@ static void burst(void *context, float rssi) {
       break;
 
     default:
-      // if instance->state.rx.parser_step == BIN_RAW_NO_PARSE or others, restore the initial state
+      // if instance->state.rx.step == BIN_RAW_NO_PARSE or others, restore the initial state
       if (rssi < instance->adaptive_threshold_rssi + BIN_RAW_DELTA_RSSI) {
-        instance->state.rx.parser_step = BIN_RAW_RESET;
+        instance->state.rx.step = BIN_RAW_RESET;
       }
       break;
   }

@@ -88,79 +88,79 @@ static void check_remote_controller(subghz_frame_t *instance) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case KEY_FINDER2_RESET:
       if ((level) &&
           ((DURATION_DIFF(duration, KEYFINDER2_TE_WIDE_SHORT) < KEYFINDER2_TE_WIDE_DELTA) ||
            (DURATION_DIFF(duration, KEYFINDER2_TE_WIDE_LONG) < KEYFINDER2_TE_WIDE_DELTA))) {
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = KEY_FINDER2_CHECK_WIDE;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.last_us = duration;
+        instance->rx.step = KEY_FINDER2_CHECK_WIDE;
       }
       break;
     case KEY_FINDER2_SAVE_WIDE:
       if (level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = KEY_FINDER2_CHECK_WIDE;
+        instance->rx.last_us = duration;
+        instance->rx.step = KEY_FINDER2_CHECK_WIDE;
       } else {
-        instance->rx.parser_step = KEY_FINDER2_RESET;
+        instance->rx.step = KEY_FINDER2_RESET;
       }
       break;
     case KEY_FINDER2_CHECK_WIDE:
       if (!level) {
-        if ((DURATION_DIFF(instance->rx.te_last, KEYFINDER2_TE_WIDE_SHORT) <
+        if ((DURATION_DIFF(instance->rx.last_us, KEYFINDER2_TE_WIDE_SHORT) <
              KEYFINDER2_TE_WIDE_DELTA) &&
             (DURATION_DIFF(duration, KEYFINDER2_TE_WIDE_LONG) < KEYFINDER2_TE_WIDE_DELTA)) {
           subghz_bits_add_bit(&instance->rx, 1);
-        } else if ((DURATION_DIFF(instance->rx.te_last, KEYFINDER2_TE_WIDE_LONG) <
+        } else if ((DURATION_DIFF(instance->rx.last_us, KEYFINDER2_TE_WIDE_LONG) <
                     KEYFINDER2_TE_WIDE_DELTA) &&
                    (DURATION_DIFF(duration, KEYFINDER2_TE_WIDE_SHORT) < KEYFINDER2_TE_WIDE_DELTA)) {
           subghz_bits_add_bit(&instance->rx, 0);
         } else {
-          instance->rx.parser_step = KEY_FINDER2_RESET;
+          instance->rx.step = KEY_FINDER2_RESET;
           break;
         }
-        instance->rx.parser_step = (instance->rx.decode_count_bit == KEYFINDER2_HEADER_BITS)
-                                       ? KEY_FINDER2_SAVE_DURATION
-                                       : KEY_FINDER2_SAVE_WIDE;
+        instance->rx.step = (instance->rx.bit_count == KEYFINDER2_HEADER_BITS)
+                                ? KEY_FINDER2_SAVE_DURATION
+                                : KEY_FINDER2_SAVE_WIDE;
       } else {
-        instance->rx.parser_step = KEY_FINDER2_RESET;
+        instance->rx.step = KEY_FINDER2_RESET;
       }
       break;
     case KEY_FINDER2_SAVE_DURATION:
       if (level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = KEY_FINDER2_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = KEY_FINDER2_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = KEY_FINDER2_RESET;
+        instance->rx.step = KEY_FINDER2_RESET;
       }
       break;
     case KEY_FINDER2_CHECK_DURATION:
       if (!level) {
-        // Bit 1 is short and long timing = 350us HIGH (te_last) and 1020us LOW
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        // Bit 1 is short and long timing = 350us HIGH and 1020us LOW
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          // Bit 0 is long and short timing = 1020us HIGH (te_last) and 350us LOW
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          // Bit 0 is long and short timing = 1020us HIGH and 350us LOW
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
         } else {
-          instance->rx.parser_step = KEY_FINDER2_RESET;
+          instance->rx.step = KEY_FINDER2_RESET;
           break;
         }
 
-        if (instance->rx.decode_count_bit == TIMING.frame_bits) {
-          instance->frame.data = instance->rx.decode_data;
-          instance->frame.data_count_bit = instance->rx.decode_count_bit;
+        if (instance->rx.bit_count == TIMING.frame_bits) {
+          instance->frame.data = instance->rx.bits;
+          instance->frame.data_count_bit = instance->rx.bit_count;
           subghz_codec_emit(instance);
-          instance->rx.parser_step = KEY_FINDER2_RESET;
+          instance->rx.step = KEY_FINDER2_RESET;
         } else {
-          instance->rx.parser_step = KEY_FINDER2_SAVE_DURATION;
+          instance->rx.step = KEY_FINDER2_SAVE_DURATION;
         }
       } else {
-        instance->rx.parser_step = KEY_FINDER2_RESET;
+        instance->rx.step = KEY_FINDER2_RESET;
       }
       break;
   }

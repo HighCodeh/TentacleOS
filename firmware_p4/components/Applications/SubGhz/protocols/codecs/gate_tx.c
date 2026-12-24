@@ -64,56 +64,56 @@ static bool build_waveform(void *context) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case GATE_TX_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 47) < TIMING.te_delta * 47)) {
-        instance->rx.parser_step = GATE_TX_FOUND_START_BIT;
+        instance->rx.step = GATE_TX_FOUND_START_BIT;
       }
       break;
     case GATE_TX_FOUND_START_BIT:
       if (level && (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 3)) {
         // Found start bit
-        instance->rx.parser_step = GATE_TX_SAVE_DURATION;
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
+        instance->rx.step = GATE_TX_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
       } else {
-        instance->rx.parser_step = GATE_TX_RESET;
+        instance->rx.step = GATE_TX_RESET;
       }
       break;
     case GATE_TX_SAVE_DURATION:
       if (!level) {
         if (duration >= ((uint32_t)TIMING.te_short * 10 + TIMING.te_delta)) {
-          instance->rx.parser_step = GATE_TX_FOUND_START_BIT;
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+          instance->rx.step = GATE_TX_FOUND_START_BIT;
+          if (instance->rx.bit_count == TIMING.frame_bits) {
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
 
             subghz_codec_emit(instance);
           }
-          instance->rx.decode_data = 0;
-          instance->rx.decode_count_bit = 0;
+          instance->rx.bits = 0;
+          instance->rx.bit_count = 0;
           break;
         } else {
-          instance->rx.te_last = duration;
-          instance->rx.parser_step = GATE_TX_CHECK_DURATION;
+          instance->rx.last_us = duration;
+          instance->rx.step = GATE_TX_CHECK_DURATION;
         }
       }
       break;
     case GATE_TX_CHECK_DURATION:
       if (level) {
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 3)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = GATE_TX_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta * 3) &&
+          instance->rx.step = GATE_TX_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta * 3) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = GATE_TX_SAVE_DURATION;
+          instance->rx.step = GATE_TX_SAVE_DURATION;
         } else {
-          instance->rx.parser_step = GATE_TX_RESET;
+          instance->rx.step = GATE_TX_RESET;
         }
       } else {
-        instance->rx.parser_step = GATE_TX_RESET;
+        instance->rx.step = GATE_TX_RESET;
       }
       break;
   }

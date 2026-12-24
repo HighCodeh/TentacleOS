@@ -91,58 +91,58 @@ static void feed(void *context, bool level, uint32_t duration) {
   subghz_doorbell32_rx_t *instance = context;
   const subghz_timing_t *c = &TIMING;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case DOORBELL32_RESET:
       if ((!level) && (DURATION_DIFF(duration, c->te_short * DOORBELL32_GUARD_TIME) <
                        c->te_delta * DOORBELL32_GUARD_TIME / 2)) {
-        instance->state.rx.parser_step = DOORBELL32_SAVE_DURATION;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = DOORBELL32_SAVE_DURATION;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         instance->state.te = 0;
       }
       break;
     case DOORBELL32_SAVE_DURATION:
       if (level) {
-        instance->state.rx.te_last = duration;
+        instance->state.rx.last_us = duration;
         instance->state.te += duration;
-        instance->state.rx.parser_step = DOORBELL32_CHECK_DURATION;
+        instance->state.rx.step = DOORBELL32_CHECK_DURATION;
       } else {
-        instance->state.rx.parser_step = DOORBELL32_RESET;
+        instance->state.rx.step = DOORBELL32_RESET;
       }
       break;
     case DOORBELL32_CHECK_DURATION:
       if (!level) {
         if (duration >= ((uint32_t)c->te_long * 2)) {
           // guard reached, the frame ends here
-          if ((instance->state.rx.decode_count_bit == c->frame_bits) &&
-              (instance->last_data == instance->state.rx.decode_data) && instance->last_data) {
-            instance->state.te /= (instance->state.rx.decode_count_bit * 4 + 1);
-            instance->state.frame.data = instance->state.rx.decode_data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+          if ((instance->state.rx.bit_count == c->frame_bits) &&
+              (instance->last_data == instance->state.rx.bits) && instance->last_data) {
+            instance->state.te /= (instance->state.rx.bit_count * 4 + 1);
+            instance->state.frame.data = instance->state.rx.bits;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
             subghz_codec_emit(&instance->state);
           }
-          instance->last_data = instance->state.rx.decode_data;
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->last_data = instance->state.rx.bits;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           instance->state.te = 0;
-          instance->state.rx.parser_step = DOORBELL32_SAVE_DURATION;
+          instance->state.rx.step = DOORBELL32_SAVE_DURATION;
           break;
         }
         instance->state.te += duration;
-        // Bit 0 is short HIGH (te_last) and long LOW, bit 1 is the other way round
-        if ((DURATION_DIFF(instance->state.rx.te_last, c->te_short) < c->te_delta) &&
+        // Bit 0 is short HIGH and long LOW, bit 1 is the other way round
+        if ((DURATION_DIFF(instance->state.rx.last_us, c->te_short) < c->te_delta) &&
             (DURATION_DIFF(duration, c->te_long) < c->te_delta * 2)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = DOORBELL32_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, c->te_long) < c->te_delta * 2) &&
+          instance->state.rx.step = DOORBELL32_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, c->te_long) < c->te_delta * 2) &&
                    (DURATION_DIFF(duration, c->te_short) < c->te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = DOORBELL32_SAVE_DURATION;
+          instance->state.rx.step = DOORBELL32_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = DOORBELL32_RESET;
+          instance->state.rx.step = DOORBELL32_RESET;
         }
       } else {
-        instance->state.rx.parser_step = DOORBELL32_RESET;
+        instance->state.rx.step = DOORBELL32_RESET;
       }
       break;
   }

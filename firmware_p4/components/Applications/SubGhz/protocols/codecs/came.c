@@ -132,11 +132,11 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 }
 
 static bool is_foreign_12bit(subghz_codec_state_t *instance, uint32_t gap) {
-  if (instance->rx.decode_count_bit != CAME_12_COUNT_BIT) {
+  if (instance->rx.bit_count != CAME_12_COUNT_BIT) {
     return false;
   }
   // start bit plus 3 Te per bit
-  uint32_t te = instance->te / (instance->rx.decode_count_bit * 3 + 1);
+  uint32_t te = instance->te / (instance->rx.bit_count * 3 + 1);
   if (te < CAME_12_FOREIGN_TE_MIN) {
     return false;
   }
@@ -146,14 +146,14 @@ static bool is_foreign_12bit(subghz_codec_state_t *instance, uint32_t gap) {
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case CAME_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 56) < TIMING.te_delta * 63)) {
         // 17920 us + 7050 us = 24970 us max possible value old one
         // delta = 150 us x 63 = 9450 us + 17920 us = 27370 us max possible value
         // Found header CAME
         // 26700 us or 24000 us max possible values
-        instance->rx.parser_step = CAME_FOUND_START_BIT;
+        instance->rx.step = CAME_FOUND_START_BIT;
       }
       break;
     case CAME_FOUND_START_BIT:
@@ -161,56 +161,56 @@ static void feed(void *context, bool level, uint32_t duration) {
         break;
       } else if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
         // Found start bit CAME
-        instance->rx.parser_step = CAME_SAVE_DURATION;
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
+        instance->rx.step = CAME_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
         instance->te = duration;
       } else {
-        instance->rx.parser_step = CAME_RESET;
+        instance->rx.step = CAME_RESET;
       }
       break;
     case CAME_SAVE_DURATION:
       if (!level) { // save interval
         if (duration >= (TIMING.te_short * 4)) {
-          instance->rx.parser_step = CAME_FOUND_START_BIT;
-          if (((instance->rx.decode_count_bit == TIMING.frame_bits) ||
-               (instance->rx.decode_count_bit == AIRFORCE_COUNT_BIT) ||
-               (instance->rx.decode_count_bit == PRASTEL_25_COUNT_BIT) ||
+          instance->rx.step = CAME_FOUND_START_BIT;
+          if (((instance->rx.bit_count == TIMING.frame_bits) ||
+               (instance->rx.bit_count == AIRFORCE_COUNT_BIT) ||
+               (instance->rx.bit_count == PRASTEL_25_COUNT_BIT) ||
                /* 42 bit Prastel is a rolling code and lives in prastel.c */
-               (instance->rx.decode_count_bit == CAME_24_COUNT_BIT)) &&
+               (instance->rx.bit_count == CAME_24_COUNT_BIT)) &&
               !is_foreign_12bit(instance, duration)) {
             instance->frame.serial = 0x0;
             instance->frame.btn = 0x0;
 
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
 
             subghz_codec_emit(instance);
           }
           break;
         }
-        instance->rx.te_last = duration;
+        instance->rx.last_us = duration;
         instance->te += duration;
-        instance->rx.parser_step = CAME_CHECK_DURATION;
+        instance->rx.step = CAME_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = CAME_RESET;
+        instance->rx.step = CAME_RESET;
       }
       break;
     case CAME_CHECK_DURATION:
       if (level) {
         instance->te += duration;
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = CAME_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->rx.step = CAME_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = CAME_SAVE_DURATION;
+          instance->rx.step = CAME_SAVE_DURATION;
         } else
-          instance->rx.parser_step = CAME_RESET;
+          instance->rx.step = CAME_RESET;
       } else {
-        instance->rx.parser_step = CAME_RESET;
+        instance->rx.step = CAME_RESET;
       }
       break;
   }

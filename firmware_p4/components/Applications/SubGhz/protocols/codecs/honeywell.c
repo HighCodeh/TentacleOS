@@ -156,8 +156,8 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 
 static void reset(void *context) {
   subghz_honeywell_rx_t *instance = context;
-  instance->state.rx.decode_data = 0;
-  instance->state.rx.decode_count_bit = 0;
+  instance->state.rx.bits = 0;
+  instance->state.rx.bit_count = 0;
 }
 
 static void feed(void *context, bool level, uint32_t duration) {
@@ -185,30 +185,30 @@ static void feed(void *context, bool level, uint32_t duration) {
       rx_addbit(instance, data);
     }
   } else {
-    instance->state.rx.decode_data = 0;
-    instance->state.rx.decode_count_bit = 0;
+    instance->state.rx.bits = 0;
+    instance->state.rx.bit_count = 0;
   }
 }
 
 static void rx_addbit(void *context, bool data) {
   subghz_honeywell_rx_t *instance = context;
-  instance->state.rx.decode_data = (instance->state.rx.decode_data << 1) | data;
-  instance->state.rx.decode_count_bit++;
+  instance->state.rx.bits = (instance->state.rx.bits << 1) | data;
+  instance->state.rx.bit_count++;
 
-  if (instance->state.rx.decode_count_bit < 62) {
+  if (instance->state.rx.bit_count < 62) {
     return;
   }
 
-  uint16_t preamble = (instance->state.rx.decode_data >> 48) & 0xFFFF;
+  uint16_t preamble = (instance->state.rx.bits >> 48) & 0xFFFF;
 
   if (preamble == 0b0011111111111110 || preamble == 0b0111111111111110 ||
       preamble == 0b1111111111111110) {
     uint8_t datatocrc[4];
-    datatocrc[0] = (instance->state.rx.decode_data >> 40) & 0xFF;
-    datatocrc[1] = (instance->state.rx.decode_data >> 32) & 0xFF;
-    datatocrc[2] = (instance->state.rx.decode_data >> 24) & 0xFF;
-    datatocrc[3] = (instance->state.rx.decode_data >> 16) & 0xFF;
-    uint8_t channel = (instance->state.rx.decode_data >> 44) & 0xF;
+    datatocrc[0] = (instance->state.rx.bits >> 40) & 0xFF;
+    datatocrc[1] = (instance->state.rx.bits >> 32) & 0xFF;
+    datatocrc[2] = (instance->state.rx.bits >> 24) & 0xFF;
+    datatocrc[3] = (instance->state.rx.bits >> 16) & 0xFF;
+    uint8_t channel = (instance->state.rx.bits >> 44) & 0xF;
     uint16_t crc_calc = 0;
     if (channel == 0x2 || channel == 0x4 || channel == 0xA) {
       // 2GIG brand
@@ -216,32 +216,32 @@ static void rx_addbit(void *context, bool data) {
     } else if (channel == 0x8) {
       crc_calc = crc16(datatocrc, 4, 0x8005, 0);
     } else {
-      instance->state.rx.decode_data = 0;
-      instance->state.rx.decode_count_bit = 0;
+      instance->state.rx.bits = 0;
+      instance->state.rx.bit_count = 0;
       return;
     }
-    uint16_t crc = instance->state.rx.decode_data & 0xFFFF;
+    uint16_t crc = instance->state.rx.bits & 0xFFFF;
     if (crc == crc_calc) {
       // Removing possible artifacts from higher bits and setting header to FF FE
       instance->state.frame.data =
-          ((((((0xFF << 16) | ((instance->state.rx.decode_data >> 40) & 0xFFFF)) << 16) |
-             ((instance->state.rx.decode_data >> 24) & 0xFFFF))
+          ((((((0xFF << 16) | ((instance->state.rx.bits >> 40) & 0xFFFF)) << 16) |
+             ((instance->state.rx.bits >> 24) & 0xFFFF))
             << 16) |
-           ((instance->state.rx.decode_data >> 8) & 0xFFFF))
+           ((instance->state.rx.bits >> 8) & 0xFFFF))
               << 8 |
-          (instance->state.rx.decode_data & 0xFF);
+          (instance->state.rx.bits & 0xFF);
       instance->state.frame.data_count_bit = 64;
       subghz_codec_emit(&instance->state);
-      instance->state.rx.decode_data = 0;
-      instance->state.rx.decode_count_bit = 0;
+      instance->state.rx.bits = 0;
+      instance->state.rx.bit_count = 0;
     } else {
-      instance->state.rx.decode_data = 0;
-      instance->state.rx.decode_count_bit = 0;
+      instance->state.rx.bits = 0;
+      instance->state.rx.bit_count = 0;
       return;
     }
-  } else if (instance->state.rx.decode_count_bit >= 64) {
-    instance->state.rx.decode_data = 0;
-    instance->state.rx.decode_count_bit = 0;
+  } else if (instance->state.rx.bit_count >= 64) {
+    instance->state.rx.bits = 0;
+    instance->state.rx.bit_count = 0;
     return;
   }
 }

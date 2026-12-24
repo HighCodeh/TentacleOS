@@ -197,7 +197,7 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 
 static void reset(void *context) {
   subghz_came_twee_rx_t *instance = context;
-  instance->state.rx.parser_step = CAME_TWEE_RESET;
+  instance->state.rx.step = CAME_TWEE_RESET;
   subghz_manchester_advance(instance->manchester_saved_state,
                             SUBGHZ_MANCHESTER_EVENT_RESET,
                             &instance->manchester_saved_state,
@@ -207,16 +207,16 @@ static void reset(void *context) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_came_twee_rx_t *instance = context;
   subghz_manchester_event_t event = SUBGHZ_MANCHESTER_EVENT_RESET;
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case CAME_TWEE_RESET:
       if ((!level) && ((DURATION_DIFF(duration, TIMING.te_long * 51) < TIMING.te_delta * 20) ||
                        (DURATION_DIFF(duration, TIMING.te_long * 12) < TIMING.te_delta * 10))) {
         // Found header CAME
         // Original TWEE uses 51k us delay
         // TOP44FGN uses 12k us delay
-        instance->state.rx.parser_step = CAME_TWEE_DECODER_DATA;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = CAME_TWEE_DECODER_DATA;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         subghz_manchester_advance(instance->manchester_saved_state,
                                   SUBGHZ_MANCHESTER_EVENT_LONG_LOW,
                                   &instance->manchester_saved_state,
@@ -238,16 +238,16 @@ static void feed(void *context, bool level, uint32_t duration) {
         } else if (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) {
           event = SUBGHZ_MANCHESTER_EVENT_LONG_LOW;
         } else if (duration >= ((uint32_t)TIMING.te_long * 2 + TIMING.te_delta)) {
-          if ((instance->state.rx.decode_count_bit == TIMING.frame_bits) &&
-              (((instance->state.rx.decode_data >> CAME_TWEE_FRAME_PREFIX_SH) &
+          if ((instance->state.rx.bit_count == TIMING.frame_bits) &&
+              (((instance->state.rx.bits >> CAME_TWEE_FRAME_PREFIX_SH) &
                 CAME_TWEE_FRAME_PREFIX_MASK) == CAME_TWEE_FRAME_PREFIX)) {
-            instance->state.frame.data = instance->state.rx.decode_data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+            instance->state.frame.data = instance->state.rx.bits;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
             subghz_codec_emit(&instance->state);
           }
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           subghz_manchester_advance(instance->manchester_saved_state,
                                     SUBGHZ_MANCHESTER_EVENT_LONG_LOW,
                                     &instance->manchester_saved_state,
@@ -261,7 +261,7 @@ static void feed(void *context, bool level, uint32_t duration) {
                                     &instance->manchester_saved_state,
                                     NULL);
         } else {
-          instance->state.rx.parser_step = CAME_TWEE_RESET;
+          instance->state.rx.step = CAME_TWEE_RESET;
         }
       } else {
         if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
@@ -269,7 +269,7 @@ static void feed(void *context, bool level, uint32_t duration) {
         } else if (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) {
           event = SUBGHZ_MANCHESTER_EVENT_LONG_HIGH;
         } else {
-          instance->state.rx.parser_step = CAME_TWEE_RESET;
+          instance->state.rx.step = CAME_TWEE_RESET;
         }
       }
       if (event != SUBGHZ_MANCHESTER_EVENT_RESET) {
@@ -278,8 +278,8 @@ static void feed(void *context, bool level, uint32_t duration) {
             instance->manchester_saved_state, event, &instance->manchester_saved_state, &data);
 
         if (data_ok) {
-          instance->state.rx.decode_data = (instance->state.rx.decode_data << 1) | !data;
-          instance->state.rx.decode_count_bit++;
+          instance->state.rx.bits = (instance->state.rx.bits << 1) | !data;
+          instance->state.rx.bit_count++;
         }
       }
       break;

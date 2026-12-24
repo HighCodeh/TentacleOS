@@ -51,15 +51,15 @@ static const subghz_timing_t TIMING = {
 #define BELKORN_UPLOAD_SIZE  (BELKORN_FRAME_REPEAT * BELKORN_FRAME_LEVELS)
 
 typedef enum {
-  BEL_KORN_RESET = 0,
-  BEL_KORN_DATA,
-} subghz_bel_korn_decoder_step_t;
+  BELKORN_RESET = 0,
+  BELKORN_DATA,
+} subghz_belkorn_decoder_step_t;
 
 typedef struct {
-  uint8_t serial_hi;
-  uint32_t l24;
-  uint8_t b3;
-} subghz_bel_korn_origin_t;
+  uint8_t serial_high;
+  uint32_t initial_l24;
+  uint8_t initial_b3;
+} subghz_belkorn_origin_t;
 
 /* The 118 frame bits are stored MSB first, bits 0..63 in data and 64..117 in data_2. */
 static uint32_t get(uint64_t data, uint64_t data_2, uint8_t pos, uint8_t len) {
@@ -112,7 +112,7 @@ static uint32_t jitter(uint8_t lap, uint8_t c) {
   return jitter;
 }
 
-static void make_frame(const subghz_bel_korn_origin_t *origin,
+static void make_frame(const subghz_belkorn_origin_t *origin,
                        uint32_t serial,
                        uint16_t n,
                        uint8_t btn,
@@ -124,13 +124,13 @@ static void make_frame(const subghz_bel_korn_origin_t *origin,
 
   if (c & 1) {
     const uint16_t wraps = b6_wraps(n);
-    const uint32_t l24 = (origin->l24 + BELKORN_L24_AB + (uint32_t)k * BELKORN_STEP_B -
+    const uint32_t l24 = (origin->initial_l24 + BELKORN_L24_AB + (uint32_t)k * BELKORN_STEP_B -
                           (uint32_t)wraps * BELKORN_WRAP_B + jitter(lap, c)) &
                          BELKORN_L24_MASK;
-    const uint16_t b34 =
-        (uint16_t)((((uint16_t)BELKORN_B4_BASE << 8) | (uint8_t)(origin->b3 - BELKORN_B3_AB)) +
-                   wraps * BELKORN_B34_WRAP_B);
-    put(origin->serial_hi,
+    const uint16_t b34 = (uint16_t)((((uint16_t)BELKORN_B4_BASE << 8) |
+                                     (uint8_t)(origin->initial_b3 - BELKORN_B3_AB)) +
+                                    wraps * BELKORN_B34_WRAP_B);
+    put(origin->serial_high,
         serial,
         l24,
         b34 & 0xFF,
@@ -143,12 +143,12 @@ static void make_frame(const subghz_bel_korn_origin_t *origin,
         data_2);
   } else {
     const uint32_t l24 =
-        (origin->l24 + (uint32_t)k * BELKORN_STEP_A + (uint32_t)lap * BELKORN_WRAP_A) &
+        (origin->initial_l24 + (uint32_t)k * BELKORN_STEP_A + (uint32_t)lap * BELKORN_WRAP_A) &
         BELKORN_L24_MASK;
-    put(origin->serial_hi,
+    put(origin->serial_high,
         serial,
         l24,
-        (uint8_t)(origin->b3 + k * BELKORN_B3_STEP_A),
+        (uint8_t)(origin->initial_b3 + k * BELKORN_B3_STEP_A),
         c,
         lap,
         lap,
@@ -162,11 +162,11 @@ static void make_frame(const subghz_bel_korn_origin_t *origin,
 /* Reads the serial, press counter and button out of the stored frame, and solves back the
  * per-remote origin the generator needs. An odd counter low byte means format B, whose origin
  * differs from format A's by two fixed offsets. */
-static void check_remote_controller(subghz_frame_t *instance, subghz_bel_korn_origin_t *origin) {
+static void check_remote_controller(subghz_frame_t *instance, subghz_belkorn_origin_t *origin) {
   const uint64_t data = instance->data;
   const uint64_t data_2 = instance->data_2;
 
-  origin->serial_hi = get(data, data_2, 12, 4);
+  origin->serial_high = get(data, data_2, 12, 4);
   instance->serial = get(data, data_2, 16, 32);
   instance->btn = get(data, data_2, 112, 6);
 
@@ -183,16 +183,17 @@ static void check_remote_controller(subghz_frame_t *instance, subghz_bel_korn_or
 
   if (c & 1) {
     const uint16_t wraps = b6_wraps(n);
-    origin->l24 = (l24 - (uint32_t)(n >> 1) * BELKORN_STEP_B + (uint32_t)wraps * BELKORN_WRAP_B -
-                   jitter(n >> 8, c) - BELKORN_L24_AB) &
-                  BELKORN_L24_MASK;
-    origin->b3 = (uint8_t)((((uint16_t)b3 | (uint16_t)b4 << 8) - wraps * BELKORN_B34_WRAP_B) +
-                           BELKORN_B3_AB);
+    origin->initial_l24 = (l24 - (uint32_t)(n >> 1) * BELKORN_STEP_B +
+                           (uint32_t)wraps * BELKORN_WRAP_B - jitter(n >> 8, c) - BELKORN_L24_AB) &
+                          BELKORN_L24_MASK;
+    origin->initial_b3 =
+        (uint8_t)((((uint16_t)b3 | (uint16_t)b4 << 8) - wraps * BELKORN_B34_WRAP_B) +
+                  BELKORN_B3_AB);
   } else {
-    origin->l24 =
+    origin->initial_l24 =
         (l24 - (uint32_t)(n >> 1) * BELKORN_STEP_A - (uint32_t)(n >> 8) * BELKORN_WRAP_A) &
         BELKORN_L24_MASK;
-    origin->b3 = (uint8_t)(b3 - (n >> 1) * BELKORN_B3_STEP_A);
+    origin->initial_b3 = (uint8_t)(b3 - (n >> 1) * BELKORN_B3_STEP_A);
   }
   if (instance->saved_button == 0)
     instance->saved_button = instance->btn;
@@ -216,7 +217,7 @@ static void encoder_get_upload(
 }
 
 static void encoder_prepare_packets(subghz_codec_state_t *instance) {
-  subghz_bel_korn_origin_t origin;
+  subghz_belkorn_origin_t origin;
   check_remote_controller(&instance->frame, &origin);
 
   // Counter increment
@@ -309,18 +310,18 @@ static bool frame_valid(uint64_t data, uint64_t data_2) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
 
-  switch (instance->rx.parser_step) {
-    case BEL_KORN_RESET:
+  switch (instance->rx.step) {
+    case BELKORN_RESET:
       if ((!level) && (duration >= BELKORN_GAP_MIN)) {
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.parser_step = BEL_KORN_DATA;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.step = BELKORN_DATA;
       }
       break;
-    case BEL_KORN_DATA:
+    case BELKORN_DATA:
       // Bits alternate mark and space, so a level out of turn means the frame was broken
-      if (level != ((instance->rx.decode_count_bit & 1) == 0)) {
-        instance->rx.parser_step = BEL_KORN_RESET;
+      if (level != ((instance->rx.bit_count & 1) == 0)) {
+        instance->rx.step = BELKORN_RESET;
         break;
       }
       if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
@@ -328,17 +329,17 @@ static void feed(void *context, bool level, uint32_t duration) {
       } else if (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) {
         subghz_bits_add_bit(&instance->rx, 1);
       } else {
-        instance->rx.parser_step = BEL_KORN_RESET;
+        instance->rx.step = BELKORN_RESET;
         break;
       }
 
-      if (instance->rx.decode_count_bit == 64) {
-        instance->frame.data = instance->rx.decode_data;
-        instance->rx.decode_data = 0;
-      } else if (instance->rx.decode_count_bit == TIMING.frame_bits) {
-        instance->frame.data_2 = instance->rx.decode_data;
-        instance->frame.data_count_bit = instance->rx.decode_count_bit;
-        instance->rx.parser_step = BEL_KORN_RESET;
+      if (instance->rx.bit_count == 64) {
+        instance->frame.data = instance->rx.bits;
+        instance->rx.bits = 0;
+      } else if (instance->rx.bit_count == TIMING.frame_bits) {
+        instance->frame.data_2 = instance->rx.bits;
+        instance->frame.data_count_bit = instance->rx.bit_count;
+        instance->rx.step = BELKORN_RESET;
 
         if (frame_valid(instance->frame.data, instance->frame.data_2)) {
           subghz_codec_emit(instance);
@@ -378,7 +379,7 @@ static esp_err_t load(void *context, subghz_fields_t *fields) {
 static void describe(void *context, subghz_text_t *output) {
   subghz_codec_state_t *instance = context;
 
-  subghz_bel_korn_origin_t origin;
+  subghz_belkorn_origin_t origin;
   check_remote_controller(&instance->frame, &origin);
 
   subghz_text_printf(output,
@@ -393,7 +394,7 @@ static void describe(void *context, subghz_text_t *output) {
                      (uint32_t)(instance->frame.data & 0xFFFFFFFF),
                      (uint32_t)(instance->frame.data_2 >> 32),
                      (uint32_t)(instance->frame.data_2 & 0xFFFFFFFF),
-                     origin.serial_hi,
+                     origin.serial_high,
                      instance->frame.serial,
                      instance->frame.btn,
                      instance->frame.cnt);
@@ -402,7 +403,7 @@ static void describe(void *context, subghz_text_t *output) {
 static void init_rx(void *context, subghz_keys_t *keys) {
   (void)keys;
   subghz_codec_state_t *instance = context;
-  instance->rx.parser_step = BEL_KORN_RESET;
+  instance->rx.step = BELKORN_RESET;
 }
 
 const subghz_codec_ops_t g_subghz_belkorn = {

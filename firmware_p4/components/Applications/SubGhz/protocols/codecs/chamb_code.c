@@ -182,97 +182,93 @@ static bool to_bit(uint64_t *data, uint8_t size) {
 }
 
 static bool rx_check_mask_and_parse(subghz_codec_state_t *instance) {
-  if (instance->rx.decode_count_bit > TIMING.frame_bits + 1)
+  if (instance->rx.bit_count > TIMING.frame_bits + 1)
     return false;
 
-  if ((instance->rx.decode_data & CHAMBERLAIN_7_CODE_MASK) == CHAMBERLAIN_7_CODE_MASK_CHECK) {
-    instance->rx.decode_count_bit = 7;
-    instance->rx.decode_data &= ~CHAMBERLAIN_7_CODE_MASK;
-    instance->rx.decode_data =
-        (instance->rx.decode_data >> 12) | ((instance->rx.decode_data >> 4) & 0xF);
-  } else if ((instance->rx.decode_data & CHAMBERLAIN_8_CODE_MASK) ==
-             CHAMBERLAIN_8_CODE_MASK_CHECK) {
-    instance->rx.decode_count_bit = 8;
-    instance->rx.decode_data &= ~CHAMBERLAIN_8_CODE_MASK;
-    instance->rx.decode_data = instance->rx.decode_data >> 4 | CHAMBERLAIN_CODE_BIT_0
-                                                                   << 8; // DIP 6 no use
-  } else if ((instance->rx.decode_data & CHAMBERLAIN_9_CODE_MASK) ==
-             CHAMBERLAIN_9_CODE_MASK_CHECK) {
-    instance->rx.decode_count_bit = 9;
-    instance->rx.decode_data &= ~CHAMBERLAIN_9_CODE_MASK;
-    instance->rx.decode_data >>= 4;
+  if ((instance->rx.bits & CHAMBERLAIN_7_CODE_MASK) == CHAMBERLAIN_7_CODE_MASK_CHECK) {
+    instance->rx.bit_count = 7;
+    instance->rx.bits &= ~CHAMBERLAIN_7_CODE_MASK;
+    instance->rx.bits = (instance->rx.bits >> 12) | ((instance->rx.bits >> 4) & 0xF);
+  } else if ((instance->rx.bits & CHAMBERLAIN_8_CODE_MASK) == CHAMBERLAIN_8_CODE_MASK_CHECK) {
+    instance->rx.bit_count = 8;
+    instance->rx.bits &= ~CHAMBERLAIN_8_CODE_MASK;
+    instance->rx.bits = instance->rx.bits >> 4 | CHAMBERLAIN_CODE_BIT_0 << 8; // DIP 6 no use
+  } else if ((instance->rx.bits & CHAMBERLAIN_9_CODE_MASK) == CHAMBERLAIN_9_CODE_MASK_CHECK) {
+    instance->rx.bit_count = 9;
+    instance->rx.bits &= ~CHAMBERLAIN_9_CODE_MASK;
+    instance->rx.bits >>= 4;
   } else {
     return false;
   }
-  return to_bit(&instance->rx.decode_data, instance->rx.decode_count_bit);
+  return to_bit(&instance->rx.bits, instance->rx.bit_count);
 }
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case CHAMB_CODE_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 39) < TIMING.te_delta * 20)) {
         // Found header Chamb_Code
-        instance->rx.parser_step = CHAMB_CODE_FOUND_START_BIT;
+        instance->rx.step = CHAMB_CODE_FOUND_START_BIT;
       }
       break;
     case CHAMB_CODE_FOUND_START_BIT:
       if ((level) && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
         // Found start bit Chamb_Code
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.decode_data = instance->rx.decode_data << 4 | CHAMBERLAIN_CODE_BIT_STOP;
-        instance->rx.decode_count_bit++;
-        instance->rx.parser_step = CHAMB_CODE_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.bits = instance->rx.bits << 4 | CHAMBERLAIN_CODE_BIT_STOP;
+        instance->rx.bit_count++;
+        instance->rx.step = CHAMB_CODE_SAVE_DURATION;
       } else {
-        instance->rx.parser_step = CHAMB_CODE_RESET;
+        instance->rx.step = CHAMB_CODE_RESET;
       }
       break;
     case CHAMB_CODE_SAVE_DURATION:
       if (!level) { // save interval
         if (duration > TIMING.te_short * 5) {
-          if (instance->rx.decode_count_bit >= TIMING.frame_bits) {
+          if (instance->rx.bit_count >= TIMING.frame_bits) {
             instance->frame.serial = 0x0;
             instance->frame.btn = 0x0;
             if (rx_check_mask_and_parse(instance)) {
-              instance->frame.data = instance->rx.decode_data;
-              instance->frame.data_count_bit = instance->rx.decode_count_bit;
+              instance->frame.data = instance->rx.bits;
+              instance->frame.data_count_bit = instance->rx.bit_count;
               subghz_codec_emit(instance);
             }
           }
-          instance->rx.parser_step = CHAMB_CODE_RESET;
+          instance->rx.step = CHAMB_CODE_RESET;
         } else {
-          instance->rx.te_last = duration;
-          instance->rx.parser_step = CHAMB_CODE_CHECK_DURATION;
+          instance->rx.last_us = duration;
+          instance->rx.step = CHAMB_CODE_CHECK_DURATION;
         }
       } else {
-        instance->rx.parser_step = CHAMB_CODE_RESET;
+        instance->rx.step = CHAMB_CODE_RESET;
       }
       break;
     case CHAMB_CODE_CHECK_DURATION:
       if (level) {
         if ((DURATION_DIFF( // Found stop bit Chamb_Code
-                 instance->rx.te_last,
+                 instance->rx.last_us,
                  TIMING.te_short * 3) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
-          instance->rx.decode_data = instance->rx.decode_data << 4 | CHAMBERLAIN_CODE_BIT_STOP;
-          instance->rx.decode_count_bit++;
-          instance->rx.parser_step = CHAMB_CODE_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short * 2) < TIMING.te_delta) &&
+          instance->rx.bits = instance->rx.bits << 4 | CHAMBERLAIN_CODE_BIT_STOP;
+          instance->rx.bit_count++;
+          instance->rx.step = CHAMB_CODE_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short * 2) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short * 2) < TIMING.te_delta)) {
-          instance->rx.decode_data = instance->rx.decode_data << 4 | CHAMBERLAIN_CODE_BIT_1;
-          instance->rx.decode_count_bit++;
-          instance->rx.parser_step = CHAMB_CODE_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+          instance->rx.bits = instance->rx.bits << 4 | CHAMBERLAIN_CODE_BIT_1;
+          instance->rx.bit_count++;
+          instance->rx.step = CHAMB_CODE_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short * 3) < TIMING.te_delta)) {
-          instance->rx.decode_data = instance->rx.decode_data << 4 | CHAMBERLAIN_CODE_BIT_0;
-          instance->rx.decode_count_bit++;
-          instance->rx.parser_step = CHAMB_CODE_SAVE_DURATION;
+          instance->rx.bits = instance->rx.bits << 4 | CHAMBERLAIN_CODE_BIT_0;
+          instance->rx.bit_count++;
+          instance->rx.step = CHAMB_CODE_SAVE_DURATION;
         } else {
-          instance->rx.parser_step = CHAMB_CODE_RESET;
+          instance->rx.step = CHAMB_CODE_RESET;
         }
       } else {
-        instance->rx.parser_step = CHAMB_CODE_RESET;
+        instance->rx.step = CHAMB_CODE_RESET;
       }
       break;
   }

@@ -342,57 +342,57 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case DITEC_GOL4_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_long * 22) < (TIMING.te_long * 4))) {
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.parser_step = DITEC_GOL4_START_BIT;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.step = DITEC_GOL4_START_BIT;
       }
       break;
 
     case DITEC_GOL4_START_BIT:
       if ((level) && (DURATION_DIFF(duration, TIMING.te_short * 2) < TIMING.te_delta)) {
-        instance->rx.parser_step = DITEC_GOL4_SAVE_DURATION;
+        instance->rx.step = DITEC_GOL4_SAVE_DURATION;
       } else {
-        instance->rx.parser_step = DITEC_GOL4_RESET;
+        instance->rx.step = DITEC_GOL4_RESET;
       }
       break;
 
     case DITEC_GOL4_SAVE_DURATION:
       if (!level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = DITEC_GOL4_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = DITEC_GOL4_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = DITEC_GOL4_RESET;
+        instance->rx.step = DITEC_GOL4_RESET;
       }
       break;
 
     case DITEC_GOL4_CHECK_DURATION:
       if (level) {
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = DITEC_GOL4_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->rx.step = DITEC_GOL4_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = DITEC_GOL4_SAVE_DURATION;
+          instance->rx.step = DITEC_GOL4_SAVE_DURATION;
         }
       } else {
-        if (DURATION_DIFF(instance->rx.te_last, TIMING.te_long * 20) < (TIMING.te_long * 3)) {
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
+        if (DURATION_DIFF(instance->rx.last_us, TIMING.te_long * 20) < (TIMING.te_long * 3)) {
+          if (instance->rx.bit_count == TIMING.frame_bits) {
             // 54 bits received, save and continue
-            instance->frame.data = instance->rx.decode_data;
+            instance->frame.data = instance->rx.bits;
             instance->frame.data_count_bit = TIMING.frame_bits;
 
             subghz_codec_emit(instance);
           }
-          instance->rx.decode_data = 0;
-          instance->rx.decode_count_bit = 0;
-          instance->rx.parser_step = DITEC_GOL4_RESET;
+          instance->rx.bits = 0;
+          instance->rx.bit_count = 0;
+          instance->rx.step = DITEC_GOL4_RESET;
         } else {
-          instance->rx.parser_step = DITEC_GOL4_RESET;
+          instance->rx.step = DITEC_GOL4_RESET;
         }
       }
       break;

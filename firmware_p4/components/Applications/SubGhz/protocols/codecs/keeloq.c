@@ -63,15 +63,15 @@ static uint8_t s_program_mode;
 #define KEELOQ_DEA_MIO_OVR_SET 0xC00u
 
 typedef struct {
-  uint16_t offset;
-  bool real_btn;
-  uint8_t repeat; //< frames sent back to back on this counter
+  uint16_t counter;
+  bool has_button;
+  uint8_t repeat_count;
 } subghz_keeloq_resync_frame_t;
 
 typedef struct {
   const subghz_keeloq_resync_frame_t *frames;
   uint8_t count;
-  bool absolute; //< counters are sent as they stand, not as offsets on the file counter
+  bool is_absolute; // Otherwise each counter is relative to the saved frame.
 } subghz_keeloq_resync_pack_t;
 
 // Oldest boards. Hops of 15998, the fourth cut short so the closing pair - two counters
@@ -238,7 +238,7 @@ static const subghz_keeloq_resync_pack_t *counter_mode_pack(void) {
 static size_t resync_pack_frames(const subghz_keeloq_resync_pack_t *pack) {
   size_t frames = 0;
   for (uint8_t i = 0; i < pack->count; i++) {
-    frames += pack->frames[i].repeat;
+    frames += pack->frames[i].repeat_count;
   }
   return frames;
 }
@@ -727,10 +727,11 @@ static bool build_waveform(subghz_keeloq_tx_t *instance, uint8_t btn) {
     const uint16_t base_cnt = (uint16_t)instance->state.frame.cnt;
     instance->state.tx.repeat = 1;
     for (uint8_t i = 0; i < pack->count; i++) {
-      instance->state.frame.cnt =
-          pack->absolute ? pack->frames[i].offset : (uint16_t)(base_cnt + pack->frames[i].offset);
-      const uint8_t frame_btn = pack->frames[i].real_btn ? btn : (uint8_t)0x00;
-      for (uint8_t r = 0; r < pack->frames[i].repeat; r++) {
+      instance->state.frame.cnt = pack->is_absolute
+                                      ? pack->frames[i].counter
+                                      : (uint16_t)(base_cnt + pack->frames[i].counter);
+      const uint8_t frame_btn = pack->frames[i].has_button ? btn : (uint8_t)0x00;
+      for (uint8_t r = 0; r < pack->frames[i].repeat_count; r++) {
         upindex = tx_encode_to_timings(instance, frame_btn, false, upindex);
       }
     }
@@ -843,7 +844,7 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 
 static void reset(void *context) {
   subghz_keeloq_rx_t *instance = context;
-  instance->state.rx.parser_step = KEELOQ_RESET;
+  instance->state.rx.step = KEELOQ_RESET;
 
   instance->keystore->mfname = "";
   instance->keystore->kl_type = 0;
@@ -859,19 +860,19 @@ static void reset(void *context) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_keeloq_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case KEELOQ_RESET:
       // The preamble is accepted at either rate; which one it is gets decided by the
       // sync gap below, so a pulse in the band shared by 400+-180 and 200+-90 does not
       // have to be resolved here. The preamble alone never reports a frame.
       if ((level) && ((DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) ||
                       (DURATION_DIFF(duration, KEELOQ_TE_FAST) < timing_delta(KEELOQ_TE_FAST)))) {
-        instance->state.rx.parser_step = KEELOQ_CHECK_PREAMBULA;
+        instance->state.rx.step = KEELOQ_CHECK_PREAMBULA;
         instance->header_count++;
       } else if ((level) && (instance->header_count > 2) &&
                  (DURATION_DIFF(duration, TIMING.te_short * 10) < TIMING.te_delta * 10)) {
         // Superrollo GW60 (HCS361): 10*Te HIGH sync pulse before the sync gap
-        instance->state.rx.parser_step = KEELOQ_CHECK_PREAMBULA;
+        instance->state.rx.step = KEELOQ_CHECK_PREAMBULA;
       }
       break;
     case KEELOQ_CHECK_PREAMBULA:
@@ -880,7 +881,7 @@ static void feed(void *context, bool level, uint32_t duration) {
                        (DURATION_DIFF(duration, TIMING.te_short * 2) < TIMING.te_delta) ||
                        // half rate preamble LOW
                        (DURATION_DIFF(duration, KEELOQ_TE_FAST) < timing_delta(KEELOQ_TE_FAST)))) {
-        instance->state.rx.parser_step = KEELOQ_RESET;
+        instance->state.rx.step = KEELOQ_RESET;
         break;
       }
       if (instance->header_count > 2) {
@@ -898,19 +899,19 @@ static void feed(void *context, bool level, uint32_t duration) {
         if (te != 0) {
           // Found header
           instance->state.te = te;
-          instance->state.rx.parser_step = KEELOQ_SAVE_DURATION;
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.step = KEELOQ_SAVE_DURATION;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           break;
         }
       }
-      instance->state.rx.parser_step = KEELOQ_RESET;
+      instance->state.rx.step = KEELOQ_RESET;
       instance->header_count = 0;
       break;
     case KEELOQ_SAVE_DURATION:
       if (level) {
-        instance->state.rx.te_last = duration;
-        instance->state.rx.parser_step = KEELOQ_CHECK_DURATION;
+        instance->state.rx.last_us = duration;
+        instance->state.rx.step = KEELOQ_CHECK_DURATION;
       }
       break;
     case KEELOQ_CHECK_DURATION:
@@ -920,46 +921,46 @@ static void feed(void *context, bool level, uint32_t duration) {
             (instance->state.te == TIMING.te_short) ? (te_delta * 2) : ((te_delta * 3) / 2);
         if (duration >= (instance->state.te * 2 + te_delta)) {
           // Found end TX
-          instance->state.rx.parser_step = KEELOQ_RESET;
-          if ((instance->state.rx.decode_count_bit >= TIMING.frame_bits) &&
-              (instance->state.rx.decode_count_bit <= TIMING.frame_bits + 3)) {
-            if (instance->state.frame.data != instance->state.rx.decode_data) {
-              instance->state.frame.data = instance->state.rx.decode_data;
+          instance->state.rx.step = KEELOQ_RESET;
+          if ((instance->state.rx.bit_count >= TIMING.frame_bits) &&
+              (instance->state.rx.bit_count <= TIMING.frame_bits + 3)) {
+            if (instance->state.frame.data != instance->state.rx.bits) {
+              instance->state.frame.data = instance->state.rx.bits;
               instance->state.frame.data_count_bit = TIMING.frame_bits;
               subghz_codec_emit(&instance->state);
             }
-            instance->state.rx.decode_data = 0;
-            instance->state.rx.decode_count_bit = 0;
+            instance->state.rx.bits = 0;
+            instance->state.rx.bit_count = 0;
             instance->header_count = 0;
           }
           break;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, instance->state.te) < te_delta) &&
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, instance->state.te) < te_delta) &&
                    (DURATION_DIFF(duration, instance->state.te * 2) < te_delta * 2) &&
-                   (DURATION_DIFF(instance->state.rx.te_last + duration, instance->state.te * 3) <
+                   (DURATION_DIFF(instance->state.rx.last_us + duration, instance->state.te * 3) <
                     period_delta)) {
-          if (instance->state.rx.decode_count_bit < TIMING.frame_bits) {
+          if (instance->state.rx.bit_count < TIMING.frame_bits) {
             subghz_bits_add_bit(&instance->state.rx, 1);
           } else {
-            instance->state.rx.decode_count_bit++;
+            instance->state.rx.bit_count++;
           }
-          instance->state.rx.parser_step = KEELOQ_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, instance->state.te * 2) <
+          instance->state.rx.step = KEELOQ_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, instance->state.te * 2) <
                     te_delta * 2) &&
                    (DURATION_DIFF(duration, instance->state.te) < te_delta) &&
-                   (DURATION_DIFF(instance->state.rx.te_last + duration, instance->state.te * 3) <
+                   (DURATION_DIFF(instance->state.rx.last_us + duration, instance->state.te * 3) <
                     period_delta)) {
-          if (instance->state.rx.decode_count_bit < TIMING.frame_bits) {
+          if (instance->state.rx.bit_count < TIMING.frame_bits) {
             subghz_bits_add_bit(&instance->state.rx, 0);
           } else {
-            instance->state.rx.decode_count_bit++;
+            instance->state.rx.bit_count++;
           }
-          instance->state.rx.parser_step = KEELOQ_SAVE_DURATION;
+          instance->state.rx.step = KEELOQ_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = KEELOQ_RESET;
+          instance->state.rx.step = KEELOQ_RESET;
           instance->header_count = 0;
         }
       } else {
-        instance->state.rx.parser_step = KEELOQ_RESET;
+        instance->state.rx.step = KEELOQ_RESET;
         instance->header_count = 0;
       }
       break;
@@ -1060,19 +1061,13 @@ static uint32_t check_remote_controller_selector(subghz_frame_t *instance,
                                                  uint32_t hop,
                                                  subghz_keys_t *keystore,
                                                  const char **manufacture_name) {
-  // protocol HCS300 uses 10 bits in discriminator, HCS200 uses 8 bits, for backward compatibility,
-  // we are looking for the 8-bit pattern HCS300 -> uint16_t end_serial = (uint16_t)(fix & 0x3FF);
-  // HCS200 -> uint16_t end_serial = (uint16_t)(fix & 0xFF);
+  // The low eight bits are common to both HCS200 and HCS300 frames.
 
   uint16_t end_serial = (uint16_t)(fix & 0xFF);
   uint8_t btn = (uint8_t)(fix >> 28);
   uint32_t decrypt = 0;
   uint64_t man;
   bool mf_not_set = false;
-
-  // if (mfname == 0x0) {
-  //     mfname = "";
-  // }
 
   const char *mfname = keystore->mfname;
 
@@ -1161,10 +1156,8 @@ static uint32_t check_remote_controller_selector(subghz_frame_t *instance,
               return decrypt;
             }
             // Try seed from serial
-            // if (instance->seed == 0) {
             instance->seed = (fix & 0xFFFFFFF);
             reset_seed_back = true;
-            //}
           }
           // Try seed from serial or zero seed
           man = subghz_keeloq_frame_secure_learning(fix, instance->seed, manufacture_code->key);

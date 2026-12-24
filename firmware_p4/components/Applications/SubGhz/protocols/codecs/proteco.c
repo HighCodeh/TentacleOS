@@ -97,7 +97,7 @@ static bool build_waveform(void *context) {
 
 static bool guard_ok(subghz_proteco_rx_t *instance) {
   // start bit plus 3 Te per bit
-  uint32_t te = instance->state.te / (instance->state.rx.decode_count_bit * 3 + 1);
+  uint32_t te = instance->state.te / (instance->state.rx.bit_count * 3 + 1);
   return (instance->guard >= te * PROTECO_GUARD_TE_X2_MIN / 2) &&
          (instance->guard <= te * PROTECO_GUARD_TE_X2_MAX / 2);
 }
@@ -106,56 +106,56 @@ static void feed(void *context, bool level, uint32_t duration) {
   subghz_proteco_rx_t *instance = context;
   const subghz_timing_t *c = &TIMING;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case PROTECO_RESET:
       if ((!level) && (duration >= c->te_short * 4)) {
         instance->guard = duration;
-        instance->state.rx.parser_step = PROTECO_FOUND_START_BIT;
+        instance->state.rx.step = PROTECO_FOUND_START_BIT;
       }
       break;
     case PROTECO_FOUND_START_BIT:
       if (level && (DURATION_DIFF(duration, c->te_short) < c->te_delta)) {
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         instance->state.te = duration;
-        instance->state.rx.parser_step = PROTECO_SAVE_DURATION;
+        instance->state.rx.step = PROTECO_SAVE_DURATION;
       } else {
-        instance->state.rx.parser_step = PROTECO_RESET;
+        instance->state.rx.step = PROTECO_RESET;
       }
       break;
     case PROTECO_SAVE_DURATION:
       if (level) {
-        instance->state.rx.parser_step = PROTECO_RESET;
+        instance->state.rx.step = PROTECO_RESET;
         break;
       }
       if (duration >= c->te_short * 4) {
         // this gap ends the frame and is the next frame's guard
-        if ((instance->state.rx.decode_count_bit == c->frame_bits) && guard_ok(instance)) {
-          instance->state.frame.data = instance->state.rx.decode_data;
-          instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+        if ((instance->state.rx.bit_count == c->frame_bits) && guard_ok(instance)) {
+          instance->state.frame.data = instance->state.rx.bits;
+          instance->state.frame.data_count_bit = instance->state.rx.bit_count;
           subghz_codec_emit(&instance->state);
         }
         instance->guard = duration;
-        instance->state.rx.parser_step = PROTECO_FOUND_START_BIT;
+        instance->state.rx.step = PROTECO_FOUND_START_BIT;
         break;
       }
-      instance->state.rx.te_last = duration;
+      instance->state.rx.last_us = duration;
       instance->state.te += duration;
-      instance->state.rx.parser_step = PROTECO_CHECK_DURATION;
+      instance->state.rx.step = PROTECO_CHECK_DURATION;
       break;
     case PROTECO_CHECK_DURATION:
-      if (level && (DURATION_DIFF(instance->state.rx.te_last, c->te_short) < c->te_delta) &&
+      if (level && (DURATION_DIFF(instance->state.rx.last_us, c->te_short) < c->te_delta) &&
           (DURATION_DIFF(duration, c->te_long) < c->te_delta)) {
         subghz_bits_add_bit(&instance->state.rx, 0);
         instance->state.te += duration;
-        instance->state.rx.parser_step = PROTECO_SAVE_DURATION;
-      } else if (level && (DURATION_DIFF(instance->state.rx.te_last, c->te_long) < c->te_delta) &&
+        instance->state.rx.step = PROTECO_SAVE_DURATION;
+      } else if (level && (DURATION_DIFF(instance->state.rx.last_us, c->te_long) < c->te_delta) &&
                  (DURATION_DIFF(duration, c->te_short) < c->te_delta)) {
         subghz_bits_add_bit(&instance->state.rx, 1);
         instance->state.te += duration;
-        instance->state.rx.parser_step = PROTECO_SAVE_DURATION;
+        instance->state.rx.step = PROTECO_SAVE_DURATION;
       } else {
-        instance->state.rx.parser_step = PROTECO_RESET;
+        instance->state.rx.step = PROTECO_RESET;
       }
       break;
   }

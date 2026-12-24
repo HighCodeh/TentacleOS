@@ -84,72 +84,72 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 
 static void reset(void *context) {
   subghz_linear_delta3_rx_t *instance = context;
-  instance->state.rx.parser_step = LINEAR_RESET;
+  instance->state.rx.step = LINEAR_RESET;
   instance->last_data = 0;
 }
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_linear_delta3_rx_t *instance = context;
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case LINEAR_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 70) < TIMING.te_delta * 24)) {
         // Found header Linear
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
-        instance->state.rx.parser_step = LINEAR_SAVE_DURATION;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
+        instance->state.rx.step = LINEAR_SAVE_DURATION;
       }
       break;
     case LINEAR_SAVE_DURATION:
       if (level) {
-        instance->state.rx.te_last = duration;
-        instance->state.rx.parser_step = LINEAR_CHECK_DURATION;
+        instance->state.rx.last_us = duration;
+        instance->state.rx.step = LINEAR_CHECK_DURATION;
       } else {
-        instance->state.rx.parser_step = LINEAR_RESET;
+        instance->state.rx.step = LINEAR_RESET;
       }
       break;
     case LINEAR_CHECK_DURATION:
       if (!level) {
         if (duration >= (TIMING.te_short * 10)) {
-          instance->state.rx.parser_step = LINEAR_RESET;
-          if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) {
+          instance->state.rx.step = LINEAR_RESET;
+          if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) {
             subghz_bits_add_bit(&instance->state.rx, 1);
-          } else if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) {
+          } else if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) {
             subghz_bits_add_bit(&instance->state.rx, 0);
           }
-          if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
-            if ((instance->last_data == instance->state.rx.decode_data) && instance->last_data) {
+          if (instance->state.rx.bit_count == TIMING.frame_bits) {
+            if ((instance->last_data == instance->state.rx.bits) && instance->last_data) {
               instance->state.frame.serial = 0x0;
               instance->state.frame.btn = 0x0;
 
-              instance->state.frame.data = instance->state.rx.decode_data;
-              instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+              instance->state.frame.data = instance->state.rx.bits;
+              instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
               subghz_codec_emit(&instance->state);
             }
-            instance->state.rx.parser_step = LINEAR_SAVE_DURATION;
-            instance->last_data = instance->state.rx.decode_data;
+            instance->state.rx.step = LINEAR_SAVE_DURATION;
+            instance->last_data = instance->state.rx.bits;
             // This branch skips LINEAR_RESET, the only other place these are
             // cleared, so the count drifted past 8 and resyncing from there cost two
             // more frames than the encoder sends
-            instance->state.rx.decode_data = 0;
-            instance->state.rx.decode_count_bit = 0;
+            instance->state.rx.bits = 0;
+            instance->state.rx.bit_count = 0;
           }
           break;
         }
 
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_short * 7) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = LINEAR_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->state.rx.step = LINEAR_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = LINEAR_SAVE_DURATION;
+          instance->state.rx.step = LINEAR_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = LINEAR_RESET;
+          instance->state.rx.step = LINEAR_RESET;
         }
       } else {
-        instance->state.rx.parser_step = LINEAR_RESET;
+        instance->state.rx.step = LINEAR_RESET;
       }
       break;
   }

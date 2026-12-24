@@ -47,7 +47,7 @@ static void check_remote_controller(subghz_frame_t *instance);
 
 static void reset(void *context) {
   subghz_somfy_keytis_rx_t *instance = context;
-  instance->state.rx.parser_step = SOMFY_KEYTIS_RESET;
+  instance->state.rx.step = SOMFY_KEYTIS_RESET;
   subghz_manchester_advance(instance->manchester_saved_state,
                             SUBGHZ_MANCHESTER_EVENT_RESET,
                             &instance->manchester_saved_state,
@@ -55,10 +55,6 @@ static void reset(void *context) {
 }
 
 static bool gen_data(subghz_codec_state_t *instance, uint8_t btn) {
-  // instance->frame.btn = (data >> 48) & 0xF;
-  // instance->frame.cnt = (data >> 24) & 0xFFFF;
-  // instance->frame.serial = data & 0xFFFFFF;
-
   if (instance->frame.saved_button == 0)
     instance->frame.saved_button = btn;
 
@@ -291,31 +287,31 @@ static void feed(void *context, bool level, uint32_t duration) {
   subghz_somfy_keytis_rx_t *instance = context;
 
   subghz_manchester_event_t event = SUBGHZ_MANCHESTER_EVENT_RESET;
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case SOMFY_KEYTIS_RESET:
       if ((level) && DURATION_DIFF(duration, TIMING.te_short * 4) < TIMING.te_delta * 4) {
-        instance->state.rx.parser_step = SOMFY_KEYTIS_FOUND_PREAMBULA;
+        instance->state.rx.step = SOMFY_KEYTIS_FOUND_PREAMBULA;
         instance->header_count++;
       }
       break;
     case SOMFY_KEYTIS_FOUND_PREAMBULA:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 4) < TIMING.te_delta * 4)) {
-        instance->state.rx.parser_step = SOMFY_KEYTIS_CHECK_PREAMBULA;
+        instance->state.rx.step = SOMFY_KEYTIS_CHECK_PREAMBULA;
       } else {
         instance->header_count = 0;
-        instance->state.rx.parser_step = SOMFY_KEYTIS_RESET;
+        instance->state.rx.step = SOMFY_KEYTIS_RESET;
       }
       break;
     case SOMFY_KEYTIS_CHECK_PREAMBULA:
       if (level) {
         if (DURATION_DIFF(duration, TIMING.te_short * 4) < TIMING.te_delta * 4) {
-          instance->state.rx.parser_step = SOMFY_KEYTIS_FOUND_PREAMBULA;
+          instance->state.rx.step = SOMFY_KEYTIS_FOUND_PREAMBULA;
           instance->header_count++;
         } else if ((instance->header_count > 1) &&
                    (DURATION_DIFF(duration, TIMING.te_short * 7) < TIMING.te_delta * 4)) {
-          instance->state.rx.parser_step = SOMFY_KEYTIS_DECODER_DATA;
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.step = SOMFY_KEYTIS_DECODER_DATA;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           instance->state.frame.seed = 0;
           subghz_manchester_advance(instance->manchester_saved_state,
                                     SUBGHZ_MANCHESTER_EVENT_RESET,
@@ -337,18 +333,18 @@ static void feed(void *context, bool level, uint32_t duration) {
         } else if (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) {
           event = SUBGHZ_MANCHESTER_EVENT_LONG_LOW;
         } else if (duration >= (TIMING.te_long + TIMING.te_delta)) {
-          if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
+          if (instance->state.rx.bit_count == TIMING.frame_bits) {
             // check crc
             uint64_t data_tmp = instance->state.frame.data ^ (instance->state.frame.data >> 8);
             if (((data_tmp >> 40) & 0xF) == compute_crc(data_tmp)) {
-              instance->state.frame.data = instance->state.rx.decode_data;
-              instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+              instance->state.frame.data = instance->state.rx.bits;
+              instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
               subghz_codec_emit(&instance->state);
             }
           }
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           subghz_manchester_advance(instance->manchester_saved_state,
                                     SUBGHZ_MANCHESTER_EVENT_RESET,
                                     &instance->manchester_saved_state,
@@ -357,9 +353,9 @@ static void feed(void *context, bool level, uint32_t duration) {
                                     SUBGHZ_MANCHESTER_EVENT_LONG_HIGH,
                                     &instance->manchester_saved_state,
                                     NULL);
-          instance->state.rx.parser_step = SOMFY_KEYTIS_RESET;
+          instance->state.rx.step = SOMFY_KEYTIS_RESET;
         } else {
-          instance->state.rx.parser_step = SOMFY_KEYTIS_RESET;
+          instance->state.rx.step = SOMFY_KEYTIS_RESET;
         }
       } else {
         if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
@@ -367,7 +363,7 @@ static void feed(void *context, bool level, uint32_t duration) {
         } else if (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) {
           event = SUBGHZ_MANCHESTER_EVENT_LONG_HIGH;
         } else {
-          instance->state.rx.parser_step = SOMFY_KEYTIS_RESET;
+          instance->state.rx.step = SOMFY_KEYTIS_RESET;
         }
       }
       if (event != SUBGHZ_MANCHESTER_EVENT_RESET) {
@@ -376,13 +372,13 @@ static void feed(void *context, bool level, uint32_t duration) {
             instance->manchester_saved_state, event, &instance->manchester_saved_state, &data);
 
         if (data_ok) {
-          if (instance->state.rx.decode_count_bit < 56) {
-            instance->state.rx.decode_data = (instance->state.rx.decode_data << 1) | data;
+          if (instance->state.rx.bit_count < 56) {
+            instance->state.rx.bits = (instance->state.rx.bits << 1) | data;
           } else {
             instance->state.frame.seed = (instance->state.frame.seed << 1) | data;
           }
 
-          instance->state.rx.decode_count_bit++;
+          instance->state.rx.bit_count++;
         }
       }
       break;

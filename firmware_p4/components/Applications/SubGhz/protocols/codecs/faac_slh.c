@@ -128,8 +128,6 @@ static bool encrypt(subghz_faac_slh_tx_t *instance) {
 }
 
 static bool gen_data(subghz_faac_slh_tx_t *instance) {
-  // else work as standart
-
   // If we are using UP button - generate programming mode key and send it, otherwise - send regular
   // key if possible
   if (!s_allow_zero_seed && (instance->state.frame.seed == 0x0)) {
@@ -254,57 +252,57 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_faac_slh_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case FAAC_SLH_RESET:
       if ((level) && (DURATION_DIFF(duration, TIMING.te_long * 2) < TIMING.te_delta * 3)) {
-        instance->state.rx.parser_step = FAAC_SLH_FOUND_PREAMBULA;
+        instance->state.rx.step = FAAC_SLH_FOUND_PREAMBULA;
       }
       break;
     case FAAC_SLH_FOUND_PREAMBULA:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_long * 2) < TIMING.te_delta * 3)) {
-        instance->state.rx.parser_step = FAAC_SLH_SAVE_DURATION;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = FAAC_SLH_SAVE_DURATION;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
       } else {
-        instance->state.rx.parser_step = FAAC_SLH_RESET;
+        instance->state.rx.step = FAAC_SLH_RESET;
       }
       break;
     case FAAC_SLH_SAVE_DURATION:
       if (level) {
         if (duration >= ((uint32_t)TIMING.te_short * 3 + TIMING.te_delta)) {
-          instance->state.rx.parser_step = FAAC_SLH_FOUND_PREAMBULA;
-          if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
-            instance->state.frame.data = instance->state.rx.decode_data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+          instance->state.rx.step = FAAC_SLH_FOUND_PREAMBULA;
+          if (instance->state.rx.bit_count == TIMING.frame_bits) {
+            instance->state.frame.data = instance->state.rx.bits;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
             subghz_codec_emit(&instance->state);
           }
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           break;
         } else {
-          instance->state.rx.te_last = duration;
-          instance->state.rx.parser_step = FAAC_SLH_CHECK_DURATION;
+          instance->state.rx.last_us = duration;
+          instance->state.rx.step = FAAC_SLH_CHECK_DURATION;
         }
       } else {
-        instance->state.rx.parser_step = FAAC_SLH_RESET;
+        instance->state.rx.step = FAAC_SLH_RESET;
       }
       break;
     case FAAC_SLH_CHECK_DURATION:
       if (!level) {
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = FAAC_SLH_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->state.rx.step = FAAC_SLH_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = FAAC_SLH_SAVE_DURATION;
+          instance->state.rx.step = FAAC_SLH_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = FAAC_SLH_RESET;
+          instance->state.rx.step = FAAC_SLH_RESET;
         }
       } else {
-        instance->state.rx.parser_step = FAAC_SLH_RESET;
+        instance->state.rx.step = FAAC_SLH_RESET;
       }
       break;
   }

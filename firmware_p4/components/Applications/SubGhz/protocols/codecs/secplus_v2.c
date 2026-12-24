@@ -847,25 +847,25 @@ static void reset(void *context) {
 }
 
 static bool check_packet(subghz_secplus_v2_rx_t *instance) {
-  if (instance->state.rx.decode_count_bit == SECPLUS_V2_86_COUNT_BIT) {
+  if (instance->state.rx.bit_count == SECPLUS_V2_86_COUNT_BIT) {
     /* 86 bit frame: 22 bits of preamble (0x3C | packet id) then 64 bits of payload.
      * The decoder only ever keeps the last 64 bits, the packet id was latched
      * separately once 22 bits had been shifted in. */
-    if ((instance->state.rx.decode_data >> 62) != 1)
+    if ((instance->state.rx.bits >> 62) != 1)
       return false;
     if (instance->packet_id == 0) {
-      instance->secplus_packet_1 = instance->state.rx.decode_data;
+      instance->secplus_packet_1 = instance->state.rx.bits;
       instance->secplus_packet_1_count_bit = SECPLUS_V2_86_COUNT_BIT;
       return false;
     }
     return (instance->packet_id == 1) && (instance->secplus_packet_1 != 0) &&
            (instance->secplus_packet_1_count_bit == SECPLUS_V2_86_COUNT_BIT);
   }
-  if ((instance->state.rx.decode_data & SECPLUS_V2_HEADER_MASK) == SECPLUS_V2_HEADER) {
-    if ((instance->state.rx.decode_data & SECPLUS_V2_PACKET_MASK) == SECPLUS_V2_PACKET_1) {
-      instance->secplus_packet_1 = instance->state.rx.decode_data;
+  if ((instance->state.rx.bits & SECPLUS_V2_HEADER_MASK) == SECPLUS_V2_HEADER) {
+    if ((instance->state.rx.bits & SECPLUS_V2_PACKET_MASK) == SECPLUS_V2_PACKET_1) {
+      instance->secplus_packet_1 = instance->state.rx.bits;
       instance->secplus_packet_1_count_bit = TIMING.frame_bits;
-    } else if (((instance->state.rx.decode_data & SECPLUS_V2_PACKET_MASK) == SECPLUS_V2_PACKET_2) &&
+    } else if (((instance->state.rx.bits & SECPLUS_V2_PACKET_MASK) == SECPLUS_V2_PACKET_2) &&
                (instance->secplus_packet_1) &&
                (instance->secplus_packet_1_count_bit == TIMING.frame_bits)) {
       return true;
@@ -878,16 +878,16 @@ static void feed(void *context, bool level, uint32_t duration) {
   subghz_secplus_v2_rx_t *instance = context;
 
   subghz_manchester_event_t event = SUBGHZ_MANCHESTER_EVENT_RESET;
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case SEC_PLUS_V2_RESET:
       if ((!level) && ((DURATION_DIFF(duration, TIMING.te_long * SECPLUS_V2_SYNC_62) <
                         TIMING.te_delta * SECPLUS_V2_SYNC_62_DELTA) ||
                        (DURATION_DIFF(duration, TIMING.te_long * SECPLUS_V2_SYNC_86) <
                         TIMING.te_delta * SECPLUS_V2_SYNC_86_DELTA))) {
         // Found header Security+ 2.0
-        instance->state.rx.parser_step = SEC_PLUS_V2_DECODER_DATA;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = SEC_PLUS_V2_DECODER_DATA;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         instance->secplus_packet_1 = 0;
         instance->secplus_packet_1_count_bit = 0;
         subghz_manchester_advance(instance->manchester_saved_state,
@@ -911,13 +911,13 @@ static void feed(void *context, bool level, uint32_t duration) {
         } else if (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) {
           event = SUBGHZ_MANCHESTER_EVENT_LONG_LOW;
         } else if (duration >= (TIMING.te_long * 2UL + TIMING.te_delta)) {
-          if ((instance->state.rx.decode_count_bit == TIMING.frame_bits) ||
-              (instance->state.rx.decode_count_bit == SECPLUS_V2_86_COUNT_BIT)) {
-            instance->state.frame.data = instance->state.rx.decode_data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+          if ((instance->state.rx.bit_count == TIMING.frame_bits) ||
+              (instance->state.rx.bit_count == SECPLUS_V2_86_COUNT_BIT)) {
+            instance->state.frame.data = instance->state.rx.bits;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
             if (check_packet(instance)) {
               subghz_codec_emit(&instance->state);
-              instance->state.rx.parser_step = SEC_PLUS_V2_RESET;
+              instance->state.rx.step = SEC_PLUS_V2_RESET;
             }
           }
           if ((instance->secplus_packet_1_count_bit == SECPLUS_V2_86_COUNT_BIT) &&
@@ -928,8 +928,8 @@ static void feed(void *context, bool level, uint32_t duration) {
             instance->secplus_packet_1 = 0;
             instance->secplus_packet_1_count_bit = 0;
           }
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           subghz_manchester_advance(instance->manchester_saved_state,
                                     SUBGHZ_MANCHESTER_EVENT_RESET,
                                     &instance->manchester_saved_state,
@@ -943,7 +943,7 @@ static void feed(void *context, bool level, uint32_t duration) {
                                     &instance->manchester_saved_state,
                                     NULL);
         } else {
-          instance->state.rx.parser_step = SEC_PLUS_V2_RESET;
+          instance->state.rx.step = SEC_PLUS_V2_RESET;
         }
       } else {
         if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
@@ -951,7 +951,7 @@ static void feed(void *context, bool level, uint32_t duration) {
         } else if (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) {
           event = SUBGHZ_MANCHESTER_EVENT_LONG_HIGH;
         } else {
-          instance->state.rx.parser_step = SEC_PLUS_V2_RESET;
+          instance->state.rx.step = SEC_PLUS_V2_RESET;
         }
       }
       if (event != SUBGHZ_MANCHESTER_EVENT_RESET) {
@@ -960,12 +960,12 @@ static void feed(void *context, bool level, uint32_t duration) {
             instance->manchester_saved_state, event, &instance->manchester_saved_state, &data);
 
         if (data_ok) {
-          instance->state.rx.decode_data = (instance->state.rx.decode_data << 1) | data;
-          instance->state.rx.decode_count_bit++;
+          instance->state.rx.bits = (instance->state.rx.bits << 1) | data;
+          instance->state.rx.bit_count++;
           // the 86 bit frame drops its preamble off the top of the accumulator,
           // so remember the packet id while it is still there
-          if (instance->state.rx.decode_count_bit == SECPLUS_V2_86_PREAMBLE_BIT) {
-            instance->packet_id = (uint8_t)(instance->state.rx.decode_data & 0x03);
+          if (instance->state.rx.bit_count == SECPLUS_V2_86_PREAMBLE_BIT) {
+            instance->packet_id = (uint8_t)(instance->state.rx.bits & 0x03);
           }
         }
       }

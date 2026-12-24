@@ -85,59 +85,59 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
   // 180001556C = 00011000000000000000000 1010101010110110 0
   // 180001334A = 00011000000000000000000 1001100110100101 0
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case TREADMILL37_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 20) < TIMING.te_delta * 4)) {
         // Found GAP
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.parser_step = TREADMILL37_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.step = TREADMILL37_SAVE_DURATION;
       }
       break;
     case TREADMILL37_SAVE_DURATION:
       if (level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = TREADMILL37_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = TREADMILL37_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = TREADMILL37_RESET;
+        instance->rx.step = TREADMILL37_RESET;
       }
       break;
     case TREADMILL37_CHECK_DURATION:
       if (!level) {
-        // Bit 0 is short and long timing = 300us HIGH (te_last) and 900us LOW
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        // Bit 0 is short and long timing = 300us HIGH and 900us LOW
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = TREADMILL37_SAVE_DURATION;
-          // Bit 1 is long and short timing = 900us HIGH (te_last) and 300us LOW
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->rx.step = TREADMILL37_SAVE_DURATION;
+          // Bit 1 is long and short timing = 900us HIGH and 300us LOW
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = TREADMILL37_SAVE_DURATION;
+          instance->rx.step = TREADMILL37_SAVE_DURATION;
         } else if (
             // End of the key
             DURATION_DIFF(duration, TIMING.te_short * 20) < TIMING.te_delta * 4) {
           // Found next GAP and add bit 0 or 1 (only bit 0 was found on the remotes)
-          if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta)) {
+          if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta)) {
             subghz_bits_add_bit(&instance->rx, 0);
           }
-          if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta)) {
+          if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta)) {
             subghz_bits_add_bit(&instance->rx, 1);
           }
           // If got 37 bits key reading is finished
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+          if (instance->rx.bit_count == TIMING.frame_bits) {
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
             subghz_codec_emit(instance);
           }
-          instance->rx.decode_data = 0;
-          instance->rx.decode_count_bit = 0;
-          instance->rx.parser_step = TREADMILL37_RESET;
+          instance->rx.bits = 0;
+          instance->rx.bit_count = 0;
+          instance->rx.step = TREADMILL37_RESET;
         } else {
-          instance->rx.parser_step = TREADMILL37_RESET;
+          instance->rx.step = TREADMILL37_RESET;
         }
       } else {
-        instance->rx.parser_step = TREADMILL37_RESET;
+        instance->rx.step = TREADMILL37_RESET;
       }
       break;
   }

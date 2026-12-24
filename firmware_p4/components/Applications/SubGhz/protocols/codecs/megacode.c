@@ -110,33 +110,33 @@ static bool build_waveform(void *context) {
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_megacode_rx_t *instance = context;
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case MEGA_CODE_RESET:
       if ((!level) &&
           (DURATION_DIFF(duration, TIMING.te_short * 13) < TIMING.te_delta * 17)) { // 10..16ms
         // Found header MegaCode
-        instance->state.rx.parser_step = MEGA_CODE_FOUND_START_BIT;
+        instance->state.rx.step = MEGA_CODE_FOUND_START_BIT;
       }
       break;
     case MEGA_CODE_FOUND_START_BIT:
       if (level && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
         // Found start bit MegaCode
-        instance->state.rx.parser_step = MEGA_CODE_SAVE_DURATION;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = MEGA_CODE_SAVE_DURATION;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         subghz_bits_add_bit(&instance->state.rx, 1);
         instance->last_bit = 1;
       } else {
-        instance->state.rx.parser_step = MEGA_CODE_RESET;
+        instance->state.rx.step = MEGA_CODE_RESET;
       }
       break;
     case MEGA_CODE_SAVE_DURATION:
       if (!level) { // save interval
         if (duration >= (TIMING.te_short * 10)) {
-          instance->state.rx.parser_step = MEGA_CODE_RESET;
-          if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
-            instance->state.frame.data = instance->state.rx.decode_data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+          instance->state.rx.step = MEGA_CODE_RESET;
+          if (instance->state.rx.bit_count == TIMING.frame_bits) {
+            instance->state.frame.data = instance->state.rx.bits;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
             subghz_codec_emit(&instance->state);
           }
@@ -144,33 +144,33 @@ static void feed(void *context, bool level, uint32_t duration) {
         }
 
         if (!instance->last_bit) {
-          instance->state.rx.te_last = duration - TIMING.te_short * 3;
+          instance->state.rx.last_us = duration - TIMING.te_short * 3;
         } else {
-          instance->state.rx.te_last = duration;
+          instance->state.rx.last_us = duration;
         }
-        instance->state.rx.parser_step = MEGA_CODE_CHECK_DURATION;
+        instance->state.rx.step = MEGA_CODE_CHECK_DURATION;
       } else {
-        instance->state.rx.parser_step = MEGA_CODE_RESET;
+        instance->state.rx.step = MEGA_CODE_RESET;
       }
       break;
     case MEGA_CODE_CHECK_DURATION:
       if (level) {
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short * 5) <
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short * 5) <
              TIMING.te_delta * 5) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
           instance->last_bit = 1;
-          instance->state.rx.parser_step = MEGA_CODE_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short * 2) <
+          instance->state.rx.step = MEGA_CODE_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short * 2) <
                     TIMING.te_delta * 2) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
           instance->last_bit = 0;
-          instance->state.rx.parser_step = MEGA_CODE_SAVE_DURATION;
+          instance->state.rx.step = MEGA_CODE_SAVE_DURATION;
         } else
-          instance->state.rx.parser_step = MEGA_CODE_RESET;
+          instance->state.rx.step = MEGA_CODE_RESET;
       } else {
-        instance->state.rx.parser_step = MEGA_CODE_RESET;
+        instance->state.rx.step = MEGA_CODE_RESET;
       }
       break;
   }

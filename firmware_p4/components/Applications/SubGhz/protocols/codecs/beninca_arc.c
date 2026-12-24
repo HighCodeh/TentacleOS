@@ -290,59 +290,59 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_beninca_arc_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case BENINCA_ARC_DECODER_START:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_long * 16) < TIMING.te_delta * 15)) {
         // GAP (9300 +- 2325 us) found switch to next state
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
-        instance->state.rx.parser_step = BENINCA_ARC_DECODER_HIGH_LEVEL;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
+        instance->state.rx.step = BENINCA_ARC_DECODER_HIGH_LEVEL;
         break;
       }
       // No GAP so stay in current state
       break;
     case BENINCA_ARC_DECODER_HIGH_LEVEL:
       if (level) {
-        instance->state.rx.te_last = duration;
-        instance->state.rx.parser_step = BENINCA_ARC_DECODER_LOW_LEVEL;
+        instance->state.rx.last_us = duration;
+        instance->state.rx.step = BENINCA_ARC_DECODER_LOW_LEVEL;
         // Check if we have collected enough bits
-        if ((instance->state.rx.decode_count_bit == (TIMING.frame_bits / 2)) &&
-            (instance->state.rx.decode_data != 0)) {
+        if ((instance->state.rx.bit_count == (TIMING.frame_bits / 2)) &&
+            (instance->state.rx.bits != 0)) {
           // Half data captured 64 bits
-          instance->state.frame.data = instance->state.rx.decode_data;
-          instance->state.rx.decode_data = 0;
-        } else if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
+          instance->state.frame.data = instance->state.rx.bits;
+          instance->state.rx.bits = 0;
+        } else if (instance->state.rx.bit_count == TIMING.frame_bits) {
           // Full data captured 128 bits
-          instance->state.frame.data_2 = instance->state.rx.decode_data;
-          instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
-          instance->state.rx.parser_step = BENINCA_ARC_DECODER_START;
+          instance->state.frame.data_2 = instance->state.rx.bits;
+          instance->state.frame.data_count_bit = instance->state.rx.bit_count;
+          instance->state.rx.step = BENINCA_ARC_DECODER_START;
 
           subghz_codec_emit(&instance->state);
 
           break;
         }
       } else {
-        instance->state.rx.parser_step = BENINCA_ARC_DECODER_START;
+        instance->state.rx.step = BENINCA_ARC_DECODER_START;
       }
       break;
     case BENINCA_ARC_DECODER_LOW_LEVEL:
       if (!level) {
-        // Bit 1 is short and long timing = 300us HIGH (te_last) and 600us LOW
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        // Bit 1 is short and long timing = 300us HIGH and 600us LOW
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = BENINCA_ARC_DECODER_HIGH_LEVEL;
-          // Bit 0 is long and short timing = 600us HIGH (te_last) and 300us LOW
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->state.rx.step = BENINCA_ARC_DECODER_HIGH_LEVEL;
+          // Bit 0 is long and short timing = 600us HIGH and 300us LOW
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = BENINCA_ARC_DECODER_HIGH_LEVEL;
+          instance->state.rx.step = BENINCA_ARC_DECODER_HIGH_LEVEL;
         } else {
-          instance->state.rx.parser_step = BENINCA_ARC_DECODER_START;
+          instance->state.rx.step = BENINCA_ARC_DECODER_START;
         }
         break;
       } else {
-        instance->state.rx.parser_step = BENINCA_ARC_DECODER_START;
+        instance->state.rx.step = BENINCA_ARC_DECODER_START;
         break;
       }
   }
@@ -400,7 +400,7 @@ static void describe(void *context, subghz_text_t *output) {
 static void init_rx(void *context, subghz_keys_t *keys) {
   subghz_beninca_arc_rx_t *instance = context;
   instance->keystore = keys;
-  instance->state.rx.parser_step = BENINCA_ARC_DECODER_START;
+  instance->state.rx.step = BENINCA_ARC_DECODER_START;
 }
 
 static void init_tx(void *context, subghz_keys_t *keys) {

@@ -160,63 +160,62 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
   // out as 0x9467688A, 0x9467708A, 0x9467628A and 0x9467648A. Files saved by an older
   // build hold whichever of the two was received.
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case NORD_ICE_RESET:
       if ((!level) && is_gap(duration)) {
         // Found GAP
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.parser_step = NORD_ICE_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.step = NORD_ICE_SAVE_DURATION;
       }
       break;
     case NORD_ICE_SAVE_DURATION:
       if (level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = NORD_ICE_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = NORD_ICE_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = NORD_ICE_RESET;
+        instance->rx.step = NORD_ICE_RESET;
       }
       break;
     case NORD_ICE_CHECK_DURATION:
       if (!level) {
-        // Bit 0 is short and long timing = 270us HIGH (te_last) and 760us LOW
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        // Bit 0 is short and long timing = 270us HIGH and 760us LOW
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = NORD_ICE_SAVE_DURATION;
-          // Bit 1 is long and short timing = 760us HIGH (te_last) and 270us LOW
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->rx.step = NORD_ICE_SAVE_DURATION;
+          // Bit 1 is long and short timing = 760us HIGH and 270us LOW
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = NORD_ICE_SAVE_DURATION;
+          instance->rx.step = NORD_ICE_SAVE_DURATION;
         } else if (
             // End of the key
             is_gap(duration)) {
           // Found next GAP, the last bit is left with its HIGH half only
-          if (DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) {
+          if (DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) {
             subghz_bits_add_bit(&instance->rx, 0);
-          } else if (DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) {
+          } else if (DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) {
             subghz_bits_add_bit(&instance->rx, 1);
           }
           // If got 33 bits key reading is finished
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
-            // Drop the flag before the hash is taken off decode_data, so the two frames
-            // of a pair come out as one entry in the read list instead of two
-            instance->rx.decode_data &= ~NORD_ICE_FRAME_FLAG;
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+          if (instance->rx.bit_count == TIMING.frame_bits) {
+            // Both halves of a pair should produce the same reading.
+            instance->rx.bits &= ~NORD_ICE_FRAME_FLAG;
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
             subghz_codec_emit(instance);
           }
           // This gap opens the next frame too - the pair goes out back to back, so
           // going back to Reset here would throw away every second frame
-          instance->rx.decode_data = 0;
-          instance->rx.decode_count_bit = 0;
-          instance->rx.parser_step = NORD_ICE_SAVE_DURATION;
+          instance->rx.bits = 0;
+          instance->rx.bit_count = 0;
+          instance->rx.step = NORD_ICE_SAVE_DURATION;
         } else {
-          instance->rx.parser_step = NORD_ICE_RESET;
+          instance->rx.step = NORD_ICE_RESET;
         }
       } else {
-        instance->rx.parser_step = NORD_ICE_RESET;
+        instance->rx.step = NORD_ICE_RESET;
       }
       break;
   }

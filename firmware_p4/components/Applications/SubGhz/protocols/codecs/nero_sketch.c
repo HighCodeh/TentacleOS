@@ -77,11 +77,11 @@ static bool build_waveform(void *context) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_nero_sketch_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case NERO_SKETCH_RESET:
       if ((level) && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
-        instance->state.rx.parser_step = NERO_SKETCH_CHECK_PREAMBULA;
-        instance->state.rx.te_last = duration;
+        instance->state.rx.step = NERO_SKETCH_CHECK_PREAMBULA;
+        instance->state.rx.last_us = duration;
         instance->header_count = 0;
       }
       break;
@@ -89,68 +89,68 @@ static void feed(void *context, bool level, uint32_t duration) {
       if (level) {
         if ((DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) ||
             (DURATION_DIFF(duration, TIMING.te_short * 4) < TIMING.te_delta)) {
-          instance->state.rx.te_last = duration;
+          instance->state.rx.last_us = duration;
         } else {
-          instance->state.rx.parser_step = NERO_SKETCH_RESET;
+          instance->state.rx.step = NERO_SKETCH_RESET;
         }
       } else if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
-        if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) {
+        if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) {
           // Found header
           instance->header_count++;
           break;
-        } else if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short * 4) <
+        } else if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short * 4) <
                    TIMING.te_delta) {
           // Found start bit
           if (instance->header_count > 40) {
-            instance->state.rx.parser_step = NERO_SKETCH_SAVE_DURATION;
-            instance->state.rx.decode_data = 0;
-            instance->state.rx.decode_count_bit = 0;
+            instance->state.rx.step = NERO_SKETCH_SAVE_DURATION;
+            instance->state.rx.bits = 0;
+            instance->state.rx.bit_count = 0;
           } else {
-            instance->state.rx.parser_step = NERO_SKETCH_RESET;
+            instance->state.rx.step = NERO_SKETCH_RESET;
           }
         } else {
-          instance->state.rx.parser_step = NERO_SKETCH_RESET;
+          instance->state.rx.step = NERO_SKETCH_RESET;
         }
       } else {
-        instance->state.rx.parser_step = NERO_SKETCH_RESET;
+        instance->state.rx.step = NERO_SKETCH_RESET;
       }
       break;
     case NERO_SKETCH_SAVE_DURATION:
       if (level) {
         if (duration >= (TIMING.te_short * 2 + TIMING.te_delta * 2)) {
           // Found stop bit
-          instance->state.rx.parser_step = NERO_SKETCH_RESET;
-          if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
-            instance->state.frame.data = instance->state.rx.decode_data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+          instance->state.rx.step = NERO_SKETCH_RESET;
+          if (instance->state.rx.bit_count == TIMING.frame_bits) {
+            instance->state.frame.data = instance->state.rx.bits;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
             subghz_codec_emit(&instance->state);
           }
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           break;
         } else {
-          instance->state.rx.te_last = duration;
-          instance->state.rx.parser_step = NERO_SKETCH_CHECK_DURATION;
+          instance->state.rx.last_us = duration;
+          instance->state.rx.step = NERO_SKETCH_CHECK_DURATION;
         }
       } else {
-        instance->state.rx.parser_step = NERO_SKETCH_RESET;
+        instance->state.rx.step = NERO_SKETCH_RESET;
       }
       break;
     case NERO_SKETCH_CHECK_DURATION:
       if (!level) {
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = NERO_SKETCH_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->state.rx.step = NERO_SKETCH_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = NERO_SKETCH_SAVE_DURATION;
+          instance->state.rx.step = NERO_SKETCH_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = NERO_SKETCH_RESET;
+          instance->state.rx.step = NERO_SKETCH_RESET;
         }
       } else {
-        instance->state.rx.parser_step = NERO_SKETCH_RESET;
+        instance->state.rx.step = NERO_SKETCH_RESET;
       }
       break;
   }

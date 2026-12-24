@@ -96,19 +96,19 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 
 static void reset(void *context) {
   subghz_legrand_rx_t *instance = context;
-  instance->state.rx.parser_step = LEGRAND_RESET;
+  instance->state.rx.step = LEGRAND_RESET;
   instance->last_data = 0;
 }
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_legrand_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case LEGRAND_RESET:
       if (!level && DURATION_DIFF(duration, TIMING.te_short * 16) < TIMING.te_delta * 8) {
-        instance->state.rx.parser_step = LEGRAND_FIRST_BIT;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = LEGRAND_FIRST_BIT;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         instance->state.te = 0;
       }
       break;
@@ -124,36 +124,36 @@ static void feed(void *context, bool level, uint32_t duration) {
           instance->state.te += duration / 3 * 4; // short low that is part of sync, then long high
         }
 
-        if (instance->state.rx.decode_count_bit > 0) {
+        if (instance->state.rx.bit_count > 0) {
           // advance to the next step if either short or long is found
-          instance->state.rx.parser_step = LEGRAND_SAVE_DURATION;
+          instance->state.rx.step = LEGRAND_SAVE_DURATION;
           break;
         }
       }
 
-      instance->state.rx.parser_step = LEGRAND_RESET;
+      instance->state.rx.step = LEGRAND_RESET;
       break;
     case LEGRAND_SAVE_DURATION:
       if (!level) {
-        instance->state.rx.te_last = duration;
+        instance->state.rx.last_us = duration;
         instance->state.te += duration;
-        instance->state.rx.parser_step = LEGRAND_CHECK_DURATION;
+        instance->state.rx.step = LEGRAND_CHECK_DURATION;
         break;
       }
 
-      instance->state.rx.parser_step = LEGRAND_RESET;
+      instance->state.rx.step = LEGRAND_RESET;
       break;
     case LEGRAND_CHECK_DURATION:
       if (level) {
         uint8_t found = 0;
 
-        if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta * 3 &&
+        if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta * 3 &&
             DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
           found = 1;
           subghz_bits_add_bit(&instance->state.rx, 0);
         }
 
-        if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta &&
+        if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta &&
             DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 3) {
           found = 1;
           subghz_bits_add_bit(&instance->state.rx, 1);
@@ -162,28 +162,28 @@ static void feed(void *context, bool level, uint32_t duration) {
         if (found) {
           instance->state.te += duration;
 
-          if (instance->state.rx.decode_count_bit < TIMING.frame_bits) {
-            instance->state.rx.parser_step = LEGRAND_SAVE_DURATION;
+          if (instance->state.rx.bit_count < TIMING.frame_bits) {
+            instance->state.rx.step = LEGRAND_SAVE_DURATION;
             break;
           }
 
           // enough bits for a packet found, save it only if there was a previous packet
           // with the same data
-          if (instance->last_data && (instance->last_data == instance->state.rx.decode_data)) {
-            instance->state.te /= instance->state.rx.decode_count_bit * 4;
+          if (instance->last_data && (instance->last_data == instance->state.rx.bits)) {
+            instance->state.te /= instance->state.rx.bit_count * 4;
 
-            instance->state.frame.data = instance->state.rx.decode_data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+            instance->state.frame.data = instance->state.rx.bits;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
             subghz_codec_emit(&instance->state);
           }
-          instance->last_data = instance->state.rx.decode_data;
+          instance->last_data = instance->state.rx.bits;
           // fallthrough to reset, the next bit is expected to be a sync
           // it also takes care of resetting the decoder state
         }
       }
 
-      instance->state.rx.parser_step = LEGRAND_RESET;
+      instance->state.rx.step = LEGRAND_RESET;
       break;
   }
 }

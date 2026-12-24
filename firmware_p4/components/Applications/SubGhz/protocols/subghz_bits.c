@@ -23,8 +23,8 @@
 static const char *TAG __attribute__((unused)) = "SUBGHZ_BITS";
 
 void subghz_bits_add_bit(subghz_parser_t *decoder, uint8_t bit) {
-  decoder->decode_data = decoder->decode_data << 1 | bit;
-  decoder->decode_count_bit++;
+  decoder->bits = decoder->bits << 1 | bit;
+  decoder->bit_count++;
 }
 
 uint64_t subghz_bits_reverse_key(uint64_t key, uint8_t bit_count) {
@@ -162,7 +162,7 @@ bool subghz_manchester_advance(subghz_manchester_state_t state,
 
 void subghz_manchester_encoder_reset(subghz_manchester_encoder_state_t *state) {
   SUBGHZ_REQUIRE(state);
-  state->step = 0;
+  state->phase = 0;
 }
 
 bool subghz_manchester_encoder_advance(subghz_manchester_encoder_state_t *state,
@@ -172,23 +172,23 @@ bool subghz_manchester_encoder_advance(subghz_manchester_encoder_state_t *state,
   SUBGHZ_REQUIRE(result);
 
   bool advance = false;
-  switch (state->step) {
+  switch (state->phase) {
     case 0:
-      state->prev_bit = curr_bit;
-      if (state->prev_bit) {
+      state->previous_bit = curr_bit;
+      if (state->previous_bit) {
         *result = SUBGHZ_MANCHESTER_ENCODER_RESULT_SHORT_LOW;
       } else {
         *result = SUBGHZ_MANCHESTER_ENCODER_RESULT_SHORT_HIGH;
       }
-      state->step = 1;
+      state->phase = 1;
       advance = true;
       break;
     case 1:
-      *result = (state->prev_bit << 1) + curr_bit;
-      if (curr_bit == state->prev_bit) {
-        state->step = 2;
+      *result = (state->previous_bit << 1) + curr_bit;
+      if (curr_bit == state->previous_bit) {
+        state->phase = 2;
       } else {
-        state->prev_bit = curr_bit;
+        state->previous_bit = curr_bit;
         advance = true;
       }
       break;
@@ -198,8 +198,8 @@ bool subghz_manchester_encoder_advance(subghz_manchester_encoder_state_t *state,
       } else {
         *result = SUBGHZ_MANCHESTER_ENCODER_RESULT_SHORT_HIGH;
       }
-      state->prev_bit = curr_bit;
-      state->step = 1;
+      state->previous_bit = curr_bit;
+      state->phase = 1;
       advance = true;
       break;
     default:
@@ -213,7 +213,7 @@ subghz_manchester_encoder_result_t
 subghz_manchester_encoder_finish(subghz_manchester_encoder_state_t *state) {
   SUBGHZ_REQUIRE(state);
 
-  state->step = 0;
+  state->phase = 0;
 
-  return (state->prev_bit << 1) + state->prev_bit;
+  return (state->previous_bit << 1) + state->previous_bit;
 }

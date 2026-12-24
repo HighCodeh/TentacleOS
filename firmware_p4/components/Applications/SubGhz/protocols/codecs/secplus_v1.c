@@ -270,13 +270,13 @@ static void decode(subghz_secplus_v1_rx_t *instance) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_secplus_v1_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case SEC_PLUS_V1_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 120) < TIMING.te_delta * 120)) {
         // Found header Security+ 1.0
-        instance->state.rx.parser_step = SEC_PLUS_V1_SEARCH_START_BIT;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = SEC_PLUS_V1_SEARCH_START_BIT;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         instance->packet_accepted = 0;
         memset(instance->data_array, 0, sizeof(instance->data_array));
       }
@@ -285,27 +285,27 @@ static void feed(void *context, bool level, uint32_t duration) {
       if (level) {
         if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
           instance->base_packet_index = SECPLUS_V1_PACKET_1_INDEX_BASE;
-          instance->data_array[instance->state.rx.decode_count_bit + instance->base_packet_index] =
+          instance->data_array[instance->state.rx.bit_count + instance->base_packet_index] =
               SECPLUS_V1_BIT_0;
-          instance->state.rx.decode_count_bit++;
-          instance->state.rx.parser_step = SEC_PLUS_V1_SAVE_DURATION;
+          instance->state.rx.bit_count++;
+          instance->state.rx.step = SEC_PLUS_V1_SAVE_DURATION;
         } else if (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) {
           instance->base_packet_index = SECPLUS_V1_PACKET_2_INDEX_BASE;
-          instance->data_array[instance->state.rx.decode_count_bit + instance->base_packet_index] =
+          instance->data_array[instance->state.rx.bit_count + instance->base_packet_index] =
               SECPLUS_V1_BIT_2;
-          instance->state.rx.decode_count_bit++;
-          instance->state.rx.parser_step = SEC_PLUS_V1_SAVE_DURATION;
+          instance->state.rx.bit_count++;
+          instance->state.rx.step = SEC_PLUS_V1_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = SEC_PLUS_V1_RESET;
+          instance->state.rx.step = SEC_PLUS_V1_RESET;
         }
       } else {
-        instance->state.rx.parser_step = SEC_PLUS_V1_RESET;
+        instance->state.rx.step = SEC_PLUS_V1_RESET;
       }
       break;
     case SEC_PLUS_V1_SAVE_DURATION:
       if (!level) { // save interval
         if (DURATION_DIFF(duration, TIMING.te_short * 120) < TIMING.te_delta * 120) {
-          if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
+          if (instance->state.rx.bit_count == TIMING.frame_bits) {
             if (instance->base_packet_index == SECPLUS_V1_PACKET_1_INDEX_BASE)
               instance->packet_accepted |= SECPLUS_V1_PACKET_1_ACCEPTED;
             if (instance->base_packet_index == SECPLUS_V1_PACKET_2_INDEX_BASE)
@@ -316,47 +316,47 @@ static void feed(void *context, bool level, uint32_t duration) {
               decode(instance);
 
               subghz_codec_emit(&instance->state);
-              instance->state.rx.parser_step = SEC_PLUS_V1_RESET;
+              instance->state.rx.step = SEC_PLUS_V1_RESET;
             }
           }
-          instance->state.rx.parser_step = SEC_PLUS_V1_SEARCH_START_BIT;
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.step = SEC_PLUS_V1_SEARCH_START_BIT;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
         } else {
-          instance->state.rx.te_last = duration;
-          instance->state.rx.parser_step = SEC_PLUS_V1_DECODER_DATA;
+          instance->state.rx.last_us = duration;
+          instance->state.rx.step = SEC_PLUS_V1_DECODER_DATA;
         }
       } else {
-        instance->state.rx.parser_step = SEC_PLUS_V1_RESET;
+        instance->state.rx.step = SEC_PLUS_V1_RESET;
       }
       break;
     case SEC_PLUS_V1_DECODER_DATA:
-      if (level && (instance->state.rx.decode_count_bit <= TIMING.frame_bits)) {
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short * 3) <
+      if (level && (instance->state.rx.bit_count <= TIMING.frame_bits)) {
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short * 3) <
              TIMING.te_delta * 3) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
-          instance->data_array[instance->state.rx.decode_count_bit + instance->base_packet_index] =
+          instance->data_array[instance->state.rx.bit_count + instance->base_packet_index] =
               SECPLUS_V1_BIT_0;
-          instance->state.rx.decode_count_bit++;
-          instance->state.rx.parser_step = SEC_PLUS_V1_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short * 2) <
+          instance->state.rx.bit_count++;
+          instance->state.rx.step = SEC_PLUS_V1_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short * 2) <
                     TIMING.te_delta * 2) &&
                    (DURATION_DIFF(duration, TIMING.te_short * 2) < TIMING.te_delta * 2)) {
-          instance->data_array[instance->state.rx.decode_count_bit + instance->base_packet_index] =
+          instance->data_array[instance->state.rx.bit_count + instance->base_packet_index] =
               SECPLUS_V1_BIT_1;
-          instance->state.rx.decode_count_bit++;
-          instance->state.rx.parser_step = SEC_PLUS_V1_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+          instance->state.rx.bit_count++;
+          instance->state.rx.step = SEC_PLUS_V1_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short * 3) < TIMING.te_delta * 3)) {
-          instance->data_array[instance->state.rx.decode_count_bit + instance->base_packet_index] =
+          instance->data_array[instance->state.rx.bit_count + instance->base_packet_index] =
               SECPLUS_V1_BIT_2;
-          instance->state.rx.decode_count_bit++;
-          instance->state.rx.parser_step = SEC_PLUS_V1_SAVE_DURATION;
+          instance->state.rx.bit_count++;
+          instance->state.rx.step = SEC_PLUS_V1_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = SEC_PLUS_V1_RESET;
+          instance->state.rx.step = SEC_PLUS_V1_RESET;
         }
       } else {
-        instance->state.rx.parser_step = SEC_PLUS_V1_RESET;
+        instance->state.rx.step = SEC_PLUS_V1_RESET;
       }
       break;
   }
@@ -422,13 +422,12 @@ static void describe(void *context, subghz_text_t *output) {
                            instance->state.frame.cnt,
                            instance->state.frame.btn);
   } else {
-    // id = fixed / 27;
     instance->state.frame.serial = fixed / 27;
     if (instance->state.frame.btn == 1) {
       subghz_text_cat_printf(output, " Btn:left\r\n");
     } else if (instance->state.frame.btn == 0) {
       subghz_text_cat_printf(output, " Btn:middle\r\n");
-    } else if (instance->state.frame.btn == 2) { //-V547
+    } else if (instance->state.frame.btn == 2) {
       subghz_text_cat_printf(output, " Btn:right\r\n");
     }
 

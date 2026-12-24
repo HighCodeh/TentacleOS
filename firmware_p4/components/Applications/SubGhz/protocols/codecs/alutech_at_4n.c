@@ -466,85 +466,85 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_alutech_at_4n_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case ALUTECH_AT_4N_RESET:
       if ((level) && DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
-        instance->state.rx.parser_step = ALUTECH_AT_4N_CHECK_PREAMBULA;
+        instance->state.rx.step = ALUTECH_AT_4N_CHECK_PREAMBULA;
         instance->header_count++;
       }
       break;
     case ALUTECH_AT_4N_CHECK_PREAMBULA:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
-        instance->state.rx.parser_step = ALUTECH_AT_4N_RESET;
+        instance->state.rx.step = ALUTECH_AT_4N_RESET;
         break;
       }
       if ((instance->header_count > 9) &&
           (DURATION_DIFF(duration, TIMING.te_short * 10) < TIMING.te_delta * 10)) {
         // Found header
-        instance->state.rx.parser_step = ALUTECH_AT_4N_SAVE_DURATION;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = ALUTECH_AT_4N_SAVE_DURATION;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
       } else {
-        instance->state.rx.parser_step = ALUTECH_AT_4N_RESET;
+        instance->state.rx.step = ALUTECH_AT_4N_RESET;
         instance->header_count = 0;
       }
       break;
     case ALUTECH_AT_4N_SAVE_DURATION:
       if (level) {
-        instance->state.rx.te_last = duration;
-        instance->state.rx.parser_step = ALUTECH_AT_4N_CHECK_DURATION;
+        instance->state.rx.last_us = duration;
+        instance->state.rx.step = ALUTECH_AT_4N_CHECK_DURATION;
       }
       break;
     case ALUTECH_AT_4N_CHECK_DURATION:
       if (!level) {
         if (duration >= ((uint32_t)TIMING.te_short * 2 + TIMING.te_delta)) {
           // add last bit
-          if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) {
+          if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) {
             subghz_bits_add_bit(&instance->state.rx, 1);
-          } else if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) <
+          } else if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) <
                      TIMING.te_delta * 2) {
             subghz_bits_add_bit(&instance->state.rx, 0);
           }
 
           // Found end TX
-          instance->state.rx.parser_step = ALUTECH_AT_4N_RESET;
-          if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
+          instance->state.rx.step = ALUTECH_AT_4N_RESET;
+          if (instance->state.rx.bit_count == TIMING.frame_bits) {
             if (instance->state.frame.data != instance->state.frame.data_2) {
               instance->state.frame.data = instance->state.frame.data_2;
 
-              instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
-              instance->crc = instance->state.rx.decode_data;
+              instance->state.frame.data_count_bit = instance->state.rx.bit_count;
+              instance->crc = instance->state.rx.bits;
 
               subghz_codec_emit(&instance->state);
             }
-            instance->state.rx.decode_data = 0;
-            instance->state.rx.decode_count_bit = 0;
+            instance->state.rx.bits = 0;
+            instance->state.rx.bit_count = 0;
             instance->header_count = 0;
           }
           break;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 2)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          if (instance->state.rx.decode_count_bit == 64) {
-            instance->state.frame.data_2 = instance->state.rx.decode_data;
-            instance->state.rx.decode_data = 0;
+          if (instance->state.rx.bit_count == 64) {
+            instance->state.frame.data_2 = instance->state.rx.bits;
+            instance->state.rx.bits = 0;
           }
-          instance->state.rx.parser_step = ALUTECH_AT_4N_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) <
+          instance->state.rx.step = ALUTECH_AT_4N_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) <
                     TIMING.te_delta * 2) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          if (instance->state.rx.decode_count_bit == 64) {
-            instance->state.frame.data_2 = instance->state.rx.decode_data;
-            instance->state.rx.decode_data = 0;
+          if (instance->state.rx.bit_count == 64) {
+            instance->state.frame.data_2 = instance->state.rx.bits;
+            instance->state.rx.bits = 0;
           }
-          instance->state.rx.parser_step = ALUTECH_AT_4N_SAVE_DURATION;
+          instance->state.rx.step = ALUTECH_AT_4N_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = ALUTECH_AT_4N_RESET;
+          instance->state.rx.step = ALUTECH_AT_4N_RESET;
           instance->header_count = 0;
         }
       } else {
-        instance->state.rx.parser_step = ALUTECH_AT_4N_RESET;
+        instance->state.rx.step = ALUTECH_AT_4N_RESET;
         instance->header_count = 0;
       }
       break;

@@ -124,7 +124,7 @@ static uint8_t hamming(uint8_t nibble) {
 
 static void reset(void *context) {
   subghz_nero_radio_rx_t *instance = context;
-  instance->state.rx.parser_step = 0;
+  instance->state.rx.step = 0;
   instance->norm_id_ok = false;
 }
 
@@ -377,7 +377,7 @@ static bool dyn_add_bit(subghz_nero_radio_rx_t *instance, bool bit) {
     if (word == NERO_RADIO_DYN_SYNC_WORDS + NERO_RADIO_DYN_DATA_WORDS - 1) {
       instance->dyn_last = i;
     } else {
-      instance->state.rx.decode_data = (instance->state.rx.decode_data << 6) | i;
+      instance->state.rx.bits = (instance->state.rx.bits << 6) | i;
     }
     return true;
   }
@@ -417,7 +417,7 @@ static bool norm_add_bit(subghz_nero_radio_rx_t *instance, bool bit) {
     if (hamming(nibble) != (instance->norm_word & 0x7F))
       continue;
     if (pos < NERO_RADIO_NORM_TAIL_START) {
-      instance->state.rx.decode_data = (instance->state.rx.decode_data << 4) | nibble;
+      instance->state.rx.bits = (instance->state.rx.bits << 4) | nibble;
     } else {
       instance->norm_tail = (instance->norm_tail << 4) | nibble;
     }
@@ -429,11 +429,11 @@ static bool norm_add_bit(subghz_nero_radio_rx_t *instance, bool bit) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_nero_radio_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case NERO_RADIO_RESET:
       if ((level) && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
-        instance->state.rx.parser_step = NERO_RADIO_CHECK_PREAMBULA;
-        instance->state.rx.te_last = duration;
+        instance->state.rx.step = NERO_RADIO_CHECK_PREAMBULA;
+        instance->state.rx.last_us = duration;
         instance->header_count = 0;
       }
       break;
@@ -442,66 +442,66 @@ static void feed(void *context, bool level, uint32_t duration) {
         if ((DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) ||
             (DURATION_DIFF(duration, TIMING.te_short * 4) < TIMING.te_delta) ||
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
-          instance->state.rx.te_last = duration;
+          instance->state.rx.last_us = duration;
         } else {
-          instance->state.rx.parser_step = NERO_RADIO_RESET;
+          instance->state.rx.step = NERO_RADIO_RESET;
         }
       } else if ((DURATION_DIFF(duration, 1240) < 200) &&
-                 (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta)) {
+                 (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta)) {
         // Found dynamic format sync
         if (instance->header_count > 25) {
-          instance->state.rx.parser_step = NERO_RADIO_DYN_DATA;
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.step = NERO_RADIO_DYN_DATA;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           instance->dyn_bit = 0;
           instance->dyn_word = 0;
           instance->dyn_trail = 0;
         } else {
-          instance->state.rx.parser_step = NERO_RADIO_RESET;
+          instance->state.rx.step = NERO_RADIO_RESET;
         }
       } else if ((DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) &&
-                 (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+                 (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                  (instance->header_count >= NERO_RADIO_NORM_ID_PREAM - 3)) {
         // Found normal rolling id block sync, 1250 us high follows
-        instance->state.rx.parser_step = NERO_RADIO_NORM_ID_SYNC;
+        instance->state.rx.step = NERO_RADIO_NORM_ID_SYNC;
       } else if ((DURATION_DIFF(duration, 830) < 120) &&
-                 (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+                 (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                  (instance->header_count > 40)) {
         // Found normal rolling start
-        instance->state.rx.parser_step = NERO_RADIO_NORM_DATA;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = NERO_RADIO_NORM_DATA;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         instance->dyn_bit = 0;
         instance->norm_word = 0;
         instance->norm_tail = 0;
       } else if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
-        if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) {
+        if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) {
           // Found header
           instance->header_count++;
           break;
-        } else if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short * 4) <
+        } else if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short * 4) <
                    TIMING.te_delta) {
           // Found start bit
           if (instance->header_count > 40) {
-            instance->state.rx.parser_step = NERO_RADIO_SAVE_DURATION;
-            instance->state.rx.decode_data = 0;
-            instance->state.rx.decode_count_bit = 0;
+            instance->state.rx.step = NERO_RADIO_SAVE_DURATION;
+            instance->state.rx.bits = 0;
+            instance->state.rx.bit_count = 0;
           } else {
-            instance->state.rx.parser_step = NERO_RADIO_RESET;
+            instance->state.rx.step = NERO_RADIO_RESET;
           }
         } else {
-          instance->state.rx.parser_step = NERO_RADIO_RESET;
+          instance->state.rx.step = NERO_RADIO_RESET;
         }
       } else {
-        instance->state.rx.parser_step = NERO_RADIO_RESET;
+        instance->state.rx.step = NERO_RADIO_RESET;
       }
       break;
     case NERO_RADIO_SAVE_DURATION:
       if (level) {
-        instance->state.rx.te_last = duration;
-        instance->state.rx.parser_step = NERO_RADIO_CHECK_DURATION;
+        instance->state.rx.last_us = duration;
+        instance->state.rx.step = NERO_RADIO_CHECK_DURATION;
       } else {
-        instance->state.rx.parser_step = NERO_RADIO_RESET;
+        instance->state.rx.step = NERO_RADIO_RESET;
       }
       break;
     case NERO_RADIO_CHECK_DURATION:
@@ -509,36 +509,36 @@ static void feed(void *context, bool level, uint32_t duration) {
         // Data lows are 200/400 us, frames end with 1.0..1.3 ms or a longer gap
         if (duration >= ((uint32_t)900)) {
           // Found stop bit
-          if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) {
+          if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) {
             subghz_bits_add_bit(&instance->state.rx, 0);
-          } else if (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) {
+          } else if (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) {
             subghz_bits_add_bit(&instance->state.rx, 1);
           }
-          instance->state.rx.parser_step = NERO_RADIO_RESET;
-          if ((instance->state.rx.decode_count_bit == TIMING.frame_bits) ||
-              (instance->state.rx.decode_count_bit == TIMING.frame_bits + 1)) {
-            instance->state.frame.data = instance->state.rx.decode_data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+          instance->state.rx.step = NERO_RADIO_RESET;
+          if ((instance->state.rx.bit_count == TIMING.frame_bits) ||
+              (instance->state.rx.bit_count == TIMING.frame_bits + 1)) {
+            instance->state.frame.data = instance->state.rx.bits;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
             subghz_codec_emit(&instance->state);
           }
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
-          instance->state.rx.parser_step = NERO_RADIO_RESET; //-V1048
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
+          instance->state.rx.step = NERO_RADIO_RESET; //-V1048
           break;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = NERO_RADIO_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->state.rx.step = NERO_RADIO_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = NERO_RADIO_SAVE_DURATION;
+          instance->state.rx.step = NERO_RADIO_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = NERO_RADIO_RESET;
+          instance->state.rx.step = NERO_RADIO_RESET;
         }
       } else {
-        instance->state.rx.parser_step = NERO_RADIO_RESET;
+        instance->state.rx.step = NERO_RADIO_RESET;
       }
       break;
     case NERO_RADIO_DYN_DATA:
@@ -549,27 +549,27 @@ static void feed(void *context, bool level, uint32_t duration) {
           valid = dyn_add_bit(instance, false);
         }
         if (valid) {
-          instance->state.frame.data = instance->state.rx.decode_data;
+          instance->state.frame.data = instance->state.rx.bits;
           uint32_t trail_len = instance->dyn_bit - NERO_RADIO_DYN_FRAME_BITS;
           instance->state.frame.data_2 = ((uint64_t)trail_len << 24) |
                                          ((uint32_t)instance->dyn_trail << 8) | instance->dyn_last;
           instance->state.frame.data_count_bit = NERO_RADIO_DYN_COUNT_BIT;
-          instance->state.rx.decode_count_bit = NERO_RADIO_DYN_COUNT_BIT;
+          instance->state.rx.bit_count = NERO_RADIO_DYN_COUNT_BIT;
 
           subghz_codec_emit(&instance->state);
         }
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
-        instance->state.rx.parser_step = NERO_RADIO_RESET;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
+        instance->state.rx.step = NERO_RADIO_RESET;
       } else {
         uint32_t count = (duration + NERO_RADIO_DYN_TE / 2) / NERO_RADIO_DYN_TE;
         if ((count == 0) || (count > 7)) {
-          instance->state.rx.parser_step = NERO_RADIO_RESET;
+          instance->state.rx.step = NERO_RADIO_RESET;
           break;
         }
         for (uint32_t i = 0; i < count; i++) {
           if (!dyn_add_bit(instance, level)) {
-            instance->state.rx.parser_step = NERO_RADIO_RESET;
+            instance->state.rx.step = NERO_RADIO_RESET;
             break;
           }
         }
@@ -577,24 +577,24 @@ static void feed(void *context, bool level, uint32_t duration) {
       break;
     case NERO_RADIO_NORM_ID_SYNC:
       if (level && (DURATION_DIFF(duration, 1250) < 200)) {
-        instance->state.rx.parser_step = NERO_RADIO_NORM_ID;
+        instance->state.rx.step = NERO_RADIO_NORM_ID;
         instance->dyn_bit = 0;
         instance->norm_id = 0;
         instance->norm_id_ok = false;
       } else {
-        instance->state.rx.parser_step = NERO_RADIO_RESET;
+        instance->state.rx.step = NERO_RADIO_RESET;
       }
       break;
     case NERO_RADIO_NORM_ID:
       if (!level && (duration >= 1000)) {
         // Low before the main preamble ends the id block
         instance->norm_id_ok = (instance->dyn_bit == NERO_RADIO_NORM_ID_BITS);
-        instance->state.rx.parser_step = NERO_RADIO_RESET;
+        instance->state.rx.step = NERO_RADIO_RESET;
       } else {
         uint32_t count = (duration + NERO_RADIO_DYN_TE / 2) / NERO_RADIO_DYN_TE;
         instance->dyn_bit += count;
         if ((count == 0) || (count > 7) || (instance->dyn_bit > NERO_RADIO_NORM_ID_BITS)) {
-          instance->state.rx.parser_step = NERO_RADIO_RESET;
+          instance->state.rx.step = NERO_RADIO_RESET;
           break;
         }
         for (uint32_t i = 0; i < count; i++) {
@@ -610,30 +610,30 @@ static void feed(void *context, bool level, uint32_t duration) {
           valid = norm_add_bit(instance, false);
         }
         // The raw tail repeats the last key byte
-        valid = valid && (instance->norm_tail == (instance->state.rx.decode_data & 0xFF));
+        valid = valid && (instance->norm_tail == (instance->state.rx.bits & 0xFF));
         if (valid) {
-          instance->state.frame.data = instance->state.rx.decode_data;
+          instance->state.frame.data = instance->state.rx.bits;
           instance->state.frame.data_2 = (instance->norm_id << 8) | instance->norm_tail;
           instance->state.frame.data_count_bit = NERO_RADIO_NORM_COUNT_BIT;
-          instance->state.rx.decode_count_bit = NERO_RADIO_NORM_COUNT_BIT;
+          instance->state.rx.bit_count = NERO_RADIO_NORM_COUNT_BIT;
 
           subghz_codec_emit(&instance->state);
         }
         instance->norm_id_ok = false;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
-        instance->state.rx.parser_step = NERO_RADIO_RESET;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
+        instance->state.rx.step = NERO_RADIO_RESET;
       } else {
         uint32_t count = (duration + NERO_RADIO_DYN_TE / 2) / NERO_RADIO_DYN_TE;
         if ((count == 0) || (count > 16)) {
           instance->norm_id_ok = false;
-          instance->state.rx.parser_step = NERO_RADIO_RESET;
+          instance->state.rx.step = NERO_RADIO_RESET;
           break;
         }
         for (uint32_t i = 0; i < count; i++) {
           if (!norm_add_bit(instance, level)) {
             instance->norm_id_ok = false;
-            instance->state.rx.parser_step = NERO_RADIO_RESET;
+            instance->state.rx.step = NERO_RADIO_RESET;
             break;
           }
         }

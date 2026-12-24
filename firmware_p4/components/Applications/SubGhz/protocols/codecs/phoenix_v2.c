@@ -162,56 +162,56 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case PHOENIX_V2_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 60) < TIMING.te_delta * 30)) {
-        instance->rx.parser_step = PHOENIX_V2_FOUND_START_BIT;
+        instance->rx.step = PHOENIX_V2_FOUND_START_BIT;
       }
       break;
     case PHOENIX_V2_FOUND_START_BIT:
       if (level && (DURATION_DIFF(duration, (TIMING.te_short * 6)) < TIMING.te_delta * 4)) {
         // Found start bit
-        instance->rx.parser_step = PHOENIX_V2_SAVE_DURATION;
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
+        instance->rx.step = PHOENIX_V2_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
       } else {
-        instance->rx.parser_step = PHOENIX_V2_RESET;
+        instance->rx.step = PHOENIX_V2_RESET;
       }
       break;
     case PHOENIX_V2_SAVE_DURATION:
       if (!level) {
         if (duration >= ((uint32_t)TIMING.te_short * 10 + TIMING.te_delta)) {
-          instance->rx.parser_step = PHOENIX_V2_FOUND_START_BIT;
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+          instance->rx.step = PHOENIX_V2_FOUND_START_BIT;
+          if (instance->rx.bit_count == TIMING.frame_bits) {
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
 
             subghz_codec_emit(instance);
           }
-          instance->rx.decode_data = 0;
-          instance->rx.decode_count_bit = 0;
+          instance->rx.bits = 0;
+          instance->rx.bit_count = 0;
           break;
         } else {
-          instance->rx.te_last = duration;
-          instance->rx.parser_step = PHOENIX_V2_CHECK_DURATION;
+          instance->rx.last_us = duration;
+          instance->rx.step = PHOENIX_V2_CHECK_DURATION;
         }
       }
       break;
     case PHOENIX_V2_CHECK_DURATION:
       if (level) {
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 3)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = PHOENIX_V2_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta * 3) &&
+          instance->rx.step = PHOENIX_V2_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta * 3) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = PHOENIX_V2_SAVE_DURATION;
+          instance->rx.step = PHOENIX_V2_SAVE_DURATION;
         } else {
-          instance->rx.parser_step = PHOENIX_V2_RESET;
+          instance->rx.step = PHOENIX_V2_RESET;
         }
       } else {
-        instance->rx.parser_step = PHOENIX_V2_RESET;
+        instance->rx.step = PHOENIX_V2_RESET;
       }
       break;
   }
@@ -283,7 +283,6 @@ static uint16_t decrypt_counter(uint64_t full_key) {
 static void check_remote_controller(subghz_frame_t *instance) {
   // 2022.08 - @Skorpionm
   // 2025.07 - @xMasterX & @RocketGod-git
-  // Fully supported now, with button switch and add manually
 
   // Key samples
   // Full key example: 0xC63E01B9615720 - after subghz_bits_reverse_key was applied

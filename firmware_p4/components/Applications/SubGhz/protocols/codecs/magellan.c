@@ -112,92 +112,91 @@ static uint8_t crc8(uint8_t *data, size_t len) {
 }
 
 static bool check_crc(subghz_magellan_rx_t *instance) {
-  uint8_t data[3] = {instance->state.rx.decode_data >> 24,
-                     instance->state.rx.decode_data >> 16,
-                     instance->state.rx.decode_data >> 8};
-  return (instance->state.rx.decode_data & 0xFF) == crc8(data, sizeof(data));
+  uint8_t data[3] = {
+      instance->state.rx.bits >> 24, instance->state.rx.bits >> 16, instance->state.rx.bits >> 8};
+  return (instance->state.rx.bits & 0xFF) == crc8(data, sizeof(data));
 }
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_magellan_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case MAGELLAN_RESET:
       if ((level) && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
-        instance->state.rx.parser_step = MAGELLAN_CHECK_PREAMBULA;
-        instance->state.rx.te_last = duration;
+        instance->state.rx.step = MAGELLAN_CHECK_PREAMBULA;
+        instance->state.rx.last_us = duration;
         instance->header_count = 0;
       }
       break;
 
     case MAGELLAN_CHECK_PREAMBULA:
       if (level) {
-        instance->state.rx.te_last = duration;
+        instance->state.rx.last_us = duration;
       } else {
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           // Found header
           instance->header_count++;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 2) &&
                    (instance->header_count > 10)) {
-          instance->state.rx.parser_step = MAGELLAN_FOUND_PREAMBULA;
+          instance->state.rx.step = MAGELLAN_FOUND_PREAMBULA;
         } else {
-          instance->state.rx.parser_step = MAGELLAN_RESET;
+          instance->state.rx.step = MAGELLAN_RESET;
         }
       }
       break;
 
     case MAGELLAN_FOUND_PREAMBULA:
       if (level) {
-        instance->state.rx.te_last = duration;
+        instance->state.rx.last_us = duration;
       } else {
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short * 6) <
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short * 6) <
              TIMING.te_delta * 3) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 2)) {
-          instance->state.rx.parser_step = MAGELLAN_SAVE_DURATION;
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.step = MAGELLAN_SAVE_DURATION;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
         } else {
-          instance->state.rx.parser_step = MAGELLAN_RESET;
+          instance->state.rx.step = MAGELLAN_RESET;
         }
       }
       break;
 
     case MAGELLAN_SAVE_DURATION:
       if (level) {
-        instance->state.rx.te_last = duration;
-        instance->state.rx.parser_step = MAGELLAN_CHECK_DURATION;
+        instance->state.rx.last_us = duration;
+        instance->state.rx.step = MAGELLAN_CHECK_DURATION;
       } else {
-        instance->state.rx.parser_step = MAGELLAN_RESET;
+        instance->state.rx.step = MAGELLAN_RESET;
       }
       break;
 
     case MAGELLAN_CHECK_DURATION:
       if (!level) {
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = MAGELLAN_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->state.rx.step = MAGELLAN_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = MAGELLAN_SAVE_DURATION;
+          instance->state.rx.step = MAGELLAN_SAVE_DURATION;
         } else if (duration >= (TIMING.te_long * 3)) {
           // Found stop bit
-          if ((instance->state.rx.decode_count_bit == TIMING.frame_bits) && check_crc(instance)) {
-            instance->state.frame.data = instance->state.rx.decode_data;
-            instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+          if ((instance->state.rx.bit_count == TIMING.frame_bits) && check_crc(instance)) {
+            instance->state.frame.data = instance->state.rx.bits;
+            instance->state.frame.data_count_bit = instance->state.rx.bit_count;
             subghz_codec_emit(&instance->state);
           }
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
-          instance->state.rx.parser_step = MAGELLAN_RESET;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
+          instance->state.rx.step = MAGELLAN_RESET;
         } else {
-          instance->state.rx.parser_step = MAGELLAN_RESET;
+          instance->state.rx.step = MAGELLAN_RESET;
         }
       } else {
-        instance->state.rx.parser_step = MAGELLAN_RESET;
+        instance->state.rx.step = MAGELLAN_RESET;
       }
       break;
   }

@@ -127,36 +127,36 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void feed(void *context, bool level, volatile uint32_t duration) {
   subghz_codec_state_t *instance = context;
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case HOLLARM_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 12) < TIMING.te_delta * 2)) {
         // Found GAP between parcels
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.parser_step = HOLLARM_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.step = HOLLARM_SAVE_DURATION;
       }
       break;
     case HOLLARM_SAVE_DURATION:
       // Save HIGH level timing for next step
       if (level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = HOLLARM_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = HOLLARM_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = HOLLARM_RESET;
+        instance->rx.step = HOLLARM_RESET;
       }
       break;
     case HOLLARM_CHECK_DURATION:
       if (!level) {
         // Bit 0 is short 200us HIGH + long 1000us LOW timing
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = HOLLARM_SAVE_DURATION;
+          instance->rx.step = HOLLARM_SAVE_DURATION;
           // Bit 1 is short 200us HIGH + short x8 = 1600us LOW timing
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short * 8) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = HOLLARM_SAVE_DURATION;
+          instance->rx.step = HOLLARM_SAVE_DURATION;
         } else if (
             // End of the key
             DURATION_DIFF(duration, TIMING.te_short * 12) < TIMING.te_delta) {
@@ -166,10 +166,10 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
           subghz_bits_add_bit(&instance->rx, 0);
 
           // If got 42 bits key reading is finished
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
+          if (instance->rx.bit_count == TIMING.frame_bits) {
             // Saving with 2bit to the right offset for proper parsing
-            instance->frame.data = (instance->rx.decode_data >> 2);
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+            instance->frame.data = (instance->rx.bits >> 2);
+            instance->frame.data_count_bit = instance->rx.bit_count;
 
             uint8_t bytesum =
                 ((instance->frame.data >> 32) & 0xFF) + ((instance->frame.data >> 24) & 0xFF) +
@@ -179,21 +179,21 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
               // Check if the key is valid by verifying the sum
               instance->frame.data = 0;
               instance->frame.data_count_bit = 0;
-              instance->rx.decode_data = 0;
-              instance->rx.decode_count_bit = 0;
-              instance->rx.parser_step = HOLLARM_RESET;
+              instance->rx.bits = 0;
+              instance->rx.bit_count = 0;
+              instance->rx.step = HOLLARM_RESET;
               break;
             }
             subghz_codec_emit(instance);
           }
-          instance->rx.decode_data = 0;
-          instance->rx.decode_count_bit = 0;
-          instance->rx.parser_step = HOLLARM_RESET;
+          instance->rx.bits = 0;
+          instance->rx.bit_count = 0;
+          instance->rx.step = HOLLARM_RESET;
         } else {
-          instance->rx.parser_step = HOLLARM_RESET;
+          instance->rx.step = HOLLARM_RESET;
         }
       } else {
-        instance->rx.parser_step = HOLLARM_RESET;
+        instance->rx.step = HOLLARM_RESET;
       }
       break;
   }

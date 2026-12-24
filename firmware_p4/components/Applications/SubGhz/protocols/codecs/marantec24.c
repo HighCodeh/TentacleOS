@@ -81,75 +81,61 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
   // Marantec24 Decoder
   // 2024 - @xMasterX (MMX)
 
-  // 2025 update - The protocol is not real marantec,
-  // it comes from chinese remote that pretends to be replica of original marantec, actually it was
-  // a cloner which had some thing written on it, which is uknown, but since its pretentding to be
-  // marantec, it was decided to keep the name of the protocol as marantec24 (24 bits)
-
-  // Key samples
-  // 101011000000010111001000 = AC05C8
-  // 101011000000010111000100 = AC05C4
-  // 101011000000010111001100 = AC05CC
-  // 101011000000010111000000 = AC05C0
-
-  switch (instance->rx.parser_step) {
+  // The reference catalog keeps this name for compatibility with replica remotes.
+  switch (instance->rx.step) {
     case MARANTEC24_RESET:
-      // This window used to be centred on te_long * 9, putting MARANTEC24_GAP_DURATION exactly
-      // MARANTEC24_GAP_DELTA away; DURATION_DIFF compares with '<', so a frame the Flipper
-      // sends itself was rejected. Captured remotes decoded only by falling short of it - the
-      // ones that decode in marantec24_raw.sub run 15118-15188 us, clearing it by 12 us at
-      // worst. Re-centring gives up the old low half, where nothing was ever measured.
+      // Center the strict timing window on the gap emitted by the encoder.
       if ((!level) && (DURATION_DIFF(duration, MARANTEC24_GAP_DURATION) < MARANTEC24_GAP_DELTA)) {
         // Found GAP
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.parser_step = MARANTEC24_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.step = MARANTEC24_SAVE_DURATION;
       }
       break;
     case MARANTEC24_SAVE_DURATION:
       if (level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = MARANTEC24_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = MARANTEC24_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = MARANTEC24_RESET;
+        instance->rx.step = MARANTEC24_RESET;
       }
       break;
     case MARANTEC24_CHECK_DURATION:
       if (!level) {
-        // Bit 0 is long and short x2 timing = 1600us HIGH (te_last) and 2400us LOW
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+        // Bit 0 is long and short x2 timing = 1600us HIGH and 2400us LOW
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_short * 3) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = MARANTEC24_SAVE_DURATION;
-          // Bit 1 is short and long x2 timing = 800us HIGH (te_last) and 3200us LOW
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+          instance->rx.step = MARANTEC24_SAVE_DURATION;
+          // Bit 1 is short and long x2 timing = 800us HIGH and 3200us LOW
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_long * 2) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = MARANTEC24_SAVE_DURATION;
+          instance->rx.step = MARANTEC24_SAVE_DURATION;
         } else if (
             // End of the key
             DURATION_DIFF(duration, MARANTEC24_GAP_DURATION) < MARANTEC24_GAP_DELTA) {
           // Found next GAP and add bit 0 or 1 (only bit 0 was found on the remotes)
-          if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta)) {
+          if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta)) {
             subghz_bits_add_bit(&instance->rx, 0);
           }
-          if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta)) {
+          if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta)) {
             subghz_bits_add_bit(&instance->rx, 1);
           }
           // If got 24 bits key reading is finished
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+          if (instance->rx.bit_count == TIMING.frame_bits) {
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
             subghz_codec_emit(instance);
           }
-          instance->rx.decode_data = 0;
-          instance->rx.decode_count_bit = 0;
-          instance->rx.parser_step = MARANTEC24_RESET;
+          instance->rx.bits = 0;
+          instance->rx.bit_count = 0;
+          instance->rx.step = MARANTEC24_RESET;
         } else {
-          instance->rx.parser_step = MARANTEC24_RESET;
+          instance->rx.step = MARANTEC24_RESET;
         }
       } else {
-        instance->rx.parser_step = MARANTEC24_RESET;
+        instance->rx.step = MARANTEC24_RESET;
       }
       break;
   }

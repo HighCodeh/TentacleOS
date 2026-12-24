@@ -108,7 +108,7 @@ static void remote_controller(subghz_frame_t *instance) {
 
 static void reset(void *context) {
   subghz_revers_rb2_rx_t *instance = context;
-  instance->state.rx.parser_step = REVERS_RB2_RESET;
+  instance->state.rx.step = REVERS_RB2_RESET;
   instance->header_count = 0;
   subghz_manchester_advance(instance->manchester_saved_state,
                             SUBGHZ_MANCHESTER_EVENT_RESET,
@@ -118,34 +118,34 @@ static void reset(void *context) {
 
 static void rx_addbit(void *context, bool data) {
   subghz_revers_rb2_rx_t *instance = context;
-  instance->state.rx.decode_data = (instance->state.rx.decode_data << 1) | data;
-  instance->state.rx.decode_count_bit++;
+  instance->state.rx.bits = (instance->state.rx.bits << 1) | data;
+  instance->state.rx.bit_count++;
 
-  if (instance->state.rx.decode_count_bit >= 65) {
-    instance->state.rx.decode_data = 0;
-    instance->state.rx.decode_count_bit = 0;
+  if (instance->state.rx.bit_count >= 65) {
+    instance->state.rx.bits = 0;
+    instance->state.rx.bit_count = 0;
     return;
   }
 
-  if (instance->state.rx.decode_count_bit < TIMING.frame_bits) {
+  if (instance->state.rx.bit_count < TIMING.frame_bits) {
     return;
   }
 
   // Revers RB2 / RB2M Decoder
   // 02.2025 - @xMasterX (MMX)
 
-  uint16_t preamble = (instance->state.rx.decode_data >> 48) & 0xFF;
-  uint16_t stop_code = (instance->state.rx.decode_data & 0x3FF);
+  uint16_t preamble = (instance->state.rx.bits >> 48) & 0xFF;
+  uint16_t stop_code = (instance->state.rx.bits & 0x3FF);
 
   if (preamble == 0xFF && stop_code == 0x200) {
     // Found header and stop code
-    instance->state.frame.data = instance->state.rx.decode_data;
-    instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+    instance->state.frame.data = instance->state.rx.bits;
+    instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
     subghz_codec_emit(&instance->state);
 
-    instance->state.rx.decode_data = 0;
-    instance->state.rx.decode_count_bit = 0;
+    instance->state.rx.bits = 0;
+    instance->state.rx.bit_count = 0;
     subghz_manchester_advance(instance->manchester_saved_state,
                               SUBGHZ_MANCHESTER_EVENT_RESET,
                               &instance->manchester_saved_state,
@@ -157,12 +157,12 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
   subghz_revers_rb2_rx_t *instance = context;
   subghz_manchester_event_t event = SUBGHZ_MANCHESTER_EVENT_RESET;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case REVERS_RB2_RESET:
       if ((!level) && (DURATION_DIFF(duration, 600) < TIMING.te_delta)) {
-        instance->state.rx.parser_step = REVERS_RB2_HEADER;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = REVERS_RB2_HEADER;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         subghz_manchester_advance(instance->manchester_saved_state,
                                   SUBGHZ_MANCHESTER_EVENT_RESET,
                                   &instance->manchester_saved_state,
@@ -172,33 +172,33 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
     case REVERS_RB2_HEADER:
       if (!level) {
         if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
-          if (instance->state.rx.te_last == 1) {
+          if (instance->state.rx.last_us == 1) {
             instance->header_count++;
           }
-          instance->state.rx.te_last = level;
+          instance->state.rx.last_us = level;
         } else {
           instance->header_count = 0;
-          instance->state.rx.te_last = 0;
-          instance->state.rx.parser_step = REVERS_RB2_RESET;
+          instance->state.rx.last_us = 0;
+          instance->state.rx.step = REVERS_RB2_RESET;
         }
       } else {
         if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
-          if (instance->state.rx.te_last == 0) {
+          if (instance->state.rx.last_us == 0) {
             instance->header_count++;
           }
-          instance->state.rx.te_last = level;
+          instance->state.rx.last_us = level;
         } else {
           instance->header_count = 0;
-          instance->state.rx.te_last = 0;
-          instance->state.rx.parser_step = REVERS_RB2_RESET;
+          instance->state.rx.last_us = 0;
+          instance->state.rx.step = REVERS_RB2_RESET;
         }
       }
 
       if (instance->header_count == 4) {
         instance->header_count = 0;
-        instance->state.rx.decode_data = 0xF;
-        instance->state.rx.decode_count_bit = 4;
-        instance->state.rx.parser_step = REVERS_RB2_DECODER_DATA;
+        instance->state.rx.bits = 0xF;
+        instance->state.rx.bit_count = 4;
+        instance->state.rx.step = REVERS_RB2_DECODER_DATA;
       }
       break;
     case REVERS_RB2_DECODER_DATA:
@@ -208,7 +208,7 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
         } else if (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) {
           event = SUBGHZ_MANCHESTER_EVENT_LONG_LOW;
         } else {
-          instance->state.rx.parser_step = REVERS_RB2_RESET;
+          instance->state.rx.step = REVERS_RB2_RESET;
         }
       } else {
         if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
@@ -216,7 +216,7 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
         } else if (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta) {
           event = SUBGHZ_MANCHESTER_EVENT_LONG_HIGH;
         } else {
-          instance->state.rx.parser_step = REVERS_RB2_RESET;
+          instance->state.rx.step = REVERS_RB2_RESET;
         }
       }
       if (event != SUBGHZ_MANCHESTER_EVENT_RESET) {

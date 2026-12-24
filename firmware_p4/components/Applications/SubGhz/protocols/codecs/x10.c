@@ -71,17 +71,17 @@ typedef enum {
 
 static void reset(void *context) {
   subghz_codec_state_t *instance = context;
-  instance->rx.decode_data = 0;
-  instance->rx.decode_count_bit = 0;
-  instance->rx.parser_step = X10_RESET;
+  instance->rx.bits = 0;
+  instance->rx.bit_count = 0;
+  instance->rx.step = X10_RESET;
 }
 
 static bool validate(void *context) {
   subghz_codec_state_t *instance = context;
   subghz_parser_t *decoder = &instance->rx;
-  uint64_t data = decoder->decode_data;
+  uint64_t data = decoder->bits;
 
-  return decoder->decode_count_bit >= TIMING.frame_bits &&
+  return decoder->bit_count >= TIMING.frame_bits &&
          ((((data >> 24) ^ (data >> 16)) & 0xFF) == 0xFF) &&
          ((((data >> 8) ^ (data)) & 0xFF) == 0xFF);
 }
@@ -89,17 +89,17 @@ static bool validate(void *context) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_codec_state_t *instance = context;
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case X10_RESET:
       if ((level) && (DURATION_DIFF(duration, TIMING.te_short * 16) < TIMING.te_delta * 7)) {
-        instance->rx.parser_step = X10_FOUND_PREAMBULA;
+        instance->rx.step = X10_FOUND_PREAMBULA;
       }
       break;
     case X10_FOUND_PREAMBULA:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 8) < TIMING.te_delta * 5)) {
-        instance->rx.parser_step = X10_SAVE_DURATION;
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
+        instance->rx.step = X10_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
       } else {
         reset(context);
       }
@@ -107,18 +107,18 @@ static void feed(void *context, bool level, uint32_t duration) {
     case X10_SAVE_DURATION:
       if (level) {
         if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
-            instance->rx.parser_step = X10_RESET;
+          if (instance->rx.bit_count == TIMING.frame_bits) {
+            instance->rx.step = X10_RESET;
             if (validate(context)) {
-              instance->frame.data = instance->rx.decode_data;
-              instance->frame.data_count_bit = instance->rx.decode_count_bit;
+              instance->frame.data = instance->rx.bits;
+              instance->frame.data_count_bit = instance->rx.bit_count;
 
               subghz_codec_emit(instance);
             }
             reset(context);
           } else {
-            instance->rx.te_last = duration;
-            instance->rx.parser_step = X10_CHECK_DURATION;
+            instance->rx.last_us = duration;
+            instance->rx.step = X10_CHECK_DURATION;
           }
         } else {
           reset(context);
@@ -129,14 +129,14 @@ static void feed(void *context, bool level, uint32_t duration) {
       break;
     case X10_CHECK_DURATION:
       if (!level) {
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = X10_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+          instance->rx.step = X10_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 2)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = X10_SAVE_DURATION;
+          instance->rx.step = X10_SAVE_DURATION;
         } else {
           reset(context);
         }

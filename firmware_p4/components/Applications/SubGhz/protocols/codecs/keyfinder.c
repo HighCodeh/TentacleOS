@@ -90,71 +90,71 @@ static void feed(void *context, bool level, volatile uint32_t duration) {
   // GREEN -  C396F D = 11000011100101101111 1101
   // BLUE -   C396F C = 11000011100101101111 1100
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case KEY_FINDER_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 10) < TIMING.te_delta * 5)) {
         // Found GAP
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
-        instance->state.rx.parser_step = KEY_FINDER_SAVE_DURATION;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
+        instance->state.rx.step = KEY_FINDER_SAVE_DURATION;
       }
       break;
     case KEY_FINDER_SAVE_DURATION:
-      if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
+      if (instance->state.rx.bit_count == TIMING.frame_bits) {
         if ((level) && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           instance->end_count++;
           if (instance->end_count == 4) {
-            instance->state.rx.parser_step = KEY_FINDER_FINISH;
+            instance->state.rx.step = KEY_FINDER_FINISH;
             instance->end_count = 0;
           }
         } else if ((!level) && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           break;
         } else {
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           instance->end_count = 0;
-          instance->state.rx.parser_step = KEY_FINDER_RESET;
+          instance->state.rx.step = KEY_FINDER_RESET;
         }
         break;
       }
 
       if (level) {
-        instance->state.rx.te_last = duration;
-        instance->state.rx.parser_step = KEY_FINDER_CHECK_DURATION;
+        instance->state.rx.last_us = duration;
+        instance->state.rx.step = KEY_FINDER_CHECK_DURATION;
       } else {
-        instance->state.rx.parser_step = KEY_FINDER_RESET;
+        instance->state.rx.step = KEY_FINDER_RESET;
       }
       break;
     case KEY_FINDER_CHECK_DURATION:
       if (!level) {
-        // Bit 1 is short and long timing = 400us HIGH (te_last) and 1200us LOW
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        // Bit 1 is short and long timing = 400us HIGH and 1200us LOW
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = KEY_FINDER_SAVE_DURATION;
-          // Bit 0 is long and short timing = 1200us HIGH (te_last) and 400us LOW
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+          instance->state.rx.step = KEY_FINDER_SAVE_DURATION;
+          // Bit 0 is long and short timing = 1200us HIGH and 400us LOW
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = KEY_FINDER_SAVE_DURATION;
+          instance->state.rx.step = KEY_FINDER_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = KEY_FINDER_RESET;
+          instance->state.rx.step = KEY_FINDER_RESET;
         }
       } else {
-        instance->state.rx.parser_step = KEY_FINDER_RESET;
+        instance->state.rx.step = KEY_FINDER_RESET;
       }
       break;
     case KEY_FINDER_FINISH:
       // If got 24 bits key reading is finished
-      if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
-        instance->state.frame.data = instance->state.rx.decode_data;
-        instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+      if (instance->state.rx.bit_count == TIMING.frame_bits) {
+        instance->state.frame.data = instance->state.rx.bits;
+        instance->state.frame.data_count_bit = instance->state.rx.bit_count;
         subghz_codec_emit(&instance->state);
       }
-      instance->state.rx.decode_data = 0;
-      instance->state.rx.decode_count_bit = 0;
+      instance->state.rx.bits = 0;
+      instance->state.rx.bit_count = 0;
       instance->end_count = 0;
-      instance->state.rx.parser_step = KEY_FINDER_RESET;
+      instance->state.rx.step = KEY_FINDER_RESET;
       break;
   }
 }

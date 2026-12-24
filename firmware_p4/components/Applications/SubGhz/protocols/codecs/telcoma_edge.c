@@ -49,8 +49,8 @@ typedef struct {
 
 static void reset(void *context) {
   subghz_telcoma_edge_rx_t *instance = context;
-  instance->state.rx.decode_data = 0;
-  instance->state.rx.decode_count_bit = 0;
+  instance->state.rx.bits = 0;
+  instance->state.rx.bit_count = 0;
   instance->half_pending = false;
 }
 
@@ -99,10 +99,10 @@ static void feed(void *context, bool level, uint32_t duration) {
      * both to a canonical 32-bit key (drop the extra trailing bit on 33-bit
      * frames) so data/count stay uniform; the channel then lives in the low
      * bits. The encoder reverses this exactly (see get_upload). */
-    uint32_t count = instance->state.rx.decode_count_bit;
+    uint32_t count = instance->state.rx.bit_count;
     if (count == 32 || count == 33) {
-      uint32_t key = (count == 33) ? (uint32_t)(instance->state.rx.decode_data >> 1)
-                                   : (uint32_t)instance->state.rx.decode_data;
+      uint32_t key = (count == 33) ? (uint32_t)(instance->state.rx.bits >> 1)
+                                   : (uint32_t)instance->state.rx.bits;
       /* Reject noise/partial frames: a valid frame starts with 0xFF. */
       if ((key >> 24) == 0xFF) {
         instance->state.frame.data = key;
@@ -110,8 +110,8 @@ static void feed(void *context, bool level, uint32_t duration) {
         subghz_codec_emit(&instance->state);
       }
     }
-    instance->state.rx.decode_data = 0;
-    instance->state.rx.decode_count_bit = 0;
+    instance->state.rx.bits = 0;
+    instance->state.rx.bit_count = 0;
     instance->half_pending = false;
   }
 }

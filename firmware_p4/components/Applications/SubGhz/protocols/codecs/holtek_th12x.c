@@ -107,78 +107,78 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 
 static void reset(void *context) {
   subghz_holtek_th12x_rx_t *instance = context;
-  instance->state.rx.parser_step = HOLTEK_HT12_X_RESET;
+  instance->state.rx.step = HOLTEK_HT12_X_RESET;
   instance->last_data = 0;
 }
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_holtek_th12x_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case HOLTEK_HT12_X_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 28) < TIMING.te_delta * 20)) {
         // 18720 us old max value
         // 12960 us corrected max value
 
-        instance->state.rx.parser_step = HOLTEK_HT12_X_FOUND_START_BIT;
+        instance->state.rx.step = HOLTEK_HT12_X_FOUND_START_BIT;
       }
       break;
     case HOLTEK_HT12_X_FOUND_START_BIT:
       if ((level) && (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
         // Found StartBit
-        instance->state.rx.parser_step = HOLTEK_HT12_X_SAVE_DURATION;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = HOLTEK_HT12_X_SAVE_DURATION;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         instance->state.te = duration;
       } else {
-        instance->state.rx.parser_step = HOLTEK_HT12_X_RESET;
+        instance->state.rx.step = HOLTEK_HT12_X_RESET;
       }
       break;
     case HOLTEK_HT12_X_SAVE_DURATION:
 
       if (!level) {
         if (duration >= ((uint32_t)TIMING.te_short * 10 + TIMING.te_delta)) {
-          if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
-            if ((instance->last_data == instance->state.rx.decode_data) && instance->last_data) {
-              instance->state.te /= (instance->state.rx.decode_count_bit * 3 + 1);
+          if (instance->state.rx.bit_count == TIMING.frame_bits) {
+            if ((instance->last_data == instance->state.rx.bits) && instance->last_data) {
+              instance->state.te /= (instance->state.rx.bit_count * 3 + 1);
 
-              instance->state.frame.data = instance->state.rx.decode_data;
-              instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+              instance->state.frame.data = instance->state.rx.bits;
+              instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
               subghz_codec_emit(&instance->state);
             }
-            instance->last_data = instance->state.rx.decode_data;
+            instance->last_data = instance->state.rx.bits;
           }
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           instance->state.te = 0;
-          instance->state.rx.parser_step = HOLTEK_HT12_X_FOUND_START_BIT;
+          instance->state.rx.step = HOLTEK_HT12_X_FOUND_START_BIT;
           break;
         } else {
-          instance->state.rx.te_last = duration;
+          instance->state.rx.last_us = duration;
           instance->state.te += duration;
-          instance->state.rx.parser_step = HOLTEK_HT12_X_CHECK_DURATION;
+          instance->state.rx.step = HOLTEK_HT12_X_CHECK_DURATION;
         }
       } else {
-        instance->state.rx.parser_step = HOLTEK_HT12_X_RESET;
+        instance->state.rx.step = HOLTEK_HT12_X_RESET;
       }
       break;
     case HOLTEK_HT12_X_CHECK_DURATION:
       if (level) {
         instance->state.te += duration;
-        if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta * 2) &&
+        if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta * 2) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = HOLTEK_HT12_X_SAVE_DURATION;
-        } else if ((DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+          instance->state.rx.step = HOLTEK_HT12_X_SAVE_DURATION;
+        } else if ((DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 2)) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = HOLTEK_HT12_X_SAVE_DURATION;
+          instance->state.rx.step = HOLTEK_HT12_X_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = HOLTEK_HT12_X_RESET;
+          instance->state.rx.step = HOLTEK_HT12_X_RESET;
         }
       } else {
-        instance->state.rx.parser_step = HOLTEK_HT12_X_RESET;
+        instance->state.rx.step = HOLTEK_HT12_X_RESET;
       }
       break;
   }

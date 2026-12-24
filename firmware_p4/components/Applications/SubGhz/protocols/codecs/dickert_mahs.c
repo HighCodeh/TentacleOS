@@ -140,25 +140,25 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_dickert_mahs_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case DICKERT_MAHS_RESET:
       // Check if done
-      if (instance->state.rx.decode_count_bit >= TIMING.frame_bits) {
+      if (instance->state.rx.bit_count >= TIMING.frame_bits) {
         instance->state.frame.serial = 0x0;
         instance->state.frame.btn = 0x0;
 
-        instance->state.frame.data = instance->state.rx.decode_data;
-        instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+        instance->state.frame.data = instance->state.rx.bits;
+        instance->state.frame.data_count_bit = instance->state.rx.bit_count;
 
         subghz_codec_emit(&instance->state);
 
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
       }
 
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_long * 50) < TIMING.te_delta * 70)) {
         // Found header DICKERT_MAHS 44k us
-        instance->state.rx.parser_step = DICKERT_MAHS_INITIAL;
+        instance->state.rx.step = DICKERT_MAHS_INITIAL;
       }
       break;
     case DICKERT_MAHS_INITIAL:
@@ -166,11 +166,11 @@ static void feed(void *context, bool level, uint32_t duration) {
         break;
       } else if (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta) {
         // Found start bit DICKERT_MAHS
-        instance->state.rx.parser_step = DICKERT_MAHS_RECORDING;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = DICKERT_MAHS_RECORDING;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
       } else {
-        instance->state.rx.parser_step = DICKERT_MAHS_RESET;
+        instance->state.rx.step = DICKERT_MAHS_RESET;
       }
       break;
     case DICKERT_MAHS_RECORDING:
@@ -190,12 +190,12 @@ static void feed(void *context, bool level, uint32_t duration) {
             instance->tmp_cnt = 0;
           } else {
             instance->tmp_cnt = 0;
-            instance->state.rx.parser_step = DICKERT_MAHS_RESET;
+            instance->state.rx.step = DICKERT_MAHS_RESET;
           }
         }
       } else {
         instance->tmp_cnt = 0;
-        instance->state.rx.parser_step = DICKERT_MAHS_RESET;
+        instance->state.rx.step = DICKERT_MAHS_RESET;
       }
 
       break;

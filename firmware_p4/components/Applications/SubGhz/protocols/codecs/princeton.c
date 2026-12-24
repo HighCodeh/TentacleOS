@@ -170,19 +170,19 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 
 static void reset(void *context) {
   subghz_princeton_rx_t *instance = context;
-  instance->state.rx.parser_step = PRINCETON_RESET;
+  instance->state.rx.step = PRINCETON_RESET;
   instance->last_data = 0;
 }
 
 static void feed(void *context, bool level, uint32_t duration) {
   subghz_princeton_rx_t *instance = context;
 
-  switch (instance->state.rx.parser_step) {
+  switch (instance->state.rx.step) {
     case PRINCETON_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_short * 36) < TIMING.te_delta * 36)) {
-        instance->state.rx.parser_step = PRINCETON_SAVE_DURATION;
-        instance->state.rx.decode_data = 0;
-        instance->state.rx.decode_count_bit = 0;
+        instance->state.rx.step = PRINCETON_SAVE_DURATION;
+        instance->state.rx.bits = 0;
+        instance->state.rx.bit_count = 0;
         instance->state.te = 0;
         instance->guard_time = PRINCETON_DEFAULT_GUARD;
       }
@@ -190,21 +190,21 @@ static void feed(void *context, bool level, uint32_t duration) {
     case PRINCETON_SAVE_DURATION:
 
       if (level) {
-        instance->state.rx.te_last = duration;
+        instance->state.rx.last_us = duration;
         instance->state.te += duration;
-        instance->state.rx.parser_step = PRINCETON_CHECK_DURATION;
+        instance->state.rx.step = PRINCETON_CHECK_DURATION;
       }
       break;
     case PRINCETON_CHECK_DURATION:
       if (!level) {
         if (duration >= ((uint32_t)TIMING.te_long * 2)) {
-          instance->state.rx.parser_step = PRINCETON_SAVE_DURATION;
-          if (instance->state.rx.decode_count_bit == TIMING.frame_bits) {
-            if ((instance->last_data == instance->state.rx.decode_data) && instance->last_data) {
-              instance->state.te /= (instance->state.rx.decode_count_bit * 4 + 1);
+          instance->state.rx.step = PRINCETON_SAVE_DURATION;
+          if (instance->state.rx.bit_count == TIMING.frame_bits) {
+            if ((instance->last_data == instance->state.rx.bits) && instance->last_data) {
+              instance->state.te /= (instance->state.rx.bit_count * 4 + 1);
 
-              instance->state.frame.data = instance->state.rx.decode_data;
-              instance->state.frame.data_count_bit = instance->state.rx.decode_count_bit;
+              instance->state.frame.data = instance->state.rx.bits;
+              instance->state.frame.data_count_bit = instance->state.rx.bit_count;
               instance->guard_time = roundf((float)duration / instance->state.te);
               // Guard Time value should be between 15 -> 72 otherwise default value will be used
               if ((instance->guard_time < 15) || (instance->guard_time > 72)) {
@@ -213,10 +213,10 @@ static void feed(void *context, bool level, uint32_t duration) {
 
               subghz_codec_emit(&instance->state);
             }
-            instance->last_data = instance->state.rx.decode_data;
+            instance->last_data = instance->state.rx.bits;
           }
-          instance->state.rx.decode_data = 0;
-          instance->state.rx.decode_count_bit = 0;
+          instance->state.rx.bits = 0;
+          instance->state.rx.bit_count = 0;
           instance->state.te = 0;
           break;
         }
@@ -224,29 +224,29 @@ static void feed(void *context, bool level, uint32_t duration) {
         instance->state.te += duration;
 
         bool zero_match =
-            (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+            (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta * 3);
         bool one_match =
-            (DURATION_DIFF(instance->state.rx.te_last, TIMING.te_long) < TIMING.te_delta * 3) &&
+            (DURATION_DIFF(instance->state.rx.last_us, TIMING.te_long) < TIMING.te_delta * 3) &&
             (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta);
         if (zero_match && one_match) {
           /* Highboy local adaptation: overlapping windows must not always select zero.
            * Keep both original timing bounds and require at least 3:2 pulse contrast;
            * near-equal pulses remain ambiguous and reset the frame. */
-          zero_match = (uint64_t)duration * 2 >= (uint64_t)instance->state.rx.te_last * 3;
-          one_match = (uint64_t)instance->state.rx.te_last * 2 >= (uint64_t)duration * 3;
+          zero_match = (uint64_t)duration * 2 >= (uint64_t)instance->state.rx.last_us * 3;
+          one_match = (uint64_t)instance->state.rx.last_us * 2 >= (uint64_t)duration * 3;
         }
         if (zero_match) {
           subghz_bits_add_bit(&instance->state.rx, 0);
-          instance->state.rx.parser_step = PRINCETON_SAVE_DURATION;
+          instance->state.rx.step = PRINCETON_SAVE_DURATION;
         } else if (one_match) {
           subghz_bits_add_bit(&instance->state.rx, 1);
-          instance->state.rx.parser_step = PRINCETON_SAVE_DURATION;
+          instance->state.rx.step = PRINCETON_SAVE_DURATION;
         } else {
-          instance->state.rx.parser_step = PRINCETON_RESET;
+          instance->state.rx.step = PRINCETON_RESET;
         }
       } else {
-        instance->state.rx.parser_step = PRINCETON_RESET;
+        instance->state.rx.step = PRINCETON_RESET;
       }
       break;
   }

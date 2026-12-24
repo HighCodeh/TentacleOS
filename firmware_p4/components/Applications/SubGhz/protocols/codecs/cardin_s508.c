@@ -127,8 +127,8 @@ static void rx_add_bit(subghz_cardin_s508_rx_t *instance, bool bit) {
   instance->state.frame.data_2 = hi;
   instance->state.frame.data_count_bit = CARDIN_S508_PAYLOAD_BITS;
   /* keep the decoder block in sync for hashing */
-  instance->state.rx.decode_data = lo;
-  instance->state.rx.decode_count_bit = CARDIN_S508_PAYLOAD_BITS;
+  instance->state.rx.bits = lo;
+  instance->state.rx.bit_count = CARDIN_S508_PAYLOAD_BITS;
   subghz_codec_emit(&instance->state);
   /* ready to catch the next repeat of the same press */
   instance->sync_locked = false;

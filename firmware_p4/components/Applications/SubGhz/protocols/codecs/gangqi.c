@@ -122,59 +122,59 @@ static esp_err_t prepare(void *context, subghz_fields_t *fields) {
 static void feed(void *context, bool level, volatile uint32_t duration) {
   subghz_codec_state_t *instance = context;
 
-  switch (instance->rx.parser_step) {
+  switch (instance->rx.step) {
     case GANG_QI_RESET:
       if ((!level) && (DURATION_DIFF(duration, TIMING.te_long * 2) < TIMING.te_delta * 3)) {
         // Found GAP
-        instance->rx.decode_data = 0;
-        instance->rx.decode_count_bit = 0;
-        instance->rx.parser_step = GANG_QI_SAVE_DURATION;
+        instance->rx.bits = 0;
+        instance->rx.bit_count = 0;
+        instance->rx.step = GANG_QI_SAVE_DURATION;
       }
       break;
     case GANG_QI_SAVE_DURATION:
       if (level) {
-        instance->rx.te_last = duration;
-        instance->rx.parser_step = GANG_QI_CHECK_DURATION;
+        instance->rx.last_us = duration;
+        instance->rx.step = GANG_QI_CHECK_DURATION;
       } else {
-        instance->rx.parser_step = GANG_QI_RESET;
+        instance->rx.step = GANG_QI_RESET;
       }
       break;
     case GANG_QI_CHECK_DURATION:
       if (!level) {
         // Bit 0 is short and long timing
-        if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta) &&
+        if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta) &&
             (DURATION_DIFF(duration, TIMING.te_long) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 0);
-          instance->rx.parser_step = GANG_QI_SAVE_DURATION;
+          instance->rx.step = GANG_QI_SAVE_DURATION;
           // Bit 1 is long and short timing
-        } else if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta) &&
+        } else if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta) &&
                    (DURATION_DIFF(duration, TIMING.te_short) < TIMING.te_delta)) {
           subghz_bits_add_bit(&instance->rx, 1);
-          instance->rx.parser_step = GANG_QI_SAVE_DURATION;
+          instance->rx.step = GANG_QI_SAVE_DURATION;
         } else if (
             // End of the key
             (DURATION_DIFF(duration, TIMING.te_long * 2) < TIMING.te_delta * 3)) {
           // Found next GAP and add bit 0 or 1 (only bit 0 was found on the remotes)
-          if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_short) < TIMING.te_delta)) {
+          if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_short) < TIMING.te_delta)) {
             subghz_bits_add_bit(&instance->rx, 0);
           }
-          if ((DURATION_DIFF(instance->rx.te_last, TIMING.te_long) < TIMING.te_delta)) {
+          if ((DURATION_DIFF(instance->rx.last_us, TIMING.te_long) < TIMING.te_delta)) {
             subghz_bits_add_bit(&instance->rx, 1);
           }
           // If got 34 bits key reading is finished
-          if (instance->rx.decode_count_bit == TIMING.frame_bits) {
-            instance->frame.data = instance->rx.decode_data;
-            instance->frame.data_count_bit = instance->rx.decode_count_bit;
+          if (instance->rx.bit_count == TIMING.frame_bits) {
+            instance->frame.data = instance->rx.bits;
+            instance->frame.data_count_bit = instance->rx.bit_count;
             subghz_codec_emit(instance);
           }
-          instance->rx.decode_data = 0;
-          instance->rx.decode_count_bit = 0;
-          instance->rx.parser_step = GANG_QI_RESET;
+          instance->rx.bits = 0;
+          instance->rx.bit_count = 0;
+          instance->rx.step = GANG_QI_RESET;
         } else {
-          instance->rx.parser_step = GANG_QI_RESET;
+          instance->rx.step = GANG_QI_RESET;
         }
       } else {
-        instance->rx.parser_step = GANG_QI_RESET;
+        instance->rx.step = GANG_QI_RESET;
       }
       break;
   }
