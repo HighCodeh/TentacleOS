@@ -632,8 +632,9 @@ frames and preserves the [pulse ambiguity rule](codecs.md#princeton-pulse-ambigu
 
 Console tests retain the `subghz_keeloq` cipher diagnostics.
 Native KeeLoq RX/TX uses the protocol module and shared key reader.
-See the codec document for asset requirements, catalog, memory bounds and current
-rolling-counter persistence limitations.
+See the [codec credits](codecs.md#credits) for the origins of the registry codecs
+and separate diagnostics. The same document covers asset requirements, the catalog,
+memory bounds and current rolling-counter persistence limitations.
 
 Run `python3 tools/highboy/test_subghz.py` for hardware-free serializer, codec and
 replay regressions. Physical reception and transmission remain to be validated.

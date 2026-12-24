@@ -14,7 +14,9 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 // Protocol logic adapted from RogueMaster / Flipper Zero contributors (GPLv3).
-// See docs/SubGhz/codecs.md and codecs/LICENSE for provenance and local changes.
+// Upstream 4670a4cbe84a, lib/subghz/blocks and lib/toolbox.
+// Modified for TentacleOS on 2026-12-23 and 2026-12-24.
+// See docs/SubGhz/codecs.md#credits and codecs/LICENSE.
 
 #ifndef SUBGHZ_BITS_H
 #define SUBGHZ_BITS_H

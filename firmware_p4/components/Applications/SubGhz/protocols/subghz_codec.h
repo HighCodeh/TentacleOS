@@ -13,6 +13,10 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
+// Frame and timing fields adapted from RogueMaster / Flipper Zero contributors (GPLv3).
+// Upstream 4670a4cbe84a, lib/subghz/blocks/generic.h and const.h.
+// Modified for TentacleOS on 2026-12-23. See docs/SubGhz/codecs.md#credits and codecs/LICENSE.
+
 #ifndef SUBGHZ_CODEC_H
 #define SUBGHZ_CODEC_H
 

@@ -13,7 +13,6 @@ GNU General Public License for more details.
 
 You should have received a copy of the GNU General Public License
 along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
-
 -->
 
 # Sub-GHz protocol codecs
@@ -29,14 +28,52 @@ skips BinRAW so an unrecognized capture still falls back to RAW.
 
 ## Credits
 
-The protocol algorithms and Manchester helpers are derived from
-[RogueMaster and the Flipper Zero firmware contributors](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/subghz),
-revision `4670a4cbe84a6e540eaaec5f9f943bfa8fee048a` (paths `lib/subghz` and
-`lib/toolbox`). Credit belongs to those projects and the original protocol
-authors. The derived code retains their
-[GNU GPL v3.0 license](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/LICENSE).
-High Boy supplies the native registry, execution and file handling, plus the
-protocol adaptations described here.
+The protocol algorithms, bit operations and Manchester helpers build on work by
+**RogueMaster**, the [Flipper Zero firmware contributors](https://github.com/flipperdevices/flipperzero-firmware)
+and the original protocol authors. The reference is RogueMaster revision
+`4670a4cbe84a6e540eaaec5f9f943bfa8fee048a`. The adapted sources retain the
+[GNU GPL v3.0 license](../../firmware_p4/components/Applications/SubGhz/protocols/codecs/LICENSE)
+and individual credits. The HIGH CODE LLC notice covers TentacleOS contributions.
+
+- Each [protocol module](../../firmware_p4/components/Applications/SubGhz/protocols/codecs)
+  identifies its [RogueMaster source](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/subghz/protocols).
+  The local names `chamb_code`, `holtek_th12x` and `subghz_keeloq_frame` correspond
+  to `chamberlain_code`, `holtek_ht12x` and `keeloq_common`, respectively.
+- The [bit operations](../../firmware_p4/components/Applications/SubGhz/protocols/subghz_bits.c)
+  and [parser types](../../firmware_p4/components/Applications/SubGhz/protocols/subghz_bits.h)
+  draw on the [decoder, encoder and math blocks](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/subghz/blocks)
+  and the [Manchester and level-duration helpers](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/toolbox).
+- The [frame and timing fields](../../firmware_p4/components/Applications/SubGhz/protocols/subghz_codec.h)
+  follow `blocks/generic.h` and `blocks/const.h` under
+  [lib/subghz](https://github.com/RogueMaster/flipperzero-firmware-wPlugins/tree/4670a4cbe84a6e540eaaec5f9f943bfa8fee048a/lib/subghz).
+  The [key records](../../firmware_p4/components/Applications/SubGhz/protocols/subghz_keys.h)
+  adapt fields from `subghz_keystore.h` and `subghz_keystore_i.h` to bounded P4 storage.
+- The separate [KeeLoq diagnostics](../../firmware_p4/components/Applications/SubGhz/subghz_keeloq.c)
+  and [header](../../firmware_p4/components/Applications/SubGhz/include/subghz_keeloq.h)
+  credit the [Momentum firmware contributors](https://github.com/next-flip/momentum-firmware)
+  (GPLv3). TentacleOS adapted portions of `lib/subghz/protocols/keeloq_common.c`
+  and `keeloq.c` on 2026-09-01 (`c319b0fa`, `4e2dd568`). The original import
+  records no Momentum revision.
+
+The following contributors and references are named in the protocol sources.
+The table preserves the distinction between authorship, fixes and technical help.
+
+| Protocol | Upstream credits |
+| --- | --- |
+| Allstar Firefly | `@jlaughter` and `@xMasterX` (MMX, adaptation) |
+| Beninca ARC, Ditec GOL4 | `@xMasterX` (MMX) and `@zero-mega` |
+| Elplast, Feron, Hay21, KeyFinder, Marantec24, Nord ICE, Revers_RB2, Roger, Treadmill37 | `@xMasterX` (MMX) |
+| GangQi | `@xMasterX` (MMX), with help from `@Skorpionm`, `@Drone1950` and `@mishamyte` |
+| Hollarm | `@xMasterX` (MMX), with support from `@Skorpionm` |
+| Honeywell Sec | HTotoo, with help from LiQuiDz, decoding references from `rtl_433` and Logan Lamb, and fixes by `@xMasterX` |
+| Hormann BiSecur, X10 | CodeAllNight (`@CodeAllNight`) shared a BiSecur fix and authored the X10 decoder |
+| Jarolift | `@xMasterX` (MMX), d82k and Steffen (`@bastelbudenbuben`) |
+| Phoenix_V2 | `@Skorpionm`, `@xMasterX` and `@RocketGod-git` |
+
+**TentacleOS modifications.** On 2026-12-23, the P4 integration moved the
+algorithms into the application registry with native frame handling, field
+parsing and a bounded workspace. It retained the local
+[Princeton timing rule](#princeton-pulse-ambiguity).
 
 ## Integration and maintenance
 
@@ -66,7 +103,8 @@ still show metadata at other declared widths. A description alone does
 not establish that a file can be transmitted.
 
 When updating a protocol, review its reference changes and adapt only the
-relevant timings, fields or state machine. Keep attribution with the code.
+relevant timings, fields or state machine. Preserve the original notices,
+record the source path and revision, and date the local changes.
 For a new entry, add its descriptor and ordered registry row, update the table
 and add independently checked vectors. The Applications component and host
 tests both collect the sources recursively. Reconfigure through

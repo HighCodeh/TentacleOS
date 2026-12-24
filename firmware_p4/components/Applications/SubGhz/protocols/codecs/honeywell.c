@@ -14,7 +14,9 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 // Protocol logic adapted from RogueMaster / Flipper Zero contributors (GPLv3).
-// See docs/SubGhz/codecs.md and codecs/LICENSE for provenance and local changes.
+// Upstream 4670a4cbe84a, lib/subghz/protocols/honeywell.c.
+// Modified for TentacleOS on 2026-12-23 and 2026-12-24.
+// See docs/SubGhz/codecs.md#credits and the adjacent LICENSE.
 
 #include "../subghz_codec.h"
 
@@ -23,8 +25,8 @@ static const char *TAG __attribute__((unused)) = "SUBGHZ_HONEYWELL";
 // Created by HTotoo 2023-10-30
 // Got a lot of help from LiQuiDz.
 // Protocol decoding help from:
-// https://github.com/merbanan/rtl_433/blob/master/src/devices/honeywell.c Fixes and style changes
-// to use similar codebase as other protocols by @xMasterX 2025-10
+// https://github.com/merbanan/rtl_433/blob/master/src/devices/honeywell.c
+// Fixes and style changes to use similar codebase as other protocols by @xMasterX 2025-10
 
 /*
 64 bit packets, repeated multiple times per open/close event.

@@ -14,7 +14,9 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 // Protocol logic adapted from RogueMaster / Flipper Zero contributors (GPLv3).
-// See docs/SubGhz/codecs.md and codecs/LICENSE for provenance and local changes.
+// Upstream 4670a4cbe84a, lib/subghz/protocols/came.c.
+// Modified for TentacleOS on 2026-12-23 and 2026-12-24.
+// See docs/SubGhz/codecs.md#credits and the adjacent LICENSE.
 
 #include "../subghz_codec.h"
 

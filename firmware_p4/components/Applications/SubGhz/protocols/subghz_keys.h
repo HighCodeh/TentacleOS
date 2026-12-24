@@ -13,6 +13,10 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
+// Key record fields adapted from RogueMaster / Flipper Zero contributors (GPLv3).
+// Upstream 4670a4cbe84a, lib/subghz/subghz_keystore.h and subghz_keystore_i.h.
+// Modified for TentacleOS on 2026-12-23. See docs/SubGhz/codecs.md#credits and codecs/LICENSE.
+
 #ifndef SUBGHZ_KEYS_H
 #define SUBGHZ_KEYS_H
 

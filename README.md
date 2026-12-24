@@ -247,11 +247,12 @@ Special thanks to the partners supporting this project:
 
 ## Credits
 
-The native Sub-GHz codecs adapt protocol algorithms from
-[RogueMaster](https://github.com/RogueMaster/flipperzero-firmware-wPlugins), under
-GNU GPL v3.0. Credit goes to RogueMaster, the Flipper Zero firmware contributors
-and the original protocol authors. Original notices and the upstream license are
-preserved in the [Sub-GHz sources and credits](docs/SubGhz/codecs.md#credits).
+The P4 Sub-GHz codecs adapt work by [RogueMaster](https://github.com/RogueMaster/flipperzero-firmware-wPlugins),
+the [Flipper Zero firmware contributors](https://github.com/flipperdevices/flipperzero-firmware)
+and the original protocol authors. The separate KeeLoq diagnostics also use work
+by the [Momentum firmware contributors](https://github.com/next-flip/momentum-firmware).
+See [Sub-GHz credits](docs/SubGhz/codecs.md#credits) for individual contributions,
+source paths, TentacleOS changes and the preserved GNU GPL v3.0 license.
 
 ## License
 This project is licensed under the **GNU General Public License v3.0**. See the [LICENSE](LICENSE) file for details.
