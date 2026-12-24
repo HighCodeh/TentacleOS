@@ -643,7 +643,11 @@ flashing immediately can make the C5 roll back during P4's preflight reads.
 Failure to restore the link stops the paired update.
 
 Application mode preserves the current app, bootloader, partition table and assets;
-it writes the inactive OTA slot and updates one selection sector only after verification. Full mode writes the generated bootloader, partition table, initial
+it writes the inactive OTA slot and updates one selection sector only after verification.
+Before writing, it compares the candidate's embedded assets compatibility contract
+with the installed app's contract. A missing or different contract stops the update
+and requires full mode, preventing a firmware/assets mismatch from being selected.
+Full mode writes the generated bootloader, partition table, initial
 OTA metadata, application to `ota_0`, and assets. It also clears the new coredump
 region. Existing assets/settings stored in that filesystem are replaced, and OTA
 selection resets to `ota_0`. It does not erase the entire chip or touch the other
@@ -732,8 +736,11 @@ These preflight reads are temporary, not a full-flash backup. The installed
 bootloader must match the build's header, load addresses and code/data (only
 the IDF boot descriptor compile timestamp is ignored), with rollback enabled in
 both generated configurations; otherwise use full mode to establish that contract.
-An unconfirmed, corrupt, or exhausted OTA selection is rejected. No assets
-filesystem is read or rewritten in application mode.
+An unconfirmed, corrupt, or exhausted OTA selection is rejected. The assets
+filesystem is not read or rewritten in application mode; compatibility is checked
+from the contract embedded in both application images. A source-assets change
+therefore requires a full update, while runtime configuration changes remain
+preserved.
 
 When the exact installed image is already available locally, application mode
 accepts `--current-app /absolute/path/installed.bin`. The updater still reads the
