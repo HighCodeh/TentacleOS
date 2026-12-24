@@ -630,8 +630,8 @@ are available to native Read, Save/Send, console, Host Link and the embedded
 WebUI. Star Line manufacturer/counter enrichment uses the existing KeeLoq asset
 when available; the raw key remains usable when that optional asset is absent.
 The [Host Link result kind](../host_link/subghz-commands.md#2-streams)
-continues to reserve kind 2 for future framing-only recognizers; these six
-codecs produce kind 1 decoded results. No new C5 wire operation is needed.
+uses kind 2 for framing-only recognizers; these six codecs produce kind 1
+decoded results. No new C5 wire operation is needed.
 
 For payload decoders the receiver retains
 protocol fields and the full textual Key. For keys up to 64 bits the app ABI

@@ -115,8 +115,8 @@ The byte at offset 4 is the result kind. Widths and offsets are unchanged.
 | 1 | Decoded frame | Existing protocol-specific values |
 | 2 | Framing-only observation | Name, frequency and bit count. Button, serial and raw value are unavailable and set to zero. The six payload codecs listed in the Sub-GHz catalog do not use this kind. |
 
-Kind 2 is reserved for a future framing-only observation. Clients should show a
-receive-only observation and suppress payload fields for that kind. The six
+Kind 2 is the framing-only observation kind. Clients should show a receive-only
+observation and suppress payload fields for that kind. The six
 new codecs return kind 1 and carry their serial, button, counter, pager and
 message fields in the decoded capture/detail contract. Older clients must still
 preserve the kind distinction. There are no new command IDs, permissions, radio
