@@ -159,11 +159,11 @@ For deterministic, headless UI snapshots:
 ```bash
 SDL_VIDEODRIVER=dummy \
 HLE_SNAPSHOT_PATH=/tmp/high-boy.ppm \
-HLE_SNAPSHOT_MS=6500 \
+HLE_SNAPSHOT_MS=30000 \
 ./build/hle_interactive
 ```
 
-The snapshot example renders for 6500 ms, writes a PPM image, and exits. It is
+The snapshot example renders for 30000 ms, writes a PPM image, and exits. It is
 also suitable for CI or SSH sessions without a display server.
 
 ### Tests

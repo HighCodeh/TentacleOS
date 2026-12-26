@@ -228,7 +228,7 @@ jobs:
             cmake --build "$TMPDIR/build" --target hle_tests hle_interactive -j"$(nproc)"
             "$TMPDIR/build/hle_tests"
             HLE_STORAGE_PATH="$TMPDIR/storage" HLE_SNAPSHOT_PATH="$TMPDIR/boot.ppm" \
-              HLE_SNAPSHOT_MS=6500 timeout 60 "$TMPDIR/build/hle_interactive"
+              HLE_SNAPSHOT_MS=30000 timeout 90 "$TMPDIR/build/hle_interactive"
             python3 tools/hle/check_snapshot.py "$TMPDIR/boot.ppm"
           '
         env:

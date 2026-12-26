@@ -161,11 +161,11 @@ Para gerar capturas determinísticas da interface sem abrir uma janela:
 ```bash
 SDL_VIDEODRIVER=dummy \
 HLE_SNAPSHOT_PATH=/tmp/high-boy.ppm \
-HLE_SNAPSHOT_MS=6500 \
+HLE_SNAPSHOT_MS=30000 \
 ./build/hle_interactive
 ```
 
-O exemplo gera a interface por 6500 ms, grava uma imagem PPM e encerra. Ele
+O exemplo gera a interface por 30000 ms, grava uma imagem PPM e encerra. Ele
 também pode ser usado em CI ou em sessões SSH sem servidor gráfico.
 
 ### Testes
