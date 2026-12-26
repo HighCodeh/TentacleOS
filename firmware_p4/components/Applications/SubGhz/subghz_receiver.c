@@ -1443,7 +1443,7 @@ esp_err_t subghz_receiver_copy_capture(uint32_t sequence, char **out_text) {
     return ESP_ERR_INVALID_ARG;
   *out_text = NULL;
   xSemaphoreTake(s_result_mutex, portMAX_DELAY);
-  esp_err_t error = ESP_ERR_INVALID_STATE;
+  esp_err_t error = ESP_ERR_NOT_FOUND;
   const char *text = sequence != 0 && sequence == s_latest.seq ? s_capture_text : NULL;
   size_t length = s_capture_length;
   for (uint32_t i = 0; i < s_history_status.count; ++i) {

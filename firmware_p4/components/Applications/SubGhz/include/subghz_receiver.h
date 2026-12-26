@@ -123,7 +123,8 @@ bool subghz_receiver_history_get(uint32_t index, subghz_rx_history_entry_t *out_
 bool subghz_receiver_get_result(subghz_rx_result_t *out);
 
 /* Pending capture is bounded PSRAM, retained until discard or the next start.
- * The caller owns copy_capture output and must free it. Sequence rejects stale results. */
+ * The caller owns copy_capture output and must free it. Sequence rejects stale results:
+ * copy_capture and save return ESP_ERR_NOT_FOUND once the capture is no longer retained. */
 esp_err_t subghz_receiver_copy_capture(uint32_t sequence, char **out_text);
 esp_err_t subghz_receiver_save(uint32_t sequence, const char *name);
 /* Copies the selected snapshot before dispatch. SD writes run outside the UI task.

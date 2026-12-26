@@ -529,6 +529,10 @@ static void save_submit(const char *name, void *context) {
   if (error != ESP_OK) {
     ESP_LOGE(TAG, "Save failed: %s", esp_err_to_name(error));
     led_signal_error();
+    if (error == ESP_ERR_NOT_FOUND) {
+      notify(NOTIFY_WARNING, "Capture no longer available");
+      return;
+    }
     notify(NOTIFY_WARNING,
            error == ESP_ERR_INVALID_STATE ? "Name exists; choose another"
                                           : "Not saved; check microSD");
