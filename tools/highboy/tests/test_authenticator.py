@@ -35,6 +35,14 @@ def run(command, **kwargs):
     subprocess.run(command, check=True, timeout=300, **kwargs)
 
 
+def upstream_sanitizer_flags(compiler):
+    """LionKey casts its hash callbacks to generic signatures, which only Clang reports."""
+    flag = "-fno-sanitize=function"
+    probe = subprocess.run([*compiler, "-fsanitize=undefined", flag, "-x", "c", "-fsyntax-only", "-"],
+                           input="int probe;\n", text=True, capture_output=True, timeout=60)
+    return [flag] if probe.returncode == 0 else []
+
+
 class ProductionDevice:
     """Only transport is simulated; CTAP, keys and vault run in production C."""
 
@@ -205,7 +213,8 @@ def main():
             "void *heap_caps_calloc(size_t,size_t,unsigned);\nvoid *heap_caps_malloc(size_t,unsigned);\n")
         (headers / "vfs_sdcard.h").write_text(notice + "#pragma once\n#include <stdbool.h>\n"
             "bool vfs_sdcard_try_acquire(void);\nbool vfs_sdcard_is_mounted(void);\nvoid vfs_sdcard_release(void);\n")
-        base = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-D_POSIX_C_SOURCE=200809L",
+        compiler = shlex.split(os.environ.get("CC", "cc"))
+        base = [*compiler, "-std=c11", "-D_POSIX_C_SOURCE=200809L",
                 "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                 '-DAUTH_VAULT_DIRECTORY="card/authentication"']
         for include in (headers, source / "include", source / "drivers/builtin/include",
@@ -240,10 +249,11 @@ int fixture_rmdir(const char *);
         upstream_sources += [upstream / "lib/tinycbor/src" / name for name in (
             "cborencoder.c", "cborencoder_close_container_checked.c", "cborerrorstrings.c",
             "cborparser.c", "cborvalidation.c", "cborparser_dup_string.c")]
+        upstream_flags = upstream_sanitizer_flags(compiler)
         for index, path in enumerate(upstream_sources):
             obj = work / ("upstream_" + str(index) + ".o")
             run([*base, "-Wno-unused-parameter", "-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Wno-unused-function",
-                 "-c", str(path), "-o", str(obj)])
+                 *upstream_flags, "-c", str(path), "-o", str(obj)])
             objects.append(str(obj))
         run([*base, str(Path(__file__).with_name("authenticator_core_test.c")),
              str(service / "storage_api/storage_atomic.c"), *objects, str(library), "-pthread",
