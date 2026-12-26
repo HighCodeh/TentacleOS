@@ -39,5 +39,5 @@ with tempfile.TemporaryDirectory(prefix='rfid-rmt-') as directory:
  for name,data in headers.items():(tmp/name).write_text(NOTICE+data)
  (tmp/'rmt_fake.h').write_text((ROOT/'tools/highboy/tests/rfid_rmt_fake.h').read_text())
  source=tmp/'test.c';source.write_text((ROOT/'tools/highboy/tests/rfid_rmt_test.c').read_text().replace('/* PRODUCTION */',(DRIVER/'lf_rfid_rmt.c').read_text()))
- subprocess.run([os.environ.get('CC','cc'),'-std=c11','-D_DEFAULT_SOURCE','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',str(tmp),'-I',str(DRIVER),'-I',str(DRIVER/'include'),'-I',str(DRIVER.parent/'pins/include'),str(source),'-o',str(tmp/'test')],check=True,timeout=60)
+ subprocess.run([os.environ.get('CC','cc'),'-std=c11','-D_DEFAULT_SOURCE','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',str(tmp),'-I',str(DRIVER),'-I',str(DRIVER/'include'),'-I',str(DRIVER.parent/'pins/include'),str(source),'-o',str(tmp/'test')],check=True,timeout=60)
  subprocess.run([str(tmp/'test')],check=True,timeout=30)

@@ -174,7 +174,7 @@ int main(void) {
 """
     (work / "test.c").write_text(test)
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-fsanitize=address,undefined",
-                    "-I", str(work), "-I", str(ROOT / "firmware_p4/managed_components/espressif__tinyusb/src"),
+                    "-I", str(work), "-I", str(ROOT / "tools/dependencies/build/managed_components/espressif__tinyusb/src"),
                     str(work / "test.c"), "-o", str(work / "test")], check=True)
     subprocess.run([str(work / "test")], check=True)
 print("PASS: USB FS/HS/Other Speed, FIDO IN/OUT descriptors and PID, queue bounds, allocation/drain failures, retained teardown, fresh mount after restart and real power callbacks")

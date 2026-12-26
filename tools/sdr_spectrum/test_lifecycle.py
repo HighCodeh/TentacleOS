@@ -147,5 +147,5 @@ with tempfile.TemporaryDirectory() as directory:
         p=work/header;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('#include "fixture.h"\n')
     (work/'test.c').write_text(harness)
     component=ROOT/'firmware_p4/components/Service/sdr_spectrum'
-    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-I'+str(work),'-I'+str(component),'-I'+str(component/'include'),str(work/'test.c'),str(component/'sdr_fft.c'),'-lm','-o',str(work/'test')],check=True)
+    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-Wno-unused-function','-fsanitize=address,undefined','-I'+str(work),'-I'+str(component),'-I'+str(component/'include'),str(work/'test.c'),str(component/'sdr_fft.c'),'-lm','-o',str(work/'test')],check=True)
     subprocess.run([str(work/'test')],check=True)

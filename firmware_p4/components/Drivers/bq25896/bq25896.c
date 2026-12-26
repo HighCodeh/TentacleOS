@@ -133,9 +133,9 @@ static SemaphoreHandle_t s_input_lock;
 static SemaphoreHandle_t s_adc_lock;
 static bool s_is_input_isolated;
 static bool s_has_external_input_hiz;
+static bool s_is_recovery_required; // guarded by s_lock; reinitialization does not clear it
 #endif
 static bool s_present = false;
-static bool s_is_recovery_required; // guarded by s_lock; reinitialization does not clear it
 static uint32_t s_i2c_fail_streak = 0;
 static uint32_t s_i2c_error_count = 0;
 static uint8_t s_otg_voltage_code = OTG_DEFAULT_VOLTAGE_CODE;

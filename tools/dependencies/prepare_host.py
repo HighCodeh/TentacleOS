@@ -14,7 +14,8 @@
 # You should have received a copy of the GNU General Public License
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
-"""Resolve host-test cJSON through the same manager and version as both firmwares."""
+"""Resolve host-test components through the same manager and version as the firmwares."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -24,20 +25,22 @@ from ruamel.yaml import YAML
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = Path(__file__).resolve().parent / "build"
+COMPONENTS = ("espressif/cjson", "espressif/tinyusb", "esp_rtl_sdr")
 
 
 def main():
     yaml = YAML(typ="safe")
-    versions = [yaml.load((ROOT / f"firmware_{chip}/main/idf_component.yml").read_text())
-                ["dependencies"]["espressif/cjson"] for chip in ("p4", "c5")]
+    manifests = [yaml.load((ROOT / f"firmware_{chip}/main/idf_component.yml").read_text())
+                 ["dependencies"] for chip in ("p4", "c5")]
+    versions = [manifest["espressif/cjson"] for manifest in manifests]
     if versions[0] != versions[1]:
         raise SystemExit("Host tests require matching P4/C5 cJSON versions")
     main_dir = WORK / "main"
     main_dir.mkdir(parents=True, exist_ok=True)
     notice = (Path(__file__).read_text().split("\n\n", 1)[0].split("\n", 1)[1] + "\n\n")
     (main_dir / "CMakeLists.txt").write_text(notice + "idf_component_register()\n")
-    (main_dir / "idf_component.yml").write_text(
-        notice + f'dependencies:\n  espressif/cjson: "{versions[0]}"\n')
+    dependencies = {name: manifests[0][name] for name in COMPONENTS}
+    (main_dir / "idf_component.yml").write_text(notice + json.dumps({"dependencies": dependencies}) + "\n")
     # Dependency resolution needs version metadata; no SDK compilation occurs here.
     sdk = WORK / "resolver-sdk"
     sdk.mkdir(exist_ok=True)
@@ -47,7 +50,7 @@ def main():
                     "--project_dir", str(WORK), "prepare_dependencies",
                     "--managed_components_list_file", str(WORK / "components.cmake"),
                     "--build_dir", str(WORK)], env=env, check=True)
-    print("Host cJSON prepared from firmware manifests; no device or SDK build used.")
+    print("Host components prepared from firmware manifests; no device or SDK build used.")
 
 
 if __name__ == "__main__":

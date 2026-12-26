@@ -380,7 +380,7 @@ static bool valid_item(const auth_vault_item_t *item) {
   const ctap_credential_source_t *record = (const void *)item->data;
   return (record->flags & ~CREDENTIAL_FLAG_MASK) == 0 && record->user_id_offset != 0 &&
          record->user_id_offset <= record->user_name_offset &&
-         record->user_name_offset - record->user_id_offset <= CREDENTIAL_USER_MAX &&
+         (size_t)(record->user_name_offset - record->user_id_offset) <= CREDENTIAL_USER_MAX &&
          record->user_name_offset <= record->user_display_name_offset &&
          record->user_display_name_offset <= record->variable_data_end_offset &&
          sizeof(*record) + record->variable_data_end_offset == item->size;

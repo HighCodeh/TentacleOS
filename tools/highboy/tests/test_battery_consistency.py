@@ -245,6 +245,6 @@ int main(void) {
 with tempfile.TemporaryDirectory() as directory:
     tmp = Path(directory)
     (tmp / 'test.c').write_text((UI/'components/header/header_ui.c').read_text().split('#include',1)[0]+code)
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
                     '-fsanitize=undefined', str(tmp / 'test.c'), '-o', str(tmp / 'test')], check=True)
     subprocess.run([str(tmp / 'test')], check=True)

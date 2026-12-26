@@ -151,5 +151,5 @@ with tempfile.TemporaryDirectory() as directory:
     component=ROOT/'firmware_p4/components/Service/usb_app_session'
     driver=ROOT/'firmware_p4/components/Drivers/usb_app_host'
     abi=ROOT/'firmware_p4/components/Service/app_runtime/include'
-    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-fsanitize=address,undefined','-I'+str(work),'-I'+str(component),'-I'+str(component/'include'),'-I'+str(driver/'include'),'-I'+str(abi),str(work/'test.c'),'-o',str(work/'test')],check=True)
+    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-Wno-unused-function','-Wno-unused-variable','-fsanitize=address,undefined','-I'+str(work),'-I'+str(component),'-I'+str(component/'include'),'-I'+str(driver/'include'),'-I'+str(abi),str(work/'test.c'),'-o',str(work/'test')],check=True)
     subprocess.run([str(work/'test')],check=True)

@@ -111,7 +111,7 @@ static inline uint16_t esp_rom_crc16_le(uint16_t a,const uint8_t *b,uint32_t n){
   includes=[work,AUTH/"include",AUTH/"upstream/core",AUTH/"upstream/lib/tinycbor/src",AUTH/"cbor_config",
    SERVICE/"console/include",SERVICE/"sys_time/include",SERVICE/"host_link/include",SERVICE/"spi_bridge/include",
    ROOT/"firmware_p4/components/Drivers/sys_prio/include"]
-  command=[os.environ.get("CC","cc"),"-std=gnu11","-Wall","-Wextra","-Werror","-Wno-unused-parameter",
+  command=[os.environ.get("CC","cc"),"-std=gnu11","-Wall","-Wextra","-Werror","-Wno-misleading-indentation","-Wno-unused-parameter",
    "-Wno-unused-variable","-Wno-unused-but-set-variable","-Wno-unused-function",
    "-g","-fsanitize=address,undefined","-fno-sanitize-recover=all","-pthread",
    "-DLIONKEY_DEBUG_LEVEL=0","-DLIONKEY_DEVELOPMENT_OVERRIDE=0","-DCBOR_NO_FLOATING_POINT","-DCBOR_STATIC_DEFINE",

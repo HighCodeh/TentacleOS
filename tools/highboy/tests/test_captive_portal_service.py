@@ -507,6 +507,7 @@ static inline void vTaskSuspend(TaskHandle_t handle) { (void)handle; }
 #include <errno.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 ''',
 }

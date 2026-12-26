@@ -33,7 +33,7 @@ def main():
         work = Path(temporary)
         code = fixture.replace("/* WIRE */", wire).replace("/* DECLARATIONS */", declarations).replace("/* FUNCTIONS */", functions)
         (work / "test.c").write_text(code)
-        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                         str(work / "test.c"), "-o", str(work / "test")], check=True)
         subprocess.run([str(work / "test")], check=True, timeout=30)

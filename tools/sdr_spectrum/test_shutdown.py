@@ -19,7 +19,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 ROOT = Path(__file__).resolve().parents[2]
-UPSTREAM = ROOT / 'firmware_p4/managed_components/esp_rtl_sdr'
+UPSTREAM = ROOT / 'tools/dependencies/build/managed_components/esp_rtl_sdr'
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     generated = work / 'driver.cpp'

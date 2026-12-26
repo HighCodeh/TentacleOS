@@ -23,7 +23,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / "firmware_p4/components/Service/storage_api"
 PROFILE = ROOT / "firmware_p4/components/Drivers/bq25896/include"
-CJSON = ROOT / "firmware_p4/managed_components/espressif__cjson/cJSON"
+CJSON = ROOT / "tools/dependencies/build/managed_components/espressif__cjson/cJSON"
 NOTICE = (CONFIG / "tos_config.c").read_text().split("#include", 1)[0]
 
 MOCKS = {
@@ -203,7 +203,7 @@ with tempfile.TemporaryDirectory(prefix="battery-config-") as directory:
     (tmp / "profile_command.h").write_text(NOTICE + COMMAND)
     (tmp / "test.c").write_text(NOTICE + CODE)
     subprocess.run([
-        os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
+        os.environ.get("CC", "cc"), "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror",
         "-fsanitize=undefined", "-I", str(tmp), "-I", str(CONFIG),
         "-I", str(CONFIG / "include"), "-I", str(PROFILE), "-I", str(CJSON),
         str(tmp / "test.c"), str(CJSON / "cJSON.c"), "-o", str(tmp / "test"),

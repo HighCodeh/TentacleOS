@@ -207,6 +207,11 @@ jobs:
         run: |
           python3 -m pip install -r tools/dependencies/requirements.txt
           python3 tools/dependencies/prepare_host.py
+      - name: Fetch the ESP-IDF sources used by the crypto and console tests
+        run: |
+          idf="$HOME/esp/v6.1/esp-idf"
+          git clone --depth 1 --branch v6.1 https://github.com/espressif/esp-idf "$idf"
+          git -C "$idf" submodule update --init --recursive --depth 1 components/mbedtls/mbedtls
       - name: Run source contracts and host regressions
         run: bash tools/highboy/test.command
 

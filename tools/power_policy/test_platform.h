@@ -23,6 +23,21 @@
 #include <string.h>
 #include <stdatomic.h>
 #include <pthread.h>
+#ifdef __GLIBC__
+#include <stdlib.h>
+#include <sys/types.h>
+typedef struct {void *cookie;int (*write)(void *,const char *,int);} fixture_stream_t;
+static inline ssize_t fixture_stream_write(void *context,const char *data,size_t size) {
+ fixture_stream_t *stream=context;return stream->write(stream->cookie,data,(int)size);
+}
+static inline int fixture_stream_close(void *context) {free(context);return 0;}
+static inline FILE *fixture_funopen(void *cookie,int (*write)(void *,const char *,int)) {
+ fixture_stream_t *stream=malloc(sizeof(*stream));
+ assert(stream);*stream=(fixture_stream_t){cookie,write};
+ return fopencookie(stream,"w",(cookie_io_functions_t){.write=fixture_stream_write,.close=fixture_stream_close});
+}
+#define funopen(cookie,read,write,seek,close) fixture_funopen(cookie,write)
+#endif
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_NOT_SUPPORTED 0x106

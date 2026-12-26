@@ -136,6 +136,6 @@ with tempfile.TemporaryDirectory() as directory:
     # Source and executable are outside the enumerated directory.
     entries=root/'entries';entries.mkdir()
     for name in ('alpha','beta','gamma'):(entries/name).write_bytes(b'data')
-    subprocess.run(['cc','-std=c11','-D_DARWIN_C_SOURCE','-Wall','-Wextra','-Werror',
+    subprocess.run(['cc','-std=c11','-D_DARWIN_C_SOURCE','-D_DEFAULT_SOURCE','-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined',str(root/'test.c'),'-o',str(root/'test')],check=True)
     subprocess.run([str(root/'test'),str(entries)],check=True)

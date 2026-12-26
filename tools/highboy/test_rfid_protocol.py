@@ -40,5 +40,5 @@ with tempfile.TemporaryDirectory(prefix="rfid-protocol-") as directory:
     subprocess.run([*flags, "-Dfree=test_free", "-c", str(SERVICE / "rfid_protocol.c"), "-o", str(tmp / "protocol.o")], check=True, timeout=60)
     sources = [SERVICE / name for name in ("rfid_bits.c", "rfid_modem.c", "rfid_program.c", "rfid_config.c")]
     sources += sorted((SERVICE / "protocols").glob("*.c"))
-    subprocess.run([*flags, str(ROOT / "tools/highboy/tests/rfid_protocol_test.c"), str(tmp / "protocol.o"), *map(str, sources), "-o", str(tmp / "test")], check=True, timeout=60)
+    subprocess.run([*flags, str(ROOT / "tools/highboy/tests/rfid_protocol_test.c"), str(tmp / "protocol.o"), *map(str, sources), "-lm", "-o", str(tmp / "test")], check=True, timeout=60)
     subprocess.run([str(tmp / "test")], check=True, timeout=60)
