@@ -13,7 +13,7 @@ typedef int httpd_req_t;
 typedef int httpd_config_t;
 typedef int httpd_uri_t;
 typedef int httpd_method_t;
-typedef int ssize_t;
+#include <sys/types.h>
 
 #define HTTPD_DEFAULT_CONFIG() ((httpd_config_t){0})
 #define HTTPD_200 "200 OK"

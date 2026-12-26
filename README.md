@@ -103,7 +103,7 @@ development without a connected High Boy.
 - Linux
 - CMake 3.16 or newer
 - A C11/C++17 toolchain
-- Git and the SDL2 development headers
+- Git, the SDL2 development headers and the OpenSSL (libcrypto) development headers
 - Internet access during the first configure, which downloads LVGL, cJSON, and
   GoogleTest
 
@@ -111,7 +111,7 @@ On Ubuntu or Debian:
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake git libsdl2-dev
+sudo apt install build-essential cmake git libsdl2-dev libssl-dev
 ```
 
 ESP-IDF, an ESP32 toolchain, and connected High Boy hardware are not required
@@ -159,11 +159,11 @@ For deterministic, headless UI snapshots:
 ```bash
 SDL_VIDEODRIVER=dummy \
 HLE_SNAPSHOT_PATH=/tmp/high-boy.ppm \
-HLE_SNAPSHOT_MS=6500 \
+HLE_SNAPSHOT_MS=30000 \
 ./build/hle_interactive
 ```
 
-The snapshot example renders for 6500 ms, writes a PPM image, and exits. It is
+The snapshot example renders for 30000 ms, writes a PPM image, and exits. It is
 also suitable for CI or SSH sessions without a display server.
 
 ### Tests

@@ -1,6 +1,7 @@
 #ifndef LV_CONF_H
 #define LV_CONF_H
 
+#define LV_USE_LODEPNG 1
 #define LV_USE_SDL 0
 #define LV_USE_DRAW_SW 1
 #define LV_DRAW_BUF_STRIDE_ALIGN 4
@@ -9,6 +10,8 @@
 #define LV_USE_LOG 1
 #define LV_LOG_LEVEL LV_LOG_LEVEL_WARN
 #define LV_USE_QRCODE 1
+#define LV_USE_GIF 1
+#define LV_USE_LZ4_INTERNAL 1
 
 #define LV_FONT_MONTSERRAT_12 1
 #define LV_FONT_MONTSERRAT_14 1
@@ -19,6 +22,7 @@
 #define LV_FONT_MONTSERRAT_48 1
 
 #define LV_USE_ASSERT_NULL 0
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
 #define LV_USE_ASSERT_MALLOC 0
 
 #endif  // LV_CONF_H

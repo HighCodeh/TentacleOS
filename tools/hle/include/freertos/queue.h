@@ -13,6 +13,9 @@ BaseType_t xQueueSend(QueueHandle_t queue, const void *item, TickType_t timeout)
 BaseType_t xQueueSendFromISR(QueueHandle_t queue, const void *item, BaseType_t *higher_prio_woken);
 BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t timeout);
 void vQueueDelete(QueueHandle_t queue);
+BaseType_t xQueueOverwrite(QueueHandle_t queue, const void *item);
+BaseType_t xQueueReset(QueueHandle_t queue);
+UBaseType_t uxQueueMessagesWaiting(QueueHandle_t queue);
 
 #ifdef __cplusplus
 }
