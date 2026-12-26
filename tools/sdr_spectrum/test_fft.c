@@ -31,7 +31,7 @@ static void tone(int frequency_bin) {
     iq[2*i+1] = (uint8_t)lround(128 + 64*sin(phase));
   }
   sdr_fft_compute(iq,workspace,bins);
-  int max = 0;
+  unsigned max = 0;
   for (unsigned i=1;i<SDR_FFT_BINS;++i) if (bins[i]>bins[max]) max=i;
   assert(max == (frequency_bin + SDR_FFT_SIZE / 2) / 2);
   assert(bins[max]>=-7 && bins[max]<=-5);

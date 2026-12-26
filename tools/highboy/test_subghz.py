@@ -55,7 +55,7 @@ def main():
                    "-I", str(SOURCE / "protocols/include"), "-I", str(SOURCE / "protocols"),
                    str(HERE / "test_subghz.c"), *map(str, sources), "-o", str(binary)]
         (work / "host_string.h").write_text(notice + '#include <string.h>\nstatic inline size_t fixture_strlcpy(char *dst, const char *src, size_t size) { size_t n = strlen(src); if (size) { size_t copy = n < size - 1 ? n : size - 1; memcpy(dst, src, copy); dst[copy] = 0; } return n; }\n#define strlcpy fixture_strlcpy\n')
-        # Upstream formats 32-bit values with %l: correct on the ILP32 target, undefined on LP64 hosts.
+        # The codecs format 32-bit values with %l: correct on the ILP32 target, undefined on LP64 hosts.
         (work / "host_printf.h").write_text(notice + r"""#include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -95,6 +95,11 @@ static inline int fixture_vsnprintf(char *out, size_t size, const char *format, 
                         "-Dsubghz_storage_read=subghz_test_disk_read", "-c",
                         str(SOURCE / "subghz_storage.c"), "-o", str(storage_object)], check=True)
         command.insert(command.index("-o"), str(storage_object))
+        fields_source = SOURCE / "protocols/subghz_fields.c"
+        fields_object = work / "fields.o"
+        subprocess.run([*storage_command, "-include", str(work / "host_printf.h"), "-Wno-format", "-c",
+                        str(fields_source), "-o", str(fields_object)], check=True)
+        command[command.index(str(fields_source))] = str(fields_object)
         openssl = Path(os.environ.get("OPENSSL_ROOT", "/opt/homebrew/opt/openssl@3"))
         command[1:1] = ["-I", str(openssl / "include"), "-DOPENSSL_API_COMPAT=0x10100000L"]
         command[command.index("-o"):command.index("-o")] = ["-L", str(openssl / "lib"), "-lcrypto", "-lm"]

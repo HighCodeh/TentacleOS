@@ -114,7 +114,7 @@ void esp_netif_sntp_deinit(void);
                     ROOT / "firmware_c5/components/Service/network_time/include"]
         for name, source in (("time_sync", SERVICE / "sys_time/time_sync.c"),
                              ("network_time", ROOT / "firmware_c5/components/Service/network_time/network_time.c")):
-            command = [os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+            command = [os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation",
                        "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-pthread",
                        *["-I" + str(path) for path in includes],
                        '-DPRODUCTION_SOURCE="' + str(source) + '"',

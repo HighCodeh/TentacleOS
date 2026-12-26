@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix="highboy-migration-rpc-") as temporary:
     (work / "esp_err.h").write_text("typedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_FAIL -1\n#define ESP_ERR_TIMEOUT 0x107\n")
     fixture = (ROOT / "tools/ota/test_migration_rpc.c").read_text()
     (work / "test.c").write_text(fixture.replace("/* WIRE */", wire).replace("/* DECLARATIONS */", definitions).replace("/* FUNCTIONS */", functions))
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-fsanitize=address,undefined",
                     "-I", str(work), "-I", str(ROOT / "common/ota_recovery"),
                     str(work / "test.c"), "-o", str(work / "test")], check=True)
     subprocess.run([str(work / "test")], check=True, timeout=30)

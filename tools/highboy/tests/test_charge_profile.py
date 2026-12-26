@@ -40,6 +40,6 @@ typedef int portMUX_TYPE;
                "-Werror", "-Wno-unused-function", f"-fsanitize={os.environ.get('HIGHBOY_SANITIZERS', 'address,undefined')}",
                "-fno-sanitize-recover=all", "-DCONFIG_HIGHBOY_BOARD_V203=1",
                "-I" + str(work), "-I" + str(DRIVER), "-I" + str(DRIVER / "include"),
-               str(Path(__file__).with_suffix(".c")), "-o", str(work / "test")]
+               str(Path(__file__).with_suffix(".c")), "-lm", "-o", str(work / "test")]
     subprocess.run(command, check=True)
     subprocess.run([str(work / "test")], check=True, timeout=30)

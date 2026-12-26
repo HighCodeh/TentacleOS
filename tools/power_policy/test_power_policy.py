@@ -32,7 +32,7 @@ def main():
             path = work / header
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('#include "test_platform.h"\n')
-        command = [*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-Wall', '-Wextra',
+        command = [*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra',
                    '-Werror', '-pthread', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                    '-I', str(work), '-I', str(ROOT / 'tools/mqtt/fixtures'), '-I', str(ROOT / 'firmware_p4/components/Service/spi_bridge/include'), '-I', str(HERE), '-I', str(MODULE), '-I', str(MODULE / 'include')]
         for enabled in (0, 1):

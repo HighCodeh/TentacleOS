@@ -250,5 +250,5 @@ with tempfile.TemporaryDirectory(prefix="wifi-ap-") as tmp:
         path=work/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(NOTICE+'#include "fakes.h"\n')
     source=work/'test.c';source.write_text(NOTICE+'#include "fakes.h"\n'+TEST)
     binary=work/'test'
-    subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=undefined,bounds','-fno-sanitize-recover=all','-I'+str(work),'-I'+str(SERVICE),'-I'+str(SERVICE/'include'),'-I'+str(WIFI/'include'),str(source),str(SERVICE/'wifi_signal_tracker.c'),'-o',str(binary)],check=True)
+    subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-Wno-unused-function','-fsanitize=undefined,bounds','-fno-sanitize-recover=all','-I'+str(work),'-I'+str(SERVICE),'-I'+str(SERVICE/'include'),'-I'+str(WIFI/'include'),str(source),str(SERVICE/'wifi_signal_tracker.c'),'-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True,timeout=30)

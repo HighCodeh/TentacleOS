@@ -102,7 +102,7 @@ esp_err_t auth_accounts_previous(auth_vault_t *vault,uint32_t before,auth_accoun
 }
 esp_err_t auth_accounts_add(auth_vault_t *vault,const char *uri,uint32_t *id){assert(vault);++adds;strcpy(added_uri,uri);*id=4;return account_error;}
 esp_err_t auth_accounts_delete(auth_vault_t *vault,uint32_t id){assert(vault&&id==4);has_account=false;return ESP_OK;}
-esp_err_t auth_accounts_code(auth_vault_t *vault,uint32_t id,uint64_t utc,bool synced,bool advance,char *out,uint32_t *left){assert(vault&&id==4&&utc==1900000000&&synced);last_id=id;if(advance)++hotps;if(account_error)return account_error;strcpy(out,"123456");*left=20;return ESP_OK;}
+esp_err_t auth_accounts_code(auth_vault_t *vault,uint32_t id,uint64_t utc,bool synced,bool advance,char out[AUTH_OTP_CODE_SIZE],uint32_t *left){assert(vault&&id==4&&utc==1900000000&&synced);last_id=id;if(advance)++hotps;if(account_error)return account_error;strcpy(out,"123456");*left=20;return ESP_OK;}
 time_t sys_time_now(void){return 1900000000;}
 sys_time_state_t sys_time_state(void){return SYS_TIME_STATE_SYNCED;}
 esp_err_t resource_acquire(const res_request_t *request,res_handle_t *out){assert(request->id==RES_HID_USB);if(grant_error)return grant_error;saved_grant=*request;++grants;*out=1;return ESP_OK;}
@@ -125,7 +125,7 @@ static void step(void){pthread_mutex_lock(&step_lock);assert(!done);unsigned tar
 static auth_service_snapshot_t view(uint32_t ticket){auth_service_snapshot_t value;assert(auth_service_snapshot(ticket,&value)==ESP_OK);return value;}
 static uint32_t start(auth_service_owner_t owner){uint32_t ticket=0;assert(auth_service_open(owner,"password1",false,&ticket)==ESP_OK&&ticket);settle();for(unsigned index=0;!done&&view(ticket).phase==AUTH_SERVICE_OPENING;++index){assert(index<opening_steps);step();}assert(view(ticket).phase==AUTH_SERVICE_READY);return ticket;}
 static void finish(uint32_t ticket){assert(auth_service_close(ticket)==ESP_OK);while(!done)step();assert(!pthread_join(thread,NULL));assert(view(ticket).phase==AUTH_SERVICE_LOCKED&&!power_holds&&!grants&&!usbs&&!vaults);assert(!auth_service_ticket());}
-static void packet(uint32_t cid,uint8_t command,const uint8_t *data,size_t size){assert(size<=57);rx_count=1;rx_offset=0;ctaphid_create_init_packet(&incoming[0],cid,command,size);memcpy(incoming[0].pkt.init.payload,data,size);}
+static void packet(uint32_t cid,uint8_t command,const uint8_t *data,size_t size){assert(size<=57);rx_count=1;rx_offset=0;ctaphid_create_init_packet(&incoming[0],cid,command,size);if(size)memcpy(incoming[0].pkt.init.payload,data,size);}
 int main(void){
  uint32_t ticket=99,other=0;auth_service_snapshot_t value;
  assert(auth_service_open(AUTH_SERVICE_NATIVE,"short",false,&ticket)==ESP_ERR_INVALID_ARG&&ticket==0);

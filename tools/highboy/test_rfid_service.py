@@ -592,7 +592,7 @@ def build_interop(tmp):
       "sys_prio.h": "#define SYS_PRIO_SERVICE_LO 4\n#define SYS_CORE_RADIO 0\n",
     }
     for name, data in stubs.items(): (tmp / name).write_text(NOTICE + data)
-    flags=[os.environ.get("CC", "cc"), "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-pthread", "-I", str(tmp), "-I", str(SERVICE / "include"), "-I", str(ROOT / "firmware_p4/components/Drivers/lf_rfid/include")]
+    flags=[os.environ.get("CC", "cc"), "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-pthread", "-I", str(tmp), "-I", str(SERVICE / "include"), "-I", str(ROOT / "firmware_p4/components/Drivers/lf_rfid/include")]
     flags.extend(["-I", str(ROOT / "firmware_p4/components/Drivers/led/include"),
                   "-I", str(IDF / "components/esp_common/include"),
                   "-I", str(SERVICE.parent / "sys_time/include")])
@@ -660,7 +660,7 @@ const char *esp_console_get_hint(const char *, int *, int *);
                str(IDF / "components/console/split_argv.c")]
     pairing = pairing_objects(tmp, flags[0])
     subprocess.run([*flags, *console, *transport, *radio, *map(str, sources),
-                    str(fixtures / "rfid_session.c"), *pairing, "-o", str(tmp / "interop")],
+                    str(fixtures / "rfid_session.c"), *pairing, "-lm", "-o", str(tmp / "interop")],
                    check=True, timeout=60)
     return fixtures, stubs, flags, sources, file_header
 
@@ -731,7 +731,7 @@ def check_service(tmp):
     fat_sources = [s for s in sources if s.name != "rfid_file.c"]
     fat_sources.extend([fixtures / "rfid_fatfs.c", component / "src/ff.c",
                         component / "src/ffunicode.c"])
-    subprocess.run([*fat_flags, *map(str, fat_sources), "-o", str(volume / "interop")],
+    subprocess.run([*fat_flags, *map(str, fat_sources), "-lm", "-o", str(volume / "interop")],
                    check=True, timeout=60)
     for filesystem in ("fat16", "fat32", "exfat"):
         for scenario in ("empty", "conflict", "library", "historical", "archive", "archive-pages", "full"):

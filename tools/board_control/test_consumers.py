@@ -90,7 +90,7 @@ int gpio_sleep_sel_dis(int pin);
         drivers = ROOT / "firmware_p4/components/Drivers"
         for name in ("consumers", "husb320", "buttons"):
             command = [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra",
-                "-Werror", "-fsanitize=address,undefined", "-I", str(tmp),
+                "-Werror", "-Wno-misleading-indentation", "-fsanitize=address,undefined", "-I", str(tmp),
                 "-I", str(drivers / "pins/include"), "-I", str(drivers / "input_manager/include"), "-I", str(drivers / "husb320/include"),
                 str(Path(__file__).with_name(f"test_{name}.c")), "-o", str(tmp / "test")]
             subprocess.run(command, check=True)
