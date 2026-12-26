@@ -52,7 +52,7 @@ def main():
         fixture = (ROOT / "tools/ota/test_online_fixture.c").read_text()
         code = fixture.replace("/* WIRE */", wire).replace("/* DEFINITIONS */", definitions).replace("/* HELPERS */", helpers)
         (work / "test.c").write_text(code)
-        cjson = ROOT / "firmware_p4/managed_components/espressif__cjson/cJSON"
+        cjson = ROOT / "tools/dependencies/build/managed_components/espressif__cjson/cJSON"
         command = ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations",
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I"+str(cjson),
                    str(work / "test.c"), str(cjson / "cJSON.c"), "-o", str(work / "test")]
