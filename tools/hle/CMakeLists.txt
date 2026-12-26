@@ -48,6 +48,11 @@ collect_firmware_includes("${FIRMWARE_ROOT}/firmware_p4" P4_INCLUDES)
 # flipper_subghz keeps its upstream headers private (blocks/math.h would shadow <math.h>).
 set(P4_FLIPPER_SUBGHZ_DIR "${FIRMWARE_ROOT}/firmware_p4/components/Service/flipper_subghz")
 list(FILTER P4_INCLUDES EXCLUDE REGEX "/Service/flipper_subghz/(compat|upstream)(/.*)?$")
+include_directories(SYSTEM
+    "${FIRMWARE_ROOT}/common/crypto"
+    "${FIRMWARE_ROOT}/common/metadata"
+    "${FIRMWARE_ROOT}/common/ota_recovery"
+    "${FIRMWARE_ROOT}/common/rf_audio")
 
 function(collect_firmware_sources TARGET_DIR PATTERN OUTPUT_VAR)
     file(GLOB_RECURSE _sources CONFIGURE_DEPENDS "${TARGET_DIR}/${PATTERN}")
@@ -159,6 +164,11 @@ add_library(firmware_c5 STATIC
 # C5 hardware transports and network services require ESP-IDF/NimBLE/lwIP stacks.
 # HLE provides its own in-memory SPI bridge and compiles P4 proxy clients instead.
 get_target_property(_c5_srcs firmware_c5 SOURCES)
+list(FILTER _c5_srcs EXCLUDE REGEX ".*/host_link/host_web\\.c$")
+list(FILTER _c5_srcs EXCLUDE REGEX ".*/captive_portal/.*\\.c$")
+list(FILTER _c5_srcs EXCLUDE REGEX ".*/network_time/.*\\.c$")
+list(FILTER _c5_srcs EXCLUDE REGEX ".*/spi_bridge/bt_dispatcher\\.c$")
+list(FILTER _c5_srcs EXCLUDE REGEX ".*/firmware_c5/main/.*\\.c$")
 list(FILTER _c5_srcs EXCLUDE REGEX ".*bluetooth_service\\.c$")
 list(FILTER _c5_srcs EXCLUDE REGEX ".*wifi_service\\.c$")
 list(FILTER _c5_srcs EXCLUDE REGEX ".*/host_link/host_link_gatt\\.c$")
@@ -206,6 +216,13 @@ list(FILTER _p4_srcs EXCLUDE REGEX ".*spi_bridge_phy.*\\.c$")
 list(FILTER _p4_srcs EXCLUDE REGEX ".*c5_flasher.*\\.c$")
 list(FILTER _p4_srcs EXCLUDE REGEX ".*bad_usb.*\\.c$")
 list(FILTER _p4_srcs EXCLUDE REGEX ".*/Service/host_link/.*\\.c$")
+list(FILTER _p4_srcs EXCLUDE REGEX ".*/Drivers/usb_app_host/.*\\.c$")
+list(FILTER _p4_srcs EXCLUDE REGEX ".*/Service/sdr_spectrum/.*\\.c$")
+list(FILTER _p4_srcs EXCLUDE REGEX ".*/Service/media_player/.*\\.c$")
+list(APPEND _p4_srcs
+    "${FIRMWARE_ROOT}/firmware_p4/components/Service/media_player/mp4_meta.c"
+    "${FIRMWARE_ROOT}/firmware_p4/components/Service/media_player/speaker_catalog.c")
+list(FILTER _p4_srcs EXCLUDE REGEX ".*/Service/authenticator/.*\\.c$")
 # WiFi application backends (need esp_wifi/lwIP) and their UI screens
 list(FILTER _p4_srcs EXCLUDE REGEX ".*/Applications/wifi/.*\\.c$")
 list(FILTER _p4_srcs EXCLUDE REGEX ".*/ui/screens/wifi/.*\\.c$")
@@ -279,12 +296,18 @@ if(HLE_BUILD_INTERACTIVE)
         "${HLE_SRC_DIR}/hal/hle_stub_ui_wifi.cpp"
         "${HLE_SRC_DIR}/hal/hle_stub_dispatchers.cpp"
         "${HLE_SRC_DIR}/hal/hle_stub_platform.c"
+        "${HLE_SRC_DIR}/hal/hle_stub_unavailable.c"
     )
     add_executable(hle_interactive ${INTERACTIVE_SRC})
-    set_property(SOURCE "${HLE_SRC_DIR}/hal/hle_stub_platform.c" APPEND PROPERTY COMPILE_DEFINITIONS ESP_PLATFORM)
+    set_property(SOURCE "${HLE_SRC_DIR}/hal/hle_stub_platform.c" "${HLE_SRC_DIR}/hal/hle_stub_unavailable.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS ESP_PLATFORM)
+    set(HLE_LISTENING_GIF "${FIRMWARE_ROOT}/firmware_p4/assets/animations/subghz_listening.gif")
+    set_property(SOURCE "${HLE_SRC_DIR}/hal/hle_stub_platform.c" APPEND PROPERTY COMPILE_DEFINITIONS
+        HLE_LISTENING_GIF="${HLE_LISTENING_GIF}")
+    set_property(SOURCE "${HLE_SRC_DIR}/hal/hle_stub_platform.c" APPEND PROPERTY OBJECT_DEPENDS "${HLE_LISTENING_GIF}")
     target_include_directories(hle_interactive PRIVATE ${HLE_INCLUDE_DIR} ${HLE_GENERATED_DIR})
     target_include_directories(hle_interactive SYSTEM PRIVATE ${P4_INCLUDES} ${lvgl_SOURCE_DIR} ${lvgl_SOURCE_DIR}/src
-        "${FIRMWARE_ROOT}/common/crypto")
+        "${FIRMWARE_ROOT}/common/crypto" "${FIRMWARE_ROOT}/common/metadata" "${FIRMWARE_ROOT}/common/ota_recovery")
     target_compile_definitions(hle_interactive PRIVATE HLE_ASSETS_DIR="${HLE_ASSETS_DIR}")
     target_link_options(hle_interactive PRIVATE ${HLE_FS_WRAP_OPTIONS})
     target_link_libraries(hle_interactive PRIVATE firmware_p4 firmware_c5 hle_shims lvgl SDL2::SDL2 pthread cjson

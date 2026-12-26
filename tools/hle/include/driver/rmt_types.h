@@ -96,6 +96,17 @@ typedef struct {
 } rmt_rx_event_callbacks_t;
 
 typedef struct {
+    size_t num_symbols;
+} rmt_tx_done_event_data_t;
+
+typedef bool (*rmt_tx_done_callback_t)(rmt_channel_handle_t channel,
+                                       const rmt_tx_done_event_data_t *edata, void *user_ctx);
+
+typedef struct {
+    rmt_tx_done_callback_t on_trans_done;
+} rmt_tx_event_callbacks_t;
+
+typedef struct {
     uint32_t loop_count;
     struct {
         uint32_t eot_level : 1;

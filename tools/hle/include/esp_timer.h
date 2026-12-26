@@ -18,6 +18,8 @@ typedef struct {
     void *arg;
     uint64_t alarm;
     bool dispatch;
+    int dispatch_method;
+    bool skip_unhandled_events;
 } esp_timer_create_args_t;
 
 typedef void *esp_timer_handle_t;

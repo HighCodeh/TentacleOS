@@ -11,6 +11,12 @@ typedef int esp_netif_t;
 typedef int esp_netif_config_t;
 
 typedef struct {
+    uint32_t addr;
+} esp_ip4_addr_t;
+
+esp_err_t esp_netif_str_to_ip4(const char *text, esp_ip4_addr_t *out);
+
+typedef struct {
     uint32_t ip;
     uint32_t netmask;
     uint32_t gw;

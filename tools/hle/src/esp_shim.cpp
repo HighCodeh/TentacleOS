@@ -308,6 +308,15 @@ void vTaskDelay(TickType_t ticks) {
     std::this_thread::sleep_for(std::chrono::milliseconds(ticks * portTICK_PERIOD_MS));
 }
 
+BaseType_t xTaskDelayUntil(TickType_t *previous, TickType_t increment) {
+    const TickType_t deadline = *previous + increment;
+    const auto remaining = static_cast<int32_t>(deadline - get_tick_count());
+    *previous = deadline;
+    if (remaining <= 0) return pdFALSE;
+    vTaskDelay(static_cast<TickType_t>(remaining));
+    return pdTRUE;
+}
+
 TickType_t xTaskGetTickCount(void) { return get_tick_count(); }
 char *pcTaskGetName(TaskHandle_t handle) { (void)handle; return (char *)"shim_task"; }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task(); }
@@ -1292,6 +1301,10 @@ esp_err_t rmt_receive(rmt_channel_handle_t rx_chan, rmt_symbol_word_t *buffer, s
 esp_err_t rmt_transmit(rmt_channel_handle_t tx_chan, rmt_encoder_handle_t encoder, const void *payload, size_t payload_bytes, const rmt_transmit_config_t *config) {
     if (!tx_chan || !encoder || !payload || !config) return ESP_ERR_INVALID_ARG;
     return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t rmt_tx_register_event_callbacks(rmt_channel_handle_t channel, const rmt_tx_event_callbacks_t *callbacks, void *user_data) {
+    (void)user_data;
+    return channel && callbacks ? ESP_OK : ESP_ERR_INVALID_ARG;
 }
 esp_err_t rmt_tx_wait_all_done(rmt_channel_handle_t tx_chan, int timeout_ms) {
     if (!tx_chan) return ESP_ERR_INVALID_ARG;

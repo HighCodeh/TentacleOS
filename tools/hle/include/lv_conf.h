@@ -1,6 +1,7 @@
 #ifndef LV_CONF_H
 #define LV_CONF_H
 
+#define LV_USE_LODEPNG 1
 #define LV_USE_SDL 0
 #define LV_USE_DRAW_SW 1
 #define LV_DRAW_BUF_STRIDE_ALIGN 4

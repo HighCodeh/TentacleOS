@@ -17,15 +17,22 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <arpa/inet.h>
+
 extern "C" {
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 }
 
 extern "C" {
 
 esp_err_t ota_post_boot_check(void) { return ESP_OK; }
 esp_err_t console_service_init(void) { return ESP_OK; }
+esp_err_t esp_netif_str_to_ip4(const char *text, esp_ip4_addr_t *out) {
+    if (text == nullptr || out == nullptr) return ESP_ERR_INVALID_ARG;
+    return inet_pton(AF_INET, text, &out->addr) == 1 ? ESP_OK : ESP_FAIL;
+}
 
 // Companion USB/BLE transports need TinyUSB and C5 GATT. Keep the pairing UI
 // available while reporting that no physical companion transport exists in HLE.

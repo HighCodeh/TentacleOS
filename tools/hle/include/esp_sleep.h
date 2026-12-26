@@ -24,6 +24,7 @@ extern "C" {
 static inline esp_err_t esp_sleep_enable_gpio_wakeup(void) { return ESP_OK; }
 static inline esp_err_t esp_sleep_enable_timer_wakeup(uint64_t time_in_us) { (void)time_in_us; return ESP_OK; }
 static inline esp_err_t esp_light_sleep_start(void) { return ESP_OK; }
+static inline esp_err_t esp_deep_sleep_try_to_start(void) { return ESP_ERR_NOT_SUPPORTED; }
 
 #ifdef __cplusplus
 }

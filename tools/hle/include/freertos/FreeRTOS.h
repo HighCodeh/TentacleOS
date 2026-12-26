@@ -56,6 +56,7 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t func, const char *name, uint32
 
 void vTaskDelete(TaskHandle_t handle);
 void vTaskDelay(TickType_t ticks);
+BaseType_t xTaskDelayUntil(TickType_t *previous, TickType_t increment);
 TickType_t xTaskGetTickCount(void);
 void vTaskSuspend(TaskHandle_t handle);
 void vTaskResume(TaskHandle_t handle);

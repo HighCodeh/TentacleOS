@@ -48,6 +48,32 @@
 #include "usb_ethernet.h"
 #include "usb_mouse_ui.h"
 #include "usb_msc.h"
+#include "driver/gpio.h"
+#include "driver/ledc.h"
+
+__asm__(".globl _binary_subghz_listening_gif_start\n"
+        "_binary_subghz_listening_gif_start:\n"
+        ".incbin \"" HLE_LISTENING_GIF "\"\n"
+        ".globl _binary_subghz_listening_gif_end\n"
+        "_binary_subghz_listening_gif_end:\n"
+        ".byte 0\n");
+
+esp_err_t gpio_input_enable(gpio_num_t gpio_num) {
+    (void)gpio_num;
+    return ESP_OK;
+}
+esp_err_t gpio_sleep_sel_dis(gpio_num_t gpio_num) {
+    (void)gpio_num;
+    return ESP_OK;
+}
+esp_err_t ledc_timer_pause(ledc_mode_t speed_mode, ledc_timer_t timer_sel) {
+    (void)speed_mode; (void)timer_sel;
+    return ESP_OK;
+}
+esp_err_t ledc_timer_resume(ledc_mode_t speed_mode, ledc_timer_t timer_sel) {
+    (void)speed_mode; (void)timer_sel;
+    return ESP_OK;
+}
 
 esp_err_t tos_elf_load(const uint8_t *elf, size_t elf_len, tos_elf_image_t *out) {
     (void)elf; (void)elf_len; (void)out;
@@ -206,10 +232,6 @@ esp_err_t lf_rfid_capture_edges(uint32_t duration_ms,
                                 size_t *out_count) {
     (void)duration_ms; (void)edges; (void)capacity;
     if (out_count != NULL) *out_count = 0;
-    return ESP_ERR_NOT_SUPPORTED;
-}
-esp_err_t lf_rfid_read_em4100(uint32_t timeout_ms, lf_rfid_em4100_t *out) {
-    (void)timeout_ms; (void)out;
     return ESP_ERR_NOT_SUPPORTED;
 }
 esp_err_t lf_rfid_self_test(lf_rfid_self_test_t *out) {

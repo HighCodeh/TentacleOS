@@ -70,6 +70,8 @@ typedef struct {
 #define GPIO_INTR_ANYEDGE    3
 #define GPIO_INTR_LOW_LEVEL  4
 #define GPIO_INTR_HIGH_LEVEL 5
+typedef int gpio_mode_t;
+#define GPIO_MODE_DISABLE    0
 #define GPIO_MODE_INPUT      1
 #define GPIO_MODE_OUTPUT     2
 #define GPIO_MODE_INPUT_OUTPUT 3
