@@ -57,6 +57,7 @@ code = r"""
 #define NOTIFY_SAVED 2
 #define NOTIFY_INFO 3
 #define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_NOT_FOUND 0x105
 #define ESP_ERR_NO_MEM 0x101
 #define UI_FB_NAV 1
 #define NOTIFY_WARNING 1
@@ -99,8 +100,13 @@ static void ui_screen_load_owned(lv_obj_t **slot, lv_obj_t *root) {
 }
 static void ui_switch_screen(int screen) { assert(screen == SCREEN_SUBGHZ_MENU || screen == SCREEN_SUBGHZ_SEND); }
 static void led_signal_info(void) {}
-static void led_signal_error(void) { assert(fail_load); }
-static void notify(int type, const char *message) { assert(type == NOTIFY_SAVED || type == NOTIFY_INFO); }
+static bool is_gone;
+static void led_signal_error(void) { assert(fail_load || is_gone); }
+static int keyboards, gone_notices;
+static void notify(int type, const char *message) {
+  if (is_gone) { assert(type == NOTIFY_WARNING && strcmp(message, "Capture no longer available") == 0); ++gone_notices; }
+  else assert(type == NOTIFY_SAVED || type == NOTIFY_INFO);
+}
 static void octobit_create(lv_obj_t *root, const char *text) { (void)root; (void)text; }
 
 static subghz_settings_t fixture_config = {.freq=315000000, .preset=CC1101_PRESET_OOK_270KHZ, .raw_rssi_threshold_dbm=-90};
@@ -129,11 +135,11 @@ bool subghz_receiver_get_result(subghz_rx_result_t *out) {
 }
 void ui_subghz_send_select(const char *name) { assert(name[0]); }
 static unsigned saves, prepared;
-esp_err_t subghz_receiver_save(uint32_t seq, const char *name) { ++saves; return ESP_OK; }
+esp_err_t subghz_receiver_save(uint32_t seq, const char *name) { if (is_gone) return ESP_ERR_NOT_FOUND; ++saves; return ESP_OK; }
 void subghz_receiver_discard(void) {}
 esp_err_t ui_subghz_send_capture(uint32_t seq) { ++prepared; return ESP_OK; }
 static void keyboard_open_filename(const char *prompt, const char *name, size_t max, void (*cb)(const char *, void *)) {
-  (void)prompt; (void)name; (void)max; (void)cb;
+  (void)prompt; (void)name; (void)max; (void)cb; ++keyboards;
 }
 
 """
@@ -312,6 +318,9 @@ int main(int argc, char **argv) {
         capture_result_next(&s_cr);
       }
       send_current(); assert(prepared > 0 && saves == old_saves);
+      int old_keyboards = keyboards, old_notices = gone_notices;
+      is_gone = true; save_name_submit("Late name", NULL); is_gone = false;
+      assert(saves == old_saves && !s_saved && keyboards == old_keyboards && gone_notices == old_notices + 1);
       save_name_submit("Chosen name", NULL); assert(saves == old_saves + 1 && s_saved);
       ui_subghz_read_stop(); lv_screen_load(blank); lv_obj_delete(s_screen); assert(s_screen == NULL);
       ready = false; fail_load = true; ui_subghz_read_open(); assert(!running && s_has_rx_error);

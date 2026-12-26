@@ -34,6 +34,7 @@ typedef int esp_err_t;
 #define ESP_FAIL -1
 #define ESP_ERR_NO_MEM 0x101
 #define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_NOT_FOUND 0x105
 #define ESP_ERR_INVALID_ARG 0x102
 #define ESP_ERR_NOT_SUPPORTED 0x106
 static const char *esp_err_to_name(int error) { (void)error; return "failure"; }
@@ -61,7 +62,7 @@ enum { INPUT_ACTION_PRESS, INPUT_ACTION_REPEAT, INPUT_ACTION_RELEASE, INPUT_ACTI
 enum { INPUT_BTN_BACK, INPUT_BTN_UP, INPUT_BTN_DOWN, INPUT_BTN_LEFT, INPUT_BTN_RIGHT, INPUT_BTN_OK };
 typedef struct { int action, button; } input_event_t;
 static struct { lv_color_t icon_info,icon_coverflow,screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_selected,border_inactive,bg_item_top,bg_item_bot; } current_theme;
-static bool running, fail_start, fail_save, delayed_stop, save_ready;
+static bool running, fail_start, fail_save, is_gone, delayed_stop, save_ready;
 static uint32_t saving_seq;
 static char saving_name[40];
 static unsigned starts, stops, discarded, saved, opened_keyboard, next_screen;
@@ -108,6 +109,7 @@ esp_err_t subghz_receiver_save(uint32_t seq,const char *name) {
  snprintf(entries[i].result.save_name,40,"%s",name);++history.revision;++saved;return ESP_OK;}return ESP_FAIL;
 }
 esp_err_t subghz_receiver_save_async(uint32_t seq,const char *name) {
+ if(is_gone)return ESP_ERR_NOT_FOUND;
  saving_seq=seq;snprintf(saving_name,40,"%s",name);save_ready=false;return ESP_OK;
 }
 bool subghz_receiver_save_complete(uint32_t seq,esp_err_t *out) {
@@ -286,7 +288,8 @@ int main(void) {
   press(INPUT_BTN_BACK);assert(s_view==RECEIVE_DETAIL&&!running);check();
   press(INPUT_BTN_OK);assert(submit_cb&&opened_keyboard);
   fail_save=true;unsigned before=saved;submit_cb("used_name",NULL);assert(s_is_saving);press(INPUT_BTN_BACK);assert(s_view==RECEIVE_DETAIL);tick(NULL);assert(saved==before);save_ready=true;tick(NULL);assert(saved==before&&!s_selected_entry.is_saved);
-  fail_save=false;submit_cb("my_remote",NULL);save_ready=true;tick(NULL);assert(saved==before+1&&s_selected_entry.is_saved);check();
+  fail_save=false;unsigned keyboards=opened_keyboard;is_gone=true;submit_cb("late",NULL);assert(!s_is_saving&&opened_keyboard==keyboards&&saved==before);is_gone=false;
+  submit_cb("my_remote",NULL);save_ready=true;tick(NULL);assert(saved==before+1&&s_selected_entry.is_saved);check();
   press(INPUT_BTN_LEFT);assert(next_screen==SCREEN_SUBGHZ_SEND&&s_keep_history);
   ui_subghz_receive_stop();assert(history.count==8&&!running);
   ui_subghz_receive_open();assert(s_view==RECEIVE_LIST&&running&&s_selected==6&&history.count==8);check();

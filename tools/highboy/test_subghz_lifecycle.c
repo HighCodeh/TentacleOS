@@ -568,7 +568,7 @@ int main(void) {
       assert(!s_decodes && !s_saves && !subghz_receiver_get_result(&capture));
     } else {
       assert(s_saves == 0 && subghz_receiver_get_result(&capture));
-      assert(subghz_receiver_save(capture.seq + 1, "wrong") == ESP_ERR_INVALID_STATE);
+      assert(subghz_receiver_save(capture.seq + 1, "wrong") == ESP_ERR_NOT_FOUND);
       assert(s_saves == 0);
       assert(subghz_receiver_save(capture.seq, "test") == ESP_OK && s_saves == 1);
       assert(capture.data.raw_value == 42 && capture.matching_frames == s_burst_blocks - 1);

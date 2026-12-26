@@ -745,6 +745,10 @@ static void save_name_submit(const char *name, void *context) {
   } else {
     ESP_LOGE(TAG, "Capture save failed: %s", esp_err_to_name(err));
     led_signal_error();
+    if (err == ESP_ERR_NOT_FOUND) {
+      notify(NOTIFY_WARNING, "Capture no longer available");
+      return;
+    }
     notify(NOTIFY_WARNING,
            err == ESP_ERR_INVALID_STATE ? "Name exists; choose another"
                                         : "Capture not saved; check SD");
