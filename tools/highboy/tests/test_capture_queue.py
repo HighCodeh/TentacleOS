@@ -109,13 +109,17 @@ static void run(bool fail) {
  data=255;assert(wifi_capture_queue_push(&data,1)==ESP_ERR_NO_MEM);
  gettimeofday(&after,NULL);
  wifi_capture_queue_stats_t stats;wifi_capture_queue_get_stats(&stats);
- assert(stats.pending==64 && stats.peak==64 && stats.dropped==1);
+ assert(stats.pending==WIFI_CAPTURE_QUEUE_CAPACITY &&
+        stats.peak==WIFI_CAPTURE_QUEUE_CAPACITY && stats.dropped==1);
  pthread_t stop_thread;pthread_create(&stop_thread,NULL,stopper,NULL);
  usleep(30000);assert(!stopped);
  pthread_mutex_lock(&test_lock);released=true;pthread_cond_broadcast(&test_cond);pthread_mutex_unlock(&test_lock);
  pthread_join(stop_thread,NULL);pthread_join(worker,NULL);
- assert(stop_result==(fail?ESP_FAIL:ESP_OK));assert(written==(fail?1:64));
- wifi_capture_queue_get_stats(&stats);assert(stats.pending==0 && stats.discarded==(fail?64:0));
+ assert(stop_result==(fail?ESP_FAIL:ESP_OK));
+ assert(written==(fail?1:WIFI_CAPTURE_QUEUE_CAPACITY));
+ wifi_capture_queue_get_stats(&stats);
+ assert(stats.pending==0 &&
+        stats.discarded==(fail?WIFI_CAPTURE_QUEUE_CAPACITY:0));
  assert(wifi_capture_queue_stop()==stop_result);
  assert(wifi_capture_queue_push(&data,1)==ESP_ERR_INVALID_STATE);
 }

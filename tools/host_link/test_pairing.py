@@ -15,8 +15,11 @@
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 """Compile production security with real sodium/OpenSSL crypto and explicit OS/NVS fakes."""
+import contextlib
 import ctypes
 import importlib.util
+import io
+import signal
 import struct
 import types
 from unittest.mock import patch
@@ -142,11 +145,27 @@ def web_accounts(path):
     login(new_key, False)
     print('PASS: Web defaults, transport isolation, failed saves, wrapped account rotation, wrong passwords, NVS reload and rate limiting')
 
+def load_client(name):
+    serial=types.ModuleType('serial');tools=types.ModuleType('serial.tools')
+    tools.list_ports=types.SimpleNamespace(comports=lambda:[])
+    spec=importlib.util.spec_from_file_location('pairing_test_'+name,ROOT/'tools/host_link'/f'{name}.py')
+    module=importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules,{'serial':serial,'serial.tools':tools}):spec.loader.exec_module(module)
+    return module
+
+
 def clients(lib):
     class Serial:
         def __init__(self,drop_ready):
             self.queue=bytearray();self.finishes=0;self.drop_ready=drop_ready
+            self.operations = []
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
         def write(self,frame):
+            assert not self.closed
             body=frame[10:-16] if frame[3] else frame[10:]
             if body[0]==0x10:
                 ack=ctypes.create_string_buffer(71);length=ctypes.c_size_t()
@@ -157,22 +176,40 @@ def clients(lib):
                 self.finishes+=1
                 assert lib.host_link_sec_finish(frame[2:-16],len(frame)-18,frame[-16:],1)
                 if self.drop_ready and self.finishes == 1:
-                    return
+                    return len(frame)
                 ready=b'HB'+bytes([1,1])+struct.pack('<IH',self.finishes,3)+bytes([0x13,0,0])
                 out=ctypes.create_string_buffer(16)
                 assert lib.host_link_sec_sign_outbound(ready[2:],len(ready)-2,out)
                 self.queue+=ready+out.raw
+            elif body[:2] == b'\x01\x13':
+                counter = struct.unpack_from('<I', frame, 4)[0]
+                assert counter == len(self.operations) + 2 and frame[3] == 1
+                assert lib.host_link_sec_verify_inbound(frame[2:-16], len(frame)-18, frame[-16:], counter)
+                ticket = struct.pack('<I', 7)
+                if not self.operations:
+                    assert body[2:] == bytes.fromhex('20 02 17 ff 00 00 00 00 00 02 00 00 00 00 00')
+                    value = ticket
+                else:
+                    assert self.operations == [0x20] and body[2:] == b'\x21' + ticket
+                    value = bytes([1, 7, 23, 0]) + ticket + bytes(19)
+                self.operations.append(body[2])
+                reply = bytes([2, 0x13, body[2], 0]) + value
+                packet = b'HB' + bytes([1, 1]) + struct.pack('<IH', counter, len(reply)) + reply
+                mac = ctypes.create_string_buffer(16)
+                assert lib.host_link_sec_sign_outbound(packet[2:], len(packet)-2, mac)
+                self.queue += packet + mac.raw
             else:
                 raise AssertionError('unexpected client frame')
+            return len(frame)
         def read(self,count):
+            count = min(count, 13)
             result=bytes(self.queue[:count]);del self.queue[:count];return result
-    serial=types.ModuleType('serial');tools=types.ModuleType('serial.tools')
-    tools.list_ports=types.SimpleNamespace(comports=lambda:[])
     for name in ('cli','hb_push'):
         lib.host_link_sec_reset()
-        spec=importlib.util.spec_from_file_location('pairing_test_'+name,ROOT/'tools/host_link'/f'{name}.py')
-        module=importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules,{'serial':serial,'serial.tools':tools}):spec.loader.exec_module(module)
+        module=load_client(name)
+        if name == 'cli':
+            maintenance_clients(lib, module, Serial)
+            lib.host_link_sec_reset()
         link=object.__new__(module.Link);link.ser=Serial(name=='hb_push');link.buf=bytearray();link.k_a2d=link.k_d2a=None;link.tx_counter=0
         assert link.handshake(bytes(range(1,33)))=='41:42:43:44:45:46'
         assert lib.host_link_sec_is_authenticated() and link.tx_counter==2 and link.rx_counter==link.ser.finishes
@@ -188,6 +225,98 @@ def clients(lib):
         except PermissionError:pass
         else:raise AssertionError('client accepted a forged response')
     print('PASS: both actual USB clients authenticate with PSK alone, recover a lost READY and reject replayed/forged responses; serial is a fake')
+
+
+def maintenance_run(cli, port, words, *, is_ble, auto_usb=False, expected_error=None):
+    import pc_monitor_ble as ble
+    device = types.SimpleNamespace(name="Highboy-test", address="test-address")
+    adv = types.SimpleNamespace(local_name=device.name, service_uuids=[ble.SERVICE_UUID])
+    bleak, errors = types.ModuleType("bleak"), types.ModuleType("bleak.exc")
+    errors.BleakError = type("BleakError", (Exception,), {})
+
+    class Scanner:
+        @staticmethod
+        async def discover(**kwargs):
+            assert kwargs["return_adv"] and kwargs["service_uuids"] == [ble.SERVICE_UUID]
+            return {device.address: (device, adv)}
+
+    class Client:
+        mtu_size = 23
+
+        def __init__(self, selected, disconnected_callback, timeout):
+            assert selected is device and timeout > 0
+            self.disconnected = disconnected_callback
+            self.inbound = bytearray()
+
+        async def __aenter__(self):
+            self.is_connected = True
+            return self
+
+        async def __aexit__(self, *args):
+            self.is_connected = False
+            self.disconnected(self)
+            port.close()
+
+        async def start_notify(self, characteristic, notify):
+            assert characteristic == ble.TX_UUID
+            self.notify = notify
+
+        async def write_gatt_char(self, characteristic, data, response):
+            assert response and characteristic == ble.RX_UUID and 0 < len(data) <= 20
+            self.inbound.extend(data)
+            if len(self.inbound) >= 10:
+                size = 10 + struct.unpack_from('<H', self.inbound, 8)[0] + self.inbound[3] * 16
+                assert len(self.inbound) <= size
+                if len(self.inbound) == size:
+                    port.write(bytes(self.inbound))
+                    self.inbound.clear()
+                    while port.queue:
+                        self.notify(ble.TX_UUID, port.read(20))
+
+    bleak.BleakClient, bleak.BleakScanner = Client, Scanner
+    original = signal.getsignal(signal.SIGINT)
+    assert not (auto_usb and is_ble)
+    options = ["--ble", "--device", device.name] if is_ble else []
+    if not (is_ble or auto_usb):
+        options = ["--port", "usb-test"]
+    ports = [types.SimpleNamespace(vid=0xCAFE, pid=0x4005, device="logs"),
+             types.SimpleNamespace(vid=0xFFFF, pid=0x4004, device="unrelated"),
+             types.SimpleNamespace(vid=0xCAFE, pid=0x4004, device="usb-test")]
+    args = ["cli.py", *options, "rfid", *words]
+    out, err = io.StringIO(), io.StringIO()
+    with patch.dict(sys.modules, {"bleak": bleak, "bleak.exc": errors}), \
+            patch.object(cli.list_ports, "comports", return_value=ports) as enumerate_ports, \
+            patch.object(cli.serial, "Serial", create=True, return_value=port) as usb, \
+            patch.object(sys, "argv", args), patch.dict(os.environ, {"HB_PSK": bytes(range(1, 33)).hex()}), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            cli.main()
+        except SystemExit as error:
+            assert expected_error and expected_error in str(error), (words, str(error))
+        else:
+            assert not expected_error, words
+    assert port.closed and not port.queue and signal.getsignal(signal.SIGINT) == original
+    assert "41:42:43:44:45:46" in err.getvalue()
+    if auto_usb:
+        enumerate_ports.assert_called_once_with()
+    else:
+        enumerate_ports.assert_not_called()
+    if is_ble:
+        usb.assert_not_called()
+        assert "Companion > Bluetooth" in out.getvalue() and "PC Monitor" not in out.getvalue()
+    else:
+        usb.assert_called_once_with("usb-test", timeout=0.1)
+    return out.getvalue(), err.getvalue()
+
+
+def maintenance_clients(lib, cli, serial_class):
+    for is_ble in (False, True):
+        lib.host_link_sec_reset()
+        port = serial_class(False)
+        out, err = maintenance_run(cli, port, ["favorites"], is_ble=is_ble)
+        assert port.operations == [0x20, 0x21] and port.finishes == 1
+        assert "No favorites." in out and "admitted, ticket 7" in err
+    print("PASS: RFID CLI with production PSK v2 authentication, fragmented fake USB and BLE GATT")
 
 
 def ui_test(command,tmp):
@@ -332,12 +461,17 @@ size_t core_test_hello(const uint8_t *payload, uint16_t length, uint8_t *ack) {
     print('PASS: production HELLO handler rejects wrong PSK and authenticates v2 with no UI/window')
 
 
-def main():
+def crypto_flags():
     cflags=shlex.split(os.environ.get('HOST_LINK_TEST_CFLAGS',''))
     ldflags=shlex.split(os.environ.get('HOST_LINK_TEST_LDFLAGS',''))
     if not ldflags:
         cflags+=shlex.split(subprocess.check_output(['pkg-config','--cflags','libsodium','openssl'],text=True))
         ldflags=shlex.split(subprocess.check_output(['pkg-config','--libs','libsodium','openssl'],text=True))
+    return cflags, ldflags
+
+
+def main():
+    cflags, ldflags = crypto_flags()
     with tempfile.TemporaryDirectory(prefix='tos-pairing-') as tmp:
         tmp=Path(tmp);fixtures(tmp)
         command=[*shlex.split(os.environ.get('CC','cc')),'-std=c11','-D_XOPEN_SOURCE=700','-Wall','-Wextra','-Werror','-pthread',

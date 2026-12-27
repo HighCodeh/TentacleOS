@@ -66,7 +66,7 @@ enum { INPUT_ACTION_PRESS, INPUT_ACTION_REPEAT, INPUT_ACTION_RELEASE };
 enum { INPUT_BTN_BACK, INPUT_BTN_UP, INPUT_BTN_DOWN, INPUT_BTN_LEFT, INPUT_BTN_RIGHT, INPUT_BTN_OK };
 typedef struct { int action, button; } input_event_t;
 static struct {
-  lv_color_t screen_base, bg_primary, bg_secondary, border_accent, border_interface;
+  lv_color_t screen_base, bg_primary, bg_secondary, border_selected, border_accent, border_interface;
   lv_color_t border_inactive, text_main, text_secondary, bg_item_top, bg_item_bot;
 } current_theme;
 static unsigned backs, notices;
@@ -182,10 +182,22 @@ int main(void){
   }
   key(INPUT_BTN_BACK);assert(s_view==WIFI_VIEW_MAIN);
   menu_component_select(&s_menu,4);key(INPUT_BTN_OK);assert(s_view==WIFI_VIEW_TESTS);
-  for(unsigned i=0;i<GROUPS[WIFI_VIEW_TESTS].count;i++){
-   menu_component_select(&s_menu,i);key(INPUT_BTN_OK);assert(last_screen==TEST_ITEMS[i].target);
-   from_screen=last_screen;ui_wifi_menu_open();assert(s_view==WIFI_VIEW_TESTS);
-  }
+  menu_component_select(&s_menu,0);key(INPUT_BTN_OK);
+  assert(s_view==WIFI_VIEW_CAPTIVE_PORTAL);
+  assert(GROUPS[WIFI_VIEW_CAPTIVE_PORTAL].count==2);
+  menu_component_select(&s_menu,0);key(INPUT_BTN_OK);
+  assert(last_screen==SCREEN_WIFI_EVIL_TWIN);
+  from_screen=last_screen;ui_wifi_menu_open();assert(s_view==WIFI_VIEW_CAPTIVE_PORTAL);
+  key(INPUT_BTN_BACK);assert(s_view==WIFI_VIEW_TESTS);
+  menu_component_select(&s_menu,0);key(INPUT_BTN_OK);
+  assert(s_view==WIFI_VIEW_CAPTIVE_PORTAL);
+  menu_component_select(&s_menu,1);key(INPUT_BTN_OK);
+  assert(last_screen==SCREEN_WIFI_COMMON_PORTAL);
+  from_screen=last_screen;ui_wifi_menu_open();assert(s_view==WIFI_VIEW_CAPTIVE_PORTAL);
+  key(INPUT_BTN_BACK);assert(s_view==WIFI_VIEW_TESTS);
+  menu_component_select(&s_menu,1);key(INPUT_BTN_OK);
+  assert(last_screen==SCREEN_WIFI_ATTACK_MENU);
+  from_screen=last_screen;ui_wifi_menu_open();assert(s_view==WIFI_VIEW_TESTS);
   key(INPUT_BTN_BACK);key(INPUT_BTN_BACK);assert(last_screen==SCREEN_MENU);
  }
  from_screen=SCREEN_WIFI_HANDSHAKE;packet_build_list_view();
@@ -203,7 +215,7 @@ command = [os.environ.get("CC", "cc"), "-std=gnu11", "-g", "-fsanitize=undefined
            "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(WORK), "-I" + str(BASE)]
 for folder in ("screens/wifi", "screens/connection_settings", "components/keyboard", "components/menu_component", "components/toggle", "components/intensity_bar", "components/button", "components/file_icon"):
     command += ["-I" + str(UI / folder / "include")]
-command += ["-I" + str(UI / "include"), "-I" + str(SERVICE / "connection_settings/include"),
+command += ["-I" + str(UI / "include"), "-I" + str(ROOT / "common/metadata"), "-I" + str(SERVICE / "connection_settings/include"),
             "-I" + str(SERVICE / "storage_api/include"),
             "-I" + str(ROOT / "firmware_p4/managed_components/lvgl__lvgl"), str(test),
             str(BASE / "build/lvgl-build/lib/liblvgl.a"), "-lm", "-o", str(WORK / "test")]

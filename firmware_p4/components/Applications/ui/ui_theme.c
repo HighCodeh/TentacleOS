@@ -35,6 +35,9 @@
 #define THEME_TEXT_MIN_LUMINANCE   96
 #define THEME_SECONDARY_TEXT_COLOR 0xA0A0A0
 #define THEME_LEGACY_PURPLE_ACCENT 0x834EC6
+#define THEME_PURPLE_SELECTED      0x00E676
+#define THEME_SELECTION_MIX        96
+#define THEME_COLOR_DIGITS         6
 #define THEME_COUNT                2
 #define CONF_KV_BUF_SIZE           64
 #define THEME_PATH_MAX             128
@@ -57,12 +60,18 @@ static void clear_image_cache(void) {
     lv_image_cache_drop(NULL);
 }
 
+// Derive missing icon and focus colors from the same text shown on the black page.
+static lv_color_t main_text_on_black(void) {
+  if (lv_color_luminance(current_theme.text_main) < THEME_TEXT_MIN_LUMINANCE)
+    return lv_color_white();
+  return current_theme.text_main;
+}
+
 static void apply_black_background(void) {
   clear_image_cache();
   current_theme.screen_base = lv_color_black();
   current_theme.bg_primary = lv_color_black();
-  if (lv_color_luminance(current_theme.text_main) < THEME_TEXT_MIN_LUMINANCE)
-    current_theme.text_main = lv_color_white();
+  current_theme.text_main = main_text_on_black();
   if (lv_color_luminance(current_theme.text_secondary) < THEME_TEXT_MIN_LUMINANCE)
     current_theme.text_secondary = lv_color_hex(THEME_SECONDARY_TEXT_COLOR);
 }
@@ -79,11 +88,39 @@ static void load_default_coverflow(void) {
       lv_color_eq(current_theme.border_accent, lv_color_hex(THEME_LEGACY_PURPLE_ACCENT));
 }
 
+static void load_default_selection(void) {
+  current_theme.border_selected =
+      lv_color_eq(current_theme.border_accent, lv_color_hex(THEME_LEGACY_PURPLE_ACCENT))
+          ? lv_color_hex(THEME_PURPLE_SELECTED)
+          : lv_color_mix(main_text_on_black(), current_theme.border_accent, THEME_SELECTION_MIX);
+}
+
+static bool parse_selection_color(const char *value, lv_color_t *out_color) {
+  if (value == NULL)
+    return false;
+  if (strncmp(value, "0x", 2) == 0 || strncmp(value, "0X", 2) == 0)
+    value += 2;
+  if (strspn(value, "0123456789abcdefABCDEF") != THEME_COLOR_DIGITS)
+    return false;
+  const char *end = value + THEME_COLOR_DIGITS;
+  if (end[strspn(end, " \t\r")] != '\0')
+    return false;
+  *out_color = lv_color_hex(hex_to_int(value));
+  return true;
+}
+
+static void load_selection_color(cJSON *colors) {
+  load_default_selection();
+  cJSON *selection = cJSON_GetObjectItem(colors, "border_selected");
+  if (cJSON_IsString(selection))
+    (void)parse_selection_color(selection->valuestring, &current_theme.border_selected);
+}
+
 static void load_icon_colors(cJSON *colors) {
   cJSON *info = cJSON_GetObjectItem(colors, "icon_info");
   cJSON *coverflow = cJSON_GetObjectItem(colors, "icon_coverflow");
   current_theme.icon_info =
-      cJSON_IsString(info) ? lv_color_hex(hex_to_int(info->valuestring)) : current_theme.text_main;
+      cJSON_IsString(info) ? lv_color_hex(hex_to_int(info->valuestring)) : main_text_on_black();
   load_default_coverflow();
   if (cJSON_IsString(coverflow)) {
     current_theme.icon_coverflow_original = strcmp(coverflow->valuestring, "original") == 0;
@@ -142,6 +179,7 @@ void ui_theme_load_idx(int color_idx) {
     current_theme.bg_item_top = lv_color_hex(0x0A0014);
     current_theme.bg_item_bot = lv_color_hex(0x0A0014);
     current_theme.border_accent = lv_color_hex(0xCC00FF);
+    current_theme.border_selected = lv_color_hex(THEME_PURPLE_SELECTED);
     current_theme.border_interface = lv_color_hex(0xBF00FF);
     current_theme.border_inactive = lv_color_hex(0x2A2A2A);
     current_theme.text_main = lv_color_hex(0xFFFFFF);
@@ -197,6 +235,7 @@ void ui_theme_load_idx(int color_idx) {
           lv_color_hex(hex_to_int(cJSON_GetObjectItem(theme_node, "screen_base")->valuestring));
 
       load_icon_colors(theme_node);
+      load_selection_color(theme_node);
       cJSON *v;
       v = cJSON_GetObjectItem(theme_node, "text_secondary");
       current_theme.text_secondary =
@@ -280,6 +319,8 @@ static void apply_conf_color(const char *key, const char *value, int section) {
 static void parse_theme_conf(const char *data) {
   bool has_icon_info = false;
   bool has_icon_coverflow = false;
+  bool has_selection = false;
+  lv_color_t selection = {0};
   int section = CONF_SECTION_NONE;
   const char *p = data;
 
@@ -333,6 +374,8 @@ static void parse_theme_conf(const char *data) {
           if (section == CONF_SECTION_COLORS) {
             has_icon_info |= strcmp(kp, "icon_info") == 0;
             has_icon_coverflow |= strcmp(kp, "icon_coverflow") == 0;
+            if (strcmp(kp, "border_selected") == 0)
+              has_selection = parse_selection_color(vp, &selection);
           }
         }
       }
@@ -341,9 +384,12 @@ static void parse_theme_conf(const char *data) {
     p = eol ? eol + 1 : NULL;
   }
   if (!has_icon_info)
-    current_theme.icon_info = current_theme.text_main;
+    current_theme.icon_info = main_text_on_black();
   if (!has_icon_coverflow)
     load_default_coverflow();
+  load_default_selection();
+  if (has_selection)
+    current_theme.border_selected = selection;
 }
 
 static void parse_theme_json(const char *data) {
@@ -388,6 +434,7 @@ static void parse_theme_json(const char *data) {
     current_theme.screen_base = lv_color_hex(hex_to_int(v->valuestring));
 
   load_icon_colors(colors);
+  load_selection_color(colors);
 
   v = cJSON_GetObjectItem(colors, "protocol_nfc");
   if (v)

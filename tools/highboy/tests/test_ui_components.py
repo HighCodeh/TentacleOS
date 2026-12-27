@@ -89,6 +89,7 @@ int main(void) {
         .screen_base = lv_color_hex(light ? 0xFFFFFF : 0x101010),
         .bg_item_top = lv_color_hex(light ? 0xEEEEEE : 0x252525),
         .bg_item_bot = lv_color_hex(light ? 0xDDDDDD : 0x151515),
+        .border_selected = lv_color_hex(light ? 0x007c45 : 0x00e676),
         .border_accent = lv_color_hex(light ? 0x005555 : 0x44CCCC)};
       for (int pass = 0; pass < 3; ++pass) {
         lv_obj_t *screen = lv_obj_create(NULL);

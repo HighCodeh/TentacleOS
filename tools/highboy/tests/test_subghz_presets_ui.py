@@ -66,7 +66,7 @@ enum { INPUT_ACTION_PRESS, INPUT_ACTION_REPEAT, INPUT_ACTION_RELEASE };
 enum { INPUT_BTN_BACK, INPUT_BTN_UP, INPUT_BTN_DOWN, INPUT_BTN_LEFT, INPUT_BTN_RIGHT, INPUT_BTN_OK };
 typedef struct { int action, button; } input_event_t;
 static struct {
-  lv_color_t screen_base, bg_primary, bg_secondary, border_accent, border_interface;
+  lv_color_t screen_base, bg_primary, bg_secondary, border_selected, border_accent, border_interface;
   lv_color_t border_inactive, text_main, text_secondary, bg_item_top, bg_item_bot;
 } current_theme;
 static unsigned backs, notices;

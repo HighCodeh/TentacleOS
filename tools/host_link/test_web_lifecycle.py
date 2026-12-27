@@ -45,6 +45,9 @@ typedef uint16_t spi_id_t;
 #define SPI_ID_WIFI_SET_ENABLED 0x118
 #define SPI_ID_WIFI_APP_EVIL_TWIN 0x126
 #define SPI_ID_WIFI_EVIL_TWIN_TEMPLATE 0x141
+#define SPI_ID_WIFI_EVIL_TWIN_TMPL_BEGIN 0x1a0
+#define SPI_ID_WIFI_EVIL_TWIN_TMPL_CHUNK 0x1a1
+#define SPI_ID_WIFI_EVIL_TWIN_TMPL_CLEAR 0x1a2
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_NO_MEM 1
@@ -119,6 +122,7 @@ int main(void){
  assert(!host_web_wifi_command_allowed(SPI_ID_WIFI_SET_ENABLED));
  assert(!host_web_wifi_command_allowed(SPI_ID_WIFI_SET_ENABLED));
  assert(host_web_wifi_command_allowed(0x111));
+ assert(host_web_wifi_command_allowed(0x0169));
  fail_lock=true;assert(!host_web_wifi_command_allowed(SPI_ID_WIFI_SET_AP_IP));fail_lock=false;
  fail_stop=true;assert(host_web_stop()==ESP_FAIL&&!s_is_running&&s_server&&live_buffers==1&&ap);assert(!host_web_wifi_command_allowed(SPI_ID_WIFI_APP_EVIL_TWIN));fail_stop=false;assert(host_web_stop()==ESP_OK&&!s_server&&!live_buffers&&!ap);assert(host_web_wifi_command_allowed(SPI_ID_WIFI_APP_EVIL_TWIN));assert(host_web_wifi_command_allowed(SPI_ID_WIFI_EVIL_TWIN_TEMPLATE));
  assert(host_web_start()==ESP_OK);fail_ap_stop=true;assert(host_web_stop()==ESP_FAIL&&!s_server&&!live_buffers&&ap);assert(host_web_start()==ESP_FAIL&&!live_buffers);fail_ap_stop=false;assert(host_web_stop()==ESP_OK&&!ap);

@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "host_link.h"
+#include "led_control.h"
 #include "host_pc_monitor.h"
 
 #include <string.h>
@@ -46,6 +47,8 @@
 #include "host_link_ethernet.h"
 #include "host_link_wallpaper.h"
 #include "host_link_rfid_store.h"
+#include "host_link_rfid.h"
+#include "rfid_service.h"
 #include "host_link_nfc_store.h"
 #include "host_link_nfc_mutation.h"
 #include "host_link_nfc_protocol.h"
@@ -86,6 +89,8 @@
 #include "quartermaster_service.h"
 #include "quartermaster_radio.h"
 #include "quartermaster_upload.h"
+#include "host_link_auth.h"
+#include "host_link_time.h"
 #include "host_link_audio_spectrum.h"
 #include "host_link_diag.h"
 #include "lvgl_screen_share.h"
@@ -329,11 +334,12 @@ bool host_link_peripherals_are_idle(void) {
          !host_port_scan_is_active() && !host_port_archive_is_active() && !host_gpio_is_active() &&
          !host_header_spi_is_active() && !host_wallpaper_is_active() && !host_speaker_is_active() &&
          !host_rf_audio_is_active() && !host_recorder_is_active() && !host_motion_is_active() &&
-         !host_audio_spectrum_is_active() && !host_storage_format_is_active() &&
-         !host_storage_test_is_active() && !host_nfc_mutation_is_active() &&
-         !host_nfc_protocol_is_active() && !host_apdu_is_active() && !host_emv_is_active() &&
-         !host_nfc_config_is_active() && !host_nfc_dictionary_is_active() &&
-         !host_nfc_p2p_is_active() && !host_nfc_catalog_is_active();
+         !host_auth_is_active() && !host_audio_spectrum_is_active() &&
+         !host_storage_format_is_active() && !host_storage_test_is_active() &&
+         !host_nfc_mutation_is_active() && !host_nfc_protocol_is_active() &&
+         !host_apdu_is_active() && !host_emv_is_active() && !host_nfc_config_is_active() &&
+         !host_nfc_dictionary_is_active() && !host_nfc_p2p_is_active() &&
+         !host_nfc_catalog_is_active() && !rfid_service_is_active();
 }
 
 bool host_link_operations_are_idle(void) {
@@ -428,6 +434,7 @@ static void teardown_session(void) {
   quartermaster_radio_cancel(QUARTERMASTER_OWNER_COMPANION);
   quartermaster_service_disconnect();
   quartermaster_upload_cancel(QUARTERMASTER_OWNER_COMPANION);
+  host_auth_stop();
   host_audio_spectrum_stop();
   host_storage_format_stop();
   host_storage_test_stop();
@@ -450,6 +457,7 @@ static void teardown_session(void) {
   host_subghz_stop();
   host_lora_stop();
   host_lora_lab_stop();
+  host_rfid_disconnect();
   host_rf_stop();
   host_usb_route_stop();
 }
@@ -814,6 +822,20 @@ static void process_frame(const uint8_t *frame, size_t total) {
     send_resp(category, op, status, scratch, request.out_length);
     return;
   }
+  if (cmd >= SPI_ID_RFID_START && cmd <= SPI_ID_RFID_TIMER) {
+    host_rf_request_t request = {.command = cmd,
+                                 .payload = payload,
+                                 .length = plen16,
+                                 .out = scratch,
+                                 .capacity = sizeof(scratch)};
+    uint8_t status = host_rfid_handle(&request);
+    send_resp(category, op, status, scratch, request.out_length);
+    return;
+  }
+  if ((category == SPI_CAT_NFC || category == SPI_CAT_RFID) && rfid_service_is_active()) {
+    send_resp(category, op, SPI_STATUS_BUSY, NULL, 0);
+    return;
+  }
   if (cmd == SPI_ID_RFID_STORE_LIST || cmd == SPI_ID_RFID_STORE_ADD ||
       cmd == SPI_ID_RFID_STORE_DELETE) {
     host_rf_request_t request = {.command = cmd,
@@ -934,6 +956,16 @@ static void dispatch_cmd(uint8_t category, uint8_t op, const uint8_t *payload, u
     observe_gatt_status(resp_buf, resp_hdr.length);
   if (cmd == SPI_ID_BT_GATT_STOP && atomic_load(&s_has_gatt_session))
     s_is_gatt_stopping = true;
+
+  if (cmd == SPI_ID_WIFI_REGION_SET) {
+    if (ret == ESP_OK) {
+      ESP_LOGI(TAG, "Companion Wi-Fi region applied and saved");
+      led_signal_info();
+    } else {
+      ESP_LOGW(TAG, "Companion Wi-Fi region not confirmed: %s", esp_err_to_name(ret));
+      led_signal_warning();
+    }
+  }
 
   uint8_t status = status_from_err(ret);
   uint8_t data_len = (ret == ESP_OK) ? resp_hdr.length : 0;
@@ -1341,6 +1373,8 @@ static void register_builtins(void) {
       {SPI_CAT_SUBGHZ, 0x00, 0xFF, HOST_FILE_CHUNK, host_subghz_handle, "subghz"},
       {SPI_CAT_AUDIO, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_audio_handle, "audio"},
       {SPI_CAT_LED, 0x00, 0xFF, 8, host_led_handle, "led"},
+      {SPI_CAT_TIME, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_time_handle, "clock"},
+      {SPI_CAT_AUTH, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_auth_handle, "authenticator"},
       {SPI_CAT_BADUSB, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_badusb_handle, "badusb"},
       {SPI_CAT_LORACFG, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_lora_handle, "loracfg"},
       {SPI_CAT_LORACHAT, 0x00, 0xFF, HOST_FILE_DATA_MAX, host_lora_handle, "lorachat"},
@@ -1360,6 +1394,13 @@ bool host_link_is_ble_transport(void) {
   bool is_ble = s_writer != NULL && s_writer == s_ble_writer;
   portEXIT_CRITICAL(&s_state_lock);
   return is_ble;
+}
+
+bool host_link_is_usb_transport(void) {
+  portENTER_CRITICAL(&s_state_lock);
+  bool is_usb = s_writer != NULL && s_writer != s_ble_writer && s_writer != s_web_writer;
+  portEXIT_CRITICAL(&s_state_lock);
+  return is_usb;
 }
 
 void host_link_mark_web_writer(host_link_writer_t writer) {

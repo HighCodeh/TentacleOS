@@ -68,7 +68,7 @@ enum { INPUT_ACTION_PRESS, INPUT_ACTION_REPEAT, INPUT_ACTION_RELEASE };
 enum { INPUT_BTN_BACK, INPUT_BTN_UP, INPUT_BTN_DOWN, INPUT_BTN_LEFT, INPUT_BTN_RIGHT, INPUT_BTN_OK };
 typedef struct { int action, button; } input_event_t;
 typedef struct {
-  lv_color_t screen_base, bg_primary, bg_secondary, border_accent, border_interface;
+  lv_color_t screen_base, bg_primary, bg_secondary, border_accent, border_selected, border_interface;
   lv_color_t border_inactive, text_main, text_secondary, bg_item_top, bg_item_bot;
 } ui_theme_t;
 static ui_theme_t current_theme;
@@ -301,6 +301,7 @@ int main(void) {
       current_theme.bg_primary=current_theme.bg_secondary=current_theme.screen_base;
       current_theme.text_main=lv_color_hex(theme?0x101010:0xffffff);
       current_theme.border_accent=lv_color_hex(theme?0x6936a8:0xb29aff);
+      current_theme.border_selected=lv_color_hex(theme?0x007c45:0x00e676);
       current_theme.text_secondary=lv_color_hex(theme?0x555555:0xaaaaaa);
       current_theme.bg_secondary=lv_color_hex(theme?0xe7e1f0:0x25212c);
       current_theme.bg_item_top=current_theme.bg_item_bot=current_theme.bg_secondary;

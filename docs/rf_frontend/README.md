@@ -17,7 +17,9 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # Shared RF frontend
 
-The High Boy V2 LF 125 kHz and NFC 13.56 MHz stages share one physical antenna.
+The High Boy V2 LF 125 kHz and NFC 13.56 MHz stages are electrically interlocked.
+The V2.03 schematic shows separate LF and NFC coil connections; shared control
+signals still require exclusive frontend ownership.
 `firmware_p4/components/Drivers/rf_frontend` arbitrates the active mode.
 
 `rf_frontend_claim()` rejects idle/out-of-range modes and returns
@@ -31,30 +33,40 @@ updates; logs and hardware operations run outside them. Callers release ownershi
 only after their stage has been disabled. An uncertain NFC shutdown retains the
 reservation until a successful OFF transfer.
 
-# Native LF RFID
+## Native LF RFID
 
-`Drivers/lf_rfid` replaces the YS-RFID2 UART path in the integrated boot and RFID
-read screen. It initializes LF outputs off, generates the carrier with LEDC,
-measures carrier feedback with PCNT and reads EM4100 frames with parity checks.
-Console diagnostics also provide passive listening, edge capture and modulation
-checks. Pin assignments remain in `Drivers/pins/include/pin_def.h`.
+`Drivers/lf_rfid` owns GPIO2 carrier generation, GPIO11 load modulation,
+GPIO15 carrier feedback and GPIO16 RMT acquisition or DA edge counting. `Service/rfid` owns the
+26-protocol catalog, codecs, microSD files and asynchronous worker. Native UI,
+UART and Companion share that service. The obsolete YS-RFID2 UART module and
+application wrappers are removed. See [native RFID](../rfid/README.md) for the
+complete architecture, hardware evidence, navigation and acceptance limits.
 
-The RFID screen reader runs on `SYS_CORE_RADIO` at `SYS_PRIO_SERVICE_LO`.
-A critical section protects cancellation, generation, running state and the
-result/tag pair. It publishes a coherent result only for the current generation.
-The task owns its hardware from field start through field stop. Closing the
-screen invalidates its generation; cleanup may take one 500 ms read interval.
-Reopening while cleanup is active reports busy, and cannot launch a second
-reader. Task-creation failure permits a later retry.
+The LF PCNT unit remains disabled at boot/idle and is enabled only during a
+measurement. Passive detection claims the frontend with both outputs low.
+Active tuning retains both the LF claim and reservation while
+[pausing the LEDC output](../lf_rfid/README.md) between settings. A paused
+output still excludes other clients, including another LF task. Checked shutdown retains frontend ownership after
+a hardware failure. The RFID worker retries cleanup before releasing the
+reservation and no-sleep lease. `test_rf_ownership.py` checks shared LF/HF arbitration and NFC
+failure retention; `test_lf_counter.py`, `test_rfid_rmt.py` and
+`test_rfid_service.py` exercise native LF lifecycle with explicit SDK fakes.
 
-Run `python3 tools/highboy/test_rf_ownership.py` for concurrent LF/HF claims,
-failed NFC OFF/startup rollback/deinit, and RFID result/cancel/reopen/failure
-regressions. These tests use real host mutexes and explicit hardware/scheduler
-fakes. They do not certify antenna switching electrically.
-
-The LF carrier PCNT unit remains disabled after boot. Carrier measurements enable
-it only for their sampling window and disable it on success or error, releasing
-the SDK power lock (`pcnt0`) so an idle LF driver does not prevent light sleep.
+After the charger accepts the power-off command,
+`rf_frontend_begin_lf_shutdown()` closes new LF claims and reservations
+under the arbitration lock until reboot. Repeated calls are safe. The
+existing owner retains access to release the field and reservation.
+`rf_frontend_is_lf_shutting_down()` reads the permanent flag under that
+lock. The LF driver uses it before activation and between diagnostic
+waits, including when a task already owns a paused output or an open RMT
+channel. A false result is not a new reservation. A true result still
+permits cleanup. NFC follows the shared exclusion rules. `test_lf_shutdown` in the
+[ownership test](../../tools/highboy/tests/rf_ownership_test.c) checks
+this sequence with a request from another thread. The
+[RFID service](../rfid/README.md#architecture-and-ownership) handles
+cancellation and retains failed cleanup. A separate nonblocking
+[driver guard](../lf_rfid/README.md) covers a manual control that is
+already executing without a persistent reservation when shutdown begins.
 
 ## Exclusive companion reservations
 
@@ -65,6 +77,10 @@ mode fail. Native claims remain idempotent within their existing unreserved mode
 The reservation survives a driver's successful field-off; unreserve is a separate
 step and requires the active mode to be idle. Failed OFF therefore retains both
 the stage claim and its external reservation.
+
+`rf_frontend_owns_reservation(mode)` checks the calling task and the reserved
+mode under the same lock. An unreserved claim cannot authorize a pause or
+resume. The LF tuning worker also checks that the LF claim is still active.
 
 `rf_frontend_can_access(mode)` is checked by LF public hardware operations and
 NFC field lifecycle/SPI transfers. NFC initialization temporarily reserves the

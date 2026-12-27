@@ -65,9 +65,25 @@ def main():
         ('full line then delete', b'x' * 600 + b'\x7f' * 511 + b'help\n', b'help'),
         ('bounded line', b'x' * 600 + b'\n', b'x' * 511),
     ]
+    interrupt_cases = [
+        # In the plain editor an unhandled control byte is ignored.
+        ('empty', b'\x03\n', 'highboy>  ', '', 1, None),
+        ('colored prompt', b'\x03\n', '\x1b[0;32mhighboy>  \x1b[0m', '', 1, None),
+        ('back to empty', b'x\x7f\x03\n', 'highboy> ', '', 1, None),
+        ('nonempty', b'rfid\x03\n', 'highboy> ', '', 0, b'rfid'),
+        ('whitespace', b' \x03\n', 'highboy> ', '', 0, b' '),
+        ('different prompt', b'\x03\n', 'other> ', '', 0, b''),
+        ('prompt suffix', b'\x03\n', 'highboy> nested> ', '', 0, b''),
+        ('prompt prefix', b'\x03\n', 'other highboy> ', '', 0, b''),
+        ('no handler', b'\x03\n', 'highboy> ', 'absent', 0, b''),
+        ('removed handler', b'\x03\n', 'highboy> ', 'unset', 0, b''),
+        ('no active job', b'\x03\n', 'highboy> ', 'decline', 1, b''),
+        ('enter', b'\n', 'highboy> ', '', 0, b''),
+        ('non-control', b'3\n', 'highboy> ', '', 0, b'3'),
+    ]
     with tempfile.TemporaryDirectory(prefix='highboy-console-') as temporary:
         work = Path(temporary)
-        (work / 'sdkconfig.h').write_text('#define CONFIG_IDF_TARGET_LINUX 1\n')
+        (work / 'sdkconfig.h').write_bytes(patch_linenoise.NOTICE + b'#define CONFIG_IDF_TARGET_LINUX 1\n')
         compiler = shlex.split(os.environ.get('CC', 'cc'))
         command = [*compiler, '-std=gnu11', '-Wall', '-Wextra', '-Wno-unused-parameter',
                    '-Wno-sign-compare', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
@@ -82,13 +98,22 @@ def main():
             raise SystemExit('Expected unmodified SDK to reproduce literal DEL insertion')
         (work / 'linenoise_under_test.c').write_bytes(patched)
         fixed = work / 'fixed'
-        subprocess.run([*command, '-o', str(fixed)], check=True)
+        subprocess.run([*command, '-DCHECK_INTERRUPT_HOOK', '-o', str(fixed)], check=True)
         for speed in ('fast', 'slow'):
             for name, data, expected in cases:
                 result = subprocess.run([str(fixed), data.hex(), expected.hex(), speed],
                                         env={**os.environ, "CHECK_COLOR": "1"})
                 if result.returncode:
                     raise SystemExit(f'Console regression: {name}, {speed}, exit {result.returncode}')
+            for mode in ('ansi', 'plain'):
+                for name, data, prompt, hook, hits, plain in interrupt_cases:
+                    expected = None if mode == 'ansi' and b'\x03' in data else plain
+                    answer = 'cancel' if expected is None else expected.hex()
+                    result = subprocess.run([str(fixed), data.hex(), answer, speed, prompt,
+                                             mode + hook, str(hits)], timeout=5,
+                                            stdout=subprocess.DEVNULL)
+                    if result.returncode:
+                        raise SystemExit(f'Console interrupt: {name}, {mode}, {speed}, exit {result.returncode}')
         # A changed SDK must stop configuration rather than silently bypass the fix.
         try:
             patch_linenoise.patched_source(source + b'\n')
@@ -96,7 +121,7 @@ def main():
             pass
         else:
             raise SystemExit('Modified SDK was accepted')
-    print(f'PASS: reproduced SDK rapid-DEL bug; {len(cases) * 2} real-editor cases pass with ASan/UBSan; no UART accessed')
+    print(f'PASS: reproduced SDK rapid-DEL bug; {len(cases) * 2 + len(interrupt_cases) * 4} real-editor cases pass with ASan/UBSan; no UART accessed')
 
 
 if __name__ == '__main__':

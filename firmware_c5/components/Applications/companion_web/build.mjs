@@ -35,6 +35,7 @@ for(const [name,data] of [['companion.html.gz',await readFile(path.join(root,'sr
   ['companion.css.gz',await readFile(path.join(root,'src/app.css'))],['companion.js.gz',bundle.outputFiles[0].contents]]){
   const compressed=gzipSync(data,{level:9});
   await writeFile(path.join(output,name),compressed);
+  await writeFile(path.join(output,name+'.license'),license+'\n');
   outputs[name]=createHash('sha256').update(compressed).digest('hex');
 }
 let notices=license+'\n';

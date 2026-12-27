@@ -22,7 +22,6 @@ file(GLOB_RECURSE BLE_APP_SRCS "bluetooth/*.c")
 file(GLOB_RECURSE BADUSB_APP_SRCS "bad_usb/*.c")
 file(GLOB_RECURSE WIFI_APP_SRCS "wifi/*.c")
 file(GLOB_RECURSE NFC_APP_SRCS "nfc/*.c")
-file(GLOB_RECURSE RFID_APP_SRCS "rfid/*.c")
 file(GLOB_RECURSE RNODE_APP_SRCS "LoRa/rnode/*.c")
 file(GLOB MESHCORE_APP_SRCS "LoRa/meshcore/*.c")
 file(GLOB MESHTASTIC_APP_SRCS "LoRa/meshtastic/*.c")
@@ -33,7 +32,6 @@ idf_component_register(SRCS
   ${UI_SRCS}
   ${WIFI_APP_SRCS}
   ${NFC_APP_SRCS}
-  ${RFID_APP_SRCS}
   ${RNODE_APP_SRCS}
   ${MESHCORE_APP_SRCS}
   ${MESHTASTIC_APP_SRCS}
@@ -63,8 +61,6 @@ idf_component_register(SRCS
   "bluetooth/include"
   "SubGhz/include"
   "SubGhz/protocols/include"
-  "rfid/include"
-  "rfid/protocols/include"
   "LoRa/rnode/include"
   "LoRa/meshcore/include"
   "LoRa/meshtastic/include"
@@ -90,6 +86,7 @@ idf_component_register(SRCS
   "ui/screens/imu/include"
   "ui/screens/gpio/include"
   "ui/screens/haptic/include"
+  "ui/screens/hid/include"
   "ui/screens/home/include"
   "ui/components/wallpaper/include"
   "ui/screens/infrared/include"
@@ -132,7 +129,6 @@ idf_component_register(SRCS
   REQUIRES
   qm_ui
   qm_core
-  flipper_subghz
   firmware_crypto
   esp_driver_jpeg
   esp_driver_tsens

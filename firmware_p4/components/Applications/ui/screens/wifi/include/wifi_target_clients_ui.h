@@ -21,8 +21,8 @@ extern "C" {
 #endif
 
 /**
- * @brief Open the WiFi target-clients screen: the stations associated to a
- *        chosen target access point, with their RSSI.
+ * @brief Open live AP discovery and select a network to observe client traffic.
+ *        BACK retains discovery context; observed clients are not proof of association.
  */
 void ui_wifi_target_clients_open(void);
 

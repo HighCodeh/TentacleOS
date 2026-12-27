@@ -37,6 +37,10 @@ static int64_t s_time_us;
 static bool s_shutdown_started, s_bridge_busy, s_is_maintenance;
 static uint32_t s_prepare_count, s_screen_count, s_unmount_count, s_failure_count;
 static char s_notification[96];
+static unsigned s_lf_calls, s_error_leds;
+static esp_err_t s_lf_result, s_storage_result;
+static bool s_is_lf_active, s_card_removed;
+static bool rfid_service_is_active(void) { return s_is_lf_active; }
 
 const char *esp_err_to_name(int error) {
   return error == ESP_ERR_TIMEOUT ? "ESP_ERR_TIMEOUT" : "error";
@@ -96,23 +100,76 @@ static void notify(int kind, const char *message) {
   snprintf(s_notification, sizeof(s_notification), "%s", message);
 }
 static void led_signal_warning(void) {}
-static void led_signal_error(void) {}
+static void led_signal_error(void) { ++s_error_leds; }
 static void ui_prepare_shutdown(void) {
   assert(s_is_maintenance && (s_regs[REG09_MISC_CONTROL] & REG09_BATFET_DIS));
+  assert(s_lf_calls == 1);
   s_prepare_count++;
 }
-static void show_shutdown_screen(bool usb, const char *reason) {
-  assert(usb == s_is_usb && reason != NULL && s_prepare_count == 1); s_screen_count++;
-}
+static void show_shutdown_screen(bool usb, const char *reason);
 static void audio_i2s_set_volume(int volume) { assert(volume == 0); }
 static void audio_i2s_stream_stop(void) {}
 static void audio_i2s_mic_stream_stop(void) {}
-static void lf_rfid_field_stop(void) {}
+static esp_err_t rfid_service_shutdown(void) {
+  assert(s_shutdown_started && s_is_maintenance);
+  assert(s_regs[REG09_MISC_CONTROL] & REG09_BATFET_DIS);
+  if (!s_lf_calls) assert(!s_prepare_count && !s_screen_count && !s_unmount_count);
+  else assert(s_prepare_count && s_screen_count);
+  ++s_lf_calls;
+  return s_lf_result;
+}
 static void led_clear(void) {}
-static bool storage_is_mounted(void) { return true; }
-static int storage_deinit(void) { assert(s_prepare_count == 1 && s_screen_count == 1); s_unmount_count++; return ESP_OK; }
+static bool storage_is_mounted(void) { return !s_card_removed; }
+static int storage_deinit(void) {
+  assert(s_prepare_count == 1 && s_screen_count == 1 && !s_card_removed);
+  s_unmount_count++;
+  return s_storage_result;
+}
+
+typedef int lv_timer_t;
+typedef int lv_obj_t;
+static lv_timer_t s_timer_object, *s_timer;
+static lv_obj_t s_label;
+static const char *s_label_text;
+static unsigned s_label_changes, s_timer_requests;
+static bool s_fail_timer;
+static uint32_t s_state_activity_ms;
+static bool lv_obj_is_valid(lv_obj_t *label) { return label == &s_label; }
+static void lv_label_set_text_static(lv_obj_t *label, const char *text) {
+  assert(s_is_usb && label == &s_label && text && !strstr(text, "Estado salvo"));
+  s_label_text = text;
+  ++s_label_changes;
+}
+static lv_timer_t *lv_timer_create(void (*cb)(lv_timer_t *), uint32_t ms, void *ctx) {
+  assert(cb && ms && !ctx && !s_timer);
+  ++s_timer_requests;
+  return s_fail_timer ? NULL : &s_timer_object;
+}
+void power_policy_init(void);
+typedef enum { SCREEN_HOME, SCREEN_MENU, SCREEN_DEEP_SLEEP } screen_id_t;
+static bool s_wake_guard, s_manual_display_sleep, s_display_asleep;
+static lv_obj_t *s_display_hold_owner;
+static uint32_t s_batt_accum_ms, s_normal_ticks;
+static void check_manual_shutdown_gestures(void) { assert(!s_shutdown_started); ++s_normal_ticks; }
+static void check_display_inactivity(void) { assert(!s_shutdown_started); }
+static void check_battery(void) { assert(!s_shutdown_started); }
+static screen_id_t ui_current_screen(void) { return SCREEN_HOME; }
+static bool power_sleep_take_light_request(void) { return false; }
+static bool msgbox_is_open(void) { return false; }
+static bool any_button_down(void) { return false; }
+static void display_sleep(uint32_t activity) { (void)activity; assert(false); }
+static uint32_t input_last_activity_ms(void) { return 0; }
+static void power_sleep_update_ui(bool home, bool asleep, uint32_t activity, bool deep) {
+  assert(!s_shutdown_started && home && !asleep && !activity && !deep);
+}
 
 /* SHUTDOWN_POLICY */
+
+static void show_shutdown_screen(bool usb, const char *reason) {
+  assert(usb == s_is_usb && reason != NULL && s_prepare_count == 1);
+  s_usb_shutdown_detail = usb ? &s_label : NULL;
+  s_screen_count++;
+}
 
 static void reset(void) {
   for (size_t i = 0; i < sizeof(s_regs); i++)
@@ -125,6 +182,16 @@ static void reset(void) {
   s_fail_read_reg = s_fail_write_reg = -1;
   s_busy_ms = s_writes = s_reads_after_cut = 0;
   s_shutdown_started = s_bridge_busy = s_is_maintenance = s_is_usb = false;
+  s_lf_calls = s_error_leds = 0;
+  s_is_unmount_failed = s_fail_timer = false;
+  s_timer = &s_timer_object;
+  s_usb_shutdown_detail = NULL;
+  s_label_text = NULL;
+  s_label_changes = s_timer_requests = 0;
+  s_lf_result = s_lf_shutdown_status = ESP_OK;
+  s_lf_last_attempt_ms = 0;
+  s_is_lf_active = s_is_lf_unmount_pending = s_card_removed = false;
+  s_storage_result = ESP_OK;
   s_prepare_count = s_screen_count = s_unmount_count = s_failure_count = 0;
   s_notification[0] = '\0';
 }
@@ -137,8 +204,11 @@ static void unchanged_charge_profile(void) {
          (s_before[REG03_POWER_CONTROL] & (uint8_t)~REG03_OTG_CONFIG));
 }
 static void not_shut_down(void) {
+  unsigned ticks = s_normal_ticks;
+  tick_cb(NULL);
+  assert(s_normal_ticks == ticks + 1);
   assert(!s_shutdown_started && !s_is_maintenance && !s_is_locked);
-  assert(!s_prepare_count && !s_screen_count && !s_unmount_count);
+  assert(!s_prepare_count && !s_screen_count && !s_unmount_count && !s_lf_calls);
   assert(!(s_regs[REG09_MISC_CONTROL] & REG09_BATFET_DIS));
   assert(s_failure_count == 1); unchanged_charge_profile();
 }
@@ -153,8 +223,108 @@ int main(void) {
   assert(!(s_regs[REG03_POWER_CONTROL] & REG03_OTG_CONFIG));
   assert(s_reads_after_cut == 0); unchanged_charge_profile();
   uint32_t writes = s_writes; begin_shutdown("Duplicate"); assert(s_writes == writes);
-  reset(); s_is_usb = true; begin_shutdown("USB");
+  assert(s_lf_calls == 1);
+  vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+  tick_cb(NULL);
+  assert(s_lf_calls == 1);
+  reset(); s_is_usb = true;
+  s_time_us = ((int64_t)UINT32_MAX - LF_SHUTDOWN_RETRY_MS / 2) * 1000;
+  s_lf_result = ESP_ERR_NOT_FINISHED;
+  begin_shutdown("USB");
   assert(s_shutdown_started && s_screen_count == 1 && s_unmount_count == 1);
+  assert(s_lf_calls == 1 && !s_error_leds && !s_failure_count);
+  assert(s_label_changes == 1 && strstr(s_label_text, "Mantenha") && !s_timer_requests);
+  writes = s_writes;
+  vTaskDelay(LF_SHUTDOWN_RETRY_MS - 1);
+  tick_cb(NULL);
+  assert(s_lf_calls == 1);
+  vTaskDelay(1);
+  s_lf_result = ESP_FAIL;
+  tick_cb(NULL);
+  assert(s_lf_calls == 2 && s_error_leds == 1 && s_failure_count == 1);
+  assert(strstr(s_notification, "RFID"));
+  assert(s_label_changes == 2 && strstr(s_label_text, "Falha ao desligar RFID"));
+  vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+  tick_cb(NULL);
+  assert(s_lf_calls == 3 && s_error_leds == 1 && s_failure_count == 1 && s_label_changes == 2);
+  s_lf_result = ESP_OK;
+  vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+  tick_cb(NULL);
+  assert(s_lf_calls == 4 && s_lf_shutdown_status == ESP_OK);
+  assert(s_label_changes == 3 && strstr(s_label_text, "Desconecte"));
+  vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+  tick_cb(NULL);
+  assert(s_lf_calls == 4 && s_writes == writes && s_screen_count == 1 && s_unmount_count == 1);
+  reset(); s_lf_result = ESP_FAIL; begin_shutdown("Manual");
+  assert(s_shutdown_started && s_lf_calls == 1 && s_error_leds == 1 && s_failure_count == 1);
+  s_lf_result = ESP_OK;
+  vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+  tick_cb(NULL);
+  assert(s_lf_calls == 2 && s_lf_shutdown_status == ESP_OK);
+  for (int fail = 0; fail < 2; ++fail) {
+    reset();
+    s_is_usb = true;
+    s_timer = NULL;
+    s_fail_timer = fail;
+    s_lf_result = ESP_ERR_NOT_FINISHED;
+    begin_shutdown("USB");
+    assert(s_timer_requests == 1 && (s_timer == NULL) == !!fail);
+    assert(s_error_leds == (unsigned)fail && strstr(s_label_text, fail ? "temporizador" : "Mantenha"));
+    if (!fail) {
+      power_policy_init();
+      assert(s_timer_requests == 1);
+      s_lf_result = ESP_OK;
+      vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+      tick_cb(s_timer);
+      assert(s_lf_calls == 2 && strstr(s_label_text, "Desconecte"));
+    }
+  }
+  for (int i = 0; i < 5; ++i) {
+    reset();
+    s_is_usb = true;
+    s_is_lf_active = i != 4;
+    s_lf_result = ESP_ERR_NOT_FINISHED;
+    s_storage_result = i == 3 ? ESP_FAIL : ESP_ERR_INVALID_STATE;
+    begin_shutdown("USB");
+    assert(s_unmount_count == 1 && s_is_lf_unmount_pending == (i < 3));
+    vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+    tick_cb(NULL);
+    assert(s_unmount_count == 1);
+    s_storage_result = i == 1 ? ESP_ERR_INVALID_STATE : ESP_OK;
+    s_card_removed = i == 2;
+    s_is_lf_active = false;
+    s_lf_result = ESP_OK;
+    for (unsigned poll = 0; poll < 3; ++poll) {
+      vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+      tick_cb(NULL);
+    }
+    assert(!s_is_lf_unmount_pending && s_unmount_count == (i < 2 ? 2 : 1));
+    assert(s_is_unmount_failed == (i != 0) && s_error_leds == (unsigned)(i != 0));
+    assert(s_label_changes == 2 && strstr(s_label_text, i == 0 ? "Desconecte" : "microSD"));
+  }
+  reset(); s_is_usb = true; s_is_lf_active = true;
+  s_lf_result = ESP_FAIL;
+  s_storage_result = ESP_ERR_INVALID_STATE;
+  begin_shutdown("USB");
+  assert(s_is_lf_unmount_pending && strstr(s_label_text, "Falha ao desligar RFID"));
+  s_is_lf_active = false;
+  s_storage_result = ESP_OK;
+  vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+  tick_cb(s_timer);
+  assert(s_unmount_count == 2 && !s_is_lf_unmount_pending && !s_is_unmount_failed);
+  assert(strstr(s_label_text, "Falha ao desligar RFID") && s_error_leds == 1);
+  s_lf_result = ESP_OK;
+  vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+  tick_cb(s_timer);
+  assert(strstr(s_label_text, "Desconecte") && s_unmount_count == 2);
+  reset(); s_is_usb = true; s_lf_result = ESP_ERR_NOT_FINISHED;
+  begin_shutdown("USB");
+  assert(strstr(s_label_text, "Mantenha"));
+  s_usb_shutdown_detail = NULL;
+  vTaskDelay(LF_SHUTDOWN_RETRY_MS);
+  s_lf_result = ESP_OK;
+  tick_cb(s_timer);
+  assert(s_lf_calls == 2 && s_label_changes == 1);
   reset(); s_bridge_busy = true; begin_shutdown("Busy"); not_shut_down(); assert(s_writes == 0);
   reset(); s_fail_lock = true; begin_shutdown("Locked"); not_shut_down();
   s_fail_lock = false; begin_shutdown("Retry"); assert(s_shutdown_started);

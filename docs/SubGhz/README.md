@@ -548,17 +548,15 @@ esp_err_t subghz_protocol_parse_radio(const char *content, cc1101_preset_t prese
 
 #### Selected lab/rf integration
 
-Reviewed `origin/lab/rf` at `edc3182a`, with protocol/replay corrections from
-`37709da5`, driver corrections from `9c84ed6e` and RX improvements from `5be71db9`.
 Princeton requires a complete 24-bit frame and stop, retaining measured TE and
-guard time. Codec behavior now comes from the RogueMaster integration below. Flipper standard preset names and multiple
+guard time. See the [protocol codecs](codecs.md) for decoding and compatibility details. Flipper standard preset names and multiple
 `RAW_Data:` lines are accepted; malformed metadata and oversized expanded bursts
 are rejected before TX. The local `Radio:` overrides remain supported.
 
 The local deferred burst analysis, RSSI history and PTT UI remain. The lab
 receiver's fixed 315 MHz default and immediate per-block decoding are not imported.
-The dedicated frequency-discovery service/UI from `ed490290` replaces the old
-menu spectrum view, with checked per-point SPI batching and a 2 ms RSSI settle.
+The frequency-discovery service/UI provides the spectrum view, with checked
+per-point SPI batching and a 2 ms RSSI settle.
 Lab-only bench/chamber code and build/config reductions remain excluded.
 This integration does not claim faster physical scans or measured range.
 
@@ -615,22 +613,34 @@ power, sensitivity, gap-free RAW acquisition or superiority to Flipper hardware.
 
 ## Protocol codecs
 
-The native registry delegates to the [RogueMaster codec component](../flipper_subghz/README.md).
-It includes all 68 non-RAW catalog entries, plus the existing native continuous
-RAW recorder/replayer. The old RCSwitch implementation and legacy fixed-code
-plugins have been removed. Exact upstream names are used for decoding, display,
-serialization and replay. RX-only codecs expose no native encoder.
+The [native codecs](codecs.md) live in `Applications/SubGhz/protocols`.
+One ordered registry serves native Read and Send, the app ABI, console and
+Host Link. It covers the supported named protocol catalog alongside streaming RAW. RX-only
+protocols expose no encoder. `subghz_protocol_registry_encode_fields()` prepares
+decoded file pulses. `subghz_protocol_registry_describe()` formats the same
+fields without generating pulses. Both use the existing radio-independent
+workspace. File names, protocol identifiers and presets stay compatible.
 
-Protocol-specific serialized fields are retained alongside the full textual Key;
-`raw_value` is only the low 32-bit summary for the existing app ABI. Native files
-and replay retain the complete key. Read still performs deferred burst analysis
-and uses RAW fallback if no decoder matches. Princeton now follows upstream's
-repeated-frame recognition rather than the former single-frame heuristic.
+The decoder publishes a complete `subghz_data_t` only on success. Decoded
+protocol fields are available to native Read, Save/Send, console, Host Link and
+the embedded WebUI. Optional protocol assets are used when available; a raw key
+remains usable when an enrichment asset is absent.
+The [Host Link result kind](../host_link/subghz-commands.md#2-streams)
+uses kind 2 for framing-only recognizers; payload codecs produce kind 1
+decoded results. No new C5 wire operation is needed.
 
-The old `subghz_keeloq` cipher diagnostics remain available to console tests;
-native KeeLoq RX/TX uses the imported RogueMaster codec and keystore adapter.
-See the codec document for asset requirements, catalog, memory bounds and current
-rolling-counter persistence limitations.
+For payload decoders the receiver retains
+protocol fields and the full textual Key. For keys up to 64 bits the app ABI
+also receives the low 32 bits in `raw_value`. Wider keys leave that summary at
+zero. Native files and replay retain the complete key. Read performs deferred burst analysis
+and uses RAW fallback if no decoder matches. Princeton requires matching repeated
+frames and preserves the [pulse ambiguity rule](codecs.md#princeton-pulse-ambiguity).
+
+Console tests retain the `subghz_keeloq` cipher diagnostics.
+Native KeeLoq RX/TX uses the protocol module and shared key reader.
+See the [codec credits](codecs.md#credits) for the origins of the registry codecs
+and separate diagnostics. The same document covers asset requirements, the catalog,
+memory bounds and current rolling-counter persistence limitations.
 
 Run `python3 tools/highboy/test_subghz.py` for hardware-free serializer, codec and
 replay regressions. Physical reception and transmission remain to be validated.
@@ -647,6 +657,7 @@ typedef struct {
   uint32_t te_us, guard_time;
   char key_text[96];
   char protocol_fields[1024];
+  bool is_format_only;
 } subghz_data_t;
 ```
 
@@ -747,7 +758,7 @@ radio. The native replay UI and ABI 1.19 use this same parser and native encoder
 registry. Complete metadata is validated before stopping the native receiver or
 starting TX; malformed fields and over-capacity pulses fail. Legacy fixed-code
 files may omit Serial/Btn/Preset (key-derived serial, button zero, OOK 800 kHz).
-Decoded keys with nonzero upper four bytes are rejected instead of truncated.
+Decoded files preserve the complete Key field, including protocols wider than 32 bits.
 Native storage replay rejects a full 65535-byte read because that API cannot prove
 the file was complete; embedded NUL is rejected too. App replay independently
 checks the complete file up to 8192 bytes and bounds the resulting transmission.
@@ -827,14 +838,10 @@ validate antenna power, on-air timing or range. The longest pulse is 32,700 us,
 below the TX half-symbol limit. Native configured replay still requests the
 existing nominal +10 dBm; it has not been increased.
 
-The local Momentum/Flipper reference starts decoded TX on OK press and stops on
-release (`applications/main/subghz/views/transmitter.c`). Its RAW view ends the
-repeat request on release while letting the current file finish; Highboy retains
-its requested immediate PTT cancellation for both RAW and decoded files. RAW
-recording in the reference streams batches of 512 pulses to a temporary file.
-Highboy now follows that storage model, with explicit Save and bounded PSRAM
-rings for RX and TX. The hardware acquisition and stop timing remain different;
-this is not a claim of byte-for-byte identical peripheral behavior.
+Highboy starts decoded TX on OK press. Releasing OK requests immediate
+PTT cancellation for both RAW and decoded files. RAW recording streams
+batches to a temporary file with explicit Save and bounded PSRAM rings
+for RX and TX. Physical acquisition and stop timing require board checks.
 
 Host validation covers 131072 file pulses with exact signed duration/order and
 rewind, more than 1.3 million simulated RX pulses beyond the old time/block bounds,

@@ -29,6 +29,8 @@ own state contracts; a route ID is not necessarily a single visual page.
 
 | Entry path | BACK behavior after correction |
 |---|---|
+| HID → Authentication → Accounts | Returns to Authentication, retiring any queued LEFT/RIGHT account switch. Delete confirmation BACK returns to the selected account without a mutation. |
+| HID → Authentication → Passkeys | During startup, requests Stop after admission. While active, stops and stays in the status view. After confirmed stop, returns to Authentication. |
 | Developer → Apps | Returns to Developer, not the coverflow root. |
 | Settings → Interface → Theme | Returns to Interface; direct Settings → Theme still returns to Settings. |
 | Settings → Audio & Haptics → tool | Returns to Audio & Haptics, retaining that submenu rather than skipping to Settings root. |
@@ -63,7 +65,11 @@ screen intact. Host regressions cover address reuse and ordinary delayed teardow
 - IR saved signals retain command → file → protocol → IR root levels. Remote
   controllers return to device selection. IR library navigation is managed by its
   own builder rather than a separate registered route.
-- RFID, BadUSB, Files and LoRa chat use internal view state for nested pages;
+- HID contains BadUSB; its BACK returns to the selected coverflow category.
+  BadUSB internal pages return to its functions, whose BACK returns to HID.
+  USB mouse returns to BadUSB. HID preserves the old category ID for Home favorites;
+  the new BadUSB route is appended, so other persisted screen IDs do not shift.
+- RFID, Files and LoRa chat use internal view state for nested pages;
   their root exits remain Menu. Audio/image/video callers explicitly set `s_return`.
 - Games return to Games; Developer diagnostics return to Developer. Native app
   launchers hand control to the separate app-screen lifecycle.
@@ -200,7 +206,7 @@ not a list of validated hardware behaviors.
 | `SCREEN_SETTINGS` | [ui_settings_open](../../firmware_p4/components/Applications/ui/screens/settings/settings_ui.c) | None |
 | `SCREEN_SETTINGS_DEV` | [ui_settings_open_dev](../../firmware_p4/components/Applications/ui/screens/settings/settings_ui.c) | None |
 | `SCREEN_CONNECTION_SETTINGS` | [ui_connection_settings_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_settings_ui.c) | `ui_connection_settings_close` |
-| `SCREEN_WIFI_SETTINGS` | [ui_connection_radio_wifi_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_radio_ui.c) | `ui_connection_radio_close` |
+| `SCREEN_WIFI_SETTINGS` (Region: OK applies, BACK cancels country draft) | [ui_connection_radio_wifi_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_radio_ui.c) | `ui_connection_radio_close` |
 | `SCREEN_BLUETOOTH_SETTINGS` | [ui_connection_radio_ble_open](../../firmware_p4/components/Applications/ui/screens/connection_settings/connection_radio_ui.c) | `ui_connection_radio_close` |
 | `SCREEN_IR_MENU` | [ui_ir_menu_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_menu_ui.c) | None |
 | `SCREEN_IR_RECEIVE` | [ui_ir_receive_open](../../firmware_p4/components/Applications/ui/screens/infrared/ir_receive_ui.c) | `ui_ir_receive_close` |
@@ -239,12 +245,13 @@ not a list of validated hardware behaviors.
 | `SCREEN_SUBGHZ_BRUTE` | [ui_subghz_brute_open](../../firmware_p4/components/Applications/ui/screens/subghz/subghz_brute_ui.c) | `ui_subghz_brute_stop` |
 | `SCREEN_BLE_BEACON_SPAM` | [ui_beacon_spam_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_beacon_ui.c) | `ui_beacon_spam_stop` |
 | `SCREEN_RFID_MENU` | [ui_rfid_menu_open](../../firmware_p4/components/Applications/ui/screens/rfid/rfid_menu_ui.c) | `ui_rfid_menu_stop` |
+| `SCREEN_HID_MENU` | [hid_menu_ui_open](../../firmware_p4/components/Applications/ui/screens/hid/hid_menu_ui.c) | None (passive menu) |
 | `SCREEN_BADUSB_MENU` | [ui_badusb_menu_open](../../firmware_p4/components/Applications/ui/screens/badusb/badusb_menu_ui.c) | None |
 | `SCREEN_GPIO` | [ui_gpio_open](../../firmware_p4/components/Applications/ui/screens/gpio/gpio_ui.c) | `ui_gpio_close` |
 | `SCREEN_FILES` | [ui_files_open](../../firmware_p4/components/Applications/ui/screens/files/files_ui.c) | `ui_files_close` |
 | `SCREEN_WIFI_ATTACK_MENU` | [ui_wifi_attack_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_attack_ui.c) | None |
 | `SCREEN_WIFI_PACKETS_MENU` | [ui_wifi_packets_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_packets_ui.c) | `ui_wifi_packets_close` |
-| `SCREEN_WIFI_EVIL_TWIN` | [ui_wifi_evil_twin_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_evil_twin_ui.c) | None |
+| `SCREEN_WIFI_EVIL_TWIN` | [ui_wifi_evil_twin_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_evil_twin_ui.c) | `ui_wifi_evil_twin_stop` |
 | `SCREEN_COMPANION_PAIRING` | [ui_companion_pairing_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_companion_ui.c) | `ui_companion_pairing_stop` |
 | `SCREEN_BLE_SPAM_SELECT` | [ui_ble_spam_select_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_spam_ui.c) | None |
 | `SCREEN_BLE_SPAM` | [ui_ble_spam_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_spam_ui.c) | `ui_ble_spam_stop` |
@@ -269,7 +276,7 @@ not a list of validated hardware behaviors.
 | `SCREEN_BLE_SPAM_NAMES` | [ui_ble_spam_names_open](../../firmware_p4/components/Applications/ui/screens/bluetooth/ble_spam_names_ui.c) | None |
 | `SCREEN_WIFI_PORT_SCAN` | [ui_wifi_port_scan_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_port_scan_ui.c) | `ui_wifi_port_scan_close` |
 | `SCREEN_WIFI_PROBE_MON` | [ui_wifi_probe_mon_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_probe_mon_ui.c) | None |
-| `SCREEN_WIFI_TARGET_CLIENTS` | [ui_wifi_target_clients_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_target_clients_ui.c) | None |
+| `SCREEN_WIFI_TARGET_CLIENTS` | [ui_wifi_target_clients_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_target_clients_ui.c) | `wifi_live_scan_ui_close` |
 | `SCREEN_WIFI_DEAUTH_DETECTOR` | [ui_wifi_deauth_detector_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_deauth_detector_ui.c) | None |
 | `SCREEN_WIFI_SIGNAL_LOCATOR` | [ui_wifi_signal_locator_open](../../firmware_p4/components/Applications/ui/screens/wifi/wifi_signal_locator_ui.c) | `ui_wifi_signal_locator_stop` |
 | `SCREEN_NFC_SCAN` | [ui_nfc_scan_open](../../firmware_p4/components/Applications/ui/screens/nfc/nfc_scan_ui.c) | `ui_nfc_scan_stop` |
@@ -341,7 +348,117 @@ with a suggested stem and an explicit extension hint. BACK cancels the name;
 Sub-GHz's existing automatic capture file remains on SD until a successful rename.
 Name conflicts are reported without replacing an existing destination. Missing
 Sub-GHz capture files no longer produce a false Saved confirmation. RFID read and
-manual-entry saves also request a name; this library still lasts only until reboot.
+manual-entry saves now persist in `/sdcard/rfid` through the shared worker.
+Read and load results return to their originating selection. Opening a
+`.rfid` file at or below `/sdcard/rfid` through Files loads it for review.
+In the same directory tree, `.raw` opens read-only analysis. Files under
+[`/sdcard/lfrfid`](../rfid/README.md#archive-on-microsd) open record
+metadata or RAW statistics only. On a format or size failure, Left or File
+info requests metadata in the same directory tree. For a paired RAW analysis
+it opens the part identified by the worker.
+Continue shows the report. Back from review, report, failed admission or cancellation
+returns to Files. A completed deletion also returns there. The folder match
+respects the mount name and ignores the case
+of the FatFS library directory. Files checks for truncation before dispatching
+records or descending into folders. A new RFID menu entry clears this origin.
+Normal entry checks the library root once without using the antenna. Opening
+from Files skips this check so the selected operation can acquire the worker. The built-in library
+uses the first row and Back to request a parent listing. A failed scan keeps
+the confirmed folder and page. Return to RFID exits a missing folder.
+A child starts at page one. A successful return restores the parent page
+and focuses the child by name when still present. Find in library opens
+the filename keyboard on a populated page. Confirm an exact name to focus
+a visible file or folder. Only a second activation opens it. Save, Rename,
+Edit and a verified write of a saved record use this lookup automatically
+on timed return or Back from success. On failure, return to the previous list or Refresh if a mutation
+invalidated it. A successful file load
+opens Record directly. In the saved details report, OK or a tap opens the
+data popup. Dismiss it to resume the report. Back returns to Record.
+On load failure in the built-in library, OK returns
+to the list and Back selects Saved files in the RFID menu. For format and size
+errors, Left opens File info. Edit also offers this action when the selected
+protocol differs from the stored Key type. Name style on
+Record changes the suggestion for Save. Delete starts on Cancel and shows
+up to seven bytes already in the editor.
+In Read or Add manually the first row opens the catalog. Opening it focuses
+the current protocol. Left/Right or the last row changes pages. Back cancels.
+The direct Left/Right shortcuts in the editor also ask before clearing
+entered data. On the prompt Keep preserves the selection and bytes. A switch
+to the RFID home menu clears the completed ticket, file name and record.
+Read starts again in Automatic. On the Read activity card, Up and taps
+browse toward earlier events and Down toward later events. Moving past
+the retained range restores status. OK and Back retain their actions.
+Add manually remembers the last protocol.
+Extra actions offers passive Detect external field, Tune carrier, fixed
+ASK/PSK reading, signal reports, Analyze RAW file and Read EM4305 config.
+The RAW browser uses its own filter for browsing and Find in library.
+Continue opens the completed file report. **Analyze ASK + PSK** on the
+individual report checks the matching pair. Continue then displays both
+sections. Back restores the selected row, ascends one folder at a time and
+returns from the root to Analyze RAW file in Extra actions.
+Search library in Extra actions opens the filename keyboard. Results
+show file and parent folder. File actions opens information, locates
+the selected file in its record or RAW browser or starts RAW analysis. Back from the
+results returns to Extra actions.
+Browse archive starts with all matching files in `/sdcard/lfrfid`.
+New search and the page controls stay inside the archive. A result opens
+its report choices. Back returns to the result and then Extra actions.
+Right or holding a library file in either browser opens File actions. Back
+returns from the file report to actions, then to the selected row.
+Extra actions > New folder accepts a relative path. File actions > Move
+to folder opens the destination keyboard. Rename file preloads the
+basename including its extension. Delete file goes directly to review.
+Each review starts on Cancel. Back returns to File actions. The last
+row confirms the change. When selected, the new name or destination
+folder, or the name being deleted, remains visible above it.
+A confirmed change refreshes the original browser or returns from a
+search or favorite to Extra actions. A lost result invalidates the old list.
+Add to favorites and Extra actions > Favorites both open the list for
+the installed card. Reordering follows the selected path across pages.
+Removing a shortcut leaves its file intact. Back from the list returns
+to Extra actions.
+The tuning editor
+starts idle. Divider Q8 and High ticks edit the target in discrete steps.
+The estimate rows are read-only. Back before Start returns to Extra actions. During tuning Back
+requests Stop and waits for cleanup. Timer Hz and Timer duty show the last
+completed LEDC sample and do not change the target when selected.
+Continue after success opens the report.
+Back from the report restores the editor. The
+configuration query waits for a user action. Memory plan opens from Add
+manually with only a protocol selected or directly from RFID record.
+Continue on a successful job opens the report. Back restores the selection in
+Add manually, RFID record or Extra actions and keeps the editor contents.
+A successful read opens a summary after cleanup. More, OK and Right lead
+to the record. Retry and Left offer the original selector, including a fixed
+ASK or PSK selection. Back from an unsaved read's actions restores the
+summary without starting a job. The original read counts survive a separate
+details job and local edits. Back from this summary and Read again ask before
+discarding an unsaved reading. Keep returns to the same summary or record.
+A refused retry leaves the result intact. Discard on exit returns to the
+RFID menu and retires the ticket. Timeout and cancellation offer Continue with the final activity counts.
+Edit and Delete request confirmation with the saved path and protocol.
+A missing label prevents submission. Rename and confirmed edits retain
+the previous name or data on failure. An occupied destination offers Edit name on OK or touch
+with the previous input intact. Back returns to the record. No request is
+repeated until the edited name is submitted. Write target selection returns to the record. Back during an active job requests cancellation and
+keeps the activity visible through cleanup. On a completed file listing, Back
+and Continue both show the confirmed page. Failure keeps the previous cursor.
+A failed refresh of an empty page shows Library unavailable on page one.
+OK tries again. On a later page, Page unavailable retains Previous page and
+Refresh. A successful empty result restores the normal empty message.
+After a successful save, edit, rename or delete, Back or a 1.5-second
+timeout opens the library, or Files for an external entry. Opening the
+library restores focus to Saved on the next return to the RFID menu. A verified write
+uses that destination for saved records and record review for unsaved ones.
+Before timeout OK returns to review after file changes, to the library
+after deletion or to target selection after a verified write. The automatic
+refresh returns directly to the confirmed list, including the previous page
+after removing the last entry on a later page. Errors and cancellations keep
+the activity open. Closing the screen discards the pending return. Touch selects
+the same saved row as OK. A stale list after a rename offers a fresh lookup.
+OK retries from the empty state. Back from manual review preserves edits
+without carrying an old file association. A new manual entry starts empty. See
+[native RFID navigation](../rfid/README.md#native-navigation).
 NFC identification already uses the contextual name editor and retains its own
 storage semantics. No folder chooser is introduced.
 

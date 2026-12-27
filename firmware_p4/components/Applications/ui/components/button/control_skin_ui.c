@@ -117,9 +117,10 @@ void control_skin_surface_init(lv_obj_t *object, int height) {
 void control_skin_surface_state(lv_obj_t *object, control_skin_state_t state) {
   bool focused = state == CONTROL_SKIN_FOCUS || state == CONTROL_SKIN_PRESSED;
   lv_obj_set_style_border_width(object, focused ? SKIN_FOCUS_BORDER : SKIN_BORDER, 0);
-  lv_obj_set_style_border_color(object, focused ? edge() : current_theme.border_accent, 0);
+  lv_obj_set_style_border_color(
+      object, focused ? current_theme.border_selected : current_theme.border_accent, 0);
   lv_obj_set_style_shadow_width(object, focused ? SKIN_SHADOW_WIDTH : 0, 0);
-  lv_obj_set_style_shadow_color(object, current_theme.border_accent, 0);
+  lv_obj_set_style_shadow_color(object, current_theme.border_selected, 0);
   lv_obj_set_style_shadow_opa(object, LV_OPA_30, 0);
   lv_obj_set_style_shadow_spread(object, SKIN_SHADOW_SPREAD, 0);
   lv_obj_set_style_opa(object, state == CONTROL_SKIN_DISABLED ? LV_OPA_40 : LV_OPA_COVER, 0);
@@ -222,7 +223,11 @@ void control_skin_action_state(control_skin_action_t *action, control_skin_state
   lv_obj_set_style_opa(action->root, state == CONTROL_SKIN_DISABLED ? LV_OPA_40 : LV_OPA_COVER, 0);
   lv_obj_set_style_border_width(
       action->surface, state == CONTROL_SKIN_FOCUS ? SKIN_FOCUS_BORDER : SKIN_BORDER, 0);
-  lv_obj_set_style_border_color(action->surface, edge(), 0);
+  lv_obj_set_style_border_color(action->surface,
+                                state == CONTROL_SKIN_FOCUS || state == CONTROL_SKIN_PRESSED
+                                    ? current_theme.border_selected
+                                    : edge(),
+                                0);
   lv_obj_set_style_bg_image_opa(
       action->surface, state == CONTROL_SKIN_PRESSED ? LV_OPA_60 : LV_OPA_COVER, 0);
 }
@@ -243,7 +248,7 @@ void control_skin_keyboard(lv_obj_t *matrix) {
     lv_obj_set_style_bg_color(matrix, edge(), states[i]);
     lv_obj_set_style_bg_grad_color(matrix, current_theme.border_accent, states[i]);
     lv_obj_set_style_border_width(matrix, SKIN_FOCUS_BORDER, states[i]);
-    lv_obj_set_style_border_color(matrix, edge(), states[i]);
+    lv_obj_set_style_border_color(matrix, current_theme.border_selected, states[i]);
     lv_obj_set_style_text_color(matrix, current_theme.screen_base, states[i]);
   }
 }

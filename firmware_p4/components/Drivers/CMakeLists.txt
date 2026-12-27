@@ -14,7 +14,6 @@
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 file(GLOB_RECURSE ST25R3916_SRCS "st25r3916/*.c")
-file(GLOB_RECURSE YS_RFID2_SRCS "ys_rfid2/*.c")
 file(GLOB_RECURSE SX1262_SRCS "sx1262/*.c")
 file(GLOB_RECURSE LF_RFID_SRCS "lf_rfid/*.c")
 file(GLOB_RECURSE RF_FRONTEND_SRCS "rf_frontend/*.c")
@@ -54,7 +53,6 @@ idf_component_register(SRCS
   "aw8623/aw8623.c"
   "qmi8658a/qmi8658a.c"
   ${ST25R3916_SRCS}
-  ${YS_RFID2_SRCS}
   ${SX1262_SRCS}
   ${LF_RFID_SRCS}
   ${RF_FRONTEND_SRCS}
@@ -84,8 +82,6 @@ idf_component_register(SRCS
   "qmi8658a/include"
   "st25r3916/include"
   "st25r3916/hal/include"
-  "ys_rfid2/include"
-  "ys_rfid2/hal/include"
   "sx1262/include"
   "lf_rfid/include"
   "rf_frontend/include"

@@ -288,7 +288,8 @@ message; errors also retain their ESP error code in the log.
 
 The delay is specified as 10–15 seconds in the
 [TI BQ25896 datasheet, timing table and §9.2.10](https://www.ti.com/lit/ds/symlink/bq25896.pdf).
-USB can still hold SYS up; the shutdown screen asks for the cable to be removed.
+USB can still hold SYS up. The [shutdown screen](../ui/README.md#companion-power-off-handoff)
+asks for cable removal only after LF cleanup and storage release.
 Generic charge/OTG setters remain subject to the V2.03 driver guard. A successful
 I2C command is not a physical measurement that power has fallen.
 
@@ -296,8 +297,13 @@ I2C command is not a physical measurement that power has fallen.
 shutdown function under ASan/UBSan with mocked I2C/GPIO/RTOS, for V2.03 and the
 generic build. It covers the previous REG09 rejection, unchanged charge limits,
 bridge contention, long ADC ownership, allocation/lock/read/write/GPIO failures,
-retry, duplicate requests and the USB presentation path. Physical battery-only
-cutoff and wake-up remain device checks.
+retry, duplicate requests and the USB presentation path. It also checks
+[LF shutdown](../power_manager/README.md#v203-shutdown-and-c5-recovery)
+after an acknowledged cut, with simulated RFID and storage responses.
+The actual UI timer callback exercises pending cleanup, repeated errors,
+timer wrap and one deferred unmount. The charger write count stays
+unchanged. The runner also checks missing timer recovery and failure. Physical battery-only cutoff and wake-up
+remain device checks.
 
 ### Telemetry and presentation
 

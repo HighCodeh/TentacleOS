@@ -30,10 +30,19 @@ mismatch is informational; no automatic firmware update occurs.
 
 After a ten-second boot/maintenance grace period, the monitor sends a read-only
 PING every 1.5 seconds, with a 500 ms deadline. Three consecutive transport
-failures are required before considering a physical reset. A successful PING
-clears the consecutive-failure counter. Local allocation errors, suspension and
-maintenance do not count as reasons to reset C5. A responding but incompatible
-peer stays unavailable instead of entering a reset loop.
+failures mark the link down and trigger a drain and session invalidation.
+If the drain fails, the monitor retries it on the next failed probe.
+After a successful drain it releases the recovery reservation and allows
+two more PINGs for the C5 to finish booting on its own. A successful PING
+clears the failure count and triggers fresh negotiation if the link was down.
+The monitor can drive RESET only if both additional probes fail, a new drain
+succeeds and the reset budget allows it. A persistently silent C5 therefore gets
+two more monitor intervals before a hardware reset. The previous session stays
+retired during this interval.
+
+Local allocation errors, suspension and maintenance clear the failure count.
+A responding but incompatible peer stays unavailable instead of entering a
+reset loop.
 
 P4 permits at most **two physical reset attempts per P4 boot**, at least **30
 seconds apart**. Attempts include uncertain GPIO failures. Neither a successful
@@ -58,15 +67,19 @@ negotiated without another reset. Restarting P4 creates a new budget.
    batches and late session-start results are rejected by generation checks.
 4. Invalidate the active SPI application session, release its radio grant and
    invoke its existing lost callback. No unknown command is replayed.
-5. For physical reset, drive P4 GPIO1 low to release C5 BOOT through T14; wait
+5. On the initial loss, finish recovery with the bridge down after step 4.
+   A later physical reset or reconnection repeats steps 1–4 under fresh exclusion.
+   For physical reset, drive P4 GPIO1 low to release C5 BOOT through T14 and wait
    10 ms. Drive GPIO0 high through T13 to assert C5 reset for 20 ms, then low to
    release it. Always attempt release after an assertion error. These are project
    timing margins; validate them against the assembled reset circuit.
-6. Wait 2 seconds before the first negotiation attempt. This is a boot settling
-   delay, not proof of readiness. Fresh transport HELLO, protocol check and board
-   capability/state negotiation must succeed before admitting normal traffic.
-   If boot takes longer, subsequent PING probes can reestablish the link without
-   another physical reset.
+6. After physical reset, wait 2 seconds before checking the peer protocol.
+   A timeout permits up to two more read-only checks with 500 ms between
+   attempts. A mismatched version, a local error or shutdown stops the retries.
+   Ordinary reconnection makes one protocol check. Fresh transport HELLO,
+   protocol check and board capability/state negotiation must succeed before
+   admitting normal traffic. If boot takes longer, subsequent PING probes can
+   reestablish the link without another physical reset.
 7. Board reconciliation cancels old pending intents and reports the new epoch and
    confirmed safe outputs. Old remote handles/uploads disappear on C5 reset;
    IR and peripheral clients reject their old epoch. Other consumers receive
@@ -111,7 +124,11 @@ exclusion-gate and C5 updater code with ASan/UBSan fault injection. Cases includ
 isolated/persistent failure, local memory pressure, lock/CS/barrier refusal,
 maintenance nesting, owner-only negotiation, generation invalidation, reset
 failure, cooldown, nonrenewable budget, incompatible peers, unknown OTA outcome,
-preflight cleanup and intentional ROM entry.
+preflight cleanup and intentional ROM entry. The simulated clock also covers
+peer recovery between the third and fifth probes, refusal of the second drain,
+a reply 4,059 ms after reset, a boot beyond the retry window and shutdown during boot.
+These cases simulate transport loss and boot timing. They cannot establish the
+underlying cause of a C5 CPU lockup.
 
 The GPIO suite tests reset polarity/order/delays and every GPIO failure; the board
 suite tests safe renegotiation and discarded haptic intent. Existing transport

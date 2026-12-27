@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define WIFI_CAPTURE_QUEUE_FRAME_MAX 2048
-#define WIFI_CAPTURE_QUEUE_CAPACITY  64
+#define WIFI_CAPTURE_QUEUE_CAPACITY  128
 
 typedef struct {
   struct timeval received_at;

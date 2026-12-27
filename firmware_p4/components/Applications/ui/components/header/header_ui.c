@@ -337,7 +337,7 @@ static void header_set_clock_label(lv_obj_t *lbl) {
     return;
   }
   char buf[8];
-  if (!sys_time_format(buf, sizeof(buf), "%H:%M")) {
+  if (!sys_time_format_local(buf, sizeof(buf), "%H:%M")) {
     snprintf(buf, sizeof(buf), "--:--");
   }
   const char *cur = lv_label_get_text(lbl);

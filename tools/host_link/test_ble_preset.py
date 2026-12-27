@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as directory:
  constants=[('SPI_ID_HOST_BLE_PRESET_'+name,value) for name,value in [('GET',0x7d),('SAVE',0x7e),('STATUS',0x80)]]+[('SPI_STATUS_'+name,i) for i,name in enumerate(['OK','INVALID_ARG','BUSY','ERROR','UNSUPPORTED','NOT_FOUND'])]
  (path/'spi_protocol.h').write_text(notice+'\n'.join('#define '+name+' '+str(value) for name,value in constants))
  (path/'test.c').write_text(notice+fixture)
- includes=[path,service/'host_link/include',service/'connection_settings/include',service/'storage_api/include',root/'firmware_p4/components/Drivers/st25r3916/include']
+ includes=[path,service/'host_link/include',root/'common/metadata',service/'connection_settings/include',service/'storage_api/include',root/'firmware_p4/components/Drivers/st25r3916/include']
  subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',*[f'-I{p}' for p in includes],str(source),str(path/'test.c'),'-o',str(path/'test')],check=True)
  subprocess.run([str(path/'test')],check=True)
 print('BLE master preset validation, preserved radio state and ticket lifecycle passed')

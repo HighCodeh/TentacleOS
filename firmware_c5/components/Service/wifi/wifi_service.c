@@ -42,9 +42,11 @@
 #include "storage_assets.h"
 #include "spi_protocol.h"
 
-#define AP_PASSWORD_MIN_BYTES 8
-#define AP_MAX_CLIENTS        8
-#define AP_CONFIG_LOCK_MS     1000
+#define AP_PASSWORD_MIN_BYTES    8
+#define AP_MAX_CLIENTS           8
+#define AP_CONFIG_LOCK_MS        1000
+#define RADIO_DIAG_UNAVAILABLE   (-1)
+#define REGION_SAFE_LAST_CHANNEL 11U
 
 static const char *TAG = "WIFI_SERVICE";
 
@@ -102,6 +104,7 @@ static const char *TAG = "WIFI_SERVICE";
 #define PASSWORD_MAX_LEN                  64
 #define IP_ADDR_MAX_LEN                   16
 #define DEFAULT_MAX_CONN                  4
+#define HOTSPOT_DRIVER_MAX_CONNECTION     (DEFAULT_MAX_CONN + 1U)
 #define DEFAULT_AP_CHANNEL                1
 #define DEFAULT_BEACON_INTERVAL           100
 #define WIFI_CMD_TIMEOUT_MS               100
@@ -115,12 +118,20 @@ static const char *TAG = "WIFI_SERVICE";
 #define KNOWN_NETWORK_LIST_MAX_BYTES      32768
 #define KNOWN_NETWORK_LIST_ENTRY_BYTES    1024
 #define KNOWN_NETWORK_STACK_SIZE          8192
+#define AP_MAC_LEN                        6U
 
 typedef struct {
   char ssid[SSID_MAX_LEN + 1];
   char password[PASSWORD_MAX_LEN + 1];
   bool is_forget;
 } wifi_service_known_network_t;
+
+typedef struct {
+  bool is_used;
+  uint8_t mac[AP_MAC_LEN];
+  uint16_t aid;
+  int64_t connected_at_us;
+} wifi_service_hotspot_client_t;
 
 static StaticQueue_t s_known_network_queue_storage;
 static _Atomic(QueueHandle_t) s_known_network_queue;
@@ -136,6 +147,17 @@ static bool s_is_active = false;
 static bool s_is_connected = false;
 static bool s_promiscuous_active = false;
 static uint8_t s_analysis_band = 0;
+static uint8_t s_saved_ap_mac[AP_MAC_LEN];
+static bool s_has_saved_ap_mac = false;
+static wifi_mode_t s_hotspot_previous_mode;
+static wifi_config_t s_hotspot_previous_ap_config;
+static bool s_hotspot_previous_active;
+static bool s_has_saved_hotspot_state;
+static bool s_hotspot_queue_enabled;
+static uint8_t s_hotspot_queue_limit = DEFAULT_MAX_CONN;
+static uint8_t s_hotspot_queue_count;
+static wifi_service_hotspot_client_t s_hotspot_queue[AP_MAX_CLIENTS];
+static portMUX_TYPE s_hotspot_queue_lock = portMUX_INITIALIZER_UNLOCKED;
 typedef struct {
   bool is_capture;
   bool has_ap_hold;
@@ -184,6 +206,8 @@ static SemaphoreHandle_t s_hopper_action_mutex;
 
 static void
 event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data);
+static void region_from_country(const wifi_country_t *country, wifi_region_state_t *out_state);
+
 static void channel_hopper_task(void *pvParameters);
 static void save_known_network(const char *ssid, const char *password);
 static esp_err_t forget_known_network(const char *ssid);
@@ -200,6 +224,16 @@ static void get_config_defaults(char *out_ssid,
                                 bool *out_enabled);
 static esp_err_t configure_radio(void);
 static esp_err_t start_radio(void);
+static void log_radio_diagnostics(void);
+static void restore_ap_mac(void);
+static esp_err_t restore_hotspot_state(void);
+static void clear_hotspot_queue(void);
+static bool record_hotspot_client(const uint8_t mac[AP_MAC_LEN],
+                                  uint16_t aid,
+                                  uint8_t oldest_mac[AP_MAC_LEN],
+                                  uint16_t *out_oldest_aid);
+static void remove_hotspot_client(const uint8_t mac[AP_MAC_LEN]);
+static void evict_hotspot_client(const uint8_t mac[AP_MAC_LEN], uint16_t aid);
 static atomic_bool s_companion_ap_lease;
 static atomic_bool s_node_lease;
 static wifi_mode_t s_node_previous;
@@ -266,7 +300,7 @@ void wifi_service_init(void) {
   char target_ssid[SSID_MAX_LEN + 1] = "Darth Maul";
   char target_password[PASSWORD_MAX_LEN] = "MyPassword123";
   uint8_t target_max_conn = DEFAULT_MAX_CONN;
-  char target_ip[IP_ADDR_MAX_LEN] = "192.168.4.1";
+  char target_ip[IP_ADDR_MAX_LEN] = "172.0.0.1";
   bool is_enabled = true;
 
   load_ap_config(target_ssid, target_password, &target_max_conn, target_ip, &is_enabled);
@@ -332,9 +366,12 @@ void wifi_service_deinit(void) {
   } else if (err != ESP_OK) {
     ESP_LOGE(TAG, "Error stopping Wi-Fi: %s", esp_err_to_name(err));
   }
+  restore_ap_mac();
 
   s_is_active = false;
   s_is_connected = false;
+  s_hotspot_queue_enabled = false;
+  clear_hotspot_queue();
 
   err = esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler);
   if (err != ESP_OK) {
@@ -370,13 +407,40 @@ void wifi_service_stop(void) {
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Error stopping Wi-Fi: %s", esp_err_to_name(err));
   }
+  restore_ap_mac();
   s_is_active = false;
   s_is_connected = false;
+  s_hotspot_queue_enabled = false;
+  clear_hotspot_queue();
 
   s_stored_ap_count = 0;
   if (s_stored_aps != NULL)
     memset(s_stored_aps, 0, WIFI_SCAN_LIST_SIZE * sizeof(*s_stored_aps));
   ESP_LOGI(TAG, "Wi-Fi stopped");
+}
+
+esp_err_t wifi_service_stop_hotspot(void) {
+  s_hotspot_queue_enabled = false;
+  clear_hotspot_queue();
+  esp_err_t error = esp_wifi_stop();
+  if (error != ESP_OK) {
+    ESP_LOGE(TAG, "Error stopping Evil Twin Wi-Fi: %s", esp_err_to_name(error));
+    return error;
+  }
+
+  s_is_active = false;
+  s_is_connected = false;
+  error = restore_hotspot_state();
+  if (error != ESP_OK) {
+    ESP_LOGE(TAG, "Failed to restore Wi-Fi after Evil Twin: %s", esp_err_to_name(error));
+    return error;
+  }
+
+  s_stored_ap_count = 0;
+  if (s_stored_aps != NULL)
+    memset(s_stored_aps, 0, WIFI_SCAN_LIST_SIZE * sizeof(*s_stored_aps));
+  ESP_LOGI(TAG, "Evil Twin Wi-Fi stopped and previous Wi-Fi state restored");
+  return ESP_OK;
 }
 
 void wifi_service_start(void) {
@@ -486,15 +550,85 @@ cleanup:
   return error;
 }
 
+static void restore_ap_mac(void) {
+  if (!s_has_saved_ap_mac)
+    return;
+  esp_err_t err = esp_wifi_set_mac(WIFI_IF_AP, s_saved_ap_mac);
+  if (err != ESP_OK)
+    ESP_LOGW(TAG, "Failed to restore AP MAC: %s", esp_err_to_name(err));
+  s_has_saved_ap_mac = false;
+}
+
+static esp_err_t restore_hotspot_state(void) {
+  if (!s_has_saved_hotspot_state) {
+    restore_ap_mac();
+    return ESP_OK;
+  }
+
+  esp_err_t error = esp_wifi_set_mode(s_hotspot_previous_mode);
+  if (error == ESP_OK)
+    error = esp_wifi_set_config(WIFI_IF_AP, &s_hotspot_previous_ap_config);
+  restore_ap_mac();
+  if (error != ESP_OK)
+    return error;
+
+  if (s_hotspot_previous_active) {
+    error = start_radio();
+    if (error == ESP_OK)
+      s_is_active = true;
+  }
+  if (error == ESP_OK) {
+    s_has_saved_hotspot_state = false;
+    s_hotspot_previous_active = false;
+  }
+  return error;
+}
+
 void wifi_service_change_to_hotspot(const char *new_ssid) {
+  (void)wifi_service_change_to_hotspot_with_bssid(new_ssid, NULL);
+}
+
+esp_err_t wifi_service_change_to_hotspot_with_bssid(const char *new_ssid, const uint8_t *bssid) {
+  return wifi_service_change_to_hotspot_with_bssid_and_channel(new_ssid, bssid, 0);
+}
+
+esp_err_t wifi_service_change_to_hotspot_with_bssid_and_channel(const char *new_ssid,
+                                                                const uint8_t *bssid,
+                                                                uint8_t channel) {
+  if (new_ssid == NULL || new_ssid[0] == '\0' || strnlen(new_ssid, SSID_MAX_LEN + 1) > SSID_MAX_LEN)
+    return ESP_ERR_INVALID_ARG;
+  if (s_has_saved_hotspot_state)
+    return ESP_ERR_INVALID_STATE;
+  uint8_t hotspot_channel = channel != 0 ? channel : DEFAULT_AP_CHANNEL;
+
+  esp_err_t err = esp_wifi_get_mode(&s_hotspot_previous_mode);
+  if (err != ESP_OK)
+    return err;
+  err = esp_wifi_get_config(WIFI_IF_AP, &s_hotspot_previous_ap_config);
+  if (err != ESP_OK)
+    return err;
+  s_hotspot_previous_active = s_is_active;
+  s_has_saved_hotspot_state = true;
+
   ESP_LOGI(TAG, "Changing AP SSID to: %s (open)", new_ssid);
 
-  esp_err_t err = esp_wifi_stop();
+  if (bssid != NULL && !s_has_saved_ap_mac) {
+    esp_err_t mac_err = esp_wifi_get_mac(WIFI_IF_AP, s_saved_ap_mac);
+    if (mac_err != ESP_OK) {
+      ESP_LOGE(TAG, "Failed to read current AP MAC: %s", esp_err_to_name(mac_err));
+      s_has_saved_hotspot_state = false;
+      return mac_err;
+    }
+    s_has_saved_ap_mac = true;
+  }
+
+  err = esp_wifi_stop();
   vTaskDelay(pdMS_TO_TICKS(WIFI_CMD_TIMEOUT_MS));
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Failed to stop Wi-Fi: %s", esp_err_to_name(err));
     led_blink_red();
-    return;
+    (void)restore_hotspot_state();
+    return err;
   }
   s_is_active = false;
   s_is_connected = false;
@@ -503,13 +637,35 @@ void wifi_service_change_to_hotspot(const char *new_ssid) {
       .ap =
           {
               .ssid_len = strlen(new_ssid),
-              .channel = DEFAULT_AP_CHANNEL,
+              .channel = hotspot_channel,
               .authmode = WIFI_AUTH_OPEN,
-              .max_connection = DEFAULT_MAX_CONN,
+              .max_connection = HOTSPOT_DRIVER_MAX_CONNECTION,
           },
   };
 
-  esp_wifi_set_mode(WIFI_MODE_AP);
+  err = esp_wifi_set_mode(WIFI_MODE_AP);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "Failed to set AP mode: %s", esp_err_to_name(err));
+    (void)restore_hotspot_state();
+    return err;
+  }
+
+  if (bssid != NULL) {
+    err = esp_wifi_set_mac(WIFI_IF_AP, bssid);
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "Failed to clone AP MAC: %s", esp_err_to_name(err));
+      (void)restore_hotspot_state();
+      return err;
+    }
+    ESP_LOGI(TAG,
+             "Cloned AP MAC: %02X:%02X:%02X:%02X:%02X:%02X",
+             bssid[0],
+             bssid[1],
+             bssid[2],
+             bssid[3],
+             bssid[4],
+             bssid[5]);
+  }
 
   strncpy((char *)new_ap_config.ap.ssid, new_ssid, sizeof(new_ap_config.ap.ssid) - 1);
   new_ap_config.ap.ssid[sizeof(new_ap_config.ap.ssid) - 1] = '\0';
@@ -519,19 +675,27 @@ void wifi_service_change_to_hotspot(const char *new_ssid) {
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Failed to set AP configuration: %s", esp_err_to_name(err));
     led_blink_red();
-    return;
+    (void)restore_hotspot_state();
+    return err;
   }
 
+  s_hotspot_queue_limit = DEFAULT_MAX_CONN;
+  clear_hotspot_queue();
+  s_hotspot_queue_enabled = true;
   err = start_radio();
   if (err != ESP_OK) {
+    s_hotspot_queue_enabled = false;
+    clear_hotspot_queue();
     ESP_LOGE(TAG, "Failed to start Wi-Fi: %s", esp_err_to_name(err));
     led_blink_red();
-    return;
+    (void)restore_hotspot_state();
+    return err;
   }
 
   s_is_active = true;
   ESP_LOGI(TAG, "Wi-Fi AP SSID changed to: %s (open)", new_ssid);
   led_blink_green();
+  return ESP_OK;
 }
 
 esp_err_t wifi_service_connect_to_ap(const char *ssid, const char *password) {
@@ -913,6 +1077,72 @@ wifi_ap_record_t *wifi_service_get_ap_record(uint16_t index) {
     return &s_stored_aps[index];
   }
   return NULL;
+}
+
+esp_err_t wifi_service_get_region(wifi_region_state_t *out_state) {
+  if (out_state == NULL)
+    return ESP_ERR_INVALID_ARG;
+  memset(out_state, 0, sizeof(*out_state));
+  if (s_mutex == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(AP_CONFIG_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  wifi_country_t country = {0};
+  esp_err_t error = esp_wifi_get_country(&country);
+  if (error == ESP_OK)
+    region_from_country(&country, out_state);
+  xSemaphoreGive(s_mutex);
+  return error;
+}
+
+esp_err_t wifi_service_set_region(const char *code, wifi_region_state_t *out_state) {
+  if (out_state == NULL || wifi_region_find(code) == WIFI_REGION_NOT_FOUND)
+    return ESP_ERR_INVALID_ARG;
+  memset(out_state, 0, sizeof(*out_state));
+  if (s_mutex == NULL)
+    return ESP_ERR_INVALID_STATE;
+  if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(AP_CONFIG_LOCK_MS)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  esp_err_t error = ESP_ERR_INVALID_STATE;
+  wifi_country_t previous = {0}, current = {0};
+  if (s_promiscuous_active || s_is_connected || s_has_saved_hotspot_state ||
+      s_hopper_task_handle != NULL)
+    goto cleanup;
+  if (s_is_active) {
+    uint8_t channel = 0;
+    wifi_second_chan_t secondary = WIFI_SECOND_CHAN_NONE;
+    error = esp_wifi_get_channel(&channel, &secondary);
+    if (error != ESP_OK)
+      goto cleanup;
+    // Keep the active AP on a channel shared by every supported country.
+    if (channel == 0 || channel > REGION_SAFE_LAST_CHANNEL || secondary != WIFI_SECOND_CHAN_NONE) {
+      error = ESP_ERR_INVALID_STATE;
+      goto cleanup;
+    }
+  }
+  error = esp_wifi_get_country(&previous);
+  if (error != ESP_OK)
+    goto cleanup;
+  error = esp_wifi_set_country_code(code, false);
+  if (error == ESP_OK) {
+    error = esp_wifi_get_country(&current);
+    if (error == ESP_OK && (memcmp(current.cc, code, WIFI_REGION_CODE_BYTES) != 0 ||
+                            current.policy != WIFI_COUNTRY_POLICY_MANUAL))
+      error = ESP_ERR_INVALID_RESPONSE;
+  }
+  if (error != ESP_OK) {
+    esp_err_t restore_error = esp_wifi_set_country(&previous);
+    if (restore_error != ESP_OK)
+      ESP_LOGE(TAG, "Region rollback failed: %s", esp_err_to_name(restore_error));
+    goto cleanup;
+  }
+  region_from_country(&current, out_state);
+  ESP_LOGI(TAG, "Wi-Fi region %s applied and saved", code);
+cleanup:
+  if (error != ESP_OK)
+    ESP_LOGW(TAG, "Wi-Fi region not confirmed: %s", esp_err_to_name(error));
+  xSemaphoreGive(s_mutex);
+  return error;
 }
 
 esp_err_t wifi_service_save_ap_config(
@@ -1597,7 +1827,16 @@ event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *ev
   if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STACONNECTED) {
     wifi_event_ap_staconnected_t *event = (wifi_event_ap_staconnected_t *)event_data;
     ESP_LOGI(TAG, "Station connected to AP, MAC: " MACSTR, MAC2STR(event->mac));
+    if (s_hotspot_queue_enabled) {
+      uint8_t oldest_mac[AP_MAC_LEN] = {0};
+      uint16_t oldest_aid = 0;
+      if (record_hotspot_client(event->mac, event->aid, oldest_mac, &oldest_aid))
+        evict_hotspot_client(oldest_mac, oldest_aid);
+    }
   } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_AP_STADISCONNECTED) {
+    const wifi_event_ap_stadisconnected_t *event = event_data;
+    if (event != NULL)
+      remove_hotspot_client(event->mac);
     ESP_LOGI(TAG, "Station disconnected from AP");
   } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
     const wifi_event_sta_disconnected_t *event = event_data;
@@ -1610,6 +1849,97 @@ event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *ev
     s_is_connected = true;
     queue_known_network();
   }
+}
+
+static void clear_hotspot_queue(void) {
+  portENTER_CRITICAL(&s_hotspot_queue_lock);
+  memset(s_hotspot_queue, 0, sizeof(s_hotspot_queue));
+  s_hotspot_queue_count = 0;
+  portEXIT_CRITICAL(&s_hotspot_queue_lock);
+}
+
+static bool record_hotspot_client(const uint8_t mac[AP_MAC_LEN],
+                                  uint16_t aid,
+                                  uint8_t oldest_mac[AP_MAC_LEN],
+                                  uint16_t *out_oldest_aid) {
+  if (mac == NULL || oldest_mac == NULL || out_oldest_aid == NULL || !s_hotspot_queue_enabled)
+    return false;
+
+  bool should_evict = false;
+  portENTER_CRITICAL(&s_hotspot_queue_lock);
+  for (size_t index = 0; index < AP_MAX_CLIENTS; index++) {
+    if (s_hotspot_queue[index].is_used &&
+        memcmp(s_hotspot_queue[index].mac, mac, AP_MAC_LEN) == 0) {
+      portEXIT_CRITICAL(&s_hotspot_queue_lock);
+      return false;
+    }
+  }
+
+  size_t free_index = AP_MAX_CLIENTS;
+  for (size_t index = 0; index < AP_MAX_CLIENTS; index++) {
+    if (!s_hotspot_queue[index].is_used) {
+      free_index = index;
+      break;
+    }
+  }
+  if (free_index == AP_MAX_CLIENTS) {
+    portEXIT_CRITICAL(&s_hotspot_queue_lock);
+    return false;
+  }
+
+  s_hotspot_queue[free_index].is_used = true;
+  memcpy(s_hotspot_queue[free_index].mac, mac, AP_MAC_LEN);
+  s_hotspot_queue[free_index].aid = aid;
+  s_hotspot_queue[free_index].connected_at_us = esp_timer_get_time();
+  s_hotspot_queue_count++;
+
+  if (s_hotspot_queue_count > s_hotspot_queue_limit) {
+    size_t oldest_index = AP_MAX_CLIENTS;
+    for (size_t index = 0; index < AP_MAX_CLIENTS; index++) {
+      if (!s_hotspot_queue[index].is_used || index == free_index)
+        continue;
+      if (oldest_index == AP_MAX_CLIENTS ||
+          s_hotspot_queue[index].connected_at_us < s_hotspot_queue[oldest_index].connected_at_us)
+        oldest_index = index;
+    }
+    if (oldest_index != AP_MAX_CLIENTS) {
+      memcpy(oldest_mac, s_hotspot_queue[oldest_index].mac, AP_MAC_LEN);
+      *out_oldest_aid = s_hotspot_queue[oldest_index].aid;
+      memset(&s_hotspot_queue[oldest_index], 0, sizeof(s_hotspot_queue[oldest_index]));
+      s_hotspot_queue_count--;
+      should_evict = true;
+    }
+  }
+  portEXIT_CRITICAL(&s_hotspot_queue_lock);
+  return should_evict;
+}
+
+static void remove_hotspot_client(const uint8_t mac[AP_MAC_LEN]) {
+  if (mac == NULL)
+    return;
+  portENTER_CRITICAL(&s_hotspot_queue_lock);
+  for (size_t index = 0; index < AP_MAX_CLIENTS; index++) {
+    if (s_hotspot_queue[index].is_used &&
+        memcmp(s_hotspot_queue[index].mac, mac, AP_MAC_LEN) == 0) {
+      memset(&s_hotspot_queue[index], 0, sizeof(s_hotspot_queue[index]));
+      if (s_hotspot_queue_count > 0)
+        s_hotspot_queue_count--;
+      break;
+    }
+  }
+  portEXIT_CRITICAL(&s_hotspot_queue_lock);
+}
+
+static void evict_hotspot_client(const uint8_t mac[AP_MAC_LEN], uint16_t aid) {
+  if (aid == 0) {
+    ESP_LOGW(TAG, "Cannot evict hotspot station without a valid association id");
+    return;
+  }
+  esp_err_t error = esp_wifi_deauth_sta(aid);
+  if (error == ESP_OK)
+    ESP_LOGI(TAG, "Evicted oldest hotspot station: " MACSTR, MAC2STR(mac));
+  else
+    ESP_LOGW(TAG, "Failed to evict hotspot station: %s", esp_err_to_name(error));
 }
 
 static const uint8_t HOP_CHANNELS_2G[] = {1, 6, 11, 3, 9, 13, 2, 4, 5, 7, 8, 10, 12};
@@ -2270,7 +2600,7 @@ static void get_config_defaults(char *out_ssid,
   strncpy(out_ssid, "Darth Maul", SSID_MAX_LEN);
   strncpy(out_password, "MyPassword123", PASSWORD_MAX_LEN);
   *out_max_conn = DEFAULT_MAX_CONN;
-  strncpy(out_ip_addr, "192.168.4.1", IP_ADDR_MAX_LEN);
+  strncpy(out_ip_addr, "172.0.0.1", IP_ADDR_MAX_LEN);
   *out_enabled = true;
 
   load_ap_config(out_ssid, out_password, out_max_conn, out_ip_addr, out_enabled);
@@ -2397,6 +2727,8 @@ static esp_err_t start_radio(void) {
       s_is_connected = false;
     else
       ESP_LOGE(TAG, "Wi-Fi startup cleanup failed: %s", esp_err_to_name(stop_err));
+  } else {
+    log_radio_diagnostics();
   }
   return err;
 }
@@ -2448,4 +2780,48 @@ esp_err_t wifi_service_node_end(void) {
   atomic_store(&s_node_lease, false);
   xSemaphoreGive(s_mutex);
   return ESP_OK;
+}
+
+static void log_radio_diagnostics(void) {
+  wifi_country_t country = {0};
+  wifi_mode_t mode = WIFI_MODE_NULL;
+  wifi_band_mode_t band = WIFI_BAND_MODE_AUTO;
+  uint8_t primary = 0;
+  wifi_second_chan_t secondary = WIFI_SECOND_CHAN_NONE;
+  esp_err_t country_error = esp_wifi_get_country(&country);
+  esp_err_t mode_error = esp_wifi_get_mode(&mode);
+  esp_err_t band_error = esp_wifi_get_band_mode(&band);
+  esp_err_t channel_error = esp_wifi_get_channel(&primary, &secondary);
+
+  ESP_LOGI(TAG,
+           "RADIO_DIAG mode=%d(%s) band=%d(%s) channel=%u/%d(%s)",
+           mode_error == ESP_OK ? (int)mode : RADIO_DIAG_UNAVAILABLE,
+           esp_err_to_name(mode_error),
+           band_error == ESP_OK ? (int)band : RADIO_DIAG_UNAVAILABLE,
+           esp_err_to_name(band_error),
+           channel_error == ESP_OK ? primary : 0,
+           channel_error == ESP_OK ? (int)secondary : RADIO_DIAG_UNAVAILABLE,
+           esp_err_to_name(channel_error));
+  if (country_error == ESP_OK) {
+    ESP_LOGI(TAG,
+             "RADIO_DIAG country=%.*s policy=%d schan=%u nchan=%u mask=0x%08lx",
+             (int)sizeof(country.cc),
+             country.cc,
+             (int)country.policy,
+             country.schan,
+             country.nchan,
+             (unsigned long)country.wifi_5g_channel_mask);
+  } else {
+    ESP_LOGW(TAG, "RADIO_DIAG country unavailable: %s", esp_err_to_name(country_error));
+  }
+}
+
+static void region_from_country(const wifi_country_t *country, wifi_region_state_t *out_state) {
+  *out_state = (wifi_region_state_t){
+      .first_channel = country->schan,
+      .channel_count = country->nchan,
+      .is_auto = country->policy == WIFI_COUNTRY_POLICY_AUTO,
+      .channel_mask = country->wifi_5g_channel_mask,
+  };
+  memcpy(out_state->code, country->cc, WIFI_REGION_CODE_BYTES);
 }

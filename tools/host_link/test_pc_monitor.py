@@ -125,6 +125,7 @@ class MonitorTests(unittest.TestCase):
 
     def test_missing_ack_uses_fresh_authenticated_counter(self):
         stream = unittest.mock.Mock()
+        stream.write.side_effect = len
         link = monitor.MonitorLink.from_stream(stream)
         link.k_a2d = bytes(32)
         link.tx_counter = 2
@@ -139,9 +140,15 @@ class MonitorTests(unittest.TestCase):
     def test_port_selection(self):
         with self.assertRaises(ValueError):
             monitor.find_port()
-        port = types.SimpleNamespace(vid=monitor.USB_VID, pid=monitor.USB_PID, device="test")
-        with patch.object(monitor.list_ports, "comports", return_value=[port]):
-            self.assertEqual(monitor.find_port(), "test")
+        self.assertEqual((monitor.USB_VID, monitor.USB_PID), (0xCAFE, 0x4004))
+        storage = types.SimpleNamespace(vid=0xCAFE, pid=0x4005, device="storage")
+        with patch.object(monitor.list_ports, "comports", return_value=[storage]):
+            with self.assertRaises(ValueError):
+                monitor.find_port()
+        for pid in (0x4004, 0x4001, 0x4002, 0x4006):
+            port = types.SimpleNamespace(vid=0xCAFE, pid=pid, device="test")
+            with patch.object(monitor.list_ports, "comports", return_value=[storage, port]):
+                self.assertEqual(monitor.find_port(), "test")
         with patch.object(monitor.list_ports, "comports", return_value=[port, port]):
             with self.assertRaises(ValueError):
                 monitor.find_port()

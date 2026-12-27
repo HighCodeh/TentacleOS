@@ -15,6 +15,7 @@
 
 #include "vfs_littlefs.h"
 
+#include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <string.h>
@@ -63,9 +64,8 @@ static esp_err_t littlefs_fsync(vfs_fd_t fd) {
 
 static esp_err_t littlefs_stat(const char *path, vfs_stat_t *st) {
   struct stat native_stat;
-  if (stat(path, &native_stat) != 0) {
-    return ESP_FAIL;
-  }
+  if (stat(path, &native_stat) != 0)
+    return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
 
   const char *name = strrchr(path, '/');
   strncpy(st->name, name ? name + 1 : path, VFS_MAX_NAME - 1);

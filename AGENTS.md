@@ -43,7 +43,58 @@ The device this firmware runs on is named **Highboy** or **High Boy**; both name
 
 Embedded firmware for the High Boy platform (ESP32-S3/P4/C5). Dual-firmware architecture: ESP32-C5 is the co-processor and ESP32-P4 is the master. This integrated profile builds separate applications; flashing P4 does not program C5.
 
+## Repository skills
+
+For implementation or review, consult the
+[TentacleOS skills catalog](docs/agent_skills/README.md) and read the relevant
+`SKILL.md` files under `.agents/skills/`. Select by the actual change: architecture,
+native UI, runtime memory/tasks, lifecycle, power, storage, Companion parity,
+testing and build. Combine them when responsibilities overlap; do not load every
+skill or expand the task merely because a skill exists. Their focused procedures
+complement these instructions and canonical subsystem documents.
+
+Before adding automation, consult the catalog's
+[existing tools](docs/agent_skills/README.md#existing-tools-and-their-limits),
+the affected subsystem documentation and its registered runners. Reuse or extend
+the existing scripts, services and test fixtures when they cover the need. A new
+runner, wrapper, service or integration needs a concrete missing capability;
+do not create a second workflow merely to expose an operation already available.
+
+Clients with repository skill support may discover them automatically. Otherwise,
+read the linked files directly; do not assume that metadata alone loads a skill.
+
+## Communication and skill visibility
+
+Use the user's language. At the start of implementation or review, name the
+skills selected for the task and briefly explain what each contributes. Use the
+exact skill names and link their `SKILL.md` files when useful. Read the selected
+instructions before applying them; being listed as available does not mean a
+skill was used. If another skill becomes relevant during the work, announce it
+when first applying it. Announce each skill once per task, not before every
+command, and do not load unrelated skills merely to produce an announcement.
+
+Keep progress updates short and concrete: what was learned or changed, any
+material blocker, and what the next check will establish. Explain decisions that
+affect the requested result; summarize routine tool activity instead of narrating
+each command. Continue authorized work without asking the user to approve the
+skill selection or routine next steps.
+
+Lead the final response with the actual result and its effect for the user.
+Summarize validation with the checks performed and their outcomes; include
+commands, file links or reviewed renders when they help assess the result.
+Keep failures and pending work visible, with their reasons and remaining steps;
+distinguish a check that passed, failed or was not run. Match detail to the size
+of the change: a small task needs a brief answer, while complex work may need
+more explanation. Avoid repetitive skill lists, raw log dumps and a rigid report
+template for every task. These presentation rules apply across all skills.
+
 ## Build & Flash
+
+For firmware changes, the default validation build includes the complete offline
+test gate: `./tools/build.sh --test`, or `./tools/build.sh p4 --test` /
+`./tools/build.sh c5 --test` when only that target is affected. Investigate and
+report a failed gate; do not remove `--test` to work around it. Documentation-only
+changes require the relevant documentation checks, not a firmware build.
 
 Use only `firmware_p4/build` and `firmware_c5/build` for regular firmware builds.
 Do not create per-feature or per-profile build directories or select binaries by
@@ -60,14 +111,14 @@ ESP-IDF v6.1 is the pinned version. Source the environment before any build comm
 Full paired build (C5 then P4):
 
 ```bash
-./tools/build.sh
+./tools/build.sh --test
 ```
 
 Build a single target:
 
 ```bash
-cd firmware_c5 && idf.py -DIDF_TARGET=esp32c5 build
-cd firmware_p4 && idf.py -DIDF_TARGET=esp32p4 build
+./tools/build.sh c5 --test
+./tools/build.sh p4 --test
 ```
 
 Update an installed P4 (C5 is not programmed):
@@ -91,6 +142,20 @@ Formatting is handled automatically by the `.clang-format` pre-commit hook — a
 Config: `.clang-format` — LLVM base, 2-space indent, 100-column limit, pointers right-aligned, no sorted includes. Only `.c` and `.h` files under `firmware_*/` are formatted.
 
 ## Commit Messages
+
+Whenever the user asks to commit, organize the authorized changes into coherent,
+independently reviewable commits by logical purpose. This is the default for a
+commit request; do not wait for a separate request to modularize the commits.
+Separate unrelated fixes/features instead of collecting the whole worktree into
+one commit. Keep each commit consistent: implementation, its regression tests,
+required documentation and coordinated P4/C5 contract edits belong together.
+Do not split mechanically by file or architecture layer, leave an intermediate
+commit broken, or manufacture multiple commits for one indivisible change.
+
+Inspect existing staged changes and stage only the intended paths/hunks for each
+commit. Preserve unrelated user work. Follow any explicit grouping requested by
+the user, use the message convention below, and report the resulting commits.
+An instruction to document this workflow is not itself a request to commit.
 
 Conventional Commits enforced by git hook and CI. Format: `<type>(<scope>): <description>`
 
@@ -156,11 +221,79 @@ project `CMakeLists.txt`. Existing examples: `Applications/gameboy`,
   tests and documentation links together. Reconfigure and build affected targets;
   do not rely on an old build's source glob or a successful compile alone.
 
+## Firmware regression tests and runner registration — mandatory
+
+Every new function in a firmware `.c` file and every new or changed firmware
+behavior must have automated regression coverage in the same change. Create or
+extend a runnable test for the affected subsystem; exercising a function through
+its public behavior is valid and does not require one separate test file per
+function. Test production code wherever possible instead of reimplementing its
+logic in a fixture or only checking that source text contains a symbol.
+
+Register every new test runner in the appropriate suite (`tools/highboy/test.command`
+for host tests or `tools/highboy/test_ui.command` for native UI tests). New suites
+must also be registered in `tools/highboy/test_all.command`, reached by
+`./tools/build.sh --test`. An unregistered standalone test does not satisfy this
+requirement. Failures must propagate as nonzero exit codes through every runner
+and block firmware compilation; never silently skip required dependencies or
+disable assertions to obtain a passing build.
+
+Cover the broadest meaningful set of scenarios for the change: normal operation,
+boundary values, malformed inputs, allocation and dependency failures, timeouts,
+cancellation, repeated entry/exit, partial initialization, resource cleanup,
+concurrent access and stale callbacks where applicable. Add a regression case
+that reproduces each fixed bug. Verify observable outcomes and ownership/resource
+invariants, not just successful calls. Keep cases deterministic and bounded;
+document explicit mocks and avoid claims of exhaustive coverage.
+
+Run the affected tests and verify their registration and failure propagation.
+Offline runners must not access real devices, transmit RF, flash firmware or
+require interactive selection. Hardware-only acceptance remains separate and
+must be reported as unverified when unavailable, with the required follow-up.
+At completion, identify the tests run, results and remaining coverage limitations.
+
+## Change impact and dependent updates — mandatory
+
+A requested change includes the updates needed to keep its consumers and
+documentation consistent. Perform those updates in the same task without
+waiting for a separate request to update callers, Companion or docs. Keep this
+work limited to actual consequences of the change; unrelated refactors remain
+out of scope. This rule applies across all repository skills.
+
+Before changing a component's API, behavior, name, location or navigation, trace
+its producers and consumers. Search symbols, paths, IDs and call sites with `rg`
+and inspect the actual call chains, dispatch tables and registries; a literal
+name search alone may miss indirect consumers. Identify affected interfaces,
+services, client adapters, tests, assets and build registration.
+
+Update affected declarations, callers, includes, configuration/schema consumers,
+routes, menus and return destinations together. Check native UI, embedded WebUI,
+BLE/USB Companion and terminal/UART commands under the parity requirements below.
+Update command registration, help, completion and console examples alongside
+changed service calls. A presentation rename
+or menu move does not by itself justify renaming wire operations or changing
+persisted IDs; preserve compatibility or provide an explicit migration when the
+requested behavior requires a contract change.
+
+Update the canonical documents under `docs/` for the changed component and its
+affected consumers, including API examples, navigation maps, protocol contracts
+and delivery instructions where relevant. Maintain existing sections, index
+entries and in-tree pointers according to the documentation rules below. Code
+and documentation must describe the same current behavior.
+
+Before finishing, search for stale references, explain intentionally retained
+compatibility aliases, and run the affected producer and consumer regressions
+under the existing test/build rules. Do not update a mock alone while leaving
+its production consumer stale. If a dependent client or module is unavailable,
+report the exact missing access or implementation and required follow-up;
+do not claim complete parity from the parts that were accessible.
+
 ## Companion feature parity — mandatory
 
 Whenever a user-facing firmware feature is added or changed, maintain parity in
 the same change across the native interface, the WebUI served by the Highboy's
-embedded HTTP server, and the normal Companion over BLE and USB. This includes
+embedded HTTP server, the normal Companion over BLE and USB, and terminal/UART
+commands for operations that can be expressed through the console. This includes
 actions, settings, results, progress, errors and cancellation where applicable.
 Every feature must have a documented protocol contract and firmware handlers
 usable by all supported Companion transports; a native-only implementation or
@@ -172,6 +305,16 @@ adapters and subsystem documentation, and validate ownership, disconnect cleanup
 and reentry. An operation or transport that cannot be supported must expose an
 explicit unsupported/busy result with its reason, not a success placeholder.
 Do not claim parity based only on menu entries, mocks or a successful build.
+
+Treat the terminal as a supported consumer of the same services. Check existing
+commands before adding another adapter; expose relevant status, actions, settings,
+results, errors and cancellation without duplicating business logic. Preserve
+ownership and physical-confirmation requirements. Report admission separately
+from completion and never replay a mutation after an uncertain result. Document
+unsupported console operations with their reason, and keep console help,
+completion, `docs/console/` and subsystem examples aligned. Test the actual command
+handlers, malformed arguments, bounds, contention, late completion and cleanup;
+register their runners in the normal test suite.
 
 At the end of each task, explicitly list what could not be implemented, accessed
 or verified, why, and what remains necessary to complete it. Distinguish missing
@@ -312,7 +455,9 @@ Key points an agent must not miss:
 - **Comments**: only a short, pertinent WHY when it is non-obvious. No multi-line rationale dumps, no restating what the code does, no banner/dashed-line section separators.
 - **Task priority and core** come from `sys_prio.h` (`Drivers/sys_prio/include`); always pin with `xTaskCreatePinnedToCore`. UI/render on core 1, radios on core 0. See Concurrency in `CODING_STANDARDS.md`.
 - **`spi_protocol.h` has two hand-maintained copies** (`firmware_p4` and `firmware_c5`). Any change to one (ops, structs, version) MUST be mirrored to the other in the same commit: they are one shared contract, kept aligned by the runtime version check. Even P4-local ops are reserved in both to avoid future collisions.
-- **Only change what was explicitly asked for** — do not add unsolicited refactors or improvements.
+- **Only change what was explicitly asked for** — include the necessary
+  [dependent updates](#change-impact-and-dependent-updates--mandatory), but do
+  not add unsolicited refactors or improvements.
 
 ## Hook Setup
 

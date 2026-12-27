@@ -29,8 +29,11 @@
 
 static const char *TAG = "WIFI_SERVICE_P4";
 
-#define SSID_MAX_LEN   33
-#define STATUS_POLL_MS 1000
+#define SSID_MAX_LEN            33
+#define STATUS_POLL_MS          1000
+#define REGION_QUERY_TIMEOUT_MS 1500U
+#define REGION_LAST_2G_CHANNEL  14U
+#define REGION_CHANNEL_MASK     0x1ffffffeU
 
 static wifi_ap_record_t s_cached_record;
 static char s_connected_ssid[SSID_MAX_LEN] = {0};
@@ -42,10 +45,13 @@ static char s_connected_ssid[SSID_MAX_LEN] = {0};
 // getters just read it, so the UI never blocks on the bridge.
 static TaskHandle_t s_status_task = NULL;
 
+static esp_err_t region_command(spi_id_t command, const char *code, wifi_region_state_t *out_state);
+
 static void status_poll_task(void *arg) {
   (void)arg;
   while (1) {
     (void)connection_settings_refresh_radios();
+    (void)connection_settings_refresh_region();
     vTaskDelay(pdMS_TO_TICKS(STATUS_POLL_MS));
   }
 }
@@ -221,6 +227,16 @@ void wifi_service_change_to_hotspot(const char *new_ssid) {
   wifi_service_set_ap_ssid(new_ssid);
 }
 
+esp_err_t wifi_service_get_region(wifi_region_state_t *out_state) {
+  return region_command(SPI_ID_WIFI_REGION_GET, NULL, out_state);
+}
+
+esp_err_t wifi_service_set_region(const char *code, wifi_region_state_t *out_state) {
+  if (code == NULL)
+    return ESP_ERR_INVALID_ARG;
+  return region_command(SPI_ID_WIFI_REGION_SET, code, out_state);
+}
+
 esp_err_t wifi_service_save_ap_config(
     const char *ssid, const char *password, uint8_t max_conn, const char *ip_addr, bool enabled) {
   spi_wifi_ap_config_t cfg = {0};
@@ -352,4 +368,37 @@ void wifi_service_stop_channel_hopping(void) {
                           NULL,
                           0,
                           spi_bridge_get_timeout(SPI_ID_WIFI_CH_HOP_STOP));
+}
+
+static esp_err_t
+region_command(spi_id_t command, const char *code, wifi_region_state_t *out_state) {
+  if (out_state == NULL || (code != NULL && wifi_region_find(code) == WIFI_REGION_NOT_FOUND))
+    return ESP_ERR_INVALID_ARG;
+  memset(out_state, 0, sizeof(*out_state));
+  spi_header_t header = {0};
+  spi_wifi_region_t reply = {0};
+  esp_err_t error = spi_bridge_send_command(command,
+                                            (const uint8_t *)code,
+                                            code != NULL ? WIFI_REGION_CODE_BYTES : 0,
+                                            &header,
+                                            (uint8_t *)&reply,
+                                            sizeof(reply),
+                                            REGION_QUERY_TIMEOUT_MS);
+  if (error != ESP_OK)
+    return error;
+  char country[WIFI_REGION_CODE_SIZE] = {0};
+  memcpy(country, reply.country, WIFI_REGION_CODE_BYTES);
+  if (header.length != sizeof(reply) || reply.version != SPI_WIFI_REGION_VERSION ||
+      wifi_region_find(country) == WIFI_REGION_NOT_FOUND || reply.policy > 1 ||
+      reply.first_channel == 0 || reply.channel_count == 0 ||
+      reply.first_channel + reply.channel_count - 1U > REGION_LAST_2G_CHANNEL ||
+      (reply.channel_mask & ~REGION_CHANNEL_MASK) != 0 ||
+      (code != NULL && (memcmp(country, code, WIFI_REGION_CODE_BYTES) != 0 || reply.policy != 1)))
+    return ESP_ERR_INVALID_RESPONSE;
+  *out_state = (wifi_region_state_t){.first_channel = reply.first_channel,
+                                     .channel_count = reply.channel_count,
+                                     .is_auto = reply.policy == 0,
+                                     .channel_mask = reply.channel_mask};
+  memcpy(out_state->code, country, sizeof(country));
+  return ESP_OK;
 }

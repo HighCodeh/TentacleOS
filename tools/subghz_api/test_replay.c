@@ -54,14 +54,14 @@ size_t subghz_protocol_registry_encode(const char *name, const subghz_data_t *da
   return encode_capture(data, out, capacity);
 }
 /* Codec details are exercised by test_subghz.py; this fixture tests ownership. */
-esp_err_t flipper_subghz_encode(const char *fields, int32_t *out, size_t capacity, size_t *out_count) {
+esp_err_t subghz_protocol_registry_encode_fields(const char *fields, int32_t *out, size_t capacity, size_t *out_count) {
   assert(strstr(fields, "Key: 00 00 00 00 00 00 00 2A") != NULL);
   subghz_data_t data = {.raw_value = 42, .bit_count = 12};
   *out_count = encode_capture(&data, out, capacity);
   return ESP_OK;
 }
 
-esp_err_t flipper_subghz_describe(const char *fields, char *out, size_t capacity) {
+esp_err_t subghz_protocol_registry_describe(const char *fields, char *out, size_t capacity) {
   (void)fields; (void)out; (void)capacity;
   return ESP_ERR_NOT_SUPPORTED;
 }

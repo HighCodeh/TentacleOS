@@ -17,25 +17,48 @@
 # Public-source host tests only; no device or account access.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
+source "$repo/tools/highboy/test_workspace.sh"
+test_workspace_enter "$0" "$@"
+source "$repo/tools/highboy/test_colors.sh"
 test_failures=0
+failed_groups=()
 run_test() {
+  test_print info '\nRUN: %s\n' "$*"
   if "$@"; then
-    return 0
+    test_print pass 'PASS group: %s\n' "$*"
+  else
+    local status=$?
+    test_print fail 'FAILED host test group: %s (exit=%s)\n' "$*" "$status" >&2
+    failed_groups+=("$* (exit=$status)")
+    test_failures=$((test_failures + 1))
   fi
-  printf 'FAILED host test group: %s\n' "$*" >&2
-  test_failures=$((test_failures + 1))
 }
+run_test python3 "$repo/tools/highboy/tests/test_time_sync.py"
+run_test python3 "$repo/tools/host_link/test_clock_persistence.py"
+run_test python3 "$repo/tools/highboy/tests/test_authenticator.py"
+run_test python3 "$repo/tools/highboy/tests/test_authenticator_runtime.py"
+run_test python3 "$repo/tools/highboy/tests/test_usb_descriptors.py"
+run_test python3 "$repo/tools/highboy/tests/test_usb_roles.py"
+run_test python3 "$repo/tools/crypto/test_psa.py" --idf "${IDF_PATH:-$HOME/esp/v6.1/esp-idf}"
 run_test python3 "$repo/tools/highboy/tests/test_flash_ports.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_both.py"
 run_test python3 "$repo/tools/highboy/tests/test_flash_visual.py"
 run_test python3 "$repo/tools/ci/test_host_test_runner.py"
+run_test python3 "$repo/tools/ci/test_ui_workspace.py"
+run_test python3 "$repo/tools/ci/test_test_workspace.py"
 run_test python3 "$repo/tools/ci/test_build_gate.py"
+run_test python3 "$repo/tools/ci/test_test_dependencies.py"
+run_test python3 "$repo/tools/ci/test_test_colors.py"
 run_test python3 "$repo/tools/console/test_paths.py"
 run_test python3 "$repo/tools/console/test_editor.py"
+run_test python3 "$repo/tools/console/test_console.py" --idf "${IDF_PATH:-$HOME/esp/v6.1/esp-idf}"
+run_test python3 "$repo/tools/console/test_wifi_status.py"
 run_test python3 "$repo/tools/storage_ui/test_storage_ui.py"
 run_test python3 "$repo/tools/highboy/tests/test_sd_format_ui.py"
 run_test python3 "$repo/tools/highboy/tests/test_wifi_live_scan.py"
+run_test python3 "$repo/tools/highboy/tests/test_wifi_ap_inspect.py"
 run_test python3 "$repo/tools/highboy/tests/test_wifi_radio_startup.py"
+run_test python3 "$repo/tools/highboy/tests/test_wifi_region.py"
 run_test python3 "$repo/tools/highboy/tests/test_wifi_saved_networks.py"
 run_test python3 "$repo/tools/highboy/tests/test_storage_assets_load.py"
 run_test python3 "$repo/tools/highboy/tests/test_ui_navigation.py"
@@ -46,6 +69,7 @@ run_test python3 "$repo/tools/highboy/tests/test_handshake_lifecycle.py"
 run_test python3 "$repo/tools/highboy/tests/test_menu_scroll.py"
 run_test python3 "$repo/tools/highboy/tests/test_handshake_parser.py"
 run_test python3 "$repo/tools/highboy/tests/test_capture_hopping.py"
+run_test python3 "$repo/tools/highboy/tests/test_wifi_deauth_frames.py"
 run_test python3 "$repo/tools/highboy/tests/test_sniffer_pcap.py"
 run_test python3 "$repo/tools/highboy/tests/test_ap_capture.py"
 run_test python3 "$repo/tools/highboy/tests/test_capture_queue.py"
@@ -100,16 +124,32 @@ run_test python3 "$repo/tools/frequency_analyzer/test_waterfall.py"
 run_test python3 "$repo/tools/subghz_api/test_subghz_api.py"
 run_test python3 "$repo/tools/highboy/test_subghz.py"
 run_test python3 "$repo/tools/highboy/test_subghz_lifecycle.py"
+run_test python3 "$repo/tools/highboy/test_subghz_console.py"
+run_test python3 "$repo/tools/host_link/test_subghz_describe.py"
 run_test python3 "$repo/tools/highboy/test_lora_airtime.py"
 run_test python3 "$repo/tools/highboy/test_lora_transport.py"
 run_test python3 "$repo/tools/highboy/test_rf_ownership.py"
+run_test python3 "$repo/tools/highboy/test_native_lf.py"
+run_test python3 "$repo/tools/highboy/test_rfid_protocol.py"
+run_test python3 "$repo/tools/highboy/test_rfid_service.py"
+run_test python3 "$repo/tools/highboy/test_rfid_rmt.py"
+run_test python3 "$repo/tools/power_policy/test_lf_counter.py"
+run_test python3 "$repo/tools/highboy/test_rfid_file.py"
 run_test python3 "$repo/tools/meshcore/test_key_agreement.py"
 run_test python3 "$repo/tools/mqtt/test_mqtt.py"
 run_test python3 "$repo/tools/gatt/test_gatt.py"
 run_test python3 "$repo/tools/host_link/test_pc_monitor.py"
 run_test python3 "$repo/tools/host_link/test_pairing.py"
 run_test python3 "$repo/tools/host_link/test_rf.py"
+run_test python3 "$repo/tools/host_link/test_files.py"
+run_test python3 "$repo/tools/host_link/test_rfid_native.py"
+run_test python3 "$repo/tools/host_link/test_rfid_store.py"
+run_test python3 "$repo/tools/host_link/test_session_retirement.py"
+run_test python3 "$repo/tools/host_link/test_companion_session.py"
+run_test python3 "$repo/tools/host_link/test_usb_route.py"
 run_test python3 "$repo/tools/host_link/test_rf_cli.py"
+run_test python3 "$repo/tools/host_link/test_gatt_session.py"
+run_test python3 "$repo/tools/host_link/test_web_lifecycle.py"
 run_test python3 "$repo/tools/nfc/test_legacy_des.py"
 run_test python3 "$repo/tools/nfc_api/test_t2t_file.py"
 run_test python3 "$repo/tools/nfc_api/test_t2t_memory.py"
@@ -144,6 +184,7 @@ run_test python3 "$repo/tools/bluetooth/test_screen_cleanup.py"
 run_test python3 "$repo/tools/highboy/tests/test_gps_nmea.py"
 run_test python3 "$repo/tools/highboy/tests/test_hotspot_ui.py"
 run_test python3 "$repo/tools/highboy/tests/test_evil_twin_templates.py"
+run_test python3 "$repo/tools/highboy/tests/test_captive_portal_service.py"
 run_test python3 "$repo/tools/highboy/tests/test_port_scanner.py"
 run_test python3 "$repo/tools/highboy/tests/test_tcp_port_scan.py"
 run_test python3 "$repo/tools/highboy/tests/test_wifi_host_probe.py"
@@ -186,6 +227,8 @@ run_test python3 "$repo/tools/nfc_api/test_transparent.py"
 run_test node --test "$repo/tools/highboy/tests/test_usb_msc.mjs" \
   "$repo/tools/highboy/tests/test_doom_dma.mjs"
 if [ "$test_failures" -ne 0 ]; then
+  printf "Failed groups:\n" >&2
+  printf "  %s\n" "${failed_groups[@]}" >&2
   printf '%s host test group(s) failed.\n' "$test_failures" >&2
   exit 1
 fi

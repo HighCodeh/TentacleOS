@@ -148,3 +148,11 @@ debounce; missed samples are not replayed in a burst. Light-sleep setup checks
 all button wake-source calls and keeps their input/pull configuration. Deep
 sleep uses BACK (GPIO6) only, with RTC cleanup on boot; see the
 [power-manager lifecycle](../power_manager/README.md#p4-automatic-sleep-and-wake).
+
+## Physical authenticator presence
+
+`input_physical_press_generation(button)` exposes a monotonic 32-bit counter of
+accepted GPIO presses. Simulated `input_sim_press` input, repeats and a key held
+at boot do not create physical confirmations. Authentication compares the current
+OK counter with its request's opening counter, together with the current vault and
+presence tickets and an opening guard. The counter is not a remote-input API.

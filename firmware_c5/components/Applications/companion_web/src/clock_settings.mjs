@@ -13,6 +13,7 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
+import {showTimePreferences} from './time_preferences.mjs';
 import {saveSettings} from './settings_queue.mjs';
 const CLOCK_SECTION=8;
 const EPOCH_MIN=1735689600;
@@ -30,7 +31,7 @@ export function parseClock(bytes){
  if(seconds<BigInt(EPOCH_MIN)||seconds>BigInt(EPOCH_MAX))throw Error('Device clock is outside the supported date range.');
  return new Date(Number(seconds)*1000).toISOString().slice(0,19);
 }
-export async function showClock(link){
+export async function showManualClock(link){
  const dialog=document.createElement('dialog');dialog.className='editor-dialog';
  dialog.innerHTML='<div class="panel-head"><div><h2>Date & time</h2><p>Highboy uses UTC for its clock and captures.</p></div></div><div class="form"><label>Date and time (UTC)<input data-clock type="datetime-local" min="2025-01-01T00:00:00" max="2099-12-31T23:59:59" step="1" disabled></label><div class="toolbar"><button data-browser disabled>Use browser clock</button><button data-save class="primary" disabled>Set Highboy clock</button></div></div><p class="notice">The last known time is saved. After power loss, it is only an estimate until synchronized again.</p><p data-status role="status">Reading device clock…</p><div class="dialog-actions"><button data-close>Close</button></div>';
  const $=selector=>dialog.querySelector(selector);let pending=false,closed=false,closing=false,finish;
@@ -50,4 +51,17 @@ export async function showClock(link){
  document.body.append(dialog);dialog.showModal();
  await perform(async()=>{const bytes=await link.command(0,0x4b,Uint8Array.of(CLOCK_SECTION));if(!closing){$('[data-clock]').value=parseClock(bytes);$('[data-status]').textContent='Device time loaded · UTC';}});
  await done;
+}
+
+export async function showClock(link){
+ let retired=false;
+ const disconnected=()=>{retired=true;};
+ link.addEventListener?.('disconnected',disconnected);
+ try{
+  while(!retired&&link.connected!==false){
+   const action=await showTimePreferences(link);
+   if(action!=='manual'||retired||link.connected===false)return;
+   await showManualClock(link);
+  }
+ }finally{link.removeEventListener?.('disconnected',disconnected);}
 }

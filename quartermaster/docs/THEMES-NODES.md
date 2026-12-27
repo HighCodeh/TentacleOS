@@ -118,7 +118,7 @@ continue. Unsupported or malformed channel plans never trigger a fallback scan.
 
 #### Shared contract
 
-Existing paired SPI v2 IDs remain 0x66 control and 0x67 status. Control is
+Existing paired SPI v2 IDs remain 0x6B control and 0x6C status. Control is
 [action, value]: start [0, kind] (0 JCMK, 1 Biscuit), stop [1, 0], or
 pair [2, candidate_index] (0–3). The version-1 134-byte status layout is
 unchanged. Both chips use the same bounded codec and checked worker lifecycle.

@@ -77,6 +77,7 @@ void msgbox_close(void);
 
 /** @brief Check if a message box is currently open. */
 bool msgbox_is_open(void);
+bool msgbox_is_owned(msgbox_cb_t callback);
 
 #ifdef __cplusplus
 }

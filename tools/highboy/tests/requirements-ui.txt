@@ -14,3 +14,4 @@
 # along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 Pillow==12.1.1
+numpy>=1.26,<3

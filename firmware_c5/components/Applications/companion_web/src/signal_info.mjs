@@ -27,7 +27,7 @@ export function parseSignalHeader(bytes,{partial=false}={}){
   if(name.length>48||value.length>MAX_VALUE||rows.length>=MAX_FIELDS)throw Error('Sub-GHz header exceeds preview limits.');
   rows.push([name,value]);
  }
- if(!rows.some(([name,value])=>name==='Filetype'&&/^Flipper SubGhz (Key|RAW) File$/.test(value)))throw Error('Unrecognized Sub-GHz file header.');
+ if(!rows.some(([name,value])=>name==='Filetype'&&(value==='High Boy SubGhz File'||/^Flipper SubGhz (Key|RAW) File$/.test(value))))throw Error('Unrecognized Sub-GHz file header.');
  return {rows,raw,partial};
 }
 export function formatSignalRows(rows){

@@ -146,19 +146,27 @@ errors, mixed EIO/ENOENT results, persistent faults, temp files and save failure
 
 ### Default Directory Structure
 
-On first boot, `tos_first_boot_setup()` creates the full directory tree on the SD card:
+On a normal boot with mounted storage, `tos_first_boot_setup()` reconciles
+the SD directory tree even when the setup marker already exists.
+`test_first_boot_retry.py` exercises the production directory list with
+simulated storage. It checks the order of `/sdcard/rfid` and its `assets`
+directory and injects failures at each path. The [RFID application](../rfid/README.md#persistent-files)
+can also recreate its root on a card mounted later. The optional
+[LF archive](../rfid/README.md#archive-on-microsd) in `/sdcard/lfrfid`
+is user-supplied. Setup leaves it alone.
 
 ```
 <mount_point>/
 ├── config/            - Modular .conf files (screen, wifi, ble, lora, system)
 ├── nfc/assets/        - NFC card data + protocol databases
-├── rfid/assets/       - RFID key data + protocol databases
+├── rfid/              - RFID records and signal reports
+│   └── assets/        - Reserved for protocol resources
 ├── subghz/assets/     - Sub-GHz captures + frequency lists
 ├── ir/assets/         - IR remote files + universal remotes DB
 ├── wifi/
 │   ├── assets/        - OUI DB, wordlists
-│   ├── loot/          - handshakes/, pcaps/, deauth_logs/
-│   └── captive_portal/templates/  - Custom UTF-8 .html/.htm login and thank-you pages (<= 32 KiB)
+│   ├── loot/          - handshakes/, pcaps/, deauth_logs/, captive_portal/subs.json
+│   └── captive_portal/ - Template folders and portal data
 ├── ble/
 │   ├── assets/        - Company ID DB
 │   └── loot/          - Scan results
@@ -716,7 +724,7 @@ The storage system automatically creates a standard directory tree on initializa
 ├── backup/     - Backup files
 ├── certs/      - SSL/TLS certificates
 ├── scripts/    - Script files
-└── captive_portal/ - Captive portal files
+└── captive_portal/ - Captive portal files and template folders
 ```
 
 These directories are defined in `storage_dirs.h` and can be accessed via macros:

@@ -110,8 +110,10 @@ class PortTests(unittest.TestCase):
         with mock.patch.object(ports, 'discover', return_value=[device(device='/dev/a'), device(device='/dev/b')]):
             with mock.patch.object(ports, 'choose', return_value=1):
                 self.assertEqual(ports.resolve_port(['--target', 'p4'])[-1], '/dev/b')
-            with self.assertRaisesRegex(ValueError, 'terminal'):
-                ports.resolve_port(['--target', 'p4'])
+            with mock.patch.object(ports.sys, 'stdin', io.StringIO()), \
+                 mock.patch.object(ports.sys, 'stderr', io.StringIO()):
+                with self.assertRaisesRegex(ValueError, 'terminal'):
+                    ports.resolve_port(['--target', 'p4'])
 
     def test_noninteractive_menu_fails(self):
         with self.assertRaisesRegex(ValueError, 'terminal'):

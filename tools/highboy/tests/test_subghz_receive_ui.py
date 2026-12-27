@@ -60,7 +60,7 @@ code = r'''
 enum { INPUT_ACTION_PRESS, INPUT_ACTION_REPEAT, INPUT_ACTION_RELEASE, INPUT_ACTION_LONG_PRESS };
 enum { INPUT_BTN_BACK, INPUT_BTN_UP, INPUT_BTN_DOWN, INPUT_BTN_LEFT, INPUT_BTN_RIGHT, INPUT_BTN_OK };
 typedef struct { int action, button; } input_event_t;
-static struct { lv_color_t icon_info,icon_coverflow,screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_inactive,bg_item_top,bg_item_bot; } current_theme;
+static struct { lv_color_t icon_info,icon_coverflow,screen_base,bg_primary,bg_secondary,text_main,text_secondary,border_accent,border_selected,border_inactive,bg_item_top,bg_item_bot; } current_theme;
 static bool running, fail_start, fail_save, delayed_stop, save_ready;
 static uint32_t saving_seq;
 static char saving_name[40];
@@ -146,7 +146,7 @@ static bool wifi_service_is_connected(void){return true;}
 typedef struct {bool valid,present,charging,vbus_present,is_soc_estimated;int soc;} battery_snapshot_t;
 static bool battery_service_get(battery_snapshot_t *out){*out=(battery_snapshot_t){.valid=true,.present=true,.soc=76};return true;}
 static battery_snapshot_t battery_display_snapshot(void){battery_snapshot_t out; battery_service_get(&out); return out;}
-static bool sys_time_format(char *out,size_t n,const char *fmt){(void)fmt;snprintf(out,n,"12:30");return true;}
+static bool sys_time_format_local(char *out,size_t n,const char *fmt){(void)fmt;snprintf(out,n,"12:30");return true;}
 static void *font_open(lv_fs_drv_t *drv,const char *path,lv_fs_mode_t mode){(void)drv;(void)mode;return fopen(path,"rb");}
 static lv_fs_res_t font_close(lv_fs_drv_t *drv,void *file){(void)drv;return fclose(file)==0?LV_FS_RES_OK:LV_FS_RES_UNKNOWN;}
 static lv_fs_res_t font_read(lv_fs_drv_t *drv,void *file,void *buffer,uint32_t count,uint32_t *read){(void)drv;*read=fread(buffer,1,count,file);return ferror(file)?LV_FS_RES_UNKNOWN:LV_FS_RES_OK;}
@@ -238,6 +238,7 @@ int main(void) {
   current_theme.text_main=lv_color_white();
   current_theme.text_secondary=lv_color_hex(0xa0a0a0);
   current_theme.border_accent=lv_color_hex(theme?0x00d9ff:0x834ec6);
+  current_theme.border_selected=lv_color_hex(theme?0x4de5ff:0x00e676);
   current_theme.icon_info=current_theme.text_main;
   current_theme.border_inactive=lv_color_hex(0x333333);
   current_theme.bg_item_top=lv_color_hex(theme?0x050f14:0x000000);
@@ -263,12 +264,20 @@ int main(void) {
    entries[i].result.data=(subghz_data_t){.raw_value=0xA1B200+i,.bit_count=24,.btn=i};
    entries[i].result.radio=subghz_settings_get().radio;
   }
+  strcpy(entries[0].result.name_buf,"FramingOnly");
+  entries[0].result.data=(subghz_data_t){.bit_count=56,.is_format_only=true};
+  strcpy(entries[0].result.data.protocol_fields,"Protocol: FramingOnly\nBit: 56\nCapture: Format only\n");
   strcpy(entries[6].result.name_buf,"Hormann BiSecur");
   entries[6].result.data.bit_count=176;
   strcpy(entries[6].result.data.key_text,"01 23 45 67 89 AB CD EF 01 23 45 67 89 AB CD EF 01 23 45 67 89 AB");
   strcpy(entries[6].result.data.protocol_fields,"Protocol: Hormann BiSecur\nBit: 176\nKey: 01 23 45 67 89 AB CD EF 01 23 45 67 89 AB CD EF 01 23 45 67 89 AB\n");
   history.count=8;history.revision++;tick(NULL);check();assert(s_listening==NULL && s_empty==NULL);
   assert(!lv_obj_has_flag(s_footer, LV_OBJ_FLAG_HIDDEN));snapshot("list",wide,theme);
+  assert(!strcmp(lv_label_get_text(s_keys[0]),"Format only"));
+  press(INPUT_BTN_OK);tick(NULL);assert(s_view==RECEIVE_DETAIL);check();snapshot("format",wide,theme);
+  press(INPUT_BTN_LEFT);assert(s_view==RECEIVE_DETAIL&&!s_keep_history);
+  press(INPUT_BTN_RIGHT);assert(s_view==RECEIVE_INFO);check();snapshot("format-info",wide,theme);
+  press(INPUT_BTN_BACK);press(INPUT_BTN_BACK);assert(s_view==RECEIVE_LIST&&s_selected==0);
   for(unsigned i=0;i<6;i++)press(INPUT_BTN_DOWN);check();assert(s_selected==6);
   history.revision++;entries[0].receptions++;tick(NULL);assert(s_selected==6);check();
   delayed_stop=true;press(INPUT_BTN_OK);assert(s_wants_detail&&s_view==RECEIVE_LIST);tick(NULL);assert(s_view==RECEIVE_LIST);

@@ -41,6 +41,7 @@
 #include "ui_semantic.h"
 #include "ui_theme.h"
 #include "led_control.h"
+#include "wifi_capture_queue.h"
 #include "wifi_service.h"
 #include "wifi_sniffer.h"
 
@@ -165,10 +166,11 @@ static void state_ready_cb(void *param) {
                               0);
   lv_label_set_text_fmt(
       s_queue_status,
-      "Tries: %u | Failed: %u\nQueue: %lu/64 | Peak: %lu\nLost: %lu | SD failed: %lu",
+      "Tries: %u | Failed: %u\nQueue: %lu/%u | Peak: %lu\nLost: %lu | SD failed: %lu",
       (unsigned)attempts,
       (unsigned)failures,
       (unsigned long)saved.pending,
+      (unsigned)WIFI_CAPTURE_QUEUE_CAPACITY,
       (unsigned long)saved.queue_peak,
       (unsigned long)saved.dropped,
       (unsigned long)saved.discarded);
@@ -430,9 +432,11 @@ void ui_wifi_handshake_open(void) {
     goto cleanup;
   if (make_label(storage, "/sdcard/wifi/loot/handshakes/", current_theme.text_secondary) == NULL)
     goto cleanup;
-  s_queue_status = make_label(storage, "Queue: 0/64 | Lost: 0", current_theme.text_secondary);
+  s_queue_status = make_label(storage, "", current_theme.text_secondary);
   if (s_queue_status == NULL)
     goto cleanup;
+  lv_label_set_text_fmt(
+      s_queue_status, "Queue: 0/%u | Lost: 0", (unsigned)WIFI_CAPTURE_QUEUE_CAPACITY);
   if (make_label(storage,
                  "Saved EAPOL may be partial. Badges show C5 observations.",
                  current_theme.text_secondary) == NULL)

@@ -30,12 +30,22 @@ with tempfile.TemporaryDirectory(prefix="highboy-connections-service-") as tmp:
         path = work / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(NOTICE + "#pragma once\n")
-    (work / "esp_err.h").write_text(NOTICE + "#pragma once\ntypedef int esp_err_t;\n")
+    (work / "config_sync.h").write_text(
+        NOTICE + "#pragma once\n#define SPI_CFG_WIFI_AP 0\n"
+        "static esp_err_t config_sync_push(unsigned char id) { (void)id; return ESP_OK; }\n"
+    )
+    (work / "esp_log.h").write_text(
+        NOTICE + "#pragma once\n#define ESP_LOGW(...) ((void)0)\n"
+    )
+    (work / "esp_err.h").write_text(
+        NOTICE + "#pragma once\ntypedef int esp_err_t;\n"
+        "static __attribute__((unused)) const char *esp_err_to_name(esp_err_t error) { (void)error; return \"error\"; }\n"
+    )
     fixture = Path(__file__).with_suffix(".c").read_text()
     (work / "test.c").write_text(fixture.replace("/* PRODUCTION */", '#include "' + str(SERVICE / "connection_settings/connection_settings.c") + '"'))
     subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I" + str(work),
-                    "-I" + str(SERVICE / "connection_settings/include"),
+                    "-I" + str(ROOT / "common/metadata"), "-I" + str(SERVICE / "connection_settings/include"),
                     "-I" + str(SERVICE / "storage_api/include"),
                     str(work / "test.c"), "-o", str(work / "test")], check=True)
     subprocess.run([str(work / "test")], check=True, timeout=20)

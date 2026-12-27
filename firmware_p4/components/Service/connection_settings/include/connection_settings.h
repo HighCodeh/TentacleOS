@@ -21,6 +21,7 @@
 
 #include "esp_err.h"
 #include "tos_config.h"
+#include "wifi_region.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,6 +36,7 @@ extern "C" {
 typedef enum {
   CONNECTION_SETTINGS_WIFI,
   CONNECTION_SETTINGS_BLE,
+  CONNECTION_SETTINGS_REGION,
   CONNECTION_SETTINGS_COUNT
 } connection_settings_kind_t;
 
@@ -60,6 +62,9 @@ typedef struct {
 void connection_settings_get_radios(connection_settings_radio_state_t *out_state);
 // Background poller and apply worker only; never call while holding LVGL.
 esp_err_t connection_settings_refresh_radios(void);
+esp_err_t connection_settings_get_region(wifi_region_state_t *out_state);
+esp_err_t connection_settings_refresh_region(void);
+esp_err_t connection_settings_request_region(const char *code);
 
 esp_err_t connection_settings_request_wifi(const tos_config_wifi_t *config);
 // Save the master preset without changing the active AP. Poll status for persistence.

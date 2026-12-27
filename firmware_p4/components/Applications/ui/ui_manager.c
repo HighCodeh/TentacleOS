@@ -167,6 +167,9 @@
 #include "sd_health_ui.h"
 #include "usb_mouse_ui.h"
 #include "badusb_menu_ui.h"
+#include "hid_menu_ui.h"
+#include "authentication_ui.h"
+#include "authentication_presence_ui.h"
 #include "gpio_ui.h"
 #include "files_ui.h"
 #include "wifi_attack_ui.h"
@@ -210,6 +213,7 @@ uint32_t ui_render_beat(void) {
 static void render_beat_cb(lv_timer_t *t) {
   (void)t;
   s_render_beat++;
+  authentication_presence_ui_poll();
 }
 
 void ui_render_beat_kick(void) {
@@ -462,6 +466,10 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
   if (s == SCREEN_QUARTERMASTER)
     return quartermaster_ui_stop;
   switch (s) {
+    case SCREEN_AUTHENTICATION:
+      return authentication_ui_close;
+    case SCREEN_TIME:
+      return ui_time_close;
     case SCREEN_C5_UPDATE:
       return ui_c5_update_close;
     case SCREEN_C5_STATUS:
@@ -584,6 +592,8 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
       return ui_wifi_esp_scan_stop;
     case SCREEN_WIFI_SIGNAL_LOCATOR:
       return ui_wifi_signal_locator_stop;
+    case SCREEN_WIFI_TARGET_CLIENTS:
+      return wifi_live_scan_ui_close;
     case SCREEN_WIFI_HANDSHAKE:
       return ui_wifi_handshake_stop;
     case SCREEN_WIFI_ETHERNET:
@@ -591,6 +601,8 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
     case SCREEN_WIFI_HOTSPOT:
       return ui_wifi_hotspot_stop;
     case SCREEN_WIFI_EVIL_TWIN:
+      return ui_wifi_evil_twin_stop;
+    case SCREEN_WIFI_COMMON_PORTAL:
       return ui_wifi_evil_twin_stop;
     case SCREEN_SCRIPTS:
       return ui_scripts_stop;
@@ -804,6 +816,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_beacon_spam_open;
     case SCREEN_RFID_MENU:
       return ui_rfid_menu_open;
+    case SCREEN_HID_MENU:
+      return hid_menu_ui_open;
     case SCREEN_BADUSB_MENU:
       return ui_badusb_menu_open;
     case SCREEN_GPIO:
@@ -816,6 +830,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_wifi_packets_open;
     case SCREEN_WIFI_EVIL_TWIN:
       return ui_wifi_evil_twin_open;
+    case SCREEN_WIFI_COMMON_PORTAL:
+      return ui_wifi_common_portal_open;
     case SCREEN_COMPANION_PAIRING:
       return ui_companion_pairing_open;
     case SCREEN_BLE_SPAM_SELECT:
@@ -836,6 +852,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
       return ui_about_settings_open;
     case SCREEN_STORAGE:
       return ui_storage_settings_open;
+    case SCREEN_AUTHENTICATION:
+      return authentication_ui_open;
     case SCREEN_TIME:
       return ui_time_open;
     case SCREEN_THEME_SELECTOR:
@@ -977,6 +995,7 @@ bool ui_screen_shows_chrome(screen_id_t s) {
     case SCREEN_WIFI_ATTACK_MENU:
     case SCREEN_WIFI_PACKETS_MENU:
     case SCREEN_WIFI_EVIL_TWIN:
+    case SCREEN_WIFI_COMMON_PORTAL:
     case SCREEN_WIFI_PORT_SCAN:
     case SCREEN_WIFI_PROBE_MON:
     case SCREEN_WIFI_TARGET_CLIENTS:

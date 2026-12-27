@@ -36,8 +36,12 @@
 #define C5_PROBE_TIMEOUT_MS    500
 #define C5_DRAIN_TIMEOUT_MS    500
 #define C5_BOOT_WAIT_MS        2000
+#define C5_BOOT_RETRY_MS       500
+#define C5_BOOT_RETRIES        2
 #define C5_RESET_INTERVAL_MS   30000
 #define C5_FAILURE_LIMIT       3
+#define C5_RESET_CONFIRMATIONS 2
+#define C5_RESET_THRESHOLD     (C5_FAILURE_LIMIT + C5_RESET_CONFIRMATIONS)
 #define C5_RESET_LIMIT         2
 #define C5_MONITOR_STACK_BYTES 6144
 #define C5_BOARD_RETRY_MS      50
@@ -66,8 +70,16 @@ static esp_err_t check_c5_protocol(void) {
   return ESP_OK;
 }
 
-static esp_err_t establish_link(void) {
-  esp_err_t ret = check_c5_protocol();
+static esp_err_t establish_link(bool after_reset) {
+  esp_err_t ret;
+  for (uint8_t attempt = 0;; ++attempt) {
+    if (spi_bridge_recovery_is_disabled())
+      return ESP_ERR_INVALID_STATE;
+    ret = check_c5_protocol();
+    if (!after_reset || ret != ESP_ERR_TIMEOUT || attempt >= C5_BOOT_RETRIES)
+      break;
+    vTaskDelay(pdMS_TO_TICKS(C5_BOOT_RETRY_MS));
+  }
   if (ret != ESP_OK)
     return ret;
   for (uint8_t attempt = 0; attempt < C5_BOARD_RETRIES; attempt++) {
@@ -79,11 +91,17 @@ static esp_err_t establish_link(void) {
   return ret;
 }
 
-static void restore_link(bool reset) {
+static esp_err_t begin_recovery(void) {
   esp_err_t ret = spi_bridge_recovery_begin(C5_DRAIN_TIMEOUT_MS);
+  if (ret == ESP_OK)
+    spi_session_link_lost();
+  return ret;
+}
+
+static void restore_link(bool reset) {
+  esp_err_t ret = begin_recovery();
   if (ret != ESP_OK)
     return; // No drain confirmation: no GPIO reset.
-  spi_session_link_lost();
   if (spi_bridge_recovery_is_disabled())
     ret = ESP_ERR_INVALID_STATE;
   if (reset && ret == ESP_OK) {
@@ -96,7 +114,7 @@ static void restore_link(bool reset) {
       vTaskDelay(pdMS_TO_TICKS(C5_BOOT_WAIT_MS));
   }
   if (ret == ESP_OK)
-    ret = establish_link();
+    ret = establish_link(reset);
   spi_bridge_recovery_finish(ret == ESP_OK);
   s_failures = 0;
   if (ret == ESP_OK) {
@@ -127,13 +145,22 @@ static void monitor_once(void) {
     s_failures = 0;
     return;
   }
-  if (s_failures < C5_FAILURE_LIMIT)
+  if (s_failures < C5_RESET_THRESHOLD)
     ++s_failures;
-  if (s_failures < C5_FAILURE_LIMIT)
+  if (s_failures == C5_FAILURE_LIMIT) {
+    // Retire the old session now, but let a rebooting peer finish before driving RESET.
+    spi_bridge_set_alive(false);
+    if (begin_recovery() == ESP_OK)
+      spi_bridge_recovery_finish(false);
+    else
+      --s_failures;
     return;
-  spi_bridge_set_alive(false);
+  }
+  if (s_failures < C5_RESET_THRESHOLD)
+    return;
   if (s_resets >= C5_RESET_LIMIT || esp_timer_get_time() < s_next_reset_us)
     return;
+  spi_bridge_set_alive(false);
   restore_link(true);
 }
 

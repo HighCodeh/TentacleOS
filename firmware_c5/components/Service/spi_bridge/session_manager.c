@@ -214,6 +214,23 @@ esp_err_t session_manager_stop(uint32_t session_id) {
   return error;
 }
 
+esp_err_t session_manager_stop_active(void) {
+  uint32_t session_id;
+  spi_id_t op_id;
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  if (s_session.id == SPI_SESSION_INVALID_ID) {
+    xSemaphoreGive(s_mutex);
+    return ESP_ERR_NOT_FOUND;
+  }
+  session_id = s_session.id;
+  op_id = s_session.op_id;
+  esp_err_t error = close_active_locked("startup failed");
+  xSemaphoreGive(s_mutex);
+  if (error == ESP_OK)
+    emit_session_lost(session_id, op_id);
+  return error;
+}
+
 bool session_manager_is_active(void) {
   if (s_mutex == NULL)
     return false;

@@ -13,6 +13,9 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
+// Portions adapted from Momentum firmware contributors (GPLv3) on 2026-09-01.
+// See docs/SubGhz/codecs.md#credits and protocols/codecs/LICENSE in the SubGhz application.
+
 #include "subghz_keeloq.h"
 
 #include <stdio.h>

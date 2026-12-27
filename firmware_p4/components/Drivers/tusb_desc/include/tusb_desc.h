@@ -21,6 +21,7 @@ extern "C" {
 #endif
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 #include "board_control.h"
@@ -67,6 +68,8 @@ bool busb_host_claim(void);
 bool busb_device_acquire(void);
 // Drain device callbacks if installed; safe across an ongoing role transition.
 esp_err_t busb_device_quiesce(void);
+// Called only by the TinyUSB SET_CONFIGURATION completion callback.
+void busb_device_mounted(void);
 void busb_device_release(void);
 typedef esp_err_t (*busb_device_cleanup_cb_t)(void);
 // Register with a device lease held; callback runs after USB task teardown.
@@ -74,6 +77,13 @@ void busb_set_device_cleanup_cb(busb_device_cleanup_cb_t callback);
 void busb_host_release(void);
 bool busb_host_owned(void);
 esp_err_t usb_mux_set_host(bool enabled);
+
+#define BUSB_AUTH_PACKET_SIZE 64U
+esp_err_t busb_auth_open(void);
+esp_err_t busb_auth_close(void);
+esp_err_t busb_auth_receive(uint8_t out_packet[BUSB_AUTH_PACKET_SIZE]);
+esp_err_t busb_auth_send(const uint8_t packet[BUSB_AUTH_PACKET_SIZE]);
+esp_err_t busb_auth_connection(bool *out_connected);
 
 // Explicit HID sessions only; ordinary native USB exposes CDC without a keyboard.
 esp_err_t busb_set_hid_exposed(bool exposed);

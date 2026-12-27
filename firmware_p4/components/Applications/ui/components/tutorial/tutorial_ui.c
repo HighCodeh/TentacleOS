@@ -396,7 +396,7 @@ static void dt_save(void) {
   struct tm t = s_dt;
   t.tm_sec = 0;
   t.tm_isdst = 0;
-  time_t epoch = mktime(&t);
+  time_t epoch = timegm(&t);
   if (epoch != (time_t)-1)
     sys_time_set(epoch, SYS_TIME_SOURCE_MANUAL);
 }
@@ -406,7 +406,7 @@ static void page_datetime(lv_obj_t *c) {
   wiz_sub(c, "High Boy timestamps every capture and log. Set the clock now.");
 
   time_t now = sys_time_now();
-  localtime_r(&now, &s_dt);
+  gmtime_r(&now, &s_dt);
   s_dt_field = 0;
 
   lv_obj_t *row = lv_obj_create(c);

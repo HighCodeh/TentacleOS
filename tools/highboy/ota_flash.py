@@ -26,6 +26,22 @@ STATE_NEW = 0
 STATE_VALID = 2
 STATE_UNDEFINED = 0xffffffff
 MAX_SEQ = 0xfffffffe
+ASSETS_CONTRACT_PREFIX = b'HIGHBOY_ASSETS_CONTRACT:'
+ASSETS_CONTRACT_LENGTH = 64
+
+
+def assets_contract(data):
+    start = 0
+    while True:
+        start = data.find(ASSETS_CONTRACT_PREFIX, start)
+        if start < 0:
+            return None
+        value_start = start + len(ASSETS_CONTRACT_PREFIX)
+        value = data[value_start:value_start + ASSETS_CONTRACT_LENGTH]
+        if (len(value) == ASSETS_CONTRACT_LENGTH and
+                all(byte in b'0123456789abcdef' for byte in value)):
+            return value.decode('ascii')
+        start = value_start
 
 
 def selection(data):
@@ -134,6 +150,12 @@ def update(args, app, expected_table, gen, dest, api):
             current_path.chmod(0o400)
             print('OTA preflight: verifying cached current app against installed flash', flush=True)
             api.run_tool(args, 'verify_flash', hex(old.offset), str(current_path))
+        installed_contract = assets_contract(bytes(current))
+        candidate_contract = assets_contract(app)
+        api.require(installed_contract is not None and candidate_contract is not None,
+                    'App images lack the assets compatibility contract; use full mode.')
+        api.require(installed_contract == candidate_contract,
+                    'App assets contract differs from the installed assets; use full mode.')
         metadata_path = temporary / 'otadata.bin'
         metadata_path.write_bytes(metadata)
         candidate = dest / 'candidate.bin'
@@ -141,7 +163,8 @@ def update(args, app, expected_table, gen, dest, api):
         report = dict(mode='app', chip=f'esp32{args.target}', status='checked',
                       old_slot=old.name, slot=new.name, offset=new.offset,
                       app_sha256=api.digest(app), other_chip_updated=False,
-                      full_backup=False, rollback='NEW requires firmware confirmation')
+                      full_backup=False, assets_contract=candidate_contract,
+                      rollback='NEW requires firmware confirmation')
         manifest = dest / 'manifest.json'
         def save():
             manifest.write_text(json.dumps(report, indent=2) + '\n')

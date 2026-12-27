@@ -511,6 +511,72 @@ static int clamp_max_results(uint16_t requested) {
   return requested;
 }
 
+typedef struct {
+  uint8_t *payload;
+  uint8_t length;
+} wifi_dispatcher_region_response_t;
+
+static spi_status_t region_command(spi_id_t id,
+                                   const uint8_t *payload,
+                                   uint8_t length,
+                                   wifi_dispatcher_region_response_t *response) {
+  uint8_t *out = response->payload;
+  uint8_t *out_length = &response->length;
+  *out_length = 0;
+  if (id == SPI_ID_WIFI_REGION_LIST) {
+    if (payload == NULL || length != 1 || payload[0] >= WIFI_REGION_COUNT)
+      return SPI_STATUS_INVALID_ARG;
+    uint8_t index = payload[0], count = 0, offset = SPI_WIFI_REGION_LIST_HEADER;
+    out[0] = SPI_WIFI_REGION_VERSION;
+    out[1] = WIFI_REGION_COUNT;
+    while (index < WIFI_REGION_COUNT && count < SPI_WIFI_REGION_PAGE_SIZE) {
+      size_t name_length = strlen(WIFI_REGIONS[index].name);
+      if (name_length > SPI_WIFI_REGION_NAME_MAX)
+        return SPI_STATUS_ERROR;
+      memcpy(out + offset, WIFI_REGIONS[index].code, WIFI_REGION_CODE_BYTES);
+      offset += WIFI_REGION_CODE_BYTES;
+      out[offset++] = (uint8_t)name_length;
+      memcpy(out + offset, WIFI_REGIONS[index].name, name_length);
+      offset += (uint8_t)name_length;
+      ++index;
+      ++count;
+    }
+    out[2] = count;
+    *out_length = offset;
+    return SPI_STATUS_OK;
+  }
+  wifi_region_state_t state = {0};
+  esp_err_t error;
+  if (id == SPI_ID_WIFI_REGION_GET) {
+    if (length != 0)
+      return SPI_STATUS_INVALID_ARG;
+    error = wifi_service_get_region(&state);
+  } else if (id == SPI_ID_WIFI_REGION_SET) {
+    if (payload == NULL || length != WIFI_REGION_CODE_BYTES)
+      return SPI_STATUS_INVALID_ARG;
+    if (spi_bridge_async_scan_busy() || session_manager_is_active() || atomic_load(&s_step_busy))
+      return SPI_STATUS_BUSY;
+    char code[WIFI_REGION_CODE_SIZE] = {0};
+    memcpy(code, payload, WIFI_REGION_CODE_BYTES);
+    error = wifi_service_set_region(code, &state);
+  } else {
+    return SPI_STATUS_UNSUPPORTED;
+  }
+  if (error != ESP_OK)
+    return error == ESP_ERR_INVALID_ARG                                 ? SPI_STATUS_INVALID_ARG
+           : error == ESP_ERR_INVALID_STATE || error == ESP_ERR_TIMEOUT ? SPI_STATUS_BUSY
+                                                                        : SPI_STATUS_ERROR;
+  spi_wifi_region_t reply = {.version = SPI_WIFI_REGION_VERSION,
+                             .policy = state.is_auto ? 0 : 1,
+                             .first_channel = state.first_channel,
+                             .channel_count = state.channel_count,
+                             .channel_mask = state.channel_mask};
+  memcpy(reply.country, state.code, WIFI_REGION_CODE_BYTES);
+  memcpy(out, &reply, sizeof(reply));
+  *out_length = sizeof(reply);
+  return SPI_STATUS_OK;
+}
+
 spi_status_t wifi_dispatcher_execute(spi_id_t id,
                                      const uint8_t *payload,
                                      uint8_t len,
@@ -968,11 +1034,31 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
       if (len == 0)
         return SPI_STATUS_INVALID_ARG;
       char ssid[WIFI_SSID_BUF_LEN] = {0};
-      uint8_t copy_len = (len > WIFI_SSID_MAX_LEN) ? WIFI_SSID_MAX_LEN : len;
-      memcpy(ssid, payload, copy_len);
+      const uint8_t *bssid = NULL;
+      uint8_t channel = 0;
+      uint8_t ssid_len = len;
+      if (len >= 2 && payload[0] == SPI_WIFI_EVIL_TWIN_PAYLOAD_VERSION &&
+          payload[1] <= WIFI_SSID_MAX_LEN &&
+          (len == (uint8_t)(2 + payload[1] + SPI_WIFI_EVIL_TWIN_BSSID_LEN) ||
+           len == (uint8_t)(2 + payload[1] + SPI_WIFI_EVIL_TWIN_BSSID_LEN +
+                            SPI_WIFI_EVIL_TWIN_CHANNEL_LEN))) {
+        ssid_len = payload[1];
+        memcpy(ssid, payload + 2, ssid_len);
+        bssid = payload + 2 + ssid_len;
+        if (len == (uint8_t)(2 + payload[1] + SPI_WIFI_EVIL_TWIN_BSSID_LEN +
+                             SPI_WIFI_EVIL_TWIN_CHANNEL_LEN))
+          channel = payload[2 + ssid_len + SPI_WIFI_EVIL_TWIN_BSSID_LEN];
+      } else {
+        uint8_t copy_len = (len > WIFI_SSID_MAX_LEN) ? WIFI_SSID_MAX_LEN : len;
+        memcpy(ssid, payload, copy_len);
+        ssid_len = copy_len;
+      }
+      if (ssid_len == 0)
+        return SPI_STATUS_INVALID_ARG;
       // Async: the portal bring-up (~1.5 s) runs on a task so this returns the
       // session id immediately and the P4 can start heartbeating right away.
-      evil_twin_start_attack_async(ssid, NULL);
+      if (evil_twin_start_attack_async_with_bssid_channel(ssid, NULL, bssid, channel) != ESP_OK)
+        return SPI_STATUS_ERROR;
       return open_session(SPI_ID_WIFI_APP_EVIL_TWIN,
                           killed_evil_twin,
                           out_resp_payload,
@@ -1201,24 +1287,37 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
       return SPI_STATUS_OK;
     }
 
-    case SPI_ID_WIFI_EVIL_TWIN_HAS_PASSWORD:
-      out_resp_payload[0] = evil_twin_has_password() ? 1 : 0;
+    case SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION_COUNT: {
+      size_t count = evil_twin_get_submission_count();
+      out_resp_payload[0] = (count > UINT8_MAX) ? UINT8_MAX : (uint8_t)count;
       *out_resp_len = 1;
-      return SPI_STATUS_OK;
-
-    case SPI_ID_WIFI_EVIL_TWIN_GET_PASSWORD: {
-      char password[WIFI_PASSWORD_MAX_LEN] = {0};
-      evil_twin_get_last_password(password, sizeof(password));
-      size_t out_len = strnlen(password, sizeof(password));
-      if (out_len >= sizeof(password))
-        out_len = sizeof(password) - 1;
-      memcpy(out_resp_payload, password, out_len + 1);
-      *out_resp_len = (uint8_t)(out_len + 1);
       return SPI_STATUS_OK;
     }
 
-    case SPI_ID_WIFI_EVIL_TWIN_RESET_CAPTURE:
-      evil_twin_reset_capture();
+    case SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION: {
+      if (len != 3)
+        return SPI_STATUS_INVALID_ARG;
+      size_t index = payload[0];
+      size_t offset = (size_t)payload[1] | ((size_t)payload[2] << 8);
+      uint8_t chunk[SPI_WIFI_EVIL_TWIN_SUBMISSION_CHUNK_MAX];
+      size_t chunk_len = 0;
+      size_t total_size = 0;
+      esp_err_t err = evil_twin_get_submission_chunk(
+          index, offset, chunk, sizeof(chunk), &chunk_len, &total_size);
+      if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_ARG)
+        return SPI_STATUS_INVALID_ARG;
+      if (err != ESP_OK || total_size > UINT16_MAX || chunk_len > UINT8_MAX)
+        return SPI_STATUS_ERROR;
+      out_resp_payload[0] = (uint8_t)(total_size & 0xFFU);
+      out_resp_payload[1] = (uint8_t)((total_size >> 8) & 0xFFU);
+      out_resp_payload[2] = (uint8_t)chunk_len;
+      memcpy(out_resp_payload + SPI_WIFI_EVIL_TWIN_SUBMISSION_META_SIZE, chunk, chunk_len);
+      *out_resp_len = (uint8_t)(SPI_WIFI_EVIL_TWIN_SUBMISSION_META_SIZE + chunk_len);
+      return SPI_STATUS_OK;
+    }
+
+    case SPI_ID_WIFI_EVIL_TWIN_RESET_SUBMISSIONS:
+      evil_twin_reset_submissions();
       return SPI_STATUS_OK;
 
     case SPI_ID_WIFI_EVIL_TWIN_TMPL_BEGIN: {
@@ -1455,6 +1554,45 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
       if (len != 0)
         return SPI_STATUS_INVALID_ARG;
       return get_ap_status(out_resp_payload, out_resp_len);
+
+    case SPI_ID_WIFI_REGION_GET:
+    case SPI_ID_WIFI_REGION_SET:
+    case SPI_ID_WIFI_REGION_LIST: {
+      wifi_dispatcher_region_response_t response = {.payload = out_resp_payload};
+      spi_status_t status = region_command(id, payload, len, &response);
+      *out_resp_len = response.length;
+      return status;
+    }
+
+    case SPI_ID_WIFI_GET_AP_CLIENT_COUNT: {
+      if (len != 0)
+        return SPI_STATUS_INVALID_ARG;
+      wifi_sta_list_t stations = {0};
+      if (esp_wifi_ap_get_sta_list(&stations) != ESP_OK)
+        return SPI_STATUS_ERROR;
+      out_resp_payload[0] = (stations.num > UINT8_MAX) ? UINT8_MAX : (uint8_t)stations.num;
+      *out_resp_len = 1;
+      return SPI_STATUS_OK;
+    }
+
+    case SPI_ID_WIFI_GET_AP_CLIENTS: {
+      if (len != 0)
+        return SPI_STATUS_INVALID_ARG;
+      wifi_sta_list_t stations = {0};
+      if (esp_wifi_ap_get_sta_list(&stations) != ESP_OK)
+        return SPI_STATUS_ERROR;
+      uint8_t count =
+          stations.num > SPI_WIFI_AP_CLIENT_MAX ? SPI_WIFI_AP_CLIENT_MAX : (uint8_t)stations.num;
+      out_resp_payload[0] = count;
+      for (uint8_t index = 0; index < count; index++) {
+        spi_wifi_ap_client_t client = {0};
+        memcpy(client.mac, stations.sta[index].mac, sizeof(client.mac));
+        client.rssi = stations.sta[index].rssi;
+        memcpy(out_resp_payload + 1 + (index * sizeof(client)), &client, sizeof(client));
+      }
+      *out_resp_len = (uint8_t)(1U + count * sizeof(spi_wifi_ap_client_t));
+      return SPI_STATUS_OK;
+    }
 
     case SPI_ID_WIFI_GET_MAC: {
       uint8_t iface = (len >= 1) ? payload[0] : 0;

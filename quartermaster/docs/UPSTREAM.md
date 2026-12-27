@@ -18,14 +18,21 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 # Upstream contribution preparation
 
 This contribution is based on official `HighCodeh/TentacleOS:dev` commit
-`f2848e37b1502b3c82f28ba5e9e6530bc37bea61`. It adds a built-in Quartermaster
+`8e530dc99e48c88372d477961d87b8b71d7eb998`. It adds a built-in Quartermaster
 entry to the existing Apps carousel, using stock services, power management and
 SPI v2. It does not modify the `.hb` loader or add a private radio protocol to
 the stock build. The previous standalone preview is preserved for reference.
 
-Target any eventual pull request at **HighCodeh/TentacleOS:dev** and follow
-[CONTRIBUTING.md](../../CONTRIBUTING.md). Begin as a draft while physical
-acceptance is pending. No upstream pull request has been opened for this branch.
+The contribution targets **HighCodeh/TentacleOS:dev** and follows
+[CONTRIBUTING.md](../../CONTRIBUTING.md). Keep the pull request in draft while
+physical acceptance and the remaining interface work are pending.
+
+The current sync includes upstream's launcher, Wi-Fi region/client commands and
+Companion changes. Quartermaster's private node commands moved to Wi-Fi IDs
+`0x6B` and `0x6C` to avoid the new AP-client commands; install matching P4 and C5
+builds. The source contract check rejects duplicate command IDs. Windows host
+tests use GCC packed layouts to match the device wire ABI. The native suites are
+also registered in the standard UI test gate without requiring SDL.
 
 ## Reviewer map
 
@@ -57,7 +64,9 @@ acceptance remain open.
 The supplied animation is installed by the normal P4 assets build; app-only
 updates need the asset already present. The firmware and embedded Companion use
 one service; external Companion client UI remains an integration item because
-that client's source is not present here.
+that client's source is not present here. A dedicated console/UART command
+adapter is also outstanding; the existing Host Link transports do not establish
+console feature parity.
 
 Do not mark physical-testing items complete based on host fixtures, screenshots
 or CI. Quartermaster now owns receive-only LoRa and configured R820T2

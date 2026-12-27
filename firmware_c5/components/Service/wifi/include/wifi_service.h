@@ -26,6 +26,7 @@ extern "C" {
 
 #include "esp_err.h"
 #include "esp_wifi.h"
+#include "wifi_region.h"
 
 /** Capture in WIFI_MODE_NULL; caller must stop normal Wi-Fi first.
  * Runs on the calling worker and holds the scan mutex until cleanup.
@@ -56,6 +57,9 @@ esp_err_t wifi_service_forget_known_network(const char *ssid, uint32_t *out_tick
 esp_err_t
 wifi_service_known_forget_status(uint32_t ticket, bool *out_pending, esp_err_t *out_error);
 
+esp_err_t wifi_service_get_region(wifi_region_state_t *out_state);
+esp_err_t wifi_service_set_region(const char *code, wifi_region_state_t *out_state);
+
 #define WIFI_SCAN_LIST_SIZE      64
 #define WIFI_AP_CONFIG_FILE      "config/wifi/wifi_ap.conf"
 #define WIFI_KNOWN_NETWORKS_FILE "storage/wifi/know_networks.json"
@@ -78,6 +82,13 @@ void wifi_service_deinit(void);
  * @brief Stop the Wi-Fi radio.
  */
 void wifi_service_stop(void);
+
+/**
+ * @brief Stop the Evil Twin hotspot and restore the previous Wi-Fi state.
+ *
+ * @return ESP_OK when the hotspot was stopped and the previous state restored.
+ */
+esp_err_t wifi_service_stop_hotspot(void);
 
 /** @brief True while a capture (promiscuous sniffer) is running. */
 bool wifi_service_is_busy(void);
@@ -108,6 +119,27 @@ esp_err_t wifi_service_companion_ap_return(void);
  * @param new_ssid  SSID for the new access point.
  */
 void wifi_service_change_to_hotspot(const char *new_ssid);
+
+/**
+ * @brief Switch Wi-Fi to hotspot mode and optionally clone an AP BSSID.
+ *
+ * @param new_ssid  SSID for the new access point.
+ * @param bssid     AP MAC to clone, or NULL to retain the configured AP MAC.
+ * @return ESP_OK when the radio was started, or an ESP-IDF error.
+ */
+esp_err_t wifi_service_change_to_hotspot_with_bssid(const char *new_ssid, const uint8_t *bssid);
+
+/**
+ * @brief Switch Wi-Fi to hotspot mode, optionally clone an AP BSSID and select its channel.
+ *
+ * @param new_ssid  SSID for the new access point.
+ * @param bssid     AP MAC to clone, or NULL to retain the configured AP MAC.
+ * @param channel   AP channel, or 0 to use the default hotspot channel.
+ * @return ESP_OK when the radio was started, or an ESP-IDF error.
+ */
+esp_err_t wifi_service_change_to_hotspot_with_bssid_and_channel(const char *new_ssid,
+                                                                const uint8_t *bssid,
+                                                                uint8_t channel);
 
 /**
  * @brief Connect to an access point.

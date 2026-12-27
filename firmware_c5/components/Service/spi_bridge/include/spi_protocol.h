@@ -47,13 +47,20 @@ extern "C" {
 // of this header that drifted are caught at boot instead of silently misparsing frames.
 #define SPI_PROTOCOL_VERSION 2
 
-#define SPI_BT_SPAM_ITEM_LEN             32
-#define SPI_BT_SPAM_LIST_MAX             64
-#define SPI_WIFI_SNIFFER_FILENAME_MAX    96
-#define SPI_WIFI_EVIL_TWIN_TMPL_MAX_SIZE 65535U
-#define SPI_WIFI_EVIL_TWIN_TMPL_INDEX    0U
-#define SPI_WIFI_EVIL_TWIN_TMPL_THANKS   1U
-#define SPI_WIFI_EVIL_TWIN_TMPL_ALL      2U
+#define SPI_BT_SPAM_ITEM_LEN                    32
+#define SPI_BT_SPAM_LIST_MAX                    64
+#define SPI_WIFI_SNIFFER_FILENAME_MAX           96
+#define SPI_WIFI_EVIL_TWIN_TMPL_MAX_SIZE        65535U
+#define SPI_WIFI_EVIL_TWIN_TMPL_INDEX           0U
+#define SPI_WIFI_EVIL_TWIN_TMPL_THANKS          1U
+#define SPI_WIFI_EVIL_TWIN_TMPL_ALL             2U
+#define SPI_WIFI_EVIL_TWIN_PAYLOAD_VERSION      1U
+#define SPI_WIFI_EVIL_TWIN_BSSID_LEN            6U
+#define SPI_WIFI_EVIL_TWIN_CHANNEL_LEN          1U
+#define SPI_WIFI_EVIL_TWIN_SUBMISSION_META_SIZE 3U
+#define SPI_WIFI_EVIL_TWIN_SUBMISSION_CHUNK_MAX \
+  (SPI_MAX_PAYLOAD - SPI_RESP_STATUS_SIZE - SPI_WIFI_EVIL_TWIN_SUBMISSION_META_SIZE)
+#define SPI_WIFI_AP_CLIENT_MAX 8U
 
 // Special indices for SPI_ID_SYSTEM_DATA
 #define SPI_DATA_INDEX_COUNT        0xFFFF
@@ -226,6 +233,8 @@ typedef enum {
   SPI_CAT_RFID = 0x13,     // P4-local companion LF RFID capture
   SPI_CAT_MQTT = 0x14,     // C5-owned on-demand MQTT network bridge
   SPI_CAT_ETHERNET = 0x15, // USB Ethernet uplink carried by the P4
+  SPI_CAT_TIME = 0x17,     // Shared clock preferences and C5 SNTP
+  SPI_CAT_AUTH = 0x16,     // P4-local persistent OTP/FIDO authenticator management
   SPI_CAT_SESSION = 0xFF
 } spi_cat_t;
 
@@ -242,6 +251,19 @@ typedef enum {
  * Each value packs its category (high byte) and op (low byte) via SPI_CMD().
  */
 typedef enum {
+  SPI_ID_TIME_STATUS = SPI_CMD(SPI_CAT_TIME, 0x01),
+  SPI_ID_TIME_SAVE = SPI_CMD(SPI_CAT_TIME, 0x02),
+  SPI_ID_TIME_SYNC = SPI_CMD(SPI_CAT_TIME, 0x03),
+  SPI_ID_TIME_CATALOG = SPI_CMD(SPI_CAT_TIME, 0x04),
+  SPI_ID_TIME_RELOAD = SPI_CMD(SPI_CAT_TIME, 0x05),
+  SPI_ID_TIME_NTP_CONFIG = SPI_CMD(SPI_CAT_TIME, 0x10),
+  SPI_ID_TIME_NTP_STATUS = SPI_CMD(SPI_CAT_TIME, 0x11),
+  SPI_ID_AUTH_OPEN = SPI_CMD(SPI_CAT_AUTH, 0x01),
+  SPI_ID_AUTH_STATUS = SPI_CMD(SPI_CAT_AUTH, 0x02),
+  // Account control: NEXT=1, ADD=2, CODE=3, HOTP=4, DELETE=5, USB_START=6, USB_STOP=7, PREVIOUS=8.
+  // Vault control: PASSWORD=9, BACKUP=10, ERASE=11. Owner: native=0, Companion=1, console=2.
+  SPI_ID_AUTH_CONTROL = SPI_CMD(SPI_CAT_AUTH, 0x03),
+  SPI_ID_AUTH_CLOSE = SPI_CMD(SPI_CAT_AUTH, 0x04),
   SPI_ID_ETHERNET_START = SPI_CMD(SPI_CAT_ETHERNET, 0x01),
   SPI_ID_ETHERNET_STOP = SPI_CMD(SPI_CAT_ETHERNET, 0x02),
   SPI_ID_ETHERNET_STATUS = SPI_CMD(SPI_CAT_ETHERNET, 0x03),
@@ -468,8 +490,8 @@ typedef enum {
   SPI_ID_WIFI_PROBE_SAVE_FLASH = SPI_CMD(SPI_CAT_WIFI, 0x3F),
   SPI_ID_WIFI_PROBE_SAVE_SD = SPI_CMD(SPI_CAT_WIFI, 0x40),
   SPI_ID_WIFI_EVIL_TWIN_TEMPLATE = SPI_CMD(SPI_CAT_WIFI, 0x41),
-  SPI_ID_WIFI_EVIL_TWIN_HAS_PASSWORD = SPI_CMD(SPI_CAT_WIFI, 0x42),
-  SPI_ID_WIFI_EVIL_TWIN_GET_PASSWORD = SPI_CMD(SPI_CAT_WIFI, 0x43),
+  SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION_COUNT = SPI_CMD(SPI_CAT_WIFI, 0x42),
+  SPI_ID_WIFI_EVIL_TWIN_GET_SUBMISSION = SPI_CMD(SPI_CAT_WIFI, 0x43),
   // P4-local SD capture, current AP/STA channel. START [filter u8] -> ticket u32.
   // Filters: 0 RAW (default), 1 beacon, 2 probe, 3 EAPOL, 4 PMKID.
   // STATUS/STOP: ticket u32 (empty STOP recovers lost START). 273-byte status.
@@ -477,7 +499,7 @@ typedef enum {
   SPI_ID_HOST_WIFI_CAPTURE_STATUS = SPI_CMD(SPI_CAT_WIFI, 0xB1),
   SPI_ID_HOST_WIFI_CAPTURE_STOP = SPI_CMD(SPI_CAT_WIFI, 0xB2),
   SPI_ID_HOST_WIFI_CAPTURE_DETAILS = SPI_CMD(SPI_CAT_WIFI, 0xB3), // ticket -> per-AP counters/files
-  SPI_ID_WIFI_EVIL_TWIN_RESET_CAPTURE = SPI_CMD(SPI_CAT_WIFI, 0x44),
+  SPI_ID_WIFI_EVIL_TWIN_RESET_SUBMISSIONS = SPI_CMD(SPI_CAT_WIFI, 0x44),
   SPI_ID_WIFI_CLIENT_SAVE_FLASH = SPI_CMD(SPI_CAT_WIFI, 0x45),
   SPI_ID_WIFI_CLIENT_SAVE_SD = SPI_CMD(SPI_CAT_WIFI, 0x46),
   SPI_ID_WIFI_AP_SAVE_FLASH = SPI_CMD(SPI_CAT_WIFI, 0x47),
@@ -494,8 +516,8 @@ typedef enum {
   SPI_ID_WIFI_QUICK_STOP = SPI_CMD(SPI_CAT_WIFI, 0x53),
   SPI_ID_WIFI_QUICK_RECORD = SPI_CMD(SPI_CAT_WIFI, 0x54),
   SPI_ID_WIFI_QUICK_WHITELIST = SPI_CMD(SPI_CAT_WIFI, 0x55),
-  SPI_ID_WIFI_QM_NODE_CONTROL = SPI_CMD(SPI_CAT_WIFI, 0x66),
-  SPI_ID_WIFI_QM_NODE_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x67),
+  SPI_ID_WIFI_QM_NODE_CONTROL = SPI_CMD(SPI_CAT_WIFI, 0x6B),
+  SPI_ID_WIFI_QM_NODE_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x6C),
   SPI_ID_WIFI_WARD_SCAN = SPI_CMD(SPI_CAT_WIFI, 0x59),
   SPI_ID_WIFI_WARD_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x5A),
   SPI_ID_WIFI_WARD_RECORD = SPI_CMD(SPI_CAT_WIFI, 0x5B),
@@ -507,9 +529,14 @@ typedef enum {
   SPI_ID_WIFI_UDP_SCAN_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x61),
   SPI_ID_WIFI_AP_STATUS =
       SPI_CMD(SPI_CAT_WIFI, 0x65), // version,len,channel,auth,max,hidden + SSID[32]
+  SPI_ID_WIFI_GET_AP_CLIENT_COUNT = SPI_CMD(SPI_CAT_WIFI, 0x66), // response: client count u8
+  SPI_ID_WIFI_GET_AP_CLIENTS = SPI_CMD(SPI_CAT_WIFI, 0x67), // response: count + MAC/RSSI records
   SPI_ID_WIFI_SAVED_LIST = SPI_CMD(SPI_CAT_WIFI, 0x62),   // offset u16 -> more,count,SSID[33]*count
   SPI_ID_WIFI_SAVED_FORGET = SPI_CMD(SPI_CAT_WIFI, 0x63), // SSID bytes -> ticket u32
   SPI_ID_WIFI_SAVED_FORGET_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x64), // ticket u32 -> pending,error
+  SPI_ID_WIFI_REGION_GET = SPI_CMD(SPI_CAT_WIFI, 0x68),
+  SPI_ID_WIFI_REGION_SET = SPI_CMD(SPI_CAT_WIFI, 0x69),
+  SPI_ID_WIFI_REGION_LIST = SPI_CMD(SPI_CAT_WIFI, 0x6A),
   SPI_ID_HOST_HOTSPOT_GET = SPI_CMD(SPI_CAT_WIFI, 0x77),
   SPI_ID_HOST_HOTSPOT_SAVE = SPI_CMD(SPI_CAT_WIFI, 0x78),
   SPI_ID_HOST_HOTSPOT_STATUS = SPI_CMD(SPI_CAT_WIFI, 0x79),
@@ -836,11 +863,23 @@ typedef enum {
   SPI_ID_RFID_STORE_LIST = SPI_CMD(SPI_CAT_RFID, 0x10),
   SPI_ID_RFID_STORE_ADD = SPI_CMD(SPI_CAT_RFID, 0x11),
   SPI_ID_RFID_STORE_DELETE = SPI_CMD(SPI_CAT_RFID, 0x12),
+  SPI_ID_RFID_START = SPI_CMD(SPI_CAT_RFID, 0x20),
+  SPI_ID_RFID_POLL = SPI_CMD(SPI_CAT_RFID, 0x21),
+  SPI_ID_RFID_STOP = SPI_CMD(SPI_CAT_RFID, 0x22),
+  SPI_ID_RFID_CATALOG = SPI_CMD(SPI_CAT_RFID, 0x23),
+  SPI_ID_RFID_ADJUST = SPI_CMD(SPI_CAT_RFID, 0x24),
+  SPI_ID_RFID_SUGGEST = SPI_CMD(SPI_CAT_RFID, 0x25),
+  SPI_ID_RFID_TIMER = SPI_CMD(SPI_CAT_RFID, 0x26),
 
   SPI_ID_SESSION_HEARTBEAT = SPI_CMD(SPI_CAT_SESSION, 0xF0),
   SPI_ID_SESSION_LOST = SPI_CMD(SPI_CAT_SESSION, 0xF1),
   SPI_ID_SESSION_STOP = SPI_CMD(SPI_CAT_SESSION, 0xF2)
 } spi_id_t;
+
+// SUBGHZ_RX_FRAME result kind at offset 4. Format-only records omit payload details.
+#define SPI_SUBGHZ_RX_RAW         0U
+#define SPI_SUBGHZ_RX_DECODED     1U
+#define SPI_SUBGHZ_RX_FORMAT_ONLY 2U
 
 /**
  * @brief Config-cache file ids, shared by the P4 (master) and C5 (consumer).
@@ -1441,6 +1480,31 @@ typedef struct {
   char ip_addr[16];
   uint8_t enabled;
 } __attribute__((packed)) spi_wifi_ap_config_t;
+
+#define SPI_WIFI_REGION_VERSION     1U
+#define SPI_WIFI_REGION_PAGE_SIZE   6U
+#define SPI_WIFI_REGION_NAME_MAX    24U
+#define SPI_WIFI_REGION_LIST_HEADER 3U
+
+typedef struct {
+  uint8_t version;
+  char country[2];
+  uint8_t policy; // 0: automatic, 1: selected country
+  uint8_t first_channel;
+  uint8_t channel_count;
+  uint32_t channel_mask;
+} __attribute__((packed)) spi_wifi_region_t;
+#ifdef __cplusplus
+static_assert(sizeof(spi_wifi_region_t) == 10, "Wi-Fi region wire size");
+#else
+_Static_assert(sizeof(spi_wifi_region_t) == 10, "Wi-Fi region wire size");
+#endif
+
+/** @brief One currently connected AP station. */
+typedef struct {
+  uint8_t mac[6];
+  int8_t rssi;
+} __attribute__((packed)) spi_wifi_ap_client_t;
 
 /**
  * @brief Bluetooth device info response payload.

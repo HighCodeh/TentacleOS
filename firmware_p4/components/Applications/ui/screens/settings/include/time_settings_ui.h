@@ -16,12 +16,16 @@
 #ifndef TIME_SETTINGS_UI_H
 #define TIME_SETTINGS_UI_H
 
+#include "ui_manager.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /** @brief Open the date & time editor screen. */
 void ui_time_open(void);
+void ui_time_close(void);
+void ui_time_set_return(screen_id_t screen);
 
 #ifdef __cplusplus
 }

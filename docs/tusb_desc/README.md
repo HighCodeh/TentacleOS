@@ -41,7 +41,7 @@ not the product string, can trigger macOS Keyboard Setup Assistant.
 |-------|-------|
 | USB Version | 2.0 (`bcdUSB` `0x0200`) |
 | Vendor ID | `0xCAFE` |
-| Product ID | `0x4004` (CDC), `0x4001` (HID), `0x4005` (Storage) |
+| Product ID | `0x4004` (CDC), `0x4001` (HID), `0x4002` (optional voice), `0x4005` (Storage), `0x4006` (Authenticator) |
 | Device Class | Miscellaneous / Common / IAD (`TUSB_CLASS_MISC`) - required so the host groups the CDC interfaces |
 | Configurations | 1 |
 
@@ -282,8 +282,10 @@ USB dependencies now use compatible ranges (`esp_tinyusb ^2.4.0`,
 `tinyusb ^0.21.0`); the Component Manager resolved 2.4.0 and 0.21.0~2 during
 validation. `idf.py update-dependencies` refreshes an existing local lockfile.
 
-Storage has PID `0x4005`, separate from CDC `0x4004`, HID/CDC `0x4001` and optional voice
-`0x4002`, so host descriptor caches do not mix the layouts. Manufacturer/product
+Storage has PID `0x4005`, separate from CDC `0x4004`, HID/CDC `0x4001`,
+optional voice `0x4002` and Authenticator `0x4006`, so host descriptor caches
+do not mix the layouts. [Companion clients](../host_link/app-guide.md#11-usb-cdc-acm)
+exclude Storage because its CDC port only carries logs. Manufacturer/product
 remain Highboy. The serial is the factory MAC rendered as twelve hexadecimal
 digits. A device qualifier is supplied explicitly, and Other Speed Configuration
 uses the active interface layout with opposite-speed bulk packet sizes and
@@ -328,3 +330,31 @@ init/cleanup cycles, callback registration and allocation-failure retries.
 Descriptor and MSC host tests cover their respective contracts. These are not physical cable/enumeration or sustained-transfer tests. HUSB320 remains sink-only at
 boot; only this session may disable it, select source/default Rp, read back and
 re-enable detection. Failure retains host ownership until sink restoration.
+
+## Authenticator profile
+
+The explicit [Authentication](../authenticator/README.md) worker owns a FIDO
+IN/OUT HID + CDC profile (`CAFE:4006`, reports 64 bytes, no report ID). It excludes
+keyboard/mouse, MSC, voice and USB Host ownership. FS, HS and Other Speed arrays
+include the extra OUT endpoint. The 8-report PSRAM ring copies callback payloads,
+latches overflow and is detached under its critical section before wipe/free;
+callbacks arriving after retirement cannot reuse it. Close is idempotent and a
+failed role lock retains the profile/ring. USB Companion cannot start this profile
+because re-enumeration would destroy its controlling connection; the shared
+handler returns unsupported before touching hardware.
+
+Opening an installed profile disconnects and drains admitted USB callbacks before
+publishing its queue and recording the mount generation. The production
+`tud_mount_cb()` forwards SET_CONFIGURATION completion to `busb_device_mounted()`
+as well as notifying power management. Connection status requires a mount newer
+than the profile's opening and the current TinyUSB mounted state. TinyUSB soft
+disconnect does not clear its old configuration immediately; trusting that stale
+flag made the next bus reset look like an unplug and closed a reopened vault.
+Drain failure frees only the new queue and restores the previous profile.
+
+`test_usb_descriptors.py` exercises actual descriptor/queue functions and power
+callbacks, stale mounted state across repeated starts, a delayed old mount,
+fresh configuration, suspend/resume/unmount and drain failure. It fails with the
+previous connection predicate. The first physical macOS registration and both
+login modes passed on 2026-12-20; the warm-reentry correction still needs flashing
+and repetition on the device. See [hardware evidence](../authenticator/README.md#physical-validation-2026-12-20).

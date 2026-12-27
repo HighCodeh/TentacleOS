@@ -39,6 +39,7 @@ back inline in the `RESP`, and captures/spectrum are pushed as `STREAM` frames.
 | `0x08` | `SUBGHZ_SPECTRUM_STOP` | none | none |
 | `0x09` | `SUBGHZ_LIST` | none | `[count u8]` + rows (§3) |
 | `0x0A` | `SUBGHZ_DELETE` | `name` | none |
+| `0x0B` | `SUBGHZ_CAPTURE_INFO` | `[seq u32]` for a retained capture in the current session | UTF-8 fields for the selected observation |
 | `0x0F` | `SUBGHZ_TX_STOP` | none | none (requests native stop) |
 | `0x10` | `SUBGHZ_TX_STATUS` | none | `[busy u8][error i32]` |
 | `0x11` | `SUBGHZ_REPLAY_CONTINUOUS` | `name` (saved capture, no `.sub`) | none (queued) |
@@ -68,7 +69,7 @@ The host response confirms local transmission completion, not reception by a pee
 The synchronous command can wait up to 4 seconds before the native stop deadline
 (up to another 2.5 seconds); clients must allow that response interval.
 
-`0x18` reuses the same guarded RogueMaster description formatter as the native
+`0x18` reuses the same guarded [SubGhz formatter](../SubGhz/codecs.md#memory-and-lifecycle) as the native
 send screen. It does not generate TX pulses or access the radio. The temporary
 NUL-terminated input is explicitly allocated in PSRAM and freed on all outcomes.
 Active Companion capture, replay, spectrum or RF Audio returns BUSY. Invalid,
@@ -106,7 +107,27 @@ auto-stop if the companion session drops.
 ```
 [seq u32][decoded u8][freq u32][bit_count u8][btn u8][serial u32][raw_value u32][name_len u8][protocol_name]
 ```
-`decoded = 0` means a raw capture (no protocol match).
+The byte at offset 4 is the result kind. Widths and offsets are unchanged.
+
+| Value | Meaning | Payload fields |
+| --- | --- | --- |
+| 0 | RAW capture | No recognized protocol |
+| 1 | Decoded frame | Existing protocol-specific values |
+| 2 | Framing-only observation | Name, frequency and bit count. Button, serial and raw value are unavailable and set to zero. Decodable payload entries use kind 1. |
+
+Kind 2 is the framing-only observation kind. Clients should show a receive-only
+observation and suppress payload fields for that kind. Decodable payload
+entries return kind 1 and carry their protocol-specific fields in the decoded
+capture/detail contract. Older clients must still
+preserve the kind distinction. There are no new command IDs, permissions, radio
+tasks or filesystem assets.
+
+For kind 2, `SUBGHZ_CAPTURE_INFO` returns `Protocol`, `Bit`, `Capture`
+(`Format only`), `Frequency`, `Pulses`, `Frames` and `Duration`.
+The save operation persists the radio and format fields without any payload;
+submitting that format-only record to the native sender fails during preparation.
+Decoded kind 1 records use the normal protocol fields and can be sent when the
+selected codec has an encoder.
 
 **Spectrum line** (`STREAM` cat `0x09` op `0x07`):
 ```
@@ -129,7 +150,7 @@ Names and protocol labels are NUL-padded. Capped to what fits one response
 
 ## 4. Console + tester
 
-Console: `subghz rx <freq> [seconds] [raw]` / `subghz spectrum <center> <span> [lines]`
+Console: `subghz rx <freq> [seconds] [scan|read|raw] [preset1..4]` / `subghz spectrum <center> <span> [lines]`
 / `subghz list` / `subghz replay <name>` / `subghz delete <name>`.
 Tester: `cli.py subghz rx 433920000` (Ctrl-C stops), `cli.py subghz list`.
 

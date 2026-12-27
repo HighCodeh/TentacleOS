@@ -15,6 +15,7 @@
 
 // Host harness: actual SDK editor, deterministic clock and explicit UART byte stream.
 #include <assert.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -90,20 +91,46 @@ static char *test_hint(const char *line, int *color, int *bold) {
   (void)line; (void)color; (void)bold; return NULL;
 }
 
+#ifdef CHECK_INTERRUPT_HOOK
+static unsigned s_interrupts;
+static bool s_accept;
+
+static bool test_interrupt(void) {
+  ++s_interrupts;
+  return s_accept;
+}
+#endif
+
 int main(int argc, char **argv) {
-  assert(argc == 4);
+  assert(argc == 4 || argc == 7);
+  const char *prompt = argc == 7 ? argv[4] : "highboy> ";
+  bool is_plain = argc == 7 && strstr(argv[5], "plain") != NULL;
+  bool is_cancelled = strcmp(argv[2], "cancel") == 0;
+#ifdef CHECK_INTERRUPT_HOOK
+  if (argc == 7 && !strstr(argv[5], "absent")) {
+    s_accept = strstr(argv[5], "decline") == NULL;
+    highboy_linenoise_set_interrupt(test_interrupt);
+    if (strstr(argv[5], "unset")) highboy_linenoise_set_interrupt(NULL);
+  }
+#endif
   const char query_responses[] = "\x1b[1;1R\x1b[1;80R";
   memcpy(s_input, query_responses, sizeof(query_responses) - 1);
-  s_input_size = sizeof(query_responses) - 1;
+  s_input_size = is_plain ? 0 : sizeof(query_responses) - 1;
   s_input_size += decode_hex(argv[1], s_input + s_input_size, sizeof(s_input) - s_input_size);
   uint8_t expected[TEST_LINE_CAPACITY];
-  size_t expected_size = decode_hex(argv[2], expected, sizeof(expected));
+  size_t expected_size = is_cancelled ? 0 : decode_hex(argv[2], expected, sizeof(expected));
   s_key_delay_ms = strcmp(argv[3], "slow") == 0 ? TEST_SLOW_KEY_MS : 0;
   linenoiseSetReadFunction(test_read);
   if (getenv("CHECK_COLOR") != NULL) linenoiseSetHintsCallback(test_hint);
   char line[TEST_LINE_CAPACITY];
-  int size = linenoiseEdit(line, sizeof(line), "highboy> ");
-  bool matches = size == (int)expected_size && memcmp(line, expected, expected_size) == 0;
+  errno = 0;
+  int size = is_plain ? linenoiseDumb(line, sizeof(line), prompt) :
+                        linenoiseEdit(line, sizeof(line), prompt);
+  bool matches = is_cancelled ? (size < 0 && errno == EAGAIN) :
+                                (size == (int)expected_size && !memcmp(line, expected, expected_size));
+#ifdef CHECK_INTERRUPT_HOOK
+  if (argc == 7) assert(s_interrupts == strtoul(argv[6], NULL, 10));
+#endif
   if (getenv("CHECK_COLOR") != NULL) assert(s_purple && s_cyan);
   linenoiseHistoryFree();
   return matches ? 0 : 1;

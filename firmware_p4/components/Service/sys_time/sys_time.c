@@ -15,6 +15,7 @@
 
 #include "sys_time.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,8 +32,9 @@ static const char *TAG = "SYS_TIME";
 #define SYS_TIME_EPOCH_MIN     1735689600
 #define SYS_TIME_TM_YEAR_BASE  1900
 
-static sys_time_state_t s_state = SYS_TIME_STATE_ESTIMATED;
-static sys_time_source_t s_source = SYS_TIME_SOURCE_NONE;
+static atomic_flag s_is_setting = ATOMIC_FLAG_INIT;
+static _Atomic sys_time_state_t s_state = SYS_TIME_STATE_ESTIMATED;
+static _Atomic sys_time_source_t s_source = SYS_TIME_SOURCE_NONE;
 
 static esp_err_t sys_time_persist(time_t epoch, sys_time_source_t source) {
   nvs_handle_t handle;
@@ -66,7 +68,7 @@ static time_t sys_time_build_epoch(void) {
   tm.tm_hour = hh;
   tm.tm_min = mm;
   tm.tm_sec = ss;
-  return mktime(&tm);
+  return timegm(&tm);
 }
 
 static time_t sys_time_saved_epoch(void) {
@@ -109,12 +111,16 @@ void sys_time_init(void) {
 }
 
 esp_err_t sys_time_set(time_t epoch, sys_time_source_t source) {
-  if (epoch < SYS_TIME_EPOCH_MIN) {
+  if (epoch < SYS_TIME_EPOCH_MIN || source <= SYS_TIME_SOURCE_NONE ||
+      source > SYS_TIME_SOURCE_SNTP) {
     return ESP_ERR_INVALID_ARG;
   }
 
+  if (atomic_flag_test_and_set(&s_is_setting))
+    return ESP_ERR_INVALID_STATE;
   struct timeval tv = {.tv_sec = epoch, .tv_usec = 0};
   if (settimeofday(&tv, NULL) != 0) {
+    atomic_flag_clear(&s_is_setting);
     ESP_LOGE(TAG, "settimeofday failed");
     return ESP_FAIL;
   }
@@ -123,6 +129,7 @@ esp_err_t sys_time_set(time_t epoch, sys_time_source_t source) {
   s_source = source;
   esp_err_t error = sys_time_persist(epoch, source);
   if (error != ESP_OK) {
+    atomic_flag_clear(&s_is_setting);
     ESP_LOGE(TAG, "Clock applied, but persistence failed: %s", esp_err_to_name(error));
     return error;
   }
@@ -138,6 +145,7 @@ esp_err_t sys_time_set(time_t epoch, sys_time_source_t source) {
            tm.tm_min,
            tm.tm_sec,
            (int)source);
+  atomic_flag_clear(&s_is_setting);
   return ESP_OK;
 }
 
@@ -154,7 +162,7 @@ time_t sys_time_now(void) {
 }
 
 bool sys_time_format(char *out, size_t out_size, const char *fmt) {
-  if (out == NULL || out_size == 0) {
+  if (out == NULL || out_size == 0 || fmt == NULL) {
     return false;
   }
   out[0] = '\0';
@@ -163,4 +171,15 @@ bool sys_time_format(char *out, size_t out_size, const char *fmt) {
   struct tm tm;
   gmtime_r(&now, &tm);
   return strftime(out, out_size, fmt, &tm) > 0;
+}
+
+bool sys_time_format_local(char *out, size_t out_size, const char *fmt) {
+  if (out == NULL || out_size == 0 || fmt == NULL)
+    return false;
+  out[0] = '\0';
+  time_t now = sys_time_now();
+  struct tm local;
+  if (localtime_r(&now, &local) == NULL)
+    return false;
+  return strftime(out, out_size, fmt, &local) > 0;
 }

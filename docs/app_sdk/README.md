@@ -532,6 +532,15 @@ The result uses `tos_subghz_signal_t`; an unrecognized nonempty capture has
 returns `ESP_ERR_NOT_FOUND`; a receive wait expiry returns `ESP_ERR_TIMEOUT`.
 Errors leave the output record zeroed. There is no raw-timing output yet.
 
+`receive` and `rx_poll` report `decoded=true` for the six added payload codecs
+with protocol name, frequency, bit count and the legacy serial/button/raw
+summary where it fits. The complete protocol-specific `.sub` fields are kept by
+the native/Host Link paths; this ABI remains intentionally bounded and does not
+expose a second variable-length field block. The ABI layout is unchanged.
+Framing-only observations, when added in the future, continue to use
+`decoded=true` with only name/frequency/bit count because this ABI has no
+separate format flag.
+
 `api->subghz->tx_raw(timings, count, frequency_hz)` requires `TOS_CAP_RADIO_TX`.
 It copies 1–512 signed pulse durations: +mark/-space, 1–32767 microseconds each,
 with at most 2,000,000 microseconds total. Zero, excessive counts/durations and

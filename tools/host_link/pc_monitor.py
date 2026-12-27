@@ -29,7 +29,7 @@ import threading
 import time
 import urllib.request
 
-from cli import Link, CAT_SYSTEM, TYPE_CMD, TYPE_RESP, USB_VID, USB_PID, list_ports
+from cli import Link, CAT_SYSTEM, TYPE_CMD, TYPE_RESP, USB_VID, USB_PID, list_ports, companion_ports
 
 WIRE = struct.Struct("<BBHHHIIII32s32s46s46s")
 OP_PC_MONITOR = 0x4E
@@ -165,7 +165,7 @@ class MonitorLink(Link):
 
 
 def find_port():
-    ports = [p.device for p in list_ports.comports() if p.vid == USB_VID and p.pid == USB_PID]
+    ports = companion_ports()
     if len(ports) != 1:
         raise ValueError("Specify --port: expected exactly one Highboy USB CDC device")
     return ports[0]

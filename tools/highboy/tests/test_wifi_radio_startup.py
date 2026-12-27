@@ -45,7 +45,9 @@ SHIM = r"""
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #define WIFI_SCAN_LIST_SIZE 32
+#define RADIO_DIAG_UNAVAILABLE (-1)
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 typedef struct { int unused; } wifi_ap_record_t;
@@ -54,6 +56,8 @@ static bool alloc_fail;
 static void *heap_caps_calloc(size_t n,size_t size,int caps) { assert(caps == 3); return alloc_fail ? NULL : calloc(n,size); }
 typedef int esp_err_t;
 typedef int wifi_interface_t;
+typedef int wifi_mode_t, wifi_band_mode_t, wifi_second_chan_t;
+typedef struct {char cc[3];uint8_t schan,nchan;int policy;uint32_t wifi_5g_channel_mask;} wifi_country_t;
 typedef struct {int ghz_2g,ghz_5g;} wifi_bandwidths_t, wifi_protocols_t;
 typedef struct {int unused;} wifi_init_config_t, esp_netif_t;
 typedef struct {struct {uint32_t addr;} ip,gw,netmask;} esp_netif_ip_info_t;
@@ -70,14 +74,28 @@ typedef struct {struct {char ssid[33], password[64];uint8_t ssid_len,channel,max
 #define WIFI_PROTOCOL_11AC 32
 #define WIFI_PROTOCOL_11AX 64
 #define WIFI_MODE_APSTA 3
+#define WIFI_MODE_NULL 0
+#define WIFI_SECOND_CHAN_NONE 0
 #define WIFI_BAND_MODE_AUTO 3
 #define WIFI_AUTH_OPEN 0
 #define WIFI_AUTH_WPA2_PSK 3
 #define WIFI_PS_MIN_MODEM 1
 #define WIFI_INIT_CONFIG_DEFAULT() ((wifi_init_config_t){0})
-#define ESP_LOGI(...) ((void)0)
-#define ESP_LOGW(...) ((void)0)
+#define ESP_LOGI(...) log_message(__VA_ARGS__)
+#define ESP_LOGW(...) log_message(__VA_ARGS__)
 #define ESP_LOGE(...) ((void)0)
+static const char *TAG="fixture";
+static char log_output[8192];
+static size_t log_length;
+static int query_errors[4],query_calls[4];
+static wifi_country_t query_country;
+static void log_message(const char *tag,const char *format,...){
+ (void)tag;va_list args;va_start(args,format);
+ int count=vsnprintf(log_output+log_length,sizeof(log_output)-log_length,format,args);
+ va_end(args);assert(count>=0 && (size_t)count+1<sizeof(log_output)-log_length);
+ log_length+=(size_t)count;log_output[log_length++]='\n';log_output[log_length]=0;
+}
+static const char *esp_err_to_name(esp_err_t error){return error==ESP_OK?"ESP_OK":"ESP_ERR_INVALID_STATE";}
 #define ESP_ERROR_CHECK(call) assert((call)==ESP_OK)
 #define SSID_MAX_LEN 32
 #define PASSWORD_MAX_LEN 64
@@ -139,14 +157,23 @@ static int esp_wifi_start(void){
 }
 static int esp_wifi_set_band_mode(int value){assert(started && value==WIFI_BAND_MODE_AUTO);++band_calls;return band_error;}
 static int esp_wifi_stop(void){++stops;if(stop_error)return stop_error;started=false;return ESP_OK;}
+static int esp_wifi_get_country(wifi_country_t *out){++query_calls[0];*out=query_country;return query_errors[0];}
+static int esp_wifi_get_mode(wifi_mode_t *out){++query_calls[1];*out=mode;return query_errors[1];}
+static int esp_wifi_get_band_mode(wifi_band_mode_t *out){++query_calls[2];*out=WIFI_BAND_MODE_AUTO;return query_errors[2];}
+static int esp_wifi_get_channel(uint8_t *out_primary,wifi_second_chan_t *out_secondary){
+ ++query_calls[3];*out_primary=161;*out_secondary=WIFI_SECOND_CHAN_NONE;return query_errors[3];
+}
 static esp_err_t configure_radio(void);
 static esp_err_t start_radio(void);
+static void log_radio_diagnostics(void);
 """
 TEST = r"""
 static void reset(bool boot_enabled){
  free(s_stored_aps);s_stored_aps=NULL;alloc_fail=false;
  open_ap=false;applied_auth=-1;enabled=boot_enabled;initialized=started=s_is_active=s_is_connected=false;s_mutex=NULL;
  mode=configure_calls=fail_config_call=starts=band_calls=stops=0;start_error=band_error=stop_error=0;
+ log_length=0;log_output[0]=0;memset(query_errors,0,sizeof(query_errors));memset(query_calls,0,sizeof(query_calls));
+ query_country=(wifi_country_t){.cc={'0','1',0},.schan=1,.nchan=11,.policy=0,.wifi_5g_channel_mask=0x1fe};
  for(int i=0;i<2;i++){bandwidths[i]=(wifi_bandwidths_t){2,2};protocols[i]=(wifi_protocols_t){WIFI_PROTOCOL_11N,WIFI_PROTOCOL_11N};}
 }
 int main(void){
@@ -157,8 +184,12 @@ int main(void){
 
  reset(true);alloc_fail=true;wifi_service_init();assert(!initialized && !started && !s_stored_aps);
  reset(true);wifi_service_init();assert(started && s_is_active && starts==1 && band_calls==1 && configure_calls==4);
+ for(int i=0;i<4;i++)assert(query_calls[i]==1);
+ assert(strstr(log_output,"mode=3(ESP_OK) band=3(ESP_OK) channel=161/0(ESP_OK)"));
+ assert(strstr(log_output,"country=01 policy=0 schan=1 nchan=11 mask=0x000001fe"));
  wifi_service_start();assert(starts==1 && band_calls==1);
  reset(false);wifi_service_init();assert(!started && !s_is_active && starts==0 && band_calls==0 && configure_calls==4);
+ for(int i=0;i<4;i++)assert(query_calls[i]==0);
  wifi_service_start();assert(started && s_is_active && starts==1 && band_calls==1);
  assert(esp_wifi_stop()==ESP_OK);s_is_active=false;
  wifi_service_start();assert(started && s_is_active && starts==2 && band_calls==2);
@@ -173,12 +204,23 @@ int main(void){
  band_error=0;wifi_service_start();assert(s_is_active && started && band_calls==2);
  reset(false);wifi_service_init();band_error=stop_error=ESP_ERR_INVALID_STATE;wifi_service_start();
  assert(s_is_active && started && stops==1);
+ reset(true);query_country=(wifi_country_t){.cc={'B','R','I'},.schan=1,.nchan=13,.policy=1,.wifi_5g_channel_mask=0x01000000};
+ wifi_service_init();assert(strstr(log_output,"country=BRI policy=1 schan=1 nchan=13 mask=0x01000000"));
+ for(int failure=0;failure<4;failure++){
+  reset(true);query_errors[failure]=ESP_ERR_INVALID_STATE;wifi_service_init();
+  assert(started && s_is_active && starts==1 && band_calls==1 && configure_calls==4 && stops==0);
+  for(int i=0;i<4;i++)assert(query_calls[i]==1);
+  const char *expected[]={"country unavailable: ESP_ERR_INVALID_STATE","mode=-1(ESP_ERR_INVALID_STATE)",
+   "band=-1(ESP_ERR_INVALID_STATE)","channel=0/-1(ESP_ERR_INVALID_STATE)"};
+  assert(strstr(log_output,expected[failure]));
+  if(failure==0)assert(!strstr(log_output,"country=01"));
+ }
  free(s_stored_aps);
- puts("PASS: C5 actual init/start: 20 MHz before AX/start, dual-band after start, disabled boot, restart, configuration and cleanup failures");
+ puts("PASS: C5 actual init/start: 20 MHz, dual-band, disabled boot, restart, failures; read-only radio diagnostics, bounded country and independent query failures without changing startup");
 }
 """
 production = "\n".join(function(name) for name in
-                       ("configure_radio", "start_radio", "wifi_service_init", "wifi_service_start"))
+                       ("log_radio_diagnostics", "configure_radio", "start_radio", "wifi_service_init", "wifi_service_start"))
 with tempfile.TemporaryDirectory(prefix="hb-wifi-startup-") as temp:
     path = Path(temp)
     (path / "test.c").write_text(NOTICE + SHIM + production + TEST)

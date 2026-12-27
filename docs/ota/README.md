@@ -311,6 +311,11 @@ mixed pair. Releases must preserve protocol v2/transport 1 compatibility with
 the running partner; breaking paired protocol upgrades need a separate migration.
 P4 confirmation retains local assets/render health; C5 confirmation requires
 bridge health. Ordinary app-only updates do not repair bootloaders, assets or blank devices.
+The guarded PC updater additionally compares the assets compatibility contract
+embedded in the old and new application images and refuses to select a candidate
+when the source assets revision changed. SD/network app OTA packages still carry
+only an application image, so they must be used only with a matching assets
+revision; use the guarded full deployment when assets changed.
 Explicit network application/data migration uses the separate
 [recovery bootstrap and power/backup gates](../ota_migration/README.md); data
 shrinking and recovery-anchor moves remain unsupported.

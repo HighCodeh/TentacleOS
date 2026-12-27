@@ -84,28 +84,29 @@ def test_generation(idf, work):
     return out
 
 
-def test_filesystem(component, work):
-    headers = work / "headers"
-    (headers / "freertos").mkdir(parents=True)
+def ram_disk_headers(headers, *, encoding="UTF_8", dynamic_buffers=False):
+    (headers / "freertos").mkdir(parents=True, exist_ok=True)
     for name in ("FreeRTOS.h", "semphr.h"):
         (headers / "freertos" / name).write_text(C_NOTICE + "#pragma once\n")
-    (headers / "sdkconfig.h").write_text(C_NOTICE + r"""
+    (headers / "sdkconfig.h").write_text(C_NOTICE + f"""
 #define CONFIG_FATFS_USE_LABEL 1
 #define CONFIG_FATFS_USE_FASTSEEK 0
 #define CONFIG_FATFS_CODEPAGE 437
 #define CONFIG_FATFS_LFN_HEAP 1
 #define CONFIG_FATFS_MAX_LFN 255
-#define CONFIG_FATFS_API_ENCODING_UTF_8 1
+#define CONFIG_FATFS_API_ENCODING_{encoding} 1
 #define CONFIG_FATFS_VOLUME_COUNT 2
 #define CONFIG_WL_SECTOR_SIZE 512
 #define CONFIG_FATFS_PER_FILE_CACHE 1
 #define CONFIG_FATFS_FS_LOCK 0
 #define CONFIG_FATFS_TIMEOUT_MS 1000
-#define CONFIG_FATFS_USE_DYN_BUFFERS 0
+#define CONFIG_FATFS_USE_DYN_BUFFERS {int(dynamic_buffers)}
 #define portTICK_PERIOD_MS 1
 """)
-    harness = work / "filesystem.c"
-    harness.write_text(C_NOTICE + r"""
+
+
+def ram_disk_source():
+    return C_NOTICE + r"""
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -113,7 +114,6 @@ def test_filesystem(component, work):
 #include "diskio.h"
 #define SECTOR_BYTES 512U
 #define SECTOR_COUNT 131072U
-#define TEST_PATH "0:/Long directory name/arquivo-ação.txt"
 PARTITION VolToPart[FF_VOLUMES] = {{0, 0}, {1, 0}};
 static BYTE *s_disk;
 static UINT s_progress, s_cancel_at = 101;
@@ -152,6 +152,15 @@ void ff_mutex_delete(int volume) {(void)volume;}
 int ff_mutex_take(int volume) {(void)volume;return 1;}
 void ff_mutex_give(int volume) {(void)volume;}
 DWORD get_fattime(void) {return 0;}
+"""
+
+
+def test_filesystem(component, work):
+    headers = work / "headers"
+    ram_disk_headers(headers)
+    harness = work / "filesystem.c"
+    harness.write_text(ram_disk_source() + r"""
+#define TEST_PATH "0:/Long directory name/arquivo-ação.txt"
 int main(void) {
   assert(FF_FS_EXFAT == 1 && FF_USE_LABEL == 1 && sizeof(FSIZE_t) == 8);
   s_disk=calloc(SECTOR_COUNT,SECTOR_BYTES);assert(s_disk);

@@ -68,6 +68,11 @@ writes data, unmounts/remounts, reads, renames and deletes it under ASan/UBSan.
 Separate lifecycle tests inject allocation, format and remount failures into
 the patched VFS format functions. Generator checks cover source/patch tampering,
 missing files, version mismatch, repeat configuration and isolated builds.
+The [RFID service regression](../../tools/highboy/test_rfid_service.py) reuses
+the RAM disk with the P4 CP437 profile and dynamic buffers. It checks the
+application's directory handling, full-volume recovery and remounts on FAT16,
+FAT32 and exFAT. The test maps POSIX calls to FatFS and uses the pinned VFS
+flag and errno conversions. It does not exercise the target's full VFS layer.
 These tests do not access an SD card or establish physical card compatibility.
 
 For an SDK update, compare the new component with the pinned source, rebase the

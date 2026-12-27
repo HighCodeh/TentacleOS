@@ -77,16 +77,32 @@ WebUI unit tests and the SDK SDMMC regression before invoking IDF or compiling
 firmware. Any failing suite or missing dependency blocks compilation (nonzero
 exit); existing build artifacts are left untouched and must not be mistaken for
 a fresh build. Without `--test`, the existing build behavior is unchanged.
-Tests use the caller's Python/Node/native compiler environment; activate the test
-venv below first. UI/image tests additionally require `pypng`, `lz4`, `Pillow`
-and `numpy`. UI tests require the pinned LVGL dependency already resolved; a
-fresh checkout must prepare dependencies first. No test dependency is installed
-silently. Hardware acceptance, RF transmissions, device flashing and unregistered
+Tests automatically use the project's `.git/highboy-tools/tests` Python environment
+when prepared by setup; otherwise they validate the caller's Python environment
+(for example in CI). Node and native tools are resolved from PATH. UI/image tests additionally require `pypng`, `lz4`, `Pillow`
+and `numpy`. The UI suite uses the P4 managed copies of LVGL and cJSON.
+The [RFID UI test](../rfid/README.md#validation-and-delivery) uses cJSON
+to load the shipped palettes and simulated SD themes through the P4 loader.
+A fresh checkout must prepare dependencies first. The gate checks Python imports, native libraries through `pkg-config`, and build
+tools before starting suites. Homebrew library prefixes are exposed automatically
+without replacing explicit `PKG_CONFIG_PATH` entries. Missing dependencies stop
+the gate immediately and identify the Python interpreter in use. No test
+dependency is installed silently. Hardware acceptance, RF transmissions, device flashing and unregistered
 experimental/app scripts are not part of this offline gate.
 
 
 `tools/highboy/test.command` runs every registered group and returns nonzero if
-any group fails. Groups include compiled production code with SDK/HAL fixtures,
+any group fails. Each group prints its command before running and its exit status
+on failure. Some negative tests deliberately print path, allocation or I/O errors;
+the assertions and process exit status determine success, not the word "error".
+The full gate saves one log per suite in a unique temporary directory, prints
+PASS/FAIL for every suite at the end and repeats failed Host/UI group names.
+Live terminal output highlights RUN in cyan, PASS in green, failures in red and
+warnings in yellow. The per-suite logs stay plain text. Redirected output,
+`TERM=dumb` and a nonempty `NO_COLOR` disable colors. These colors describe test
+status; expected error messages inside negative tests do not become test failures.
+SDMMC runs last by design; a failure reported after it can originate in an earlier
+suite. Log-write failures also block the build. Groups include compiled production code with SDK/HAL fixtures,
 static contracts and JavaScript tests; this is not a hardware coverage percentage.
 The shared-scroll regression targets `ui_scroll.c`, not the removed custom menu
 scrollbar. Real LVGL layout checks remain separate in `test_ui_components.py`.
@@ -95,8 +111,110 @@ maintenance completion, OTA online snapshots and recorder buffer retirement.
 They exercise screen teardown and allocation failures with mocked services;
 passing them does not demonstrate hardware radio, audio or OTA operation.
 
+### Test temporary files
+
+The aggregate gate and the Host, UI, SDR and RTL-SDR shell runners use the shared
+`tools/highboy/test_workspace.py` lifecycle. Each outer invocation owns a unique
+directory beneath `/tmp`; nested shell runners reuse it. Its child processes
+receive `TMPDIR`, `TMP` and `TEMP` pointing to that directory, so Python
+`tempfile`, Node `os.tmpdir()` and their compiler subprocesses use the same
+temporary workspace. Shell tests pass an explicit template to `mktemp`, since
+macOS `mktemp -d` without a template can ignore the inherited `TMPDIR`.
+The caller's shell environment and canonical firmware build directories are not
+changed. Workspaces are removed on success, failure and handled interruption.
+
+| Host | Temporary root |
+| --- | --- |
+| Linux | `/tmp`, regardless of inherited `TMPDIR`, `TMP` or `TEMP`. |
+| macOS | `/tmp` (resolves to `/private/tmp`), instead of `/var/folders/.../T`. |
+| Windows | Run the Bash/POSIX toolchain inside WSL; its Linux `/tmp` is used. Native PowerShell, CMD, MSYS and Cygwin execution is not supported by this runner. |
+
+For an individual Python, Node or shell fixture, use the same helper rather than
+invoking the fixture directly with the OS's default temporary-file settings:
+
+```sh
+python3 tools/highboy/test_workspace.py -- python3 tools/sdmmc/test_sdmmc.py --idf "$IDF_PATH"
+python3 tools/highboy/test_workspace.py -- node --test tools/ci/test_commitlint.mjs
+```
+
+The helper executes the supplied command without changing its working directory,
+arguments or exit status. Optional `{workspace}` arguments expand to the owned
+directory. Explicit output/build paths still belong to the caller. CI uses the
+same helper for standalone tests, including the HLE host build; factory review
+outputs remain separate for artifact upload. It does not install dependencies.
+
+The aggregate retains small plain-text suite logs in a separate
+`/tmp/highboy-test-logs.*` directory and prints its location even when tests fail.
+These logs survive workspace cleanup for diagnosis. Meta-tests delete their own
+fake logs instead of accumulating empty directories. No runner sweeps unrelated
+or earlier runs' directories. The common-workspace regression checks Python,
+Node and shell paths, failure cleanup, nested ownership and unsupported-platform
+errors; UI lifecycle regressions also exercise signals, child processes and
+concurrent runs. Host-platform branches exercised with mocks are not native
+Windows/WSL acceptance evidence.
+
+### UI test temporary files
+
+The default `tools/highboy/test_ui.command` invocation (including through
+`tools/build.sh --test`) owns a unique `/tmp/highboy-ui.*` directory and removes
+it after success, failure or a handled interruption. `ui_test_workspace.py`
+uses the shared workspace lifecycle and adds selective render export. It creates
+Python's `TemporaryDirectory` beneath `/tmp`, regardless of
+the inherited `TMPDIR`, `TMP` or `TEMP`; on macOS `/tmp` resolves to `/private/tmp`
+instead of the per-user `/var/folders/.../T` location. The existing
+Bash/POSIX UI toolchain runs on macOS/Linux; use WSL on Windows. Native Windows
+execution of the complete UI toolchain is not claimed.
+
+To retain images for inspection without retaining the LVGL compiler objects:
+
+```sh
+bash tools/highboy/test_ui.command --renders /absolute/new-render-directory
+```
+
+The destination must not already exist. PNG, PPM, PGM and BMP renders and their
+license notices are copied with relative paths preserved, also when a test
+fails. Build/stub directories and symlinks are excluded. Export errors fail the
+command while still cleaning its temporary workspace. Suite text logs remain in
+the separate printed `highboy-test-logs.*` directory for failure diagnosis.
+
+An explicit positional host-build directory retains its existing behavior:
+`bash tools/highboy/test_ui.command /absolute/retained-host-build`. It is owned
+by the caller, can be reused and is never automatically deleted. For individual
+fixtures, use the same workspace helper and a `{workspace}` command argument;
+see the [visual validation procedure](../../.agents/skills/tentacleos-ui/references/visual-validation.md).
+
+On interruption the helper signals its isolated child process group, waits for
+termination and then removes only its own workspace. Concurrent runs use
+different directories. Nested helpers inherit a shorter shutdown grace period
+(half of their parent's budget), so the UI owner can stop its isolated child
+group and remove its workspace before the outer runner escalates to SIGKILL.
+The wait loop and final cleanup share one deadline; cleanup does not restart
+the grace period after an interruption. On macOS, if the group leader has
+already exited and the kernel returns a permission error during teardown,
+the helper checks for group disappearance once after 20 ms. It never repeats
+the failed signal. Only a confirmed missing group permits cleanup to continue.
+The workspace regressions cover SIGINT
+and SIGTERM with a nested owner configured for a longer local timeout and a
+child ignoring both signals. A forced kill of the helper itself, power loss or OS
+crash cannot execute cleanup. Using `/tmp` also makes leftovers eligible for
+the system's boot/temporary-file cleanup, but its policy depends on the OS and
+distribution configuration; the runner does not alter that policy. Previously
+accumulated directories are not swept or removed automatically. The registered
+`tools/ci/test_ui_workspace.py` regression uses fake suite commands to check
+cleanup, failure propagation, export boundaries, interruption and concurrent
+ownership without running firmware functions.
+
+### Test dependency environment
+
 Prepare a Python environment explicitly; the runner does not install packages or
-silently skip missing dependencies. On macOS with Homebrew:
+silently skip missing dependencies. `./tools/setup.sh --tests` installs the Python
+test requirements into `.git/highboy-tools/tests` (the shared Git directory in
+worktrees). It checks native libraries but does not install system packages.
+`./tools/build.sh --test` selects that environment automatically, even with another
+venv active. This only affects the test subprocess; it does not alter the calling
+shell or the firmware build’s IDF environment. No manual `source` is required. Port-selection tests isolate noninteractive input explicitly, so running
+from a real terminal never requires choosing a mocked serial port.
+On macOS with Homebrew:
 
 ```sh
 brew install libsodium openssl@3 pkg-config
@@ -106,7 +224,7 @@ python -m pip install -r tools/host_link/requirements.txt -r tools/dependencies/
 python -m pip install pypng lz4 Pillow numpy
 export PKG_CONFIG_PATH="$(brew --prefix libsodium)/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 PYTHONDONTWRITEBYTECODE=1 bash tools/highboy/test.command
-python3 tools/sdmmc/test_sdmmc.py --idf "$HOME/esp/v6.1/esp-idf"
+python3 tools/highboy/test_workspace.py -- python3 tools/sdmmc/test_sdmmc.py --idf "$HOME/esp/v6.1/esp-idf"
 ```
 
 The explicit pkg-config paths matter when MacPorts' `pkg-config` precedes
@@ -525,7 +643,11 @@ flashing immediately can make the C5 roll back during P4's preflight reads.
 Failure to restore the link stops the paired update.
 
 Application mode preserves the current app, bootloader, partition table and assets;
-it writes the inactive OTA slot and updates one selection sector only after verification. Full mode writes the generated bootloader, partition table, initial
+it writes the inactive OTA slot and updates one selection sector only after verification.
+Before writing, it compares the candidate's embedded assets compatibility contract
+with the installed app's contract. A missing or different contract stops the update
+and requires full mode, preventing a firmware/assets mismatch from being selected.
+Full mode writes the generated bootloader, partition table, initial
 OTA metadata, application to `ota_0`, and assets. It also clears the new coredump
 region. Existing assets/settings stored in that filesystem are replaced, and OTA
 selection resets to `ota_0`. It does not erase the entire chip or touch the other
@@ -614,8 +736,11 @@ These preflight reads are temporary, not a full-flash backup. The installed
 bootloader must match the build's header, load addresses and code/data (only
 the IDF boot descriptor compile timestamp is ignored), with rollback enabled in
 both generated configurations; otherwise use full mode to establish that contract.
-An unconfirmed, corrupt, or exhausted OTA selection is rejected. No assets
-filesystem is read or rewritten in application mode.
+An unconfirmed, corrupt, or exhausted OTA selection is rejected. The assets
+filesystem is not read or rewritten in application mode; compatibility is checked
+from the contract embedded in both application images. A source-assets change
+therefore requires a full update, while runtime configuration changes remain
+preserved.
 
 When the exact installed image is already available locally, application mode
 accepts `--current-app /absolute/path/installed.bin`. The updater still reads the

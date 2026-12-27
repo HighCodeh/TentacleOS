@@ -19,7 +19,7 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 | Component | Source / baseline | License and treatment |
 | --- | --- | --- |
-| Highboy hardware drivers and NMEA parser | High Code TentacleOS `f2848e37b1502b3c82f28ba5e9e6530bc37bea61` | GPL-3.0-or-later; source and notices preserved |
+| Highboy hardware drivers and NMEA parser | High Code TentacleOS `8e530dc99e48c88372d477961d87b8b71d7eb998` | GPL-3.0-or-later; source and notices preserved |
 | Passive alert classifier | Quartermaster-ESP `5b8e1c594c6fb70e0b9aedc6ba84db013ef76877` | GPL-3.0; original notices retained; adapted to the current Quartermaster reference |
 | Signature research | SquachWatch-CYD by skizzophrenic, based on SquachWatch by Talking Sasquach | Original research credits retained in the import |
 | Quartermaster behavioral reference | Valleytech Custom Solutions; Quartermaster 1.5.9 `e294de051a24bdd1b1630ee45eab9400db7c3398` | AP/BLE rules, vendor rows and default PCM; exact scope in ALERTS.md |

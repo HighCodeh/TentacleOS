@@ -17,8 +17,8 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # RFID session library
 
-The P4 service owns up to 16 tag records shared by native presentation and the
-Companion adapter. Tags last until reboot; no SD write or radio operation occurs.
+This compatibility P4 service owns up to 16 metadata records for the legacy
+Companion session library. Tags last until reboot; no SD write or radio operation occurs.
 The table resides in PSRAM and uses a static internal critical-section lock.
 Callers receive copies, never pointers into the table. Each successful addition
 gets a monotonic nonzero ID. Deletion uses that ID, so a stale row cannot delete
@@ -30,10 +30,12 @@ exhaustion fails without changing existing records. `rfid_store_snapshot` copies
 a coherent table and checks caller capacity; failed calls leave outputs alone.
 `rfid_store_delete` removes only an existing ID and clears the vacated slot.
 
-The RFID screen refreshes a PSRAM snapshot when opened and after successful
-mutations. Its read/manual Save and confirmed Delete use this service. It still
-reports that LF RF writing/emulation are unavailable. The Companion library uses the same service through authenticated P4 commands;
-see [the wire contract](../host_link/rf-commands.md).
+The native RFID screen and the new Companion workbench now use complete protocol
+records persisted on microSD through [Service/rfid](../rfid/README.md). This
+session store remains behind its existing wire IDs for older clients and the
+separately labelled compatibility library. No automatic migration is attempted:
+text UID/bit descriptions do not necessarily contain a complete protocol record.
+See [the wire contract](../host_link/rf-commands.md).
 
 Validation: `python3 tools/host_link/test_rfid_store.py` exercises the production
 service with host mutexes under ASan/UBSan: bounds, output preservation, normalized

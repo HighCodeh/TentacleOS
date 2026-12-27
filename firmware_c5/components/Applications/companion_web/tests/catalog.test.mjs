@@ -24,9 +24,9 @@ test('frequency choices match the canonical firmware catalog',()=>{
  assert.ok(frequencies.includes(315000000));assert.ok(frequencies.includes(433920000));
  assert.equal(presets.find(([id])=>id===2)[1],'AM650');
 });
-test('Lua/JS and BadUSB are separate categories; no combined radio tools',()=>{
+test('Lua/JS and HID are separate categories; no combined radio tools',()=>{
  assert.ok(navigation.some(([id,name])=>id==='scripts'&&name==='Scripts'));
- assert.ok(navigation.some(([id,name])=>id==='usb'&&name==='BadUSB'));
+ assert.ok(navigation.some(([id,name])=>id==='usb'&&name==='HID'));
  assert.ok(!navigation.some(([id])=>id==='radio'));
  for(const id of ['nfc','rfid','infrared','subghz','lora'])assert.ok(navigation.some(([value])=>value===id));
 });

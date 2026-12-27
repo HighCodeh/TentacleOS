@@ -23,7 +23,10 @@ Each release contains two separate application binaries built with ESP-IDF v6.1:
 use command protocol v2 and SPI transport revision 1. Updating P4 does not update C5.
 
 These files are for matching existing installations. They contain no bootloader,
-partition table, filesystem/assets image or security provisioning. They cannot
+partition table, filesystem/assets image or security provisioning. The guarded
+PC updater accepts an app-only update only when the candidate and installed app
+carry the same assets compatibility contract; otherwise it stops before writing
+and requires a full update. They cannot
 restore an erased device or migrate a different partition layout. The current
 P4 application slot is 0x600000 bytes; the C5 slot is 0x300000 bytes. Slot size
 alone does not establish installation compatibility. The earlier P4 layout with

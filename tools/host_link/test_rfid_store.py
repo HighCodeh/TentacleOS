@@ -115,5 +115,5 @@ with tempfile.TemporaryDirectory() as directory:
     for fixture in path.rglob("*"):
         if fixture.suffix in (".c", ".h"):
             fixture.write_text(notice + fixture.read_text())
-    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-pthread','-I',str(path),'-I',str(SERVICE/'include'),'-I',str(ROOT/'firmware_p4/components/Service/host_link/include'),str(SERVICE/'rfid_store.c'),str(ROOT/'firmware_p4/components/Service/host_link/host_link_rfid_store.c'),str(path/'test.c'),'-o',str(path/'test')],check=True)
-    subprocess.run([str(path/'test')],check=True)
+    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-pthread','-I',str(path),'-I',str(SERVICE/'include'),'-I',str(ROOT/'firmware_p4/components/Service/host_link/include'),str(SERVICE/'rfid_store.c'),str(ROOT/'firmware_p4/components/Service/host_link/host_link_rfid_store.c'),str(path/'test.c'),'-o',str(path/'test')],check=True,timeout=60)
+    subprocess.run([str(path/'test')],check=True,timeout=60)

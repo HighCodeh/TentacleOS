@@ -71,6 +71,9 @@ uint32_t session_manager_start_checked(spi_id_t op_id, session_stop_cb_t stop_cb
  */
 esp_err_t session_manager_stop(uint32_t session_id);
 
+/** Close the currently active session, if one exists. */
+esp_err_t session_manager_stop_active(void);
+
 /**
  * @brief Refresh the watchdog and update last-acked sequence.
  *

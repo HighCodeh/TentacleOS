@@ -33,17 +33,24 @@ typedef enum {
   WIFI_DEAUTHER_TYPE_INVALID_AUTH = 0,
   WIFI_DEAUTHER_TYPE_INACTIVITY,
   WIFI_DEAUTHER_TYPE_CLASS3,
+  WIFI_DEAUTHER_TYPE_AUTO,
   WIFI_DEAUTHER_TYPE_COUNT
 } wifi_deauther_frame_type_t;
 
-/** Single broadcast on the already-owned channel; returns the driver result. */
+/** Snapshot the persisted frame type before starting a channel-hopping capture. */
+void wifi_deauther_prepare_capture(void);
+
+/** Clear the frame-type snapshot after a channel-hopping capture stops. */
+void wifi_deauther_finish_capture(void);
+
+/** Send a three-frame broadcast batch on the already-owned channel. */
 esp_err_t wifi_deauther_send_capture_frame(const uint8_t *bssid, uint8_t channel);
 
 /**
  * @brief Send a single deauthentication frame to the AP itself.
  *
  * @param ap_record  Target AP information.
- * @param type       Deauth reason code variant.
+ * @param type       Legacy hint; the persisted Wi-Fi preference is authoritative.
  */
 void wifi_deauther_send_deauth_frame(const wifi_ap_record_t *ap_record,
                                      wifi_deauther_frame_type_t type);
@@ -52,7 +59,7 @@ void wifi_deauther_send_deauth_frame(const wifi_ap_record_t *ap_record,
  * @brief Send a broadcast deauthentication frame on behalf of the AP.
  *
  * @param ap_record  Target AP information.
- * @param type       Deauth reason code variant.
+ * @param type       Legacy hint; the persisted Wi-Fi preference is authoritative.
  */
 void wifi_deauther_send_broadcast_deauth(const wifi_ap_record_t *ap_record,
                                          wifi_deauther_frame_type_t type);
@@ -76,7 +83,7 @@ void wifi_deauther_send_association_request(const wifi_ap_record_t *ap_record);
  * @brief Start a continuous deauthentication attack.
  *
  * @param ap_record     Target AP information.
- * @param type          Deauth reason code variant.
+ * @param type          Legacy hint; the persisted Wi-Fi preference is authoritative.
  * @param is_broadcast  If true, send broadcast frames; otherwise target the AP.
  * @return true on success, false on failure.
  */
@@ -89,7 +96,7 @@ bool wifi_deauther_start(const wifi_ap_record_t *ap_record,
  *
  * @param ap_record   Target AP information.
  * @param client_mac  MAC address of the client to deauthenticate (6 bytes).
- * @param type        Deauth reason code variant.
+ * @param type        Legacy hint; the persisted Wi-Fi preference is authoritative.
  * @return true on success, false on failure.
  */
 bool wifi_deauther_start_targeted(const wifi_ap_record_t *ap_record,

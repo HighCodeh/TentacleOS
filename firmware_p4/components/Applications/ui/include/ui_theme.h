@@ -33,6 +33,7 @@ typedef struct {
   lv_color_t bg_item_top;
   lv_color_t bg_item_bot;
   lv_color_t border_accent;
+  lv_color_t border_selected;
   lv_color_t border_interface;
   lv_color_t border_inactive;
   lv_color_t icon_info;

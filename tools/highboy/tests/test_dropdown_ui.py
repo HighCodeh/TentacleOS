@@ -218,7 +218,7 @@ test.write_text(NOTICE + code)
 command = ["cc", "-std=gnu11", "-g", "-fsanitize=undefined,bounds", "-fno-sanitize-recover=all",
            "-DLV_CONF_INCLUDE_SIMPLE", "-DLV_KCONFIG_IGNORE", "-I" + str(WORK), "-I" + str(BASE)]
 for folder in (UI / "components/dropdown/include", UI / "components/notify/include",
-               SERVICE / "connection_settings/include", SERVICE / "storage_api/include",
+               ROOT / "common/metadata", SERVICE / "connection_settings/include", SERVICE / "storage_api/include",
                SERVICE / "storage_vfs/include",
                ROOT / "firmware_p4/managed_components/lvgl__lvgl"):
     command += ["-I" + str(folder)]

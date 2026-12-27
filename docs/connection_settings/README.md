@@ -30,7 +30,7 @@ response, validates its size and flags, and expires observations after three
 seconds. Failed queries invalidate the observation immediately. UI getters never
 perform SPI calls. Bluetooth is considered on while its host/controller remains
 initialized, even when not ready for operations. Progress, apply failures and save failures appear as notifications.
-BACK saves edits automatically and waits for completion; failures leave the draft open for retry. Programmatic navigation can detach the panel while a queued request finishes.
+BACK saves radio/AP/BLE edits automatically and waits for completion; failures leave the draft open for retry. Programmatic navigation can detach the panel while a queued request finishes.
 
 ## Deferred hotspot preferences
 
@@ -51,10 +51,10 @@ cover overlap, unchanged radio calls/state, failed writes and later publication.
 
 | Menu | Settings |
 | --- | --- |
-| Wi-Fi | Radio on/off; network name (1–32 bytes); hotspot password (empty for open, otherwise 8–63 bytes); maximum 1–8 clients |
+| Wi-Fi | Radio on/off; network name (1–32 bytes); hotspot password (empty for open, otherwise 8–63 bytes); maximum 1–8 clients; gateway; country/region |
 | Bluetooth | Radio on/off; device name (1–29 bytes); maximum 1–3 clients; Visible advertising on/off |
 
-Names and settings remain drafts until **BACK** saves and exits. The Radio row shows
+Names and AP/BLE settings remain drafts until **BACK** saves and exits. The Radio row shows
 the confirmed C5 state; an unapplied change is explicitly shown in the status
 row as `Off after saving` or `On after saving`. With no edits, application-driven radio changes
 are reflected automatically. The quick switch toggles the confirmed runtime state
@@ -76,6 +76,41 @@ pairing behavior; it uses the configured device name. Dedicated application
 profiles retain their own connection/security policies. No Bluetooth PIN option
 or pairing-policy change is introduced. The 29-byte name fits in the legacy
 scan-response packet including its AD header.
+
+## Wi-Fi region
+
+**Settings → Connections → Wi-Fi → Region** reads the actual C5 country. The
+same screen exposes **Deauth type**; the selected value is persisted with the
+Wi-Fi configuration and is used by every deauthentication entry point.
+LEFT/RIGHT cycles the 45 ESP-IDF v6.1 entries; the footer shows the country name.
+**OK** applies the selection; **BACK** first cancels an unapplied region draft.
+This explicit apply is independent of the existing BACK-to-save AP settings.
+A missing/stale C5 observation displays Unavailable and disables region edits.
+
+The shared settings worker copies the requested country, confirms SDK readback,
+and reports progress, success or error. Its cache expires after three seconds;
+a generation check prevents an older query from replacing a pending/new result.
+Closing the screen does not cancel a mutation already sent to C5. Reopen to read
+the confirmed country; an uncertain result is never replayed automatically.
+
+C5 uses the validated country-code API and persists the selection in SDK NVS
+with automatic country adoption disabled. P4 SD settings/config sync do not
+replace it. Startup preserves the installed country; no country is hardcoded.
+The SDK country determines available channels, while operation-specific and
+DFS restrictions remain in force. `01` means World safe, not all channels.
+
+Changing region returns busy during an active scan/session, promiscuous capture,
+channel hopping, temporary hotspot ownership or an associated station uplink.
+An active radio must use a 20 MHz channel from 1–11 so a country change cannot
+strand the existing AP on a disallowed channel. Stop the conflicting operation
+or disable Wi-Fi first. SDK/readback failure attempts to restore the previous
+country; an unconfirmed change reports failure and requires a fresh query.
+
+The Companion Wi-Fi panel has the same region editor over embedded WebUI, BLE
+and USB. It reads the catalog from C5 and displays confirmed channel availability.
+Closing/disconnecting ignores late replies and drains pending work before the
+interactive gate is released. UART provides `wifi region`, `wifi region list`
+and `wifi region BR`. See the [wire contract](../host_link/wifi-commands.md#wi-fi-region-0x680x6a).
 
 ## Ownership and failures
 
@@ -146,6 +181,12 @@ production adapter with service doubles.
 
 Host regressions (not hardware qualification):
 
+- `tools/highboy/tests/test_wifi_region.py`: real SDK-facing service, SPI handler,
+  P4 decoder and UART routing with explicit SDK/transport fakes; catalog bounds,
+  busy states, malformed replies, partial failure/readback and rollback.
+- `companion_web/tests/wifi_region*.test.mjs`: catalog/response decoding, single
+  mutation, failed confirmation, close/disconnect and delayed completion.
+
 - `python3 tools/bluetooth/test_connection_settings.py`: request allocation/task
   failures, overlap, radio errors, SD-save errors, on/off and visibility behavior.
 - `python3 tools/bluetooth/test_connection_backend.py`: C5 live AP changes,
@@ -161,9 +202,15 @@ Host regressions (not hardware qualification):
   during application, modal input and layout in both orientations. Reopening
   recalculates panel spacing for the current orientation.
 
+The region selector has passed the targeted service, UART, SPI, browser and
+native LVGL fixtures; inspected renders cover both orientations and themes.
+These tests use SDK/transport fakes. The complete firmware build/test gate and
+physical region application/reboot validation remain pending for this change;
+no new image has been flashed for the selector.
+
 Initial deployment of connection settings requires both P4 and C5 applications.
 Restoring the quick-panel controls only updates P4 when that C5 backend is already
-installed. No new assets or wire-format changes are required. Hardware validation
+installed. The region selector requires both updated applications and the rebuilt browser bundle embedded in the C5 application; no SD assets are required. Hardware validation
 remains necessary for on/off across reboot,
 real AP connections with the new password/client limit, BLE visibility and HID
 pairing, and a failed/retried operation over the physical SPI bridge.

@@ -13,6 +13,9 @@
 // You should have received a copy of the GNU General Public License
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
+// Portions adapted from Momentum firmware contributors (GPLv3) on 2026-09-01.
+// See docs/SubGhz/codecs.md#credits and protocols/codecs/LICENSE in the SubGhz application.
+
 #ifndef SUBGHZ_KEELOQ_H
 #define SUBGHZ_KEELOQ_H
 
@@ -59,11 +62,11 @@ typedef struct {
 
 /** @brief A decoded / to-be-encoded HCS301 transmission. */
 typedef struct {
-  uint32_t serial;   ///< 28-bit device serial
-  uint8_t button;    ///< 4-bit button code
-  uint16_t counter;  ///< 16-bit sync counter
-  char mfname[28];   ///< matched manufacturer name, "" if not identified
-  bool decrypted;    ///< true if a key produced a valid frame
+  uint32_t serial;  ///< 28-bit device serial
+  uint8_t button;   ///< 4-bit button code
+  uint16_t counter; ///< 16-bit sync counter
+  char mfname[28];  ///< matched manufacturer name, "" if not identified
+  bool decrypted;   ///< true if a key produced a valid frame
 } keeloq_result_t;
 
 /** @brief KeeLoq block cipher (Microchip, 528 rounds). Encrypt is its own
@@ -111,7 +114,9 @@ size_t subghz_keeloq_encode(uint32_t serial,
 
 /** @brief Demodulate an HCS301 pulse train back to the fixed part + hop.
  *  @return true if a 64-bit frame was recovered. */
-bool subghz_keeloq_pwm_decode(const int32_t *pulses, size_t count, uint32_t *out_fix,
+bool subghz_keeloq_pwm_decode(const int32_t *pulses,
+                              size_t count,
+                              uint32_t *out_fix,
                               uint32_t *out_hop);
 
 /** @brief Round-trip self-test (crypto + frame + PWM + identify). Needs the

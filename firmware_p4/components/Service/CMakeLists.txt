@@ -25,6 +25,28 @@ configure_file("${VERSION_META_DIR}/ota_version.h.in"
                "${GENERATED_VERSION_DIR}/ota_version.h" @ONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VERSION_INFO_FILE}")
 
+if(NOT PYTHON)
+  find_program(PYTHON NAMES python3 python REQUIRED)
+endif()
+set(ASSETS_CONTRACT_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../../../tools/highboy/assets_contract.py")
+set(ASSETS_CONTRACT_HEADER "${GENERATED_VERSION_DIR}/assets_contract.h")
+set(ASSETS_CONTRACT_ARGS
+    --header "${ASSETS_CONTRACT_HEADER}"
+    "${CMAKE_CURRENT_LIST_DIR}/../../assets")
+if(CMAKE_HOST_WIN32)
+  list(APPEND ASSETS_CONTRACT_ARGS --extra
+       "${CMAKE_CURRENT_LIST_DIR}/../../../tools/png_to_bin/png_conversor_to_bin.ps1")
+else()
+  list(APPEND ASSETS_CONTRACT_ARGS --extra
+       "${CMAKE_CURRENT_LIST_DIR}/../../../tools/png_to_bin/png_conversor_to_bin.sh")
+endif()
+execute_process(
+  COMMAND "${PYTHON}" "${ASSETS_CONTRACT_SCRIPT}" ${ASSETS_CONTRACT_ARGS}
+  RESULT_VARIABLE ASSETS_CONTRACT_RESULT)
+if(NOT ASSETS_CONTRACT_RESULT EQUAL 0)
+  message(FATAL_ERROR "Could not generate the High Boy assets contract")
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/app_runtime/trust_keys.cmake")
 
 file(GLOB_RECURSE SD_CARD_SERVICE_SRCS "sd_card/*.c")
@@ -58,13 +80,58 @@ set(SCRIPT_ENGINE_SRCS
     "script_engine/script_engine.c" "script_engine/script_bindings.c"
     ${SCRIPT_LUA_SRCS} ${SCRIPT_JS_SRCS})
 
+include("${CMAKE_CURRENT_LIST_DIR}/authenticator/sources.cmake")
+
 idf_component_register(SRCS
+  "authenticator/auth_crypto.c"
+  "authenticator/auth_otp.c"
+  "authenticator/auth_vault.c"
+  "authenticator/auth_accounts.c"
+  "authenticator/auth_fido.c"
+  "authenticator/auth_service.c"
+  ${AUTH_UPSTREAM_SOURCES}
   "nfc_emv/nfc_emv_service.c"
   "nfc_config/nfc_config_service.c"
   "nfc_profile/nfc_profile.c"
   "nfc_profile/nfc_profile_catalog.c"
   "nfc_p2p/nfc_p2p_service.c"
   "rfid_store/rfid_store.c"
+  "rfid/rfid_reader.c"
+  "rfid/rfid_em4100.c"
+  "rfid/rfid_bits.c"
+  "rfid/rfid_modem.c"
+  "rfid/rfid_protocol.c"
+  "rfid/rfid_program.c"
+  "rfid/rfid_config.c"
+  "rfid/rfid_timing.c"
+  "rfid/rfid_text.c"
+  "rfid/rfid_file.c"
+  "rfid/rfid_favorites.c"
+  "rfid/rfid_service.c"
+  "rfid/protocols/rfid_awid.c"
+  "rfid/protocols/rfid_electra.c"
+  "rfid/protocols/rfid_em4100.c"
+  "rfid/protocols/rfid_fdx_a.c"
+  "rfid/protocols/rfid_fdx_b.c"
+  "rfid/protocols/rfid_gallagher.c"
+  "rfid/protocols/rfid_gproxii.c"
+  "rfid/protocols/rfid_h10301.c"
+  "rfid/protocols/rfid_hid_ex_generic.c"
+  "rfid/protocols/rfid_hid_generic.c"
+  "rfid/protocols/rfid_idteck.c"
+  "rfid/protocols/rfid_indala224.c"
+  "rfid/protocols/rfid_indala26.c"
+  "rfid/protocols/rfid_insta_fob.c"
+  "rfid/protocols/rfid_io_prox_xsf.c"
+  "rfid/protocols/rfid_jablotron.c"
+  "rfid/protocols/rfid_keri.c"
+  "rfid/protocols/rfid_nexwatch.c"
+  "rfid/protocols/rfid_noralsy.c"
+  "rfid/protocols/rfid_pac_stanley.c"
+  "rfid/protocols/rfid_paradox.c"
+  "rfid/protocols/rfid_pyramid.c"
+  "rfid/protocols/rfid_securakey.c"
+  "rfid/protocols/rfid_viking.c"
   "media_player/media_player.c"
   "media_player/speaker_catalog.c"
   "media_player/audio_spectrum_math.c"
@@ -115,6 +182,7 @@ idf_component_register(SRCS
   "boot_sound/boot_sound.c"
   "muse/hb_muse_p4_service.c"
   "sys_time/sys_time.c"
+  "sys_time/time_sync.c"
   "power_manager/power_manager.c"
   "power_manager/power_sleep.c"
   "power_manager/power_manager_usb.c"
@@ -163,9 +231,14 @@ idf_component_register(SRCS
   "ota/ota_service.c"
   "ota/ota_online.c"
 
+  PRIV_INCLUDE_DIRS ${AUTH_UPSTREAM_INCLUDES}
+    "rfid"
   INCLUDE_DIRS
     "quartermaster/include"
+  "${VERSION_META_DIR}"
+    "authenticator/include"
     "rfid_store/include"
+    "rfid/include"
     "media_player/include"
   "subghz_capture/include"
   "wallpaper/include"

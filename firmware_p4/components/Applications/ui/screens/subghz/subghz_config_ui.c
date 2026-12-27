@@ -237,7 +237,6 @@ static void input(const input_event_t *event, void *ctx) {
 static void create_frequency_dial(void) {
   lv_obj_t *card = menu_component_add_item(&s_menu, NULL, "");
   lv_obj_clean(card);
-  s_menu.sel_dots[FIELD_FREQUENCY] = NULL;
   lv_obj_set_layout(card, LV_LAYOUT_NONE);
   lv_obj_set_style_pad_all(card, DIAL_PAD, 0);
   lv_obj_set_height(card,

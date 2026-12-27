@@ -43,11 +43,14 @@ import {StorageSummary} from './storage_summary.mjs';
 import {showStorageTest} from './storage_test.mjs';
 import {showStorageInfo} from './storage_info.mjs';
 import {showClock} from './clock_settings.mjs';
+import {showAuthenticator} from './authenticator.mjs';
 import {showVideoInfo} from './video_info.mjs';
 import {showPlayerVolume} from './player_volume.mjs';
 import {adjacentTrack,switchTrack} from './player_queue.mjs';
 import {pickMusicLibrary} from './music_library.mjs';
 import {PlayerSequence} from './player_sequence.mjs';
+import { showRfidNative } from './rfid_native_dialog.mjs';
+import { rfidFileListHint, rfidFileRequest } from './rfid_native.mjs';
 import { encodeTagRecord, parseTagLibrary, encodeTagID } from './rfid_library.mjs';
 import { parseTag, parseAntennaStatus, renderTag } from './rf_tags.mjs';
 import {parseIdentifiedNFC,showNFCIdentificationSave} from './nfc_identified.mjs';
@@ -77,6 +80,7 @@ import { showPortArchives } from './port_archive_dialog.mjs';
 import { showGpio } from './gpio_dialog.mjs';
 import { showHeaderSpi } from './header_spi_dialog.mjs';
 import { showHotspotSettings } from './hotspot_dialog.mjs';
+import { showWiFiRegion } from './wifi_region_dialog.mjs';
 import { showEthernetSharing } from './ethernet_dialog.mjs';
 import { showWallpaper } from './wallpaper_dialog.mjs';
 import { parseSubGHzConfig, encodeSubGHzFrequency, encodeSubGHzThreshold, subGHzFieldText } from './subghz_config.mjs';
@@ -157,9 +161,9 @@ function render(){
   loraPositionEditor?.dispose();loraPositionEditor=null;
   meshcorePositionEditor?.dispose();meshcorePositionEditor=null;
   const current=navigation.find(([id])=>id===page);
-  $('#page-title').textContent=current?.[1]||(page==='update'?'Firmware update':'Highboy');
-  $('#page-subtitle').textContent=page==='home'?'Overview and quick actions':'Control your device from one place';
-  for(const button of document.querySelectorAll('nav button'))button.classList.toggle('selected',button.dataset.page===page);
+  $('#page-title').textContent=current?.[1]||(page==='update'?'Firmware update':page==='badusb'?'BadUSB':'Highboy');
+  $('#page-subtitle').textContent=page==='home'?'Overview and quick actions':page==='badusb'?'HID / BadUSB':'Control your device from one place';
+  for(const button of document.querySelectorAll('nav button'))button.classList.toggle('selected',button.dataset.page===(page==='badusb'?'usb':page));
   const content=$('#content');
   if(page==='home'){
     content.innerHTML=`<div class="cards">${[['wifi','Wi-Fi','wifi-state','Radio state from C5'],['bluetooth','Bluetooth','ble-state','Radio state from C5'],['radio','Device','device-state','Authenticated Companion'],['folder','Storage','storage-state','Waiting for a card query']].map(([glyph,title,id,caption])=>`<section class="card">${icon(glyph)}<h3>${title}</h3><strong id="${id}">—</strong><small${id==='storage-state'?' id="storage-detail"':''}>${caption}</small>${id==='storage-state'?'<progress id="storage-usage" max="100" value="0" hidden aria-label="microSD space used"></progress>':''}</section>`).join('')}</div><div class="grid">${panel('Quick actions','Your most-used tools, a click away',`<div class="actions">${action('wifi','wifi','Wi-Fi tools')}${action('bluetooth','bluetooth','Bluetooth')}${action('radio','subghz','Sub-GHz')}${action('folder','folder','File manager')}${action('screen','screen','Remote screen')}${action('terminal','terminal','Terminal')}</div>`)}${panel('Recent activity','Events from this browser session','<ul class="activity" id="activity"></ul>')}${panel('Device information','Live firmware information','<dl class="details"><div><dt>P4 firmware</dt><dd id="p4-version">—</dd></div><div><dt>C5 firmware</dt><dd id="c5-version">—</dd></div><div><dt>Connection</dt><dd id="detail-connection">—</dd></div><div><dt>Battery</dt><dd id="detail-battery">—</dd></div></dl>')}${panel('Make it yours','Manage your Highboy',`<div class="actions">${action('settings','settings','Settings')}${action('update','update','Firmware')}${action('folder','folder','Saved captures')}</div>`)}</div>`;
@@ -171,7 +175,8 @@ function render(){
   else if(page==='wifi'||page==='bluetooth')renderRadioScan();
   else if(page==='screen')renderScreen();
   else if(['nfc','rfid','infrared','subghz'].includes(page))renderRadioTools();
-  else if(page==='usb')renderBadUSB();
+  else if(page==='usb')renderHID();
+  else if(page==='badusb')renderBadUSB();
   else if(page==='scripts')renderScripts();
   else if(page==='player')renderPlayer();
   else if(page==='gpio')renderGpio();
@@ -209,7 +214,7 @@ async function refresh(){
     if(page==='home')await storageSummary.refresh();
     if(!current())return;
     if(page==='update')await readUpdate();
-    if(page==='usb')await readScriptStatus();
+    if(page==='badusb')await readScriptStatus();
     if(page==='scripts')await readLuaStatus(true);
     if(page==='player')await readPlayerStatus();
     if(page==='dev'){await readDiagnostics();if(page==='dev')await readDeveloperBattery();}
@@ -362,7 +367,17 @@ async function loadFiles(){
   const writable=folder==='/sdcard'||folder.startsWith('/sdcard/');
   for(const id of ['#file-upload','#file-mkdir']){const control=$(id);if(control)control.disabled=!writable;}
   const access=$('#file-access');if(access)access.textContent=writable?'MicroSD · read and write':'Internal assets · read-only';
-  const {entries,hasMore}=await listPageInfo(link,folder,offset);
+  let entries,hasMore;
+  try{({entries,hasMore}=await listPageInfo(link,folder,offset));}
+  catch(error){
+    if(!current())return;
+    const hint=rfidFileListHint(folder,error);
+    if(!hint)throw error;
+    target.className='empty';target.textContent=hint;
+    $('#file-previous').disabled=!filePages.length;
+    $('#file-next').disabled=true;$('#file-next').onclick=null;
+    throw Object.assign(new Error(hint,{cause:error}),{deviceStatus:error.deviceStatus});
+  }
   if(!current())return;
   const table=document.createElement('table');table.className='file-list';table.innerHTML='<thead><tr><th>Name</th><th>Size</th><th>Action</th></tr></thead>';
   const body=document.createElement('tbody');table.append(body);
@@ -375,8 +390,19 @@ async function loadFiles(){
       if(!current())return;
       const url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download=name;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);record(`Downloaded ${name}`);
     });};
+    const rfid=!directory&&/\.(rfid|raw)$/i.test(name)&&rfidFileRequest(folder,name);
+    if(rfid){
+      const inspect=document.createElement('button');
+      inspect.textContent=rfid.operation==='rawAnalyze'?'RAW statistics':'RFID info';
+      inspect.onclick=()=>act(async()=>{
+        if(!current()||target.firstElementChild!==table)return;
+        await showRfidNative(link,{directory:folder,name});
+        if(current()&&target.firstElementChild===table)inspect.focus({preventScroll:true});
+      });
+      actions.append(inspect);
+    }
     const media=/\.(jpe?g|png|gif|mp3|wav|mp4|m4v|mov)$/i.test(name);
-    const binary=media||name.startsWith('._')||/\.(pcap|pcapng|cap|bin|hb|elf|wad|gb|gbc|zip|gz|7z|pdf|ttf|otf)$/i.test(name);
+    const binary=media||rfid?.operation==='rawAnalyze'||name.startsWith('._')||/\.(pcap|pcapng|cap|bin|hb|elf|wad|gb|gbc|zip|gz|7z|pdf|ttf|otf)$/i.test(name);
     if(writable && !directory && !binary && size<=65536){
       const edit=document.createElement('button');edit.textContent='Edit text';
       edit.onclick=()=>act(async()=>{
@@ -650,11 +676,22 @@ async function readBattery(){
   ['Reading age',data.age===0xffffffff?'Unknown':`${(data.age/1000).toFixed(1)} s${data.valid?'':' · unavailable / stale'}`]];
  list.replaceChildren();for(const [label,value] of rows){const row=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;row.append(dt,dd);list.append(row);}
 }
+function renderHID(){
+  $('#content').innerHTML=panel('HID','Input devices',`<div class="actions">${action('usb','badusb','BadUSB')}<button id="authenticator-open">Authentication</button></div>`);
+  const epoch=connectionEpoch,button=$('#authenticator-open');
+  const current=()=>link.connected&&connectionEpoch===epoch&&$('#authenticator-open')===button;
+  button.onclick=()=>runInteractive(async()=>{
+    while(current()){
+      if(await showAuthenticator(link)!=='time'||!current())return;
+      await showClock(link);
+    }
+  });
+}
 function renderBadUSB(){
   let selectedFile=null;
-  $('#content').innerHTML=panel('BadUSB / Bluetooth HID','Run an existing DuckyScript from your Highboy',`<form id="script-form" class="form"><label>DuckyScript<input id="script-path" readonly placeholder="Choose a file from Highboy"></label><div class="toolbar"><button type="button" id="badusb-pick">Browse scripts</button><button type="button" id="badusb-review" disabled>Review script</button></div><label>Output<select id="script-output"><option value="0">USB HID</option><option value="1">Bluetooth HID</option></select></label><label>Keyboard layout<select id="script-layout">${keyboardLayouts.map(([id,name])=>`<option value="${id}">${name}</option>`).join('')}</select></label><p class="muted">The script types on the computer paired or connected to Highboy. Review the selected script here before running it.</p><div class="toolbar"><button class="primary" type="submit">Run script</button><button type="button" id="script-stop">Stop script</button><button type="button" id="script-refresh">Refresh status</button><button type="button" id="mouse-open">Remote mouse</button></div><p id="script-status" role="status">Ready</p></form>`);
+  $('#content').innerHTML=panel('BadUSB','Run an existing DuckyScript from your Highboy',`<div class="toolbar"><button data-page="usb">← HID</button></div><form id="script-form" class="form"><label>DuckyScript<input id="script-path" readonly placeholder="Choose a file from Highboy"></label><div class="toolbar"><button type="button" id="badusb-pick">Browse scripts</button><button type="button" id="badusb-review" disabled>Review script</button></div><label>Output<select id="script-output"><option value="0">USB HID</option><option value="1">Bluetooth HID</option></select></label><label>Keyboard layout<select id="script-layout">${keyboardLayouts.map(([id,name])=>`<option value="${id}">${name}</option>`).join('')}</select></label><p class="muted">The script types on the computer paired or connected to Highboy. Review the selected script here before running it.</p><div class="toolbar"><button class="primary" type="submit">Run script</button><button type="button" id="script-stop">Stop script</button><button type="button" id="script-refresh">Refresh status</button><button type="button" id="mouse-open">Remote mouse</button></div><p id="script-status" role="status">Ready</p></form>`);
   const form=$('#script-form'),epoch=connectionEpoch;
-  const current=()=>link.connected&&connectionEpoch===epoch&&page==='usb'&&$('#script-form')===form;
+  const current=()=>link.connected&&connectionEpoch===epoch&&page==='badusb'&&$('#script-form')===form;
   $('#badusb-pick').onclick=()=>run(async()=>{if(!current())return;const file=await pickFile(link,{title:'Choose DuckyScript',root:'/sdcard',extensions:['.txt'],sources:[{root:'/sdcard',label:'microSD'},{root:'/assets/storage/bad_usb_scripts',label:'Built-in scripts'}]});if(file&&current()){selectedFile=file;$('#script-path').value=file.path;$('#badusb-review').disabled=false;}});
   $('#badusb-review').onclick=()=>run(async()=>{if(current()&&selectedFile)await previewTextFile(link,selectedFile);});
   $('#script-form').onsubmit=event=>{event.preventDefault();void run(async()=>{
@@ -671,7 +708,7 @@ function renderBadUSB(){
 }
 async function readScriptStatus(){
   const status=$('#script-status'),form=$('#script-form'),epoch=connectionEpoch;
-  const current=()=>link.connected&&page==='usb'&&connectionEpoch===epoch&&$('#script-status')===status&&$('#script-form')===form;
+  const current=()=>link.connected&&page==='badusb'&&connectionEpoch===epoch&&$('#script-status')===status&&$('#script-form')===form;
   if(!status||!form||!current())return;
   let data;try{data=await link.command(12,0x12);}catch(error){if(current())throw error;return;}
   if(!current())return;
@@ -752,7 +789,7 @@ function renderRadioTools(){
     let capturedTag=null;
     $('#radio-stop').hidden=true;
     $('#capture-detail').insertAdjacentHTML('beforeend','<div id="tag-details"></div>');
-    document.querySelector('.tool-controls').insertAdjacentHTML('beforeend',panel('Shared antenna','NFC and LF RFID use the same antenna','<div class="toolbar"><button id="rf-status">Check status</button><button id="rf-recover">Retry cleanup</button></div><p id="rf-state" role="status">Field ownership follows the active NFC or RFID operation.</p>'));
+    document.querySelector('.tool-controls').insertAdjacentHTML('beforeend',panel('RF frontend','NFC and LF RFID use separate coils. Only one can run at a time.','<div class="toolbar"><button id="rf-status">Check status</button><button id="rf-recover">Retry cleanup</button></div><p id="rf-state" role="status">Field ownership follows the active NFC or RFID operation.</p>'));
     if(page==='nfc'){
       document.querySelector('.tool-controls').insertAdjacentHTML('beforeend',panel('NFC configuration','RF field, poll timing and hardware diagnostics','<button id="nfc-config">Configure NFC</button>'));
       $('#nfc-config').onclick=()=>runInteractive(()=>showNfcConfig(link));
@@ -775,12 +812,15 @@ function renderRadioTools(){
       $('#nfc-library').onclick=()=>runInteractive(()=>showNFCLibrary(link));
       $('#nfc-archives').onclick=()=>runInteractive(async()=>{const file=await pickFile(link,{title:'Choose an NFC capture',root:'/sdcard/nfc/dumps',extensions:['.nfc']});if(file)await showNFCArchive(link,file);});
     }
-    if(page==='rfid')$('#rf-state').insertAdjacentHTML('afterend','<p class="notice">EM4100 / EM4102 identification. LF writing and emulation are not implemented in this firmware.</p>');
+    if(page==='rfid'){
+      document.querySelector('.tool-controls').insertAdjacentHTML('afterbegin',panel('LF RFID workbench','Native protocol catalog · read, emulate, write and microSD files','<button class="primary" id="rfid-native">Open RFID workbench</button>'));
+      $('#rfid-native').onclick=()=>runInteractive(()=>showRfidNative(link));
+    }
     const rfState=$('#rf-state'),rfEpoch=connectionEpoch,rfPage=page;
     const rfCurrent=()=>link.connected&&connectionEpoch===rfEpoch&&page===rfPage&&$('#rf-state')===rfState;
     const status=async()=>{if(!rfCurrent())return;const data=await link.command(category,3);if(!rfCurrent())return;const result=parseAntennaStatus(data);rfState.textContent=`${result.stage} · ${result.pending?'Cleanup pending; retry cleanup before another read':'No cleanup pending'}`;};
     if(category===0x13){
-      document.querySelector('.tool-controls').insertAdjacentHTML('beforeend',panel('Session library','Shared with the RFID screen · cleared at reboot','<div class="form"><label>Tag name<input id="rfid-name" maxlength="23" placeholder="My tag"></label><button id="rfid-save-read" disabled>Save captured tag</button><label>Protocol<select id="rfid-proto"><option>EM4100</option><option>HIDProx</option><option>Indala</option><option>T5577</option></select></label><label>Manual identifier<input id="rfid-uid" maxlength="23" placeholder="Hexadecimal identifier"></label><label>Format<select id="rfid-bits"><option>44-bit</option><option selected>64-bit</option><option>128-bit</option></select></label><button id="rfid-add">Add manual tag</button><button id="rfid-refresh">Refresh library</button><div id="rfid-library" class="actions"></div><p id="rfid-library-state" role="status">Refresh to read tags from Highboy.</p></div>'));
+      document.querySelector('.tool-controls').insertAdjacentHTML('beforeend',panel('Legacy session library','Compatibility records · cleared at reboot; use the workbench for microSD files','<div class="form"><label>Tag name<input id="rfid-name" maxlength="23" placeholder="My tag"></label><button id="rfid-save-read" disabled>Save captured tag</button><label>Protocol<select id="rfid-proto"><option>EM4100</option><option>HIDProx</option><option>Indala</option><option>T5577</option></select></label><label>Manual identifier<input id="rfid-uid" maxlength="23" placeholder="Hexadecimal identifier"></label><label>Format<select id="rfid-bits"><option>44-bit</option><option selected>64-bit</option><option>128-bit</option></select></label><button id="rfid-add">Add manual tag</button><button id="rfid-refresh">Refresh library</button><div id="rfid-library" class="actions"></div><p id="rfid-library-state" role="status">Refresh to read tags from Highboy.</p></div>'));
       const library=$('#rfid-library');
       const libraryCurrent=()=>rfCurrent()&&$('#rfid-library')===library;
       const loadLibrary=async()=>{if(!libraryCurrent())return;const data=await link.command(0x13,0x10);if(!libraryCurrent())return;const cards=parseTagLibrary(data);const list=library;list.replaceChildren();$('#rfid-library-state').textContent=`${cards.length}/16 tags · session only`;for(const card of cards){const button=document.createElement('button');button.textContent=card.name;button.title=`${card.proto} · ${card.uid}`;button.onclick=()=>{if(!libraryCurrent())return;renderTag($('#tag-details'),[['Name',card.name],['Protocol',card.proto],['Identifier',card.uid],['Format',card.bits]]);const remove=document.createElement('button');remove.textContent='Delete session tag';remove.onclick=()=>runInteractive(async()=>{if(!libraryCurrent())return;if(!await confirmAction(link,{title:'Delete session tag?',message:`Delete ${card.name} from the session library?`,accept:'Delete tag'}))return;if(!libraryCurrent()||!Array.from(list.children).includes(button))return;await link.command(0x13,0x12,encodeTagID(card.id));if(!libraryCurrent())return;renderTag($('#tag-details'),null);await loadLibrary();});$('#tag-details').append(remove);};list.append(button);}};
@@ -1516,7 +1556,9 @@ link.addEventListener('stream',event=>{
     if(data.length<20||data.length!==20+data[19])return;
     const view=new DataView(data.buffer,data.byteOffset,data.byteLength);
     captures.unshift({sequence:view.getUint32(0,true),frequency:view.getUint32(5,true),bits:data[9],protocol:decode(data.slice(20))});captures.splice(32);renderCaptures();
-    radioResult(`${decode(data.slice(20))||'RAW'} / ${data[9]} bits · ${(view.getUint32(5,true)/1000000).toFixed(3)} MHz\nKey 0x${view.getUint32(15,true).toString(16).toUpperCase()} · Serial 0x${view.getUint32(11,true).toString(16).toUpperCase()} · Button ${data[10]}`);
+    const summary=`${decode(data.slice(20))||'RAW'} / ${data[9]} bits · ${(view.getUint32(5,true)/1000000).toFixed(3)} MHz`;
+    const detail=data[4]===2?'Format only (RX)':`Key 0x${view.getUint32(15,true).toString(16).toUpperCase()} · Serial 0x${view.getUint32(11,true).toString(16).toUpperCase()} · Button ${data[10]}`;
+    radioResult(summary+"\n"+detail);
   }else if(category===8&&op===8&&page==='infrared'&&isIrCapturing&&activeRadio?.[0]===8){
     try{const raw=parseIrRaw(data);lastIRRaw=data.slice();lastIRFrame=null;if($('#ir-repeat')){$('#ir-repeat').disabled=false;$('#ir-save').disabled=false;}renderTag($('#capture-detail'),[['Format','RAW'],['Pulses',String(raw.pulses.length)],['Duration',`${(raw.duration/1000).toFixed(1)} ms`],['Assumed carrier',`${raw.frequency/1000} kHz`]]);radioResult(`IR RAW · ${raw.pulses.length} pulses · ${(raw.duration/1000).toFixed(1)} ms · assumed ${raw.frequency/1000} kHz`);}catch(error){radioResult(error.message);}
   }else if(category===8&&op===5&&page==='infrared'&&isIrCapturing&&activeRadio?.[0]===8){
@@ -1571,7 +1613,7 @@ function disposeSurvey(){
 }
 function renderRadioScan(){
   disposeSurvey();const wifi=page==='wifi';
-  $('#content').innerHTML=`${wifi?panel('Network connection','Station uplink and the Highboy hotspot','<div class="toolbar"><button id="wifi-identity">Refresh connection</button><button id="wifi-hotspot-settings">Hotspot preferences</button><button id="wifi-ethernet">Share USB Ethernet</button><button id="wifi-saved">Saved networks</button><button id="wifi-disconnect">Disconnect uplink</button></div><div class="form-grid"><dl class="details" id="wifi-station"></dl><dl class="details" id="wifi-hotspot"></dl></div><p class="notice">The hotspot stays on while WebUI is open. Hotspot preference changes are saved for the next restart.</p>')+`<div class="grid">${panel('Scan / recon','Discover services on your connected network','<p class="muted">Choose a host, subnet or address range. Review open ports and service banners, or revisit a saved scan.</p><div class="toolbar"><button id="wifi-port-scanner">Port scanner</button><button id="wifi-port-archives">Saved scans</button></div>')}${panel('Packet capture','Listen on the current Highboy AP channel','<p class="muted">Inspect live traffic or record RAW, beacon, probe, EAPOL and PMKID frames to microSD. The AP channel is preserved to keep this connection available.</p><div class="toolbar"><button id="wifi-monitor">Packet monitor</button><button id="wifi-sd-capture">Capture to microSD</button></div>')}</div>`:''}${panel(wifi?'Wi-Fi survey':'Bluetooth discovery',wifi?'Continuous nearby network survey · inspect any result as it arrives':'Nearby BLE advertisements · address, signal and advertised services',`<div class="toolbar"><button class="primary" id="radio-scan">${wifi?'Start survey':'Scan Bluetooth'}</button><button id="radio-scan-stop" disabled>Stop after this pass</button><span id="scan-status" role="status">Ready</span></div><div id="radio-results" class="empty">${wifi?'Connect to begin the survey.':'Start a scan to discover nearby devices.'}</div>`)}`;
+  $('#content').innerHTML=`${wifi?panel('Network connection','Station uplink and the Highboy hotspot','<div class="toolbar"><button id="wifi-identity">Refresh connection</button><button id="wifi-hotspot-settings">Hotspot preferences</button><button id="wifi-region">Wi-Fi region</button><button id="wifi-ethernet">Share USB Ethernet</button><button id="wifi-saved">Saved networks</button><button id="wifi-disconnect">Disconnect uplink</button></div><div class="form-grid"><dl class="details" id="wifi-station"></dl><dl class="details" id="wifi-hotspot"></dl></div><p class="notice">The hotspot stays on while WebUI is open. Hotspot preference changes are saved for the next restart.</p>')+`<div class="grid">${panel('Scan / recon','Discover services on your connected network','<p class="muted">Choose a host, subnet or address range. Review open ports and service banners, or revisit a saved scan.</p><div class="toolbar"><button id="wifi-port-scanner">Port scanner</button><button id="wifi-port-archives">Saved scans</button></div>')}${panel('Packet capture','Listen on the current Highboy AP channel','<p class="muted">Inspect live traffic or record RAW, beacon, probe, EAPOL and PMKID frames to microSD. The AP channel is preserved to keep this connection available.</p><div class="toolbar"><button id="wifi-monitor">Packet monitor</button><button id="wifi-sd-capture">Capture to microSD</button></div>')}</div>`:''}${panel(wifi?'Wi-Fi survey':'Bluetooth discovery',wifi?'Continuous nearby network survey · inspect any result as it arrives':'Nearby BLE advertisements · address, signal and advertised services',`<div class="toolbar"><button class="primary" id="radio-scan">${wifi?'Start survey':'Scan Bluetooth'}</button><button id="radio-scan-stop" disabled>Stop after this pass</button><span id="scan-status" role="status">Ready</span></div><div id="radio-results" class="empty">${wifi?'Connect to begin the survey.':'Start a scan to discover nearby devices.'}</div>`)}`;
   if(!wifi){
     const controls=document.createElement('div');
     controls.innerHTML=panel('Bluetooth radio','Live state from the C5 · independent of the Wi-Fi WebUI connection','<dl class="details" id="bluetooth-identity"></dl><div class="toolbar"><button id="bluetooth-refresh">Refresh state</button><button id="bluetooth-start">Enable Bluetooth</button><button id="bluetooth-stop">Disable Bluetooth</button></div><div class="toolbar"><button id="bluetooth-advertise">Start advertising</button><button id="bluetooth-quiet">Stop advertising</button></div><p class="notice">Finish discovery before changing radio state. Disabling Bluetooth disconnects its peers; the WebUI remains on Wi-Fi.</p>');
@@ -1644,6 +1686,7 @@ function renderRadioScan(){
     $('#wifi-port-scanner').onclick=()=>runInteractive(async()=>{if(survey&&!survey.stopAfterPass())throw new Error('Finishing the current survey pass. Open Port scanner again when it completes.');disposeSurvey();$('#radio-scan').disabled=false;$('#radio-scan-stop').disabled=true;await stopRadio();await showPortScanner(link);});
     $('#wifi-saved').onclick=()=>runInteractive(()=>showSavedNetworks());
     $('#wifi-hotspot-settings').onclick=()=>runInteractive(()=>showHotspotSettings(link));
+    $('#wifi-region').onclick=()=>runInteractive(()=>showWiFiRegion(link));
     $('#wifi-ethernet').onclick=()=>runInteractive(()=>showEthernetSharing(link));
     $('#wifi-disconnect').onclick=()=>runInteractive(async()=>{await link.command(1,0x12);await readWifiIdentity();},'Wi-Fi uplink disconnected; Highboy hotspot remains available');
     if(link.connected){void run(readWifiIdentity);startSurvey(true);}

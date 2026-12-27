@@ -25,7 +25,6 @@
 #include "freertos/task.h"
 
 #include "cc1101.h"
-#include "flipper_subghz.h"
 #include "subghz_protocol_registry.h"
 #include "subghz_protocol_serializer.h"
 #include "subghz_receiver.h"
@@ -138,8 +137,8 @@ esp_err_t subghz_replay_prepare(const char *content, subghz_replay_t *out_replay
         heap_caps_malloc(SUBGHZ_REPLAY_DETAILS_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (out_replay->details == NULL) {
       ESP_LOGE(TAG, "Cannot allocate protocol details");
-    } else if (flipper_subghz_describe(content, out_replay->details, SUBGHZ_REPLAY_DETAILS_SIZE) !=
-               ESP_OK) {
+    } else if (subghz_protocol_registry_describe(
+                   content, out_replay->details, SUBGHZ_REPLAY_DETAILS_SIZE) != ESP_OK) {
       free(out_replay->details);
       out_replay->details = NULL;
       ESP_LOGW(TAG, "Protocol details unavailable; using file summary");
@@ -200,5 +199,5 @@ void subghz_replay_from_raw(subghz_raw_file_t *file, subghz_replay_t *out_replay
 }
 
 esp_err_t subghz_replay_describe(const char *fields, char *out_text, size_t capacity) {
-  return flipper_subghz_describe(fields, out_text, capacity);
+  return subghz_protocol_registry_describe(fields, out_text, capacity);
 }

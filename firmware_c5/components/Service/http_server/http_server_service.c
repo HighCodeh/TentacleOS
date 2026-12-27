@@ -28,10 +28,13 @@
 static const char *TAG = "HTTP_SERVICE";
 static const char *TAG_SD = "HTTP_SDCARD";
 
+#define HTTP_SERVICE_MAX_URI_HANDLERS 24U
+
 static httpd_handle_t s_server = NULL;
 
 esp_err_t start_web_server(void) {
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+  config.max_uri_handlers = HTTP_SERVICE_MAX_URI_HANDLERS;
   config.lru_purge_enable = true;
   // Wildcard matching lets a single "/*" handler answer every path (needed so a
   // captive portal serves its page on the OS probe URLs like /generate_204).
@@ -44,25 +47,25 @@ esp_err_t start_web_server(void) {
   config.send_wait_timeout = 3;
 
   if (httpd_start(&s_server, &config) == ESP_OK) {
-    ESP_LOGI(TAG, "Serviço HTTP iniciado.");
+    ESP_LOGI(TAG, "HTTP service started.");
     return ESP_OK;
   }
-  ESP_LOGE(TAG, "Falha ao iniciar serviço HTTP.");
+  ESP_LOGE(TAG, "Failed to start HTTP service.");
   return ESP_FAIL;
 }
 
 esp_err_t http_service_register_uri(const httpd_uri_t *uri_handler) {
   if (s_server) {
-    ESP_LOGI(TAG, "Serviço HTTP registrando URI: %s", uri_handler->uri);
+    ESP_LOGI(TAG, "HTTP service registering URI: %s", uri_handler->uri);
     return httpd_register_uri_handler(s_server, uri_handler);
   }
-  ESP_LOGE(TAG, "Servidor não iniciado, impossível registrar URI '%s'", uri_handler->uri);
+  ESP_LOGE(TAG, "HTTP server not started; unable to register URI '%s'", uri_handler->uri);
   return ESP_FAIL;
 }
 
 esp_err_t http_service_register_404_handler(httpd_err_handler_func_t fn) {
   if (s_server == NULL) {
-    ESP_LOGE(TAG, "Servidor não iniciado, impossível registrar handler 404");
+    ESP_LOGE(TAG, "HTTP server not started; unable to register 404 handler");
     return ESP_FAIL;
   }
   return httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, fn);
@@ -92,16 +95,16 @@ bool http_service_request_is_loopback(const httpd_req_t *req) {
 
 esp_err_t stop_http_server(void) {
   if (s_server == NULL) {
-    ESP_LOGW(TAG, "Servidor HTTP já está parado ou não foi iniciado.");
+    ESP_LOGW(TAG, "HTTP server is already stopped or was not started.");
     return ESP_OK;
   }
 
   esp_err_t err = httpd_stop(s_server);
   if (err == ESP_OK) {
-    ESP_LOGI(TAG, "Servidor HTTP parado com sucesso.");
+    ESP_LOGI(TAG, "HTTP server stopped successfully.");
     s_server = NULL;
   } else {
-    ESP_LOGE(TAG, "Falha ao parar o servidor HTTP: %s", esp_err_to_name(err));
+    ESP_LOGE(TAG, "Failed to stop HTTP server: %s", esp_err_to_name(err));
   }
 
   return err;
@@ -113,24 +116,24 @@ const char *get_html_buffer(const char *path) {
   esp_err_t err = storage_file_get_size(path, &file_size);
 
   if (err != ESP_OK) {
-    ESP_LOGE(TAG_SD, "Erro ao obter tamanho do arquivo: %s (%s)", path, esp_err_to_name(err));
+    ESP_LOGE(TAG_SD, "Failed to get file size: %s (%s)", path, esp_err_to_name(err));
     return NULL;
   }
 
   if (file_size == 0) {
-    ESP_LOGE(TAG_SD, "Arquivo vazio: %s", path);
+    ESP_LOGE(TAG_SD, "Empty file: %s", path);
     return NULL;
   }
 
   char *buffer = (char *)malloc(file_size + 1);
   if (buffer == NULL) {
-    ESP_LOGE(TAG_SD, "Falha na alocação (OOM)");
+    ESP_LOGE(TAG_SD, "Allocation failed (OOM)");
     return NULL;
   }
 
   FILE *f = fopen(path, "rb");
   if (f == NULL) {
-    ESP_LOGE(TAG_SD, "Erro ao abrir arquivo: %s", path);
+    ESP_LOGE(TAG_SD, "Failed to open file: %s", path);
     free(buffer);
     return NULL;
   }
@@ -146,7 +149,7 @@ const char *get_html_buffer(const char *path) {
 
   buffer[file_size] = '\0';
 
-  ESP_LOGI(TAG_SD, "Buffer carregado com sucesso: %zu bytes", file_size);
+  ESP_LOGI(TAG_SD, "Buffer loaded successfully: %zu bytes", file_size);
   return buffer;
 }
 
@@ -213,7 +216,7 @@ esp_err_t http_service_query_key_value(const char *data_buffer,
 
 esp_err_t http_service_send_response(httpd_req_t *req, const char *buffer, ssize_t length) {
   if (buffer == NULL) {
-    ESP_LOGW(TAG, "Tentativa de enviar buffer NULL. Enviando erro.");
+    ESP_LOGW(TAG, "Attempted to send a NULL buffer; returning an error.");
     return http_service_send_error(
         req, HTTP_STATUS_INTERNAL_ERROR_500, "Internal Server Error: No content generated");
   }
@@ -221,9 +224,9 @@ esp_err_t http_service_send_response(httpd_req_t *req, const char *buffer, ssize
   esp_err_t err = httpd_resp_send(req, buffer, length);
 
   if (err != ESP_OK) {
-    ESP_LOGE(TAG, "Erro ao enviar resposta HTTP: %s", esp_err_to_name(err));
+    ESP_LOGE(TAG, "Failed to send HTTP response: %s", esp_err_to_name(err));
   } else {
-    ESP_LOGD(TAG, "Resposta enviada com sucesso (%d bytes)", length);
+    ESP_LOGD(TAG, "Response sent successfully (%d bytes)", length);
   }
 
   return err;

@@ -22,7 +22,7 @@ const code=source.slice(source.indexOf('function renderBadUSB(){'),source.indexO
 function fixture(){
  const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,{value:id==='#script-path'?'/sdcard/test.txt':'0'});return nodes.get(id);};
  let pending,release;const calls=[];
- const context=vm.createContext({$,connectionEpoch:1,page:'usb',panel:()=>'',keyboardLayouts:[],DataView,
+ const context=vm.createContext({$,connectionEpoch:1,page:'badusb',panel:()=>'',keyboardLayouts:[],DataView,
  run:fn=>pending=fn(),confirmAction:async()=>true,encodeBadUSBRun:()=>new Uint8Array(),
  pickFile:()=>new Promise(resolve=>release=resolve),previewTextFile:async()=>{},showMouse:()=>new Promise(resolve=>release=resolve),
  link:{connected:false,command:async(_,op)=>{calls.push(op);return new Uint8Array(6);}}});

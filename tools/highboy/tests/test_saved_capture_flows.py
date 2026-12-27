@@ -334,7 +334,7 @@ typedef struct {char name[32],path[96],proto[16];} ir_store_entry_t;
 typedef struct {bool is_raw;struct{int protocol;uint32_t address,command;}data;} ir_signal_t;
 typedef struct {int count;ir_signal_t *signals;} ir_file_t;
 typedef struct {lv_obj_t *root;} menu_component_t;
-static struct {lv_color_t screen_base,bg_primary,bg_secondary,border_accent,border_inactive,text_main,text_secondary,bg_item_top,bg_item_bot;} current_theme;
+static struct {lv_color_t screen_base,bg_primary,bg_secondary,border_selected, border_accent,border_inactive,text_main,text_secondary,bg_item_top,bg_item_bot;} current_theme;
 static int last_notification,backs;
 static bool io_failure;
 static ir_store_entry_t entries[2]={

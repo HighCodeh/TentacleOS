@@ -44,7 +44,6 @@ typedef struct {
   lv_obj_t *items[MENU_COMP_MAX_ITEMS];
   lv_obj_t *footer;     ///< persistent action/hint bar at the bottom
   lv_obj_t *hint_label; ///< hidden original hint; update through menu_component_set_hint
-  lv_obj_t *sel_dots[MENU_COMP_MAX_ITEMS];
   lv_obj_t *val_labels[MENU_COMP_MAX_ITEMS];
   toggle_ui_t toggles[MENU_COMP_MAX_ITEMS];
   bool is_file[MENU_COMP_MAX_ITEMS];

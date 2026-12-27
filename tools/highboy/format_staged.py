@@ -33,7 +33,7 @@ def is_first_party(path):
         "/Applications/doom/", "/Service/muse_port/sdk/",
         "/Service/script_engine/lua/", "/Service/script_engine/mquickjs/",
         "/legacy_des/des.c", "/legacy_des/des.h",
-        "/Service/flipper_subghz/upstream/", "/Service/noise_core/", "/Service/minimp3/", "/Service/fatfs/",
+        "/Service/authenticator/upstream/", "/Service/noise_core/", "/Service/minimp3/", "/Service/fatfs/",
         "/Core/qm_classifier/ported/", "/Applications/qm_ui/qm_assets.c", "/Core/qm_radio_core/qm_tones.c",
     ))
 

@@ -1,3 +1,20 @@
+<!--
+Copyright (c) 2025 HIGH CODE LLC
+
+TentacleOS is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+TentacleOS is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+-->
+
 # Peripheral integration matrix
 
 Initial checkpoint: firmware `555742ec`, ABI 1.10; follow-up records below supersede changed rows. “Implemented” means a native
@@ -10,7 +27,8 @@ High Boy. HID layouts, haptics and HLE remain excluded by request.
 | BLE discovery / connect / HID mouse | Native P4→C5 services | `ble` table; mouse is not an ABI entry | Authenticated Bluetooth command set | Device interoperability; remote GATT discovery/read now has a bounded native explorer; physical acceptance remains (#156) |
 | NFC A/B/F/V identification | Native reader screens | `nfc.poll`, JS/Lua `nfc.poll` | READ / STATUS / RECOVER | Real cards, antenna shutdown and transport tests (#148, #156) |
 | NFC Classic block access / emulation | Native services and UI | ABI 1.17 bounded Classic 1K Key A blocks; ABI 1.22 owned UID emulation; JS/Lua | Authenticated block read/write 04/05 | Task-owned emulation and retained failed-OFF cleanup implemented; four-byte Classic 1K scope; physical acceptance unverified |
-| LF RFID EM4100/EM4102 read | Native LF worker | `rfid.read`, JS/Lua `rfid.read` | READ / STATUS / RECOVER | Physical field/capture validation; no write/clone ABI |
+| LF RFID EM4100/EM4102 compatibility read | Bounded legacy reader | `rfid.read`, JS/Lua `rfid.read` | READ / STATUS / RECOVER | Physical acceptance pending. The existing app ABI remains read-only. |
+| [Native LF RFID](../rfid/README.md) | P4 worker, 26 protocols, read activity totals and recent events, short descriptions, FDX animal summaries and record details, name styles, microSD folder creation, file moves, renaming and deletion of records and RAW files in the library, favorites, metadata, Load and Edit diagnostics with source lines on Highboy and WebUI, search, exact record and RAW lookup, read-only RAW statistics for single files and ASK/PSK pairs, [archive search and inspection](../rfid/README.md#archive-on-microsd) in RFID and WebUI, direct inspection from Files, signal statistics, field detection, timer preview, tuning with retained ownership, memory plans, public EM4305 configuration and supported tag operations | No new ABI entries | [START / POLL / STOP / CATALOG / ADJUST / SUGGEST / TIMER](../host_link/rf-commands.md#asynchronous-native-lf-rfid) on authenticated Web, BLE and USB. [Qt and command-line maintenance clients](../host_link/rf-commands.md#rfid-maintenance-client) over USB and BLE | Offline integration tested with synthetic files, RMT replies, simulated PCNT/LEDC and [power-off cancellation](../rfid/README.md#architecture-and-ownership). T5577 configuration and password operations are unsupported. The separate desktop client covers maintenance, memory plans, field detection, timer preview, signal statistics and public EM4305 settings. Physical acceptance, including Qt with the paired device, is pending. |
 | Infrared capture / send / library | Native RMT and bundled/SD library | ABI 1.16 decoded/raw/file/AC; JS/Lua bindings | Native capture / transmit commands | Shared app-worker lease, retained symbol cleanup and bounded single-signal file replay implemented; physical acceptance remains (#156) |
 | Sub-GHz receive / raw replay / spectrum | Native CC1101 | ABI 1.21 owned RX/spectrum sessions; raw/file/bounded adapters; JS/Lua | Native handlers and streams | Windowed async lifecycle implemented; physical RX/TX/spectrum and runtime acceptance (#156) |
 | LoRa MeshCore / Meshtastic | Native mesh sessions | ABI 1.23 owned raw/mesh lifecycle; copied nodes/chat/text; JS/Lua | Native chat/configuration bridge | Raw PHY and complete owned mesh teardown implemented; live RF/mesh acceptance unverified |

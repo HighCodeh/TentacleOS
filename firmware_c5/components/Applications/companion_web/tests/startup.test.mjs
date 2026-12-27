@@ -17,6 +17,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {build} from 'esbuild';
+import {fileURLToPath} from 'node:url';
 
 test('complete browser bundle mounts the disconnected dashboard without network access',async()=>{
  const nodes=new Map(),listeners=new Map();
@@ -36,7 +37,7 @@ test('complete browser bundle mounts the disconnected dashboard without network 
  const document={querySelector:selector=>nodes.get(selector)||null,
   querySelectorAll:()=>[],createElement:node,
   addEventListener:(name,callback)=>listeners.set(name,callback)};
- const output=await build({entryPoints:[new URL('../src/app.mjs',import.meta.url).pathname],
+ const output=await build({entryPoints:[fileURLToPath(new URL('../src/app.mjs',import.meta.url))],
   bundle:true,write:false,minify:true,format:'esm',target:['es2022'],platform:'browser'});
  const context=vm.createContext({document,window:{addEventListener(){}},
   EventTarget,Event,CustomEvent,TextEncoder,TextDecoder,URLSearchParams,AbortController,

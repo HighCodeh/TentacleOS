@@ -24,10 +24,17 @@
 #include "ui_chrome.h"
 #include "ui_manager.h"
 
-#define OPEN_RECON (-1)
-#define OPEN_TESTS (-3)
+#define OPEN_RECON          (-1)
+#define OPEN_TESTS          (-3)
+#define OPEN_CAPTIVE_PORTAL (-4)
 
-typedef enum { WIFI_VIEW_MAIN, WIFI_VIEW_RECON, WIFI_VIEW_TESTS, WIFI_VIEW_COUNT } wifi_view_t;
+typedef enum {
+  WIFI_VIEW_MAIN,
+  WIFI_VIEW_RECON,
+  WIFI_VIEW_TESTS,
+  WIFI_VIEW_CAPTIVE_PORTAL,
+  WIFI_VIEW_COUNT
+} wifi_view_t;
 
 typedef struct {
   const char *name;
@@ -62,8 +69,12 @@ static const wifi_menu_item_t RECON_ITEMS[] = {
     {"SSID NOTEBOOK", "/assets/icons/bookmarks.bin", SCREEN_WIFI_NAMES},
 };
 static const wifi_menu_item_t TEST_ITEMS[] = {
-    {"EVIL TWIN", "/assets/icons/wifi_tethering.bin", SCREEN_WIFI_EVIL_TWIN},
+    {"CAPTIVE PORTAL", "/assets/icons/wifi_tethering.bin", OPEN_CAPTIVE_PORTAL},
     {"DEAUTH & FRAME TESTS", "/assets/icons/bolt.bin", SCREEN_WIFI_ATTACK_MENU},
+};
+static const wifi_menu_item_t CAPTIVE_PORTAL_ITEMS[] = {
+    {"EVIL TWIN", "/assets/icons/wifi_tethering.bin", SCREEN_WIFI_EVIL_TWIN},
+    {"COMMON PORTAL", "/assets/icons/wifi_tethering.bin", SCREEN_WIFI_COMMON_PORTAL},
 };
 
 #define ITEM_COUNT(items) (sizeof(items) / sizeof((items)[0]))
@@ -79,6 +90,10 @@ static const wifi_menu_group_t GROUPS[WIFI_VIEW_COUNT] = {
     {"WI-FI", "/assets/icons/wifi.bin", MAIN_ITEMS, ITEM_COUNT(MAIN_ITEMS)},
     {"SCAN & RECON", "/assets/icons/wifi_find.bin", RECON_ITEMS, ITEM_COUNT(RECON_ITEMS)},
     {"AUTHORIZED TESTS", "/assets/icons/bolt.bin", TEST_ITEMS, ITEM_COUNT(TEST_ITEMS)},
+    {"CAPTIVE PORTAL",
+     "/assets/icons/wifi_tethering.bin",
+     CAPTIVE_PORTAL_ITEMS,
+     ITEM_COUNT(CAPTIVE_PORTAL_ITEMS)},
 };
 
 static void open_view(wifi_view_t view);
@@ -94,6 +109,8 @@ static void wifi_menu_input(const input_event_t *event, void *context) {
   else if (event->button == INPUT_BTN_BACK && press) {
     if (s_view == WIFI_VIEW_MAIN)
       ui_switch_screen(SCREEN_MENU);
+    else if (s_view == WIFI_VIEW_CAPTIVE_PORTAL)
+      open_view(WIFI_VIEW_TESTS);
     else
       open_view(WIFI_VIEW_MAIN);
   } else if ((event->button == INPUT_BTN_OK || event->button == INPUT_BTN_RIGHT) && press) {
@@ -106,6 +123,8 @@ static void wifi_menu_input(const input_event_t *event, void *context) {
       open_view(WIFI_VIEW_RECON);
     else if (target == OPEN_TESTS)
       open_view(WIFI_VIEW_TESTS);
+    else if (target == OPEN_CAPTIVE_PORTAL)
+      open_view(WIFI_VIEW_CAPTIVE_PORTAL);
     else if (target == SCREEN_WARDRIVE)
       app_registry_launch("Wardrive");
     else

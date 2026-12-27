@@ -24,6 +24,7 @@ below; in-tree READMEs point to it.
 ## Start here
 
 - [Build and development](highboy/README.md)
+- [AI contributor skills](agent_skills/README.md)
 - [Application updates](highboy/APP_UPDATE.md)
 - [Release packaging](highboy/RELEASE.md)
 - [Board pin mapping](pins/README.md)
@@ -36,6 +37,7 @@ below; in-tree READMEs point to it.
 | Component | Documentation |
 | --- | --- |
 | `quartermaster` | [README.md](quartermaster/README.md) - stock wardriving app and drive alerts |
+| `agent_skills` | [README.md](agent_skills/README.md) - Modular AI contributor workflows and validation |
 | `wallpaper` | [README.md](wallpaper/README.md) - Home backgrounds and sleep lifecycle |
 | `subghz_capture` | [README.md](subghz_capture/README.md) - copied RMT acquisition queue |
 | `rf_audio` | [README.md](rf_audio/README.md) - native RF audio receiver |
@@ -43,6 +45,8 @@ below; in-tree READMEs point to it.
 | `media_player` | [README.md](media_player/README.md) - headless microSD audio playback |
 | `audio_i2s` | [README.md](audio_i2s/README.md) - I2S audio output driver |
 | `aw8623` | [README.md](aw8623/README.md) - haptic playback and diagnostics |
+| `authenticator` | [README.md](authenticator/README.md) - microSD TOTP/HOTP vault and FIDO2 passkeys |
+| `network_time` | [sys_time/README.md](sys_time/README.md) - C5 SDK NTP adapter for the shared clock |
 | `bad_usb` | [README.md](bad_usb/README.md)  |
 | `bluetooth` | [README.md](bluetooth/README.md)  |
 | `board_control` | [README.md](board_control/README.md) - V2.03 remote amp, haptic reset and USB enable |
@@ -98,8 +102,10 @@ below; in-tree READMEs point to it.
 | `power_manager` | [README.md](power_manager/README.md) - battery, USB input budget and power-state management service |
 | `qmi8658a` | [README.md](qmi8658a/README.md) - synchronized six-axis SPI driver |
 | `recovery` | [README.md](recovery/README.md)  |
+| `rfid` | [README.md](rfid/README.md) - native LF protocols, RMT, field detection, carrier tuning, signal reports, file metadata, search, folders, favorites, record and RAW file management, read-only RAW statistics, memory plans, public EM4305 settings, record details, emulation, programming and microSD files |
 | `rfid_store` | [README.md](rfid_store/README.md) - shared in-memory RFID session tags |
-| `rf_frontend` | [README.md](rf_frontend/README.md) - shared NFC/LF antenna and native RFID ownership |
+| `lf_rfid` | [README.md](lf_rfid/README.md) - native LF GPIO, LEDC, PCNT and RMT driver |
+| `rf_frontend` | [README.md](rf_frontend/README.md) - NFC/LF interlock, native RFID driver and reader service |
 | `sd_card` | [README.md](sd_card/README.md)  |
 | `security` | [README.md](security/README.md) - isolated paired security configuration and provisioning boundary |
 | `spi` | [README.md](spi/README.md)  |
@@ -108,8 +114,7 @@ below; in-tree READMEs point to it.
 | `storage_api` | [README.md](storage_api/README.md)  |
 | `storage_assets` | [README.md](storage_assets/README.md)  |
 | `storage_vfs` | [README.md](storage_vfs/README.md)  |
-| `SubGhz` | [README.md](SubGhz/README.md)  |
-| `flipper_subghz` | [README.md](flipper_subghz/README.md) |
+| `SubGhz` | [README.md](SubGhz/README.md) · [Protocol codecs](SubGhz/codecs.md) |
 | `sx1262` | [README.md](sx1262/README.md) - Semtech SX1262 LoRa radio transceiver driver |
 | `sys_metrics` | [README.md](sys_metrics/README.md) - shared P4 die-temperature sensor |
 | `sys_monitor` | [README.md](sys_monitor/README.md)  |
@@ -118,4 +123,3 @@ below; in-tree READMEs point to it.
 | `tusb_desc` | [README.md](tusb_desc/README.md)  |
 | `ui` | [README.md](ui/README.md) [input-migration.md](ui/input-migration.md)  |
 | `wifi` | [README.md](wifi/README.md)  |
-| `ys_rfid2` | [README.md](ys_rfid2/README.md) - YS-RFID2 125 kHz RFID reader driver |

@@ -79,7 +79,9 @@ failure and binary output. It does not measure a physical device or PC load.
    ```
 
    Use `/dev/ttyACM0` on Linux or `COM5` on Windows as appropriate. Omitting
-   `--port` selects the device only when exactly one Highboy VID/PID matches.
+   `--port` selects the device only when exactly one
+   [Companion CDC port](../host_link/app-guide.md#11-usb-cdc-acm) matches.
+   Storage mode is excluded because its CDC port only carries logs.
 4. The CLI uses the local `.highboy-pc-monitor.psk` file automatically. Set `HB_PSK`
    to override it for another device. The PSK authenticates automatically;
    no PIN, code comparison or OK press is required.

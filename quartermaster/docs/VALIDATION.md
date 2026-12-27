@@ -17,6 +17,24 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # Stock-app validation and arrival acceptance
 
+## Upstream sync
+
+The current source incorporates official `dev` commit
+`8e530dc99e48c88372d477961d87b8b71d7eb998`. On 2026-12-27 the Windows simulator
+build, sixteen native suites, all 1,938 embedded Companion web tests (including
+eighteen Quartermaster tests), paired SPI contracts, connected passive scans and
+SDR lifecycle fixtures passed. Drive controls, GPS loss, home navigation,
+simulated uploads, receiver recovery and Biscuit mode also passed in the
+simulator. Their eight finalized sessions contained 260 located observations,
+20 unlocated observations, 56 alerts, 147 radio records and 65 aircraft positions.
+These are synthetic fixtures, not RF captures or live upload results.
+The node command IDs are now `0x6B` / `0x6C`; both processors must be updated
+together. The complete upstream test gate was not run. Use the current fork CI
+run and its attached artifacts for paired firmware build evidence; the earlier
+preview package is not a build of this sync.
+
+## Earlier preview validation
+
 Software checks were run on Windows on 2026-12-20 against the native app based
 on official `dev` commit `f2848e37b1502b3c82f28ba5e9e6530bc37bea61`.
 No Highboy was connected and neither processor was flashed. Host mocks and
@@ -76,7 +94,7 @@ a complete Cardputer feature-parity claim.
 
 Quartermaster's LoRa/RTL-SDR pages, receiver workers, shared-session logging,
 Host Link pages/actions and embedded Companion controls are implemented. Sixteen
-native suites and seventeen Quartermaster WebUI tests pass. The native SDR worker
+native suites and eighteen Quartermaster WebUI tests pass. The native SDR worker
 also passes seventeen fault-injected lifecycle cases, including configured IQ
 pull, tuner rejection, power settling, drops, automatic/manual gain requests,
 gain failure and cleanup retry. GUI tests cover

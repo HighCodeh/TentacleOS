@@ -25,6 +25,20 @@ configure_file("${VERSION_META_DIR}/ota_version.h.in"
                "${GENERATED_VERSION_DIR}/ota_version.h" @ONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VERSION_INFO_FILE}")
 
+if(NOT PYTHON)
+  find_program(PYTHON NAMES python3 python REQUIRED)
+endif()
+set(ASSETS_CONTRACT_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../../../tools/highboy/assets_contract.py")
+set(ASSETS_CONTRACT_HEADER "${GENERATED_VERSION_DIR}/assets_contract.h")
+execute_process(
+  COMMAND "${PYTHON}" "${ASSETS_CONTRACT_SCRIPT}"
+          --header "${ASSETS_CONTRACT_HEADER}"
+          "${CMAKE_CURRENT_LIST_DIR}/../../assets"
+  RESULT_VARIABLE ASSETS_CONTRACT_RESULT)
+if(NOT ASSETS_CONTRACT_RESULT EQUAL 0)
+  message(FATAL_ERROR "Could not generate the High Boy assets contract")
+endif()
+
 file(GLOB_RECURSE SPI_BRIDGE_SRCS "spi_bridge/*.c")
 file(GLOB_RECURSE SD_CARD_SRCS "sd_card/*.c")
 file(GLOB_RECURSE MESHTASTIC_SRCS "meshtastic/*.c")
@@ -33,6 +47,7 @@ file(GLOB_RECURSE HOST_LINK_SRCS "host_link/*.c")
 
 
 idf_component_register(SRCS
+  "network_time/network_time.c"
   "ethernet_router/ethernet_router.c"
   "board_service/board_service.c"
   "power_manager/power_manager.c"
@@ -42,6 +57,7 @@ idf_component_register(SRCS
   "wifi/wifi_host_probe.c"
   "wifi/wifi_udp_scan.c"
   "wifi/mac_vendor.c"
+  "wifi/captive_portal/captive_portal_service.c"
   "grok_wifi/grok_wifi.c"
   "grok_wifi/grok_wifi_core.c"
   "http_server/http_server_service.c"
@@ -72,12 +88,15 @@ idf_component_register(SRCS
   ${HOST_LINK_SRCS}
   INCLUDE_DIRS
   "../../../common/quartermaster"
+  "${VERSION_META_DIR}"
+  "network_time/include"
   "ethernet_router/include"
   "board_service/include"
   "power_manager/include"
   "ir_remote/include"
   "mqtt_bridge/include"
   "wifi/include"
+  "wifi/captive_portal/include"
   "grok_wifi/include"
   "http_server/include"
   "dns_server/include"

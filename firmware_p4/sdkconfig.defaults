@@ -189,3 +189,6 @@ CONFIG_USB_HOST_HUB_MULTI_LEVEL=y
 
 # Preserve the fixed bootloader slot with recovery hooks enabled.
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
+# Shared clock and authenticator primary values.
+CONFIG_LV_FONT_MONTSERRAT_24=y

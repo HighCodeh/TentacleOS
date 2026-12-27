@@ -23,7 +23,7 @@ P4 application uses TentacleOS services and the stock C5 protocol. Read the
 assets installation, Companion behavior and current limitations.
 
 This branch is a hardware-unverified development candidate based on official
-TentacleOS `dev` at `f2848e37b1502b3c82f28ba5e9e6530bc37bea61`. Build the normal
+TentacleOS `dev` at `8e530dc99e48c88372d477961d87b8b71d7eb998`. Build the normal
 `firmware_p4` / `firmware_c5` targets; `quartermaster/p4` and `quartermaster/c5`
 retain the earlier standalone experiment and are not the stock app.
 

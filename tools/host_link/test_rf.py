@@ -1,4 +1,19 @@
 #!/usr/bin/env python3
+# Copyright (c) 2025 HIGH CODE LLC
+#
+# TentacleOS is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# TentacleOS is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
 """Exercise production RF commands/arbitration with explicit hardware and PM fakes."""
 import os
 from pathlib import Path
@@ -67,7 +82,7 @@ esp_err_t power_manager_no_sleep_release(void);
                    '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                    '-I', str(directory)]
         for relative in ('Drivers/rf_frontend', 'Drivers/lf_rfid', 'Drivers/st25r3916',
-                         'Service/spi_bridge', 'Service/host_link', 'Applications/nfc', 'Applications/nfc/protocols/mifare'):
+                         'Service/spi_bridge', 'Service/rfid', 'Service/host_link', 'Applications/nfc', 'Applications/nfc/protocols/mifare'):
             command += ['-I', str(COMPONENTS / relative / 'include')]
         executable = directory / 'test'
         command += [str(COMPONENTS / 'Drivers/rf_frontend/rf_frontend.c'),

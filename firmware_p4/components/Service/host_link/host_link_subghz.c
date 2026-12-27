@@ -167,7 +167,9 @@ static void rx_poll_task(void *arg) {
       uint16_t n = 0;
       memcpy(buf + n, &res.seq, 4);
       n += 4;
-      buf[n++] = res.decoded ? 1 : 0;
+      buf[n++] = res.data.is_format_only ? SPI_SUBGHZ_RX_FORMAT_ONLY
+                 : res.decoded           ? SPI_SUBGHZ_RX_DECODED
+                                         : SPI_SUBGHZ_RX_RAW;
       memcpy(buf + n, &res.freq, 4);
       n += 4;
       buf[n++] = res.data.bit_count;
@@ -299,6 +301,20 @@ describe_cleanup:
       }
       if (!found)
         return SPI_STATUS_NOT_FOUND;
+      if (s_capture_info.data.is_format_only) {
+        int size = snprintf((char *)out,
+                            out_cap,
+                            "%sFrequency: %lu\nPulses: %lu\nFrames: %lu\nDuration: %lu ms\n",
+                            s_capture_info.data.protocol_fields,
+                            (unsigned long)s_capture_info.freq,
+                            (unsigned long)s_capture_info.pulse_count,
+                            (unsigned long)s_capture_info.frame_count,
+                            (unsigned long)s_capture_info.elapsed_ms);
+        if (size < 0 || size >= out_cap)
+          return SPI_STATUS_ERROR;
+        *out_len = (uint16_t)size;
+        return SPI_STATUS_OK;
+      }
       int length = snprintf((char *)out,
                             out_cap,
                             "Protocol: %s\nBits: %u\nKey: %s\nFrequency: %lu\nSerial: 0x%08lX\n"

@@ -70,6 +70,7 @@ static const char *icon_for_screen(screen_id_t s) {
       return "/assets/icons/cell_tower.bin";
     case SCREEN_LORA_CHAT:
       return "/assets/icons/router.bin";
+    case SCREEN_HID_MENU:
     case SCREEN_BADUSB_MENU:
       return "/assets/icons/usb.bin";
     case SCREEN_GPIO:
@@ -112,7 +113,7 @@ static lv_obj_t *label(lv_obj_t *parent, const char *text, lv_color_t color) {
 static void clock_refresh(lv_timer_t *timer) {
   (void)timer;
   char date[32];
-  if (s_date != NULL && sys_time_format(date, sizeof(date), "%a, %d %b %Y"))
+  if (s_date != NULL && sys_time_format_local(date, sizeof(date), "%a, %d %b %Y"))
     lv_label_set_text(s_date, date);
 }
 

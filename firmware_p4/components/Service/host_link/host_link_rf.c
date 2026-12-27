@@ -22,6 +22,7 @@
 
 #include "highboy_nfc.h"
 #include "lf_rfid.h"
+#include "rfid_reader.h"
 #include "nfc_manager.h"
 #include "mf_classic.h"
 #include "power_manager.h"
@@ -74,7 +75,7 @@ static esp_err_t release_antenna(void) {
     if (s_reserved_mode == RF_FRONTEND_NFC_13MHZ)
       error = highboy_nfc_field_off();
     else
-      lf_rfid_field_stop();
+      error = lf_rfid_field_stop_checked();
     if (error == ESP_OK)
       error = rf_frontend_unreserve(s_reserved_mode);
     if (error == ESP_OK)
@@ -165,8 +166,8 @@ static esp_err_t read_rfid(host_rf_request_t *request) {
     return error;
   uint32_t timeout =
       (uint32_t)request->payload[0] | ((uint32_t)request->payload[1] << HOST_RF_BYTE_SHIFT);
-  lf_rfid_em4100_t tag = {0};
-  error = lf_rfid_read_em4100(timeout, &tag);
+  rfid_em4100_record_t tag = {0};
+  error = rfid_reader_read_em4100(timeout, &tag);
   if (error != ESP_OK)
     return error;
   request->out[0] = HOST_RF_TAG_FOUND;

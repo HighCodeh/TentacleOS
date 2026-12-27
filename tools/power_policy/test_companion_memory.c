@@ -70,10 +70,10 @@ int main(void) {
  is_enabled=false;assert(!spi_bridge_stream_push(SPI_ID_SYSTEM_LOG,&value,1));is_enabled=true;
  assert(!spi_bridge_stream_push(SPI_ID_SYSTEM_LOG,NULL,1));
  for(unsigned cycle=0;cycle<3;cycle++) {
-  for(unsigned i=0;i<32;i++){value=(uint8_t)(i+cycle);assert(spi_bridge_stream_push(SPI_ID_SYSTEM_LOG,&value,1));}
+  for(unsigned i=0;i<128;i++){value=(uint8_t)(i+cycle);assert(spi_bridge_stream_push(SPI_ID_SYSTEM_LOG,&value,1));}
   assert(!spi_bridge_stream_push(SPI_ID_SYSTEM_LOG,&value,1));
-  assert(stream_pop_into(buffer,0,3)==0 && s_stream_count==32);
-  for(unsigned i=0;i<32;i++){assert(stream_pop_into(buffer,7,sizeof(buffer))==4);assert(buffer[10]==i+cycle);}
+  assert(stream_pop_into(buffer,0,3)==0 && s_stream_count==128);
+  for(unsigned i=0;i<128;i++){assert(stream_pop_into(buffer,7,sizeof(buffer))==4);assert(buffer[10]==i+cycle);}
   assert(stream_pop_into(buffer,0,sizeof(buffer))==0 && !lock_depth);
  }
  task_fail=true;assert(spi_bridge_slave_init_mode(SPI_BRIDGE_MODE_POLL)==ESP_ERR_NO_MEM && allocations==before);

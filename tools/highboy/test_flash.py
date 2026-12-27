@@ -151,13 +151,15 @@ class FlowTests(LayoutFixture, unittest.TestCase):
     def exercise(self, check=False, security=True, backup_error=None, short_chunk=False, capacity=None, fail_new_verify=False, mode='app'):
         commands = []
         parts = {p.name: p for p in self.gen.PartitionTable.from_binary(self.table)}
+        assets_contract = b'HIGHBOY_ASSETS_CONTRACT:' + b'a' * 64
         for name in ('ota_0', 'ota_1'):
             offset = parts[name].offset
             header = bytearray(24)
             header[0:2] = b'\xe9\x01'
             header[23] = 1
             self.data[offset:offset+24] = header
-            self.data[offset+24:offset+32] = struct.pack('<II', 0, 4)
+            self.data[offset+24:offset+32] = struct.pack('<II', 0, 128)
+            self.data[offset+32:offset+32 + len(assets_contract)] = assets_contract
 
         def transport(args, *command, reset=False):
             commands.append((command, reset))
@@ -185,7 +187,8 @@ class FlowTests(LayoutFixture, unittest.TestCase):
             (build / 'bootloader/config').mkdir(parents=True)
             (build / 'bootloader/config/sdkconfig.json').write_text(json.dumps({'BOOTLOADER_APP_ROLLBACK_ENABLE': True}))
             (build / 'bootloader/bootloader.bin').write_bytes(b'boot')
-            (build / f'TentacleOS_{self.target.upper()}.bin').write_bytes(b'candidate')
+            (build / f'TentacleOS_{self.target.upper()}.bin').write_bytes(
+                b'candidate' + assets_contract)
             (build / 'partition_table/partition-table.bin').write_bytes(self.table)
             (project / self.table_file).write_text(
                 (flash.ROOT / f'firmware_{self.target}' / self.table_file).read_text())
@@ -638,10 +641,30 @@ class OtaSelectionTests(unittest.TestCase):
         self.assertEqual(session.esp.change_baud.call_args_list, [call(921600), call(230400)])
 
 
+class AssetContractTests(unittest.TestCase):
+    def test_contract_changes_with_source_content_and_header_is_generated(self):
+        from assets_contract import calculate_contract, write_header
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'assets'
+            root.mkdir()
+            source = root / 'icons/test.bin'
+            source.parent.mkdir()
+            source.write_bytes(b'one')
+            first = calculate_contract(root)
+            source.write_bytes(b'two')
+            second = calculate_contract(root)
+            self.assertNotEqual(first, second)
+            header = Path(directory) / 'generated/assets_contract.h'
+            write_header(header, second)
+            self.assertIn(f'#define HIGHBOY_ASSETS_CONTRACT "{second}"',
+                          header.read_text())
+
+
 class CachedCurrentAppTests(LayoutFixture, unittest.TestCase):
     IMAGE_PAYLOAD_SIZE = 4 * 1024 * 1024
     IMAGE_HEADER_SIZE = 24
     SEGMENT_HEADER_SIZE = 8
+    ASSETS_CONTRACT = b'HIGHBOY_ASSETS_CONTRACT:' + b'a' * 64
 
     def image(self, value=0x42, target='p4'):
         from esptool import bin_image
@@ -651,13 +674,19 @@ class CachedCurrentAppTests(LayoutFixture, unittest.TestCase):
         header[8] = 0xee
         header[23] = 1
         struct.pack_into('<H', header, 12, image_class.ROM_LOADER.IMAGE_CHIP_ID)
-        content = bytes(header) + struct.pack('<II', 0x4ff00000, self.IMAGE_PAYLOAD_SIZE)
-        content += bytes([value]) * self.IMAGE_PAYLOAD_SIZE
+        content = bytearray(bytes(header) + struct.pack('<II', 0x4ff00000, self.IMAGE_PAYLOAD_SIZE)
+                            + bytes([value]) * self.IMAGE_PAYLOAD_SIZE)
+        content[32:32 + len(self.ASSETS_CONTRACT)] = self.ASSETS_CONTRACT
         # An even number of identical payload bytes leaves the initial XOR checksum unchanged.
-        content += b'\x00' * ((15 - len(content)) % 16) + b'\xef'
+        checksum = 0xef
+        for byte in content[self.IMAGE_HEADER_SIZE + self.SEGMENT_HEADER_SIZE:]:
+            checksum ^= byte
+        content += b'\x00' * ((15 - len(content)) % 16) + bytes([checksum])
+        content = bytes(content)
         return content + hashlib.sha256(content).digest()
 
-    def exercise(self, cache=None, installed=None, check=False, mutate_source=False):
+    def exercise(self, cache=None, installed=None, check=False, mutate_source=False,
+                 candidate=None):
         from types import SimpleNamespace
         import ota_flash
         installed = self.image() if installed is None else installed
@@ -707,7 +736,9 @@ class CachedCurrentAppTests(LayoutFixture, unittest.TestCase):
             with patch.object(flash, 'run_tool', side_effect=transport), \
                     patch('ota_flash.verify_bootloader'), \
                     patch.object(Path, 'read_bytes', read_once):
-                ota_flash.update(args, b'new candidate', self.table, self.gen, dest, flash)
+                if candidate is None:
+                    candidate = b'new candidate' + self.ASSETS_CONTRACT
+                ota_flash.update(args, candidate, self.table, self.gen, dest, flash)
             self.assertEqual(len(cache_reads), 1)
         return active
 
@@ -738,6 +769,12 @@ class CachedCurrentAppTests(LayoutFixture, unittest.TestCase):
                     self.exercise(cache=self.image(value=0x44), check=check)
                 self.assertNotIn('write_flash', [command[0] for command in self.commands])
                 self.assertEqual(self.commands[-1][0], 'verify_flash')
+
+    def test_asset_contract_mismatch_fails_before_writes(self):
+        candidate = b'new candidate' + b'HIGHBOY_ASSETS_CONTRACT:' + b'b' * 64
+        with self.assertRaisesRegex(ValueError, 'assets contract differs'):
+            self.exercise(candidate=candidate, check=True)
+        self.assertNotIn('write_flash', [command[0] for command in self.commands])
 
     def test_invalid_cached_image_rejected_before_device_verify(self):
         valid = self.image()

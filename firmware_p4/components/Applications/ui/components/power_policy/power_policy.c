@@ -28,15 +28,16 @@
 #include "input_manager.h"
 #include "home_ui.h"
 #include "led_control.h"
-#include "lf_rfid.h"
 #include "msgbox_ui.h"
 #include "notify_ui.h"
 #include "power_manager.h"
 #include "power_sleep.h"
+#include "rfid_service.h"
 #include "st7789.h"
 #include "storage_init.h"
 #include "tos_config.h"
 #include "ui_manager.h"
+#include "ui_metrics.h"
 #include "ui_theme.h"
 
 // Battery discharge policy, manual shutdown handling, and display inactivity.
@@ -47,6 +48,9 @@
 #define SLEEP_US_PER_MS      1000
 #define POWER_POLL_MS        100
 #define BATT_CHECK_MS        2000
+#define LF_SHUTDOWN_RETRY_MS 1000U
+#define SHUTDOWN_MARGIN_PX   16
+#define SHUTDOWN_GAP_PX      12
 #define DISPLAY_OFF_DELAY_MS 1600
 #define DISPLAY_DIM_LEAD_MS  5000
 #define DISPLAY_MIN_DIM_PCT  5
@@ -71,6 +75,11 @@ static bool s_back_tracking = false;
 static bool s_back_fired = false;
 static uint32_t s_back_pressed_at = 0;
 static bool s_shutdown_started = false;
+static esp_err_t s_lf_shutdown_status;
+static uint32_t s_lf_last_attempt_ms;
+static bool s_is_lf_unmount_pending;
+static bool s_is_unmount_failed;
+static lv_obj_t *s_usb_shutdown_detail;
 static bool s_display_dimmed = false;
 static bool s_display_asleep = false;
 static bool s_manual_display_sleep;
@@ -261,7 +270,8 @@ static void check_display_inactivity(void) {
 }
 
 static void shutdown_display_off_cb(lv_timer_t *timer) {
-  lv_timer_delete(timer);
+  if (timer)
+    lv_timer_delete(timer);
   lcd_apply_brightness(0);
   lcd_display_sleep(true);
 }
@@ -269,40 +279,61 @@ static void shutdown_display_off_cb(lv_timer_t *timer) {
 static void show_shutdown_screen(bool usb_present, const char *reason) {
   lv_obj_t *outgoing = lv_screen_active();
   lv_obj_t *screen = lv_obj_create(NULL);
-  lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+  if (!screen) {
+    ESP_LOGE(TAG, "Shutdown screen unavailable");
+    led_signal_error();
+    if (!usb_present)
+      shutdown_display_off_cb(NULL);
+    return;
+  }
+  lv_obj_set_style_bg_color(screen, current_theme.screen_base, 0);
   lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
   lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_flex_flow(screen, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(screen, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(screen, SHUTDOWN_GAP_PX, 0);
 
   lv_obj_t *title = lv_label_create(screen);
-  lv_label_set_text(title, LV_SYMBOL_POWER "  Desligando...");
-  lv_obj_set_style_text_color(title, current_theme.text_main, 0);
-  lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
-  lv_obj_align(title, LV_ALIGN_CENTER, 0, -28);
-
   lv_obj_t *detail = lv_label_create(screen);
-  if (usb_present) {
-    lv_label_set_text(detail, "Estado salvo com seguranca.\nDesconecte o USB para concluir.");
-  } else if (reason != NULL) {
-    lv_label_set_text_fmt(detail, "%s\nCortando a alimentacao...", reason);
-  } else {
-    lv_label_set_text(detail, "Estado salvo com seguranca.\nCortando a alimentacao...");
+  if (!title || !detail) {
+    ESP_LOGE(TAG, "Incomplete shutdown screen");
+    led_signal_error();
   }
-  lv_obj_set_width(detail, lv_pct(86));
-  lv_label_set_long_mode(detail, LV_LABEL_LONG_WRAP);
-  lv_obj_set_style_text_align(detail, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_style_text_color(detail, lv_color_hex(0x8A8594), 0);
-  lv_obj_set_style_text_font(detail, &lv_font_montserrat_12, 0);
-  lv_obj_align(detail, LV_ALIGN_CENTER, 0, 20);
+  if (title) {
+    lv_label_set_text_static(title, LV_SYMBOL_POWER "  Desligando...");
+    lv_obj_set_style_text_color(title, current_theme.text_main, 0);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_16, 0);
+  }
+  if (detail) {
+    if (usb_present) {
+      s_usb_shutdown_detail = detail;
+      lv_obj_null_on_delete(&s_usb_shutdown_detail);
+      lv_label_set_text_static(detail, "Finalizando...");
+    } else if (reason != NULL) {
+      lv_label_set_text_fmt(detail, "%s\nCortando a alimentacao...", reason);
+    } else {
+      lv_label_set_text_static(detail, "Cortando a alimentacao...");
+    }
+    lv_obj_set_width(detail, ui_screen_w() - 2 * SHUTDOWN_MARGIN_PX);
+    lv_label_set_long_mode(detail, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(detail, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(detail, current_theme.text_secondary, 0);
+    lv_obj_set_style_text_font(detail, &lv_font_montserrat_12, 0);
+  }
 
   ui_screen_load(screen);
   if (outgoing != NULL && outgoing != screen && lv_obj_is_valid(outgoing))
     lv_obj_del_async(outgoing);
 
-  // With no VBUS the BQ25896 BATFET delay gives the message time to paint;
-  // extinguish the panel early so the user gets an unambiguous OFF indication.
   if (!usb_present) {
     lv_timer_t *timer = lv_timer_create(shutdown_display_off_cb, DISPLAY_OFF_DELAY_MS, NULL);
-    lv_timer_set_repeat_count(timer, 1);
+    if (timer) {
+      lv_timer_set_repeat_count(timer, 1);
+    } else {
+      ESP_LOGE(TAG, "Shutdown display timer unavailable");
+      led_signal_error();
+      shutdown_display_off_cb(NULL);
+    }
   }
 }
 
@@ -315,6 +346,67 @@ static bool external_power_present(void) {
   if (bq25896_read_telemetry(&telemetry) == ESP_OK)
     return telemetry.vbus_good || telemetry.power_good;
   return false;
+}
+
+static void unmount_shutdown_storage(bool can_defer) {
+  bool was_pending = s_is_lf_unmount_pending;
+  s_is_lf_unmount_pending = false;
+  if (!storage_is_mounted()) {
+    if (was_pending) {
+      ESP_LOGE(TAG, "Card unavailable after RFID release, unmount unconfirmed");
+      led_signal_error();
+    }
+    return;
+  }
+  esp_err_t error = storage_deinit();
+  s_is_unmount_failed = error != ESP_OK;
+  if (error == ESP_ERR_INVALID_STATE && can_defer) {
+    // The RFID worker may still hold the card. Retry once after it has exited.
+    s_is_lf_unmount_pending = true;
+  } else if (error != ESP_OK) {
+    ESP_LOGE(TAG, "Storage flush/unmount failed: %s", esp_err_to_name(error));
+    led_signal_error();
+  }
+}
+
+static void update_shutdown_detail(void) {
+  if (!s_usb_shutdown_detail || !lv_obj_is_valid(s_usb_shutdown_detail))
+    return;
+  const char *message = "Desconecte o USB para concluir.";
+  if (s_lf_shutdown_status != ESP_OK && !s_timer) {
+    message = "RFID pendente.\nFalha no temporizador.";
+  } else if (s_lf_shutdown_status != ESP_OK && s_lf_shutdown_status != ESP_ERR_NOT_FINISHED) {
+    message = "Falha ao desligar RFID.\nTentando novamente...";
+  } else if (s_lf_shutdown_status == ESP_ERR_NOT_FINISHED || s_is_lf_unmount_pending) {
+    message = "Encerrando RFID...\nMantenha o USB conectado.";
+  } else if (s_is_unmount_failed) {
+    message = "Falha ao desmontar o microSD.\nVerifique os arquivos.";
+  }
+  lv_label_set_text_static(s_usb_shutdown_detail, message);
+}
+
+static void poll_lf_shutdown(bool is_first) {
+  uint32_t now = monotonic_ms();
+  if (!is_first && (s_lf_shutdown_status == ESP_OK ||
+                    (uint32_t)(now - s_lf_last_attempt_ms) < LF_SHUTDOWN_RETRY_MS)) {
+    return;
+  }
+  s_lf_last_attempt_ms = now;
+  esp_err_t error = rfid_service_shutdown();
+  if (error != ESP_OK && error != ESP_ERR_NOT_FINISHED &&
+      (is_first || error != s_lf_shutdown_status)) {
+    ESP_LOGE(TAG, "LF shutdown pending: %s", esp_err_to_name(error));
+    led_signal_error();
+    notify(NOTIFY_WARNING, "Falha ao desligar RFID");
+  }
+  bool has_changed = error != s_lf_shutdown_status;
+  s_lf_shutdown_status = error;
+  if (s_is_lf_unmount_pending && !rfid_service_is_active()) {
+    unmount_shutdown_storage(false);
+    has_changed = true;
+  }
+  if (!is_first && has_changed)
+    update_shutdown_detail();
 }
 
 static void begin_shutdown(const char *reason) {
@@ -348,26 +440,20 @@ static void begin_shutdown(const char *reason) {
            reason ? reason : "manual",
            usb_present ? "present" : "absent");
 
-  // Stop operation-specific workers before their screen is destroyed, then
-  // present a standalone screen that no longer accepts application input.
+  // Close LF admission before screen cleanup can yield to a remote or console request.
+  led_clear();
+  poll_lf_shutdown(true);
+  if (s_lf_shutdown_status != ESP_OK && !s_timer)
+    power_policy_init();
   ui_prepare_shutdown();
   show_shutdown_screen(usb_present, reason);
 
-  // Quiesce the remaining user-visible outputs and RF field while the BQ25896
-  // runs its delayed BATFET sequence.
+  // USB can keep the final screen alive while the worker releases the card.
   audio_i2s_set_volume(0);
   audio_i2s_stream_stop();
   audio_i2s_mic_stream_stop();
-  lf_rfid_field_stop();
-  led_clear();
-
-  // Unmounting flushes pending filesystem state. On USB the device
-  // intentionally remains on this final screen until the cable is removed.
-  if (storage_is_mounted()) {
-    esp_err_t storage_err = storage_deinit();
-    if (storage_err != ESP_OK)
-      ESP_LOGE(TAG, "storage flush/unmount failed: %s", esp_err_to_name(storage_err));
-  }
+  unmount_shutdown_storage(rfid_service_is_active());
+  update_shutdown_detail();
 }
 
 static void shutdown_confirm_cb(bool confirm) {
@@ -454,8 +540,10 @@ static void check_manual_shutdown_gestures(void) {
 
 static void tick_cb(lv_timer_t *timer) {
   (void)timer;
-  if (s_shutdown_started)
+  if (s_shutdown_started) {
+    poll_lf_shutdown(false);
     return;
+  }
 
   check_manual_shutdown_gestures();
   check_display_inactivity();
@@ -497,4 +585,8 @@ void power_policy_init(void) {
     return;
   s_state_activity_ms = input_last_activity_ms();
   s_timer = lv_timer_create(tick_cb, POWER_POLL_MS, NULL);
+  if (!s_timer) {
+    ESP_LOGE(TAG, "Power policy timer unavailable");
+    led_signal_error();
+  }
 }

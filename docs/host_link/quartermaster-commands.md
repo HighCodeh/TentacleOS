@@ -251,7 +251,7 @@ Polling renews the Companion lease. Explicit stop, disconnect or 30-second lease
 expiry requests cleanup. Native drive, Wi-Fi upload and the embedded Wi-Fi server
 conflict with this exclusive radio mode; USB/BLE use the same service contract.
 
-Paired private SPI Wi-Fi IDs 0x66/0x67 carry node control/status. Control has two
+Paired private SPI Wi-Fi IDs 0x6B/0x6C carry node control/status. Control has two
 bytes `[action,value]`; status has no payload. Both return the packed 134-byte
 `qm_node_view_t` version 1 from `common/quartermaster/qm_node.h`. All counters are
 little-endian, and both chips are built from the same header. Status renews the

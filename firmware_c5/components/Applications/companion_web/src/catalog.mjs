@@ -16,7 +16,7 @@
 export const navigation = [
   ['home','Dashboard'], ['wifi','Wi-Fi'], ['bluetooth','Bluetooth'], ['nfc','NFC'],
   ['rfid','RFID'], ['infrared','Infrared'], ['subghz','Sub-GHz'], ['lora','LoRa'],
-  ['usb','BadUSB'], ['gpio','GPIO'], ['settings','Configuration'], ['folder','Files'],
+  ['usb','HID'], ['gpio','GPIO'], ['settings','Configuration'], ['folder','Files'],
   ['player','Player'], ['dev','Dev'], ['screen','Remote screen'],
   ['terminal','Terminal'], ['scripts','Scripts']
 ];

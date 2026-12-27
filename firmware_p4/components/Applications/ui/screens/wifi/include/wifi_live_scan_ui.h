@@ -26,6 +26,12 @@ extern "C" {
 typedef void (*wifi_live_scan_ui_done_cb_t)(void *ctx);
 esp_err_t wifi_live_scan_ui_open(uint8_t band, wifi_live_scan_ui_done_cb_t done_cb, void *ctx);
 
+/** Open passive clients directly from the live AP list. BACK retains the list,
+ * selected BSSID and filters; another BACK finishes discovery and calls done_cb.
+ */
+esp_err_t
+wifi_live_scan_ui_open_clients(uint8_t band, wifi_live_scan_ui_done_cb_t done_cb, void *ctx);
+
 /** Cancel the transient scan before parent navigation; idempotent, LVGL thread. */
 void wifi_live_scan_ui_close(void);
 
