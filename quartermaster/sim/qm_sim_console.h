@@ -147,9 +147,10 @@ static void console_poll(void){
 }
 static unsigned s_console_step;
 static uint32_t s_console_observations,s_console_alerts;
+static uint32_t s_console_transition_ms,s_console_upload_hold_until;
 static void console_exercise(uint32_t now){
- static const uint32_t at[]={6000,8000,10000,12000,13000,15000,17000,19000,21000,24000};
- if(s_console_step>=10||now<at[s_console_step])return;
+ static const uint32_t delay[]={6000,2000,2000,2000,1000,2000,2000,2000,2000,3000};
+ if(s_console_step>=10||now-s_console_transition_ms<delay[s_console_step])return;
  switch(s_console_step){
   case 0:assert(!console_line("quartermaster start")&&s_drive_owner==QUARTERMASTER_OWNER_CONSOLE);break;
   case 1:{
@@ -174,6 +175,8 @@ static void console_exercise(uint32_t now){
   case 6:{
    assert(!console_line("quartermaster stop"));assert(!console_line("quartermaster start"));assert(!console_line("quartermaster logs"));assert(s_upload.count);
    char line[80];snprintf(line,sizeof(line),"quartermaster upload start wigle %lu",(unsigned long)s_upload.logs[0].id);assert(!console_line(line));
+   /* Deliberately finish after the old absolute node-test deadline. */
+   s_console_upload_hold_until=now+6000;
    assert(quartermaster_upload_cancel(QUARTERMASTER_OWNER_COMPANION)==ESP_ERR_INVALID_STATE&&s_core.view.running);break;
   }
   case 7:
@@ -183,9 +186,9 @@ static void console_exercise(uint32_t now){
    assert(!console_line("quartermaster node start biscuit"));
    const char manager[]="encrypt=0;nodecfg=1";sim_manager_frame(2,manager,sizeof(manager)-1);sim_node_tick(now);
    assert(!console_line("quartermaster node pair 1"));s_manager_running=true;sim_manager_role();qm_ui_open_page(QM_PAGE_HOME);break;
-  case 8:assert(!console_line("quartermaster node status")&&s_node_view.sent);assert(!console_line("quartermaster node stop"));assert(!console_line("quartermaster start"));break;
+  case 8:if(!s_node_view.sent)return;assert(!console_line("quartermaster node status"));assert(!console_line("quartermaster node stop"));assert(!console_line("quartermaster start"));break;
   case 9:assert(s_core.view.observations&&s_core.view.alert_count&&!s_console_companion_polls);assert(!console_line("quartermaster stop"));puts("PASS: production console parser/dispatcher, background drive/alerts, ownership, idempotent pause, upload, receivers, node and return to drive");break;
  }
- s_console_step++;
+ s_console_transition_ms=now;s_console_step++;
 }
 #endif

@@ -338,7 +338,7 @@ int main(int argc, char **argv) {
   uint32_t run_ms = 0, shot_ms = 0; const char *shot = NULL, *review_state=NULL; unsigned page = 0, initial_theme=0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i],"--console")) {console_enabled=stock=true;}
-    else if (!strcmp(argv[i],"--console-exercise")) {console_test=stock=true;run_ms=25000;}
+    else if (!strcmp(argv[i],"--console-exercise")) {console_test=stock=true;run_ms=60000;}
     else if (!strcmp(argv[i],"--biscuit-exercise")) {biscuit_exercise=stock=true;run_ms=22000;}
     else if (!strcmp(argv[i],"--biscuit-demo")) {biscuit_demo=stock=true;}
     else if (!strcmp(argv[i],"--theme") && i+1<argc) initial_theme=(unsigned)strtoul(argv[++i],NULL,10);
@@ -563,7 +563,7 @@ int main(int argc, char **argv) {
         } else { assert(s_core.view.alert_count > 0); qm_ui_open_page(QM_PAGE_WARDRIVE); }
       }
     }
-    upload_tick(now);
+    if(!console_test||now>=s_console_upload_hold_until)upload_tick(now);
     if (radio_exercise && stock && started) {
       if(now>14000&&!radio_faulted){radio_faulted=true;radio_fault_observations=s_core.view.observations;radio_fault_alerts=s_core.view.alert_count;s_core.view.sdr.state=QM_RECEIVER_ERROR;snprintf(s_core.view.sdr.message,sizeof(s_core.view.sdr.message),"USB disconnected / simulated");}
       if(now>17000&&!radio_restarted){assert(s_core.view.observations>radio_fault_observations&&s_core.view.alert_count>radio_fault_alerts);radio_restarted=true;action(QM_ACTION_SDR);}
@@ -625,6 +625,7 @@ int main(int argc, char **argv) {
     }
     if (shot && !shot_done && shot_ms && now >= shot_ms) { snapshot(shot); shot_done = true; }
     if (run_ms && now >= run_ms) running = false;
+    if (console_test && s_console_step==10) running = false;
     SDL_Delay(5);
   }
   if (shot && !shot_done) snapshot(shot);

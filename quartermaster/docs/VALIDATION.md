@@ -30,11 +30,13 @@ All 1,939 embedded Companion tests pass, including nineteen Quartermaster tests
 and generated bundle verification.
 
 All seven simulator scenarios passed: drive controls, GPS loss, home navigation,
-uploads, receiver recovery, Biscuit and console. Their eleven finalized sessions
-contain 340 located observations, 20 unlocated observations, 72 alerts, 238 radio
-records and 107 aircraft positions. The console scenario exercises continued
+uploads, receiver recovery, Biscuit and console. Their finalized sessions pass
+independent checks for located/unlocated observations, alerts, radio records and
+aircraft positions. The console scenario exercises continued
 recording/alerts during navigation, invalid/overlong input, idempotent pause,
-saved-log upload, receivers, Biscuit pairing and return to recording. These are
+saved-log upload, receivers, Biscuit pairing and return to recording. Its upload
+deliberately waits six seconds; subsequent stages wait for asynchronous completion
+with a sixty-second overall deadline. These are
 synthetic records and service receipts. No computer radio or live upload is used.
 
 The console editor completion check is included in the focused CI workflow.

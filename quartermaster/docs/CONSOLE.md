@@ -107,7 +107,9 @@ The usual simulator launcher still works without a console.
 `--headless --console-exercise --output <new-directory>` checks live observations
 and alerts during navigation, malformed input, explicit pause/resume, foreign
 owner protection, a saved-log upload, LoRa/SDR, Biscuit pairing and return to a
-local drive. The CTest `console` suite invokes the actual registered handler;
+local drive. The exercise deliberately delays upload completion by six seconds and waits for
+node progress before proceeding; it exits on completion or fails at sixty seconds.
+The CTest `console` suite invokes the actual registered handler;
 worker/UI suites test console ownership, cleanup and Companion lease isolation.
 The console editor test covers command completion. These checks do not replace
 UART, SD, GPS, RF or Ultra/Pro acceptance on the delivered hardware.
