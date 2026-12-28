@@ -17,6 +17,15 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # ui_manager
 
+## Quartermaster app lifecycle
+
+Apps → Quartermaster registers `SCREEN_QUARTERMASTER` and an idempotent stop
+hook. It owns its screen and refresh timer, follows the selected theme, leases
+portrait orientation and restores the previous geometry on exit. Back requests
+save and waits for service cleanup; forced navigation requests the same stop
+without blocking LVGL. Allocation failure leaves a usable Back handler. See
+the [app contract](../quartermaster/README.md).
+
 The integrated High Boy build uses `-Os` for theme loading and the Home, Menu,
 Connect Wi-Fi, NFC presentation and Settings screens to fit the existing P4
 application slots. This changes compiler sizing only: no screen or feature is

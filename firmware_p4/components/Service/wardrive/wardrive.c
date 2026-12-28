@@ -87,6 +87,7 @@ static uint32_t s_last_epoch, s_started_ms, s_next_storage_ms, s_part;
 static int s_fd = -1;
 static QueueHandle_t s_uart_queue;
 static bool s_uart_installed;
+static wardrive_capture_config_t s_capture;
 
 static uint32_t millis(void) {
   return (uint32_t)(esp_timer_get_time() / WARD_MS_SECOND);
@@ -97,10 +98,16 @@ static void storage_flush(void);
 static esp_err_t scan_cycle(uint8_t band);
 
 esp_err_t wardrive_start(uint8_t band) {
-  if (band > SPI_WIFI_BAND_5G)
+  const wardrive_capture_config_t config = {.band = band, .gps_baud = WARD_BAUD};
+  return wardrive_capture_start(&config);
+}
+esp_err_t wardrive_capture_start(const wardrive_capture_config_t *config) {
+  if (config == NULL || config->band > SPI_WIFI_BAND_5G ||
+      (config->gps_baud != 4800 && config->gps_baud != 9600 && config->gps_baud != 19200 &&
+       config->gps_baud != 38400 && config->gps_baud != 57600 && config->gps_baud != 115200))
     return ESP_ERR_INVALID_ARG;
   portENTER_CRITICAL(&s_lock);
-  if (s_status.running) {
+  if (s_status.running || (config->on_ap != NULL && s_status.buffered != 0)) {
     portEXIT_CRITICAL(&s_lock);
     return ESP_ERR_INVALID_STATE;
   }
@@ -114,7 +121,8 @@ esp_err_t wardrive_start(uint8_t band) {
   }
   s_status.running = true;
   s_status.stopping = s_status.paused = false;
-  s_status.band = band;
+  s_capture = *config;
+  s_status.band = config->band;
   s_status.radio_error = s_status.gps_error = ESP_OK;
   atomic_store(&s_stop, false);
   atomic_store(&s_pause, false);
@@ -164,6 +172,8 @@ static void gps_pump(void) {
       budget += count;
       for (int i = 0; i < count; i++)
         wardrive_gps_feed(&s_gps, bytes[i], now);
+      if (s_capture.on_nmea != NULL)
+        s_capture.on_nmea(bytes, (size_t)count, now);
     }
     uart_event_t event;
     while (xQueueReceive(s_uart_queue, &event, 0)) {
@@ -280,6 +290,8 @@ static esp_err_t open_segment(void) {
   return ESP_OK;
 }
 static void storage_flush(void) {
+  if (s_capture.on_ap != NULL)
+    return;
   if (s_fd < 0) {
     if ((int32_t)(s_next_storage_ms - millis()) > 0)
       return;
@@ -358,6 +370,17 @@ static void storage_flush(void) {
   portEXIT_CRITICAL(&s_lock);
 }
 static void record_ap(const spi_ward_record_t *ap, uint32_t start, uint32_t end) {
+  if (s_capture.on_ap != NULL) {
+    wardrive_capture_ap_t sample = {.channel = ap->channel,
+                                    .auth = ap->authmode,
+                                    .rssi = ap->rssi,
+                                    .received_ms = start + (end - start) / 2};
+    memcpy(sample.bssid, ap->bssid, sizeof(sample.bssid));
+    memcpy(sample.ssid, ap->ssid, sizeof(sample.ssid) - 1);
+    closest_fix(sample.received_ms, &sample.fix);
+    s_capture.on_ap(&sample);
+    return;
+  }
   bool known = false;
   for (size_t i = 0; i < s_unique_count; i++)
     if (!memcmp(s_unique[i], ap->bssid, 6)) {
@@ -402,7 +425,9 @@ static void record_ap(const spi_ward_record_t *ap, uint32_t start, uint32_t end)
 static esp_err_t scan_cycle(uint8_t band) {
   spi_ward_status_t status;
   uint32_t start = millis();
-  esp_err_t err = rpc(SPI_ID_WIFI_WARD_SCAN, &band, sizeof(band), &status, sizeof(status));
+  uint8_t request_band = band | (s_capture.keep_connection ? SPI_WARD_SCAN_CONNECTED : 0);
+  esp_err_t err =
+      rpc(SPI_ID_WIFI_WARD_SCAN, &request_band, sizeof(request_band), &status, sizeof(status));
   if (err != ESP_OK)
     return err;
   uint32_t generation = status.generation;
@@ -492,7 +517,7 @@ static void worker(void *arg) {
                               .pull_up_en = GPIO_PULLUP_DISABLE,
                               .pull_down_en = GPIO_PULLDOWN_DISABLE,
                               .intr_type = GPIO_INTR_DISABLE};
-  uart_config_t config = {.baud_rate = WARD_BAUD,
+  uart_config_t config = {.baud_rate = (int)s_capture.gps_baud,
                           .data_bits = UART_DATA_8_BITS,
                           .parity = UART_PARITY_DISABLE,
                           .stop_bits = UART_STOP_BITS_1,
@@ -518,8 +543,11 @@ static void worker(void *arg) {
   if (err != ESP_OK)
     goto cleanup;
   has_session = true;
+  portENTER_CRITICAL(&s_lock);
+  s_status.capture_ready = true;
+  portEXIT_CRITICAL(&s_lock);
   uint32_t backoff = WARD_SCAN_GAP_MS;
-  bool radio_ready = false;
+  bool radio_ready = s_capture.keep_connection;
   storage_flush();
   while (!atomic_load(&s_stop)) {
     gps_pump();
@@ -592,6 +620,7 @@ cleanup:
   s_status.running = false;
   s_status.stopping = false;
   s_status.scanning = false;
+  s_status.capture_ready = false;
   portEXIT_CRITICAL(&s_lock);
   ESP_LOGI(TAG, "Session ended: saved=%lu pending=%u", (unsigned long)saved, pending);
   vTaskDelete(NULL);

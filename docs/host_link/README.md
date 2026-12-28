@@ -17,6 +17,9 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # Host Link - unified overview
 
+Quartermaster control/status operations `0x8B`/`0x8C` are documented in
+[quartermaster-commands.md](quartermaster-commands.md).
+
 End-to-end companion-app link, spanning **both firmwares**. This document is the
 single cross-firmware view: how the pieces fit, who owns what, and where to look.
 It deliberately does **not** repeat the per-file reference tables - those live in

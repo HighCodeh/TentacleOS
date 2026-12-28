@@ -17,6 +17,9 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # System command reference (host link)
 
+Quartermaster control/status operations `0x8B`/`0x8C` are documented in
+[quartermaster-commands.md](quartermaster-commands.md).
+
 Byte-level contract for the **System category** (`category = 0x00`,
 `SPI_CAT_SYSTEM`): housekeeping, device state, settings, file transfer, the data
 pipe, and C5 firmware update. Companion to [`wifi-commands.md`](./wifi-commands.md)

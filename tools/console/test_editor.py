@@ -52,6 +52,9 @@ static void check(const char *line,const char *expected) {
 int main(int argc,char **argv) {
  assert(argc==2);cwd=argv[1];console_editor_init();
  assert(interrupt_handler==cmd_rfid_native_interrupt && interrupt_handler());
+ check("quartermaster sta","quartermaster start");check("quartermaster sta","quartermaster status");
+ check("quartermaster upload start w","quartermaster upload start wigle");check("quartermaster node start b","quartermaster node start biscuit");
+ check("quartermaster sdr air","quartermaster sdr aircraft");check("quartermaster quiet o","quartermaster quiet off");
  check("rfid sto","rfid stop");check("rfid jo","rfid job");check("rfid of","rfid off");
  check("auth p","auth password");check("auth passkey st","auth passkey start");check("auth b","auth backup");check("auth e","auth erase");
  check("rfid sc","rfid scan");check("rfid scan a","rfid scan ask");check("rfid scan p","rfid scan psk");

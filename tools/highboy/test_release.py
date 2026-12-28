@@ -52,6 +52,13 @@ def evidence(chip, target):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_windows_compile_database_paths(self):
+        for chip, policies in build_evidence.POLICIES.items():
+            commands = [{'file': ('C:/fixture/firmware_' + chip.lower() + '/' + name).replace('/', '\\'),
+                         'arguments': ['cc', opt, '-flto=2' if lto else '-fno-lto']}
+                        for name, (opt, lto) in policies.items()]
+            self.assertEqual(len(build_evidence.compiler_policies(chip, commands)), len(policies))
+
     def test_p4_idf61_json2_memory(self):
         raw = {'version': '1.2', 'layout': [
             {'name': 'Flash', 'total': 0, 'used': 1000000, 'free': 0},

@@ -31,6 +31,12 @@ This component implements the LoRa mesh application layer on top of the `sx1262`
 
 The SX1262 is a single-owner resource. Meshtastic, MeshCore, and RNode each register their own radio callbacks and cannot run at the same time; whichever stack starts first owns the radio. Switching protocols requires a successful whole-stack stop. The session manager refuses another owner until poll/TX workers, companion callbacks/transports and the SX1262 have acknowledged teardown. A failed stop retains the reservation for retry.
 
+Quartermaster's receive-only adapter also reserves this single-owner radio
+through `lora_session_radio_reserve/release`. It configures the SX1262 directly
+for one selected PHY, consumes copied RX-ring packets and releases ownership
+only after checked driver/HAL teardown. It never starts or adopts a mesh stack;
+busy stock sessions remain untouched. See [Quartermaster](../quartermaster/README.md).
+
 ## Split-Chip Architecture (P4 + C5)
 
 The design is consistent across both mesh stacks:

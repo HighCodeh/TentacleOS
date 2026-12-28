@@ -87,9 +87,9 @@ def prepare(idf, output, patch_dir=PATCH_DIR):
             target.write_bytes(data)
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         env["GIT_CEILING_DIRECTORIES"] = str(work.parent)
-        subprocess.run(["git", "apply", "--check", "--whitespace=nowarn", "-"],
+        subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--check", "--whitespace=nowarn", "-"],
                        cwd=work, env=env, input=patch, check=True, capture_output=True)
-        subprocess.run(["git", "apply", "--whitespace=nowarn", "-"],
+        subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", "-"],
                        cwd=work, env=env, input=patch, check=True, capture_output=True)
         actual_files = {p.relative_to(work).as_posix() for p in work.rglob("*") if p.is_file()}
         if actual_files != set(expected):

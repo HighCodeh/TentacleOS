@@ -85,6 +85,9 @@ run_test python3 "$repo/tools/highboy/tests/test_wifi_portal_ui.py" "$ui_test_di
 run_test python3 "$repo/tools/highboy/tests/test_safe_mode_layout_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_connect_bt_lifecycle_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_apps_lifecycle_ui.py" "$ui_test_dir"
+run_test cmake -S "$repo/quartermaster/sim" -B "$ui_test_dir/quartermaster" -DCMAKE_BUILD_TYPE=Debug -DQM_BUILD_SIMULATOR=OFF -DQM_LVGL_DIR="$repo/firmware_p4/managed_components/lvgl__lvgl"
+run_test cmake --build "$ui_test_dir/quartermaster" --parallel 2
+run_test ctest --test-dir "$ui_test_dir/quartermaster" --output-on-failure --timeout 30
 run_test python3 "$repo/tools/highboy/tests/test_image_viewer_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_usb_storage_layout_ui.py" "$ui_test_dir"
 run_test python3 "$repo/tools/highboy/tests/test_ble_operation_layout_ui.py" "$ui_test_dir"

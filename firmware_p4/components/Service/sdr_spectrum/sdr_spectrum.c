@@ -23,6 +23,7 @@
 #include "esp_rtl_sdr.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "battery_service.h"
 #include "bq25896.h"
 #include "husb320.h"
@@ -31,6 +32,10 @@
 #include "sdr_fft.h"
 #include "sys_prio.h"
 #include "tusb_desc.h"
+#define SDR_READ_BYTES           8192U
+#define SDR_RING_BYTES           (256U * 1024U)
+#define SDR_READ_TIMEOUT_MS      10U
+#define SDR_USB_SETTLE_MS        350U
 #define SDR_WORKER_STACK         6144U
 #define SDR_POLL_MS              50U
 #define SDR_USB_CURRENT_MA       1400U
@@ -53,6 +58,7 @@ static sdr_spectrum_frame_t s_frame;
 static uint8_t *s_iq;
 static uint32_t s_iq_sequence;
 static const char *s_stage = "Idle";
+static sdr_spectrum_config_t s_config;
 
 static void stage(const char *text) {
   portENTER_CRITICAL(&s_lock);
@@ -108,7 +114,8 @@ static void worker(void *unused) {
   }
   routed = true;
   stage("Spectrum memory");
-  samples = heap_caps_malloc(SDR_FFT_SIZE * 2U, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  samples = heap_caps_malloc(s_config.on_iq ? SDR_READ_BYTES : SDR_FFT_SIZE * 2U,
+                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   fft = heap_caps_malloc(SDR_FFT_SIZE * 2U * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   uint8_t *mailbox = heap_caps_malloc(SDR_FFT_SIZE * 2U, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   portENTER_CRITICAL(&s_lock);
@@ -151,23 +158,41 @@ static void worker(void *unused) {
   esp_rtl_sdr_config_default(&config);
   config.transfer_bytes = SDR_TRANSFER_BYTES;
   config.transfer_count = SDR_TRANSFER_COUNT;
-  config.delivery_mode = ESP_RTL_SDR_DELIVERY_CALLBACK;
-  config.event_cb = receive_event;
+  config.delivery_mode = s_config.on_iq ? ESP_RTL_SDR_DELIVERY_READ : ESP_RTL_SDR_DELIVERY_CALLBACK;
+  config.pull_ring_bytes = s_config.on_iq ? SDR_RING_BYTES : 0;
+  config.event_cb = s_config.on_iq ? NULL : receive_event;
   config.usb_task_priority = SYS_PRIO_SERVICE_HI;
   config.usb_task_core_id = SYS_CORE_RADIO;
   if (!has_internal_headroom(SDR_START_INTERNAL_BYTES)) {
     result = ESP_ERR_NO_MEM;
     goto cleanup;
   }
-  stage("USB driver startup");
-  result = esp_rtl_sdr_install(&config, &radio);
+  stage("USB power output");
+  powered = true;
+  result = bq25896_host_power_with_limit(true, SDR_USB_CURRENT_MA);
   if (result != ESP_OK)
     goto cleanup;
+  int64_t powered_since = esp_timer_get_time();
+  for (unsigned elapsed = 0; elapsed < SDR_USB_SETTLE_MS; elapsed += SDR_POLL_MS) {
+    if (atomic_load(&s_stop))
+      goto cleanup;
+    bool attached = false;
+    result = husb320_host_attached(&attached);
+    if (result != ESP_OK || !attached) {
+      if (result == ESP_OK)
+        result = ESP_ERR_INVALID_STATE;
+      goto cleanup;
+    }
+    vTaskDelay(pdMS_TO_TICKS(SDR_POLL_MS));
+  }
   stage("USB routing");
   result = usb_mux_set_host(true);
   if (result != ESP_OK)
     goto cleanup;
-  int64_t powered_since = 0;
+  stage("USB driver startup");
+  result = esp_rtl_sdr_install(&config, &radio);
+  if (result != ESP_OK)
+    goto cleanup;
   publish(SDR_SPECTRUM_WAITING, ESP_OK);
   while (!atomic_load(&s_stop)) {
     if (!has_internal_headroom(SDR_RUN_INTERNAL_BYTES)) {
@@ -217,18 +242,31 @@ static void worker(void *unused) {
   if (atomic_load(&s_stop))
     goto cleanup;
   publish(SDR_SPECTRUM_TUNING, ESP_OK);
+  stage("R820T2 identification");
+  if (s_config.require_r820t2 && esp_rtl_sdr_get_profile(radio) != ESP_RTL_SDR_PROFILE_BLOG_V3) {
+    result = ESP_ERR_NOT_SUPPORTED;
+    goto cleanup;
+  }
   stage("Tuner / IQ startup");
-  result = esp_rtl_sdr_start_hz(radio, SDR_SPECTRUM_CENTER_HZ, SDR_SPECTRUM_RATE_HZ);
+  result = esp_rtl_sdr_start_hz(radio, s_config.center_hz, s_config.sample_rate_hz);
   if (result != ESP_OK)
     goto cleanup;
   stage("Bias-T disable");
   result = esp_rtl_sdr_set_bias_tee(radio, false);
   if (result != ESP_OK)
     goto cleanup;
+  if (s_config.configure_gain) {
+    stage("Tuner gain request");
+    result = s_config.manual_gain
+                 ? esp_rtl_sdr_set_tuner_gain(radio, s_config.gain_tenth_db)
+                 : esp_rtl_sdr_set_tuner_gain_mode(radio, ESP_RTL_SDR_GAIN_MODE_AUTO);
+    if (result != ESP_OK)
+      goto cleanup;
+  }
   ESP_LOGI(TAG,
            "Receiving at %lu Hz; %lu samples/s; bias-T OFF",
-           (unsigned long)SDR_SPECTRUM_CENTER_HZ,
-           (unsigned long)SDR_SPECTRUM_RATE_HZ);
+           (unsigned long)s_config.center_hz,
+           (unsigned long)s_config.sample_rate_hz);
   led_signal_info();
   int64_t next_power = 0, last_iq = esp_timer_get_time();
   while (!atomic_load(&s_stop)) {
@@ -239,8 +277,10 @@ static void worker(void *unused) {
         goto cleanup;
       }
       stage("Battery/boost check");
+      bool attached = false;
       battery_charge_snapshot_t battery = {0};
-      if (!battery_service_get_charge(&battery) || !battery.valid || !battery.charger.adc_valid ||
+      if (husb320_host_attached(&attached) != ESP_OK || !attached ||
+          !battery_service_get_charge(&battery) || !battery.valid || !battery.charger.adc_valid ||
           battery.charger.vbat_mv < SDR_BOOST_MIN_MV || battery.charger.boost_fault ||
           battery.charger.thermal_regulation || !usb_mux_is_native()) {
         result = ESP_ERR_INVALID_STATE;
@@ -255,6 +295,32 @@ static void worker(void *unused) {
       goto cleanup;
     }
     stage("IQ reception");
+    if (s_config.on_iq != NULL) {
+      size_t received = 0;
+      result = esp_rtl_sdr_read(radio, samples, SDR_READ_BYTES, SDR_READ_TIMEOUT_MS, &received);
+      if (result != ESP_OK && result != ESP_ERR_TIMEOUT && result != ESP_RTL_SDR_ERR_TIMEOUT)
+        goto cleanup;
+      result = ESP_OK;
+      if (received != 0) {
+        esp_rtl_sdr_metrics_t metrics = {0};
+        result = esp_rtl_sdr_get_metrics(radio, &metrics);
+        if (result != ESP_OK)
+          goto cleanup;
+        uint32_t drops = metrics.slot_starve_blocks + metrics.ring_overrun_blocks +
+                         metrics.pull_lock_miss_blocks;
+        s_config.on_iq(samples, received, drops, s_config.context);
+        portENTER_CRITICAL(&s_lock);
+        ++s_frame.sequence;
+        s_frame.state = SDR_SPECTRUM_RECEIVING;
+        portEXIT_CRITICAL(&s_lock);
+        last_iq = now;
+      } else if (now - last_iq > SDR_STREAM_TIMEOUT_US) {
+        result = ESP_ERR_TIMEOUT;
+        goto cleanup;
+      }
+      vTaskDelay(1);
+      continue;
+    }
     bool fresh = false;
     portENTER_CRITICAL(&s_lock);
     if (s_iq_sequence != last_sequence) {
@@ -310,10 +376,19 @@ cleanup:
   portENTER_CRITICAL(&s_lock);
   s_done = true;
   portEXIT_CRITICAL(&s_lock);
-  vTaskDelete(NULL);
+  vTaskDeleteWithCaps(NULL);
 }
 esp_err_t sdr_spectrum_start(void *owner, uint32_t *out_session) {
-  if (owner == NULL || out_session == NULL)
+  const sdr_spectrum_config_t config = {.center_hz = SDR_SPECTRUM_CENTER_HZ,
+                                        .sample_rate_hz = SDR_SPECTRUM_RATE_HZ};
+  return sdr_spectrum_start_config(owner, &config, out_session);
+}
+esp_err_t
+sdr_spectrum_start_config(void *owner, const sdr_spectrum_config_t *config, uint32_t *out_session) {
+  if (owner == NULL || out_session == NULL || config == NULL || config->center_hz < 24000000U ||
+      config->center_hz > 1700000000U ||
+      (config->sample_rate_hz != SDR_SPECTRUM_RATE_HZ && config->sample_rate_hz != 2000000U) ||
+      (config->configure_gain && (config->gain_tenth_db < 0 || config->gain_tenth_db > 496)))
     return ESP_ERR_INVALID_ARG;
   *out_session = 0;
   portENTER_CRITICAL(&s_lock);
@@ -321,23 +396,25 @@ esp_err_t sdr_spectrum_start(void *owner, uint32_t *out_session) {
     portEXIT_CRITICAL(&s_lock);
     return ESP_ERR_INVALID_STATE;
   }
+  s_config = *config;
   s_stage = "Worker startup";
   s_owner = owner;
   s_session = ++s_next_session;
   s_done = false;
   s_frame = (sdr_spectrum_frame_t){.state = SDR_SPECTRUM_STARTING,
-                                   .center_hz = SDR_SPECTRUM_CENTER_HZ,
-                                   .sample_rate_hz = SDR_SPECTRUM_RATE_HZ};
+                                   .center_hz = config->center_hz,
+                                   .sample_rate_hz = config->sample_rate_hz};
   atomic_store(&s_stop, false);
   uint32_t session = s_session;
   portEXIT_CRITICAL(&s_lock);
-  if (xTaskCreatePinnedToCore(worker,
-                              "sdr_spectrum",
-                              SDR_WORKER_STACK,
-                              NULL,
-                              SYS_PRIO_SERVICE_LO,
-                              NULL,
-                              SYS_CORE_RADIO) != pdPASS) {
+  if (xTaskCreatePinnedToCoreWithCaps(worker,
+                                      "sdr_spectrum",
+                                      SDR_WORKER_STACK,
+                                      NULL,
+                                      SYS_PRIO_SERVICE_LO,
+                                      NULL,
+                                      SYS_CORE_RADIO,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
     portENTER_CRITICAL(&s_lock);
     s_owner = NULL;
     s_done = true;

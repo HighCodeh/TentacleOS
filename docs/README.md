@@ -36,6 +36,7 @@ below; in-tree READMEs point to it.
 
 | Component | Documentation |
 | --- | --- |
+| `quartermaster` | [README.md](quartermaster/README.md) - stock wardriving app and drive alerts |
 | `agent_skills` | [README.md](agent_skills/README.md) - Modular AI contributor workflows and validation |
 | `wallpaper` | [README.md](wallpaper/README.md) - Home backgrounds and sleep lifecycle |
 | `subghz_capture` | [README.md](subghz_capture/README.md) - copied RMT acquisition queue |

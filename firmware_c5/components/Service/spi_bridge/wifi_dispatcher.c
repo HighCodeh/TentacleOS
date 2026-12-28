@@ -49,6 +49,7 @@
 #include "wifi_host_probe.h"
 #include "wifi_udp_scan.h"
 #include "wardrive_radio.h"
+#include "quartermaster_node_radio.h"
 #include "wifi_sniffer.h"
 #include "wifi_quick_scan.h"
 
@@ -583,6 +584,11 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
                                      uint8_t *out_resp_len) {
   (void)TAG;
   *out_resp_len = 0;
+  if (id == SPI_ID_WIFI_QM_NODE_STATUS ||
+      (id == SPI_ID_WIFI_QM_NODE_CONTROL && len == 2 && payload[0] != 0))
+    return quartermaster_node_radio_command(id, payload, len, out_resp_payload, out_resp_len);
+  if (quartermaster_node_radio_active())
+    return SPI_STATUS_BUSY;
   if (!host_web_wifi_command_allowed(id))
     return SPI_STATUS_BUSY;
   if (ethernet_router_is_active())
@@ -613,6 +619,10 @@ spi_status_t wifi_dispatcher_execute(spi_id_t id,
     return SPI_STATUS_BUSY;
 
   switch (id) {
+    case SPI_ID_WIFI_QM_NODE_CONTROL:
+      if (spi_bridge_async_scan_busy() || session_manager_is_active() || atomic_load(&s_step_busy))
+        return SPI_STATUS_BUSY;
+      return quartermaster_node_radio_command(id, payload, len, out_resp_payload, out_resp_len);
     case SPI_ID_WIFI_WARD_SCAN:
     case SPI_ID_WIFI_WARD_STATUS:
     case SPI_ID_WIFI_WARD_RECORD:

@@ -83,7 +83,7 @@ def compiler_policies(chip, commands):
     result = {}
     for suffix, (optimization, lto) in POLICIES[chip].items():
         matches = [entry for entry in commands if
-                   entry['file'].endswith('/firmware_' + chip.lower() + '/' + suffix)]
+                   entry['file'].replace('\\', '/').endswith('/firmware_' + chip.lower() + '/' + suffix)]
         require(len(matches) == 1, 'Missing or duplicate compile entry: ' + suffix)
         entry = matches[0]
         args = entry.get('arguments') or shlex.split(entry['command'])

@@ -54,6 +54,7 @@
 #include "menu_ui.h"
 #include "wifi_ui.h"
 #include "wardrive_ui.h"
+#include "quartermaster_ui.h"
 #include "ui_wifi_esp_scan.h"
 #include "wifi_channel_ui.h"
 #include "wifi_client_ui.h"
@@ -462,6 +463,8 @@ typedef void (*ui_open_fn_t)(void);
 typedef void (*ui_close_fn_t)(void);
 
 static ui_close_fn_t screen_close_fn(screen_id_t s) {
+  if (s == SCREEN_QUARTERMASTER)
+    return quartermaster_ui_stop;
   switch (s) {
     case SCREEN_AUTHENTICATION:
       return authentication_ui_close;
@@ -674,6 +677,8 @@ static ui_close_fn_t screen_close_fn(screen_id_t s) {
 }
 
 static ui_open_fn_t screen_open_fn(screen_id_t s) {
+  if (s == SCREEN_QUARTERMASTER)
+    return quartermaster_ui_open;
   switch (s) {
     case SCREEN_WARDRIVE:
       return wardrive_ui_open;
@@ -977,6 +982,8 @@ static ui_open_fn_t screen_open_fn(screen_id_t s) {
 }
 
 bool ui_screen_shows_chrome(screen_id_t s) {
+  if (s == SCREEN_QUARTERMASTER)
+    return false;
   if (s == SCREEN_WIFI_ESP_SCAN)
     return false;
   if (s == SCREEN_NONE)

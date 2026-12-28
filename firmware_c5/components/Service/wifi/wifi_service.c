@@ -235,6 +235,9 @@ static bool record_hotspot_client(const uint8_t mac[AP_MAC_LEN],
 static void remove_hotspot_client(const uint8_t mac[AP_MAC_LEN]);
 static void evict_hotspot_client(const uint8_t mac[AP_MAC_LEN], uint16_t aid);
 static atomic_bool s_companion_ap_lease;
+static atomic_bool s_node_lease;
+static wifi_mode_t s_node_previous;
+static bool s_node_started;
 static bool s_companion_ap_ready;
 static bool s_companion_ap_borrowed;
 static bool s_companion_was_active;
@@ -351,6 +354,8 @@ void wifi_service_init(void) {
 }
 
 void wifi_service_deinit(void) {
+  if (atomic_load(&s_node_lease))
+    return;
   ESP_LOGI(TAG, "Starting Wi-Fi deactivation");
   esp_err_t err;
 
@@ -396,6 +401,8 @@ void wifi_service_deinit(void) {
 }
 
 void wifi_service_stop(void) {
+  if (atomic_load(&s_node_lease))
+    return;
   esp_err_t err = esp_wifi_stop();
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "Error stopping Wi-Fi: %s", esp_err_to_name(err));
@@ -437,6 +444,8 @@ esp_err_t wifi_service_stop_hotspot(void) {
 }
 
 void wifi_service_start(void) {
+  if (atomic_load(&s_node_lease))
+    return;
   if (s_is_active)
     return;
   esp_err_t err = start_radio();
@@ -1365,7 +1374,7 @@ void wifi_service_promiscuous_stop(void) {
 }
 
 bool wifi_service_is_busy(void) {
-  return s_promiscuous_active || ethernet_router_is_active();
+  return s_promiscuous_active || ethernet_router_is_active() || atomic_load(&s_node_lease);
 }
 
 void wifi_service_set_power_save(bool deep) {
@@ -2600,10 +2609,14 @@ static void get_config_defaults(char *out_ssid,
 #include "hb_muse_wifi_guard.inc"
 #include "hb_muse_wifi_scan.inc"
 
+#define WARD_HOME_DWELL_MS    50U
+#define WARD_PASSIVE_DWELL_MS 120U
 esp_err_t wifi_service_ward_scan(uint8_t band,
                                  wifi_ap_record_t *records,
                                  uint16_t *out_count,
                                  uint16_t *out_total) {
+  bool keep_connection = (band & SPI_WARD_SCAN_CONNECTED) != 0;
+  band &= ~SPI_WARD_SCAN_CONNECTED;
   if (records == NULL || out_count == NULL || out_total == NULL || band > 2)
     return ESP_ERR_INVALID_ARG;
   *out_count = *out_total = 0;
@@ -2611,25 +2624,46 @@ esp_err_t wifi_service_ward_scan(uint8_t band,
     return ESP_ERR_INVALID_STATE;
   esp_err_t err = ESP_ERR_INVALID_STATE;
   wifi_mode_t previous = WIFI_MODE_NULL;
-  bool has_mode = false, is_started = false;
-  if (s_is_active || s_is_connected || s_promiscuous_active || s_hopper_task_handle != NULL)
+  bool has_mode = false, is_started = false, is_borrowed = false;
+  if (s_promiscuous_active || s_hopper_task_handle != NULL || s_companion_ap_lease)
     goto cleanup;
   err = esp_wifi_get_mode(&previous);
   if (err != ESP_OK)
     goto cleanup;
-  has_mode = true;
-  if ((err = esp_wifi_set_mode(WIFI_MODE_STA)) != ESP_OK)
-    goto cleanup;
-  if ((err = esp_wifi_start()) != ESP_OK)
-    goto cleanup;
-  is_started = true;
-  if ((err = esp_wifi_set_band_mode(band_mode_from_selector(band))) != ESP_OK)
-    goto cleanup;
+  is_borrowed =
+      keep_connection && s_is_active && (previous == WIFI_MODE_STA || previous == WIFI_MODE_APSTA);
+  if (is_borrowed) {
+    wifi_band_mode_t mode;
+    err = esp_wifi_get_band_mode(&mode);
+    if (err != ESP_OK)
+      goto cleanup;
+    if (mode != band_mode_from_selector(band)) {
+      err = ESP_ERR_INVALID_STATE;
+      goto cleanup;
+    }
+  } else {
+    if (s_is_active || s_is_connected) {
+      err = ESP_ERR_INVALID_STATE;
+      goto cleanup;
+    }
+    has_mode = true;
+    if ((err = esp_wifi_set_mode(WIFI_MODE_STA)) != ESP_OK)
+      goto cleanup;
+    if ((err = esp_wifi_start()) != ESP_OK)
+      goto cleanup;
+    is_started = true;
+    if ((err = esp_wifi_set_band_mode(band_mode_from_selector(band))) != ESP_OK)
+      goto cleanup;
+  }
   if ((err = esp_wifi_clear_ap_list()) != ESP_OK)
     goto cleanup;
   wifi_scan_config_t config = {.show_hidden = true,
                                .scan_type = WIFI_SCAN_TYPE_PASSIVE,
                                .scan_time.passive = SCAN_ACTIVE_MAX_MS};
+  if (is_borrowed) {
+    config.home_chan_dwell_time = WARD_HOME_DWELL_MS;
+    config.scan_time.passive = WARD_PASSIVE_DWELL_MS;
+  }
   if ((err = esp_wifi_scan_start(&config, true)) != ESP_OK)
     goto cleanup;
   if ((err = esp_wifi_scan_get_ap_num(out_total)) != ESP_OK)
@@ -2637,6 +2671,8 @@ esp_err_t wifi_service_ward_scan(uint8_t band,
   *out_count = SPI_WARD_MAX_RECORDS;
   err = esp_wifi_scan_get_ap_records(out_count, records);
 cleanup:
+  if (is_borrowed)
+    (void)esp_wifi_clear_ap_list();
   if (is_started) {
     (void)esp_wifi_clear_ap_list();
     esp_err_t stopped = esp_wifi_stop();
@@ -2695,6 +2731,55 @@ static esp_err_t start_radio(void) {
     log_radio_diagnostics();
   }
   return err;
+}
+
+bool wifi_service_node_reserved(void) {
+  return atomic_load(&s_node_lease);
+}
+esp_err_t wifi_service_node_begin(void) {
+  if (!s_mutex || xSemaphoreTake(s_mutex, 0) != pdTRUE)
+    return ESP_ERR_INVALID_STATE;
+  if (s_is_active || s_is_connected || s_promiscuous_active || s_hopper_task_handle ||
+      s_companion_ap_lease || atomic_load(&s_node_lease) || ethernet_router_is_active()) {
+    xSemaphoreGive(s_mutex);
+    return ESP_ERR_INVALID_STATE;
+  }
+  esp_err_t error = esp_wifi_get_mode(&s_node_previous);
+  if (error != ESP_OK) {
+    xSemaphoreGive(s_mutex);
+    return error;
+  }
+  atomic_store(&s_node_lease, true);
+  s_node_started = false;
+  error = esp_wifi_set_mode(WIFI_MODE_STA);
+  if (error == ESP_OK) {
+    error = esp_wifi_start();
+    s_node_started = error == ESP_OK;
+    s_is_active = s_node_started;
+  }
+  if (error == ESP_OK)
+    error = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+  if (error == ESP_OK)
+    error = esp_wifi_set_channel(6, WIFI_SECOND_CHAN_NONE);
+  /* Failed startup retains the lease until node_end confirms cleanup. */
+  return error;
+}
+esp_err_t wifi_service_node_end(void) {
+  if (!atomic_load(&s_node_lease))
+    return ESP_OK;
+  if (s_node_started) {
+    esp_err_t error = esp_wifi_stop();
+    if (error != ESP_OK)
+      return error;
+    s_node_started = false;
+    s_is_active = false;
+  }
+  esp_err_t error = esp_wifi_set_mode(s_node_previous);
+  if (error != ESP_OK)
+    return error;
+  atomic_store(&s_node_lease, false);
+  xSemaphoreGive(s_mutex);
+  return ESP_OK;
 }
 
 static void log_radio_diagnostics(void) {

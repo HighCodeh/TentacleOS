@@ -48,6 +48,7 @@
 #include "deauther_detector.h"
 #include "ota_service.h"
 #include "ota_http.h"
+#include "quartermaster_upload_http.h"
 #include "ota_migration_rpc.h"
 #include "ota_version.h"
 #include "session_manager.h"
@@ -685,14 +686,24 @@ static void bridge_task(void *pvParameters) {
     else
       switch (header->category) {
         case SPI_CAT_SYSTEM:
-          if (cmd >= SPI_ID_SYSTEM_MIGRATION_INFO && cmd <= SPI_ID_SYSTEM_MIGRATION_COMMIT) {
-            status = ota_migration_rpc_dispatch(
+          if (cmd >= SPI_ID_QM_UPLOAD_BEGIN && cmd <= SPI_ID_QM_UPLOAD_CANCEL) {
+            status = quartermaster_upload_http_dispatch(
                 cmd, cmd_payload, header->length, resp_payload, &resp_len);
+            break;
+          }
+          if (cmd >= SPI_ID_SYSTEM_MIGRATION_INFO && cmd <= SPI_ID_SYSTEM_MIGRATION_COMMIT) {
+            status = quartermaster_upload_http_active()
+                         ? SPI_STATUS_BUSY
+                         : ota_migration_rpc_dispatch(
+                               cmd, cmd_payload, header->length, resp_payload, &resp_len);
             break;
           }
           if (cmd == SPI_ID_SYSTEM_HTTP_BEGIN || cmd == SPI_ID_SYSTEM_HTTP_READ ||
               cmd == SPI_ID_SYSTEM_HTTP_CLOSE || cmd == SPI_ID_SYSTEM_UPDATE_INFO) {
-            status = ota_http_dispatch(cmd, cmd_payload, header->length, resp_payload, &resp_len);
+            status =
+                quartermaster_upload_http_active()
+                    ? SPI_STATUS_BUSY
+                    : ota_http_dispatch(cmd, cmd_payload, header->length, resp_payload, &resp_len);
           } else if (cmd == SPI_ID_IR_REMOTE) {
             status = ir_remote_dispatch(cmd_payload, header->length, resp_payload, &resp_len);
           } else if (cmd == SPI_ID_BOARD_NEGOTIATE || cmd == SPI_ID_BOARD_STATE ||
@@ -715,7 +726,8 @@ static void bridge_task(void *pvParameters) {
             // Read {size, transport} and spawn the receiver task. Non-blocking: the
             // P4 polls OTA_STATUS for READY, then sends the image over SPI (OTA_DATA)
             // or UART depending on transport.
-            if (ota_http_is_active() || ota_migration_rpc_is_active()) {
+            if (ota_http_is_active() || ota_migration_rpc_is_active() ||
+                quartermaster_upload_http_active()) {
               status = SPI_STATUS_BUSY;
             } else if (header->length >= sizeof(spi_ota_begin_t)) {
               spi_ota_begin_t req;

@@ -1,0 +1,13 @@
+# Sources and credits
+
+Bundled component license texts are in [firmware notices](firmware-notices.txt).
+
+Quartermaster-ESP is distributed under GNU GPL version 3. The Cardputer Zero project provides the behavioral reference for Drive Alerts, WiGLE columns, data quality checks, service upload routes and receipts. Valleytech Custom Solutions maintains Quartermaster. [Quartermaster](https://github.com/valleytechsolutions/Quartermaster) · [Quartermaster license and research credits](https://github.com/valleytechsolutions/Quartermaster/blob/main/docs/guide/license.md)
+
+The signature tables and helper functions in `lib/Signatures` come from SquachWatch-CYD by skizzophrenic, based on SquachWatch by Talking Sasquach, under GPL-3.0. The port retains the table's research notes, uses a reduced state header and adds Windows host-test compatibility. Quartermaster-ESP applies its own evidence thresholds and address checks. [SquachWatch-CYD](https://github.com/skizzophrenic/SquachWatch-CYD) · [Detection research](https://github.com/skizzophrenic/SquachWatch-CYD/blob/master/docs/DETECTIONS.md)
+
+The firmware builds with Espressif's Arduino-ESP32 and ESP-IDF, M5Stack's M5Cardputer, M5Unified and M5GFX, TinyGPSPlus by Mikal Hart, and ArduinoJson by Benoît Blanchon. The Flipper app uses the official Flipper Zero SDK and notification service. Version pins for the board build are in the project configuration. [Arduino-ESP32](https://github.com/espressif/arduino-esp32) · [ESP-IDF](https://github.com/espressif/esp-idf) · [M5Cardputer](https://github.com/m5stack/M5Cardputer) · [M5Unified](https://github.com/m5stack/M5Unified) · [M5GFX](https://github.com/m5stack/M5GFX) · [TinyGPSPlus](https://github.com/mikalhart/TinyGPSPlus) · [ArduinoJson](https://github.com/bblanchon/ArduinoJson) · [Flipper Zero firmware](https://github.com/flipperdevices/flipperzero-firmware)
+
+The Cardputer classifier, alert windows, sound definitions and LoRaWAN prefix registry follow Quartermaster v1.4.10, commit `98311e44366303613dfc196f973a1580d20e29b3`. The registry retains Quartermaster's SquachWatch and LoRa Alliance/TTN attribution. The tone bank contains unsigned 8-bit mono samples rendered at 22050 Hz from the release's `tones.render` in blip, siren, caw, ping and whistle order. The ADV driver uses Jan Gromeš's RadioLib 7.8.1 under MIT. [Quartermaster v1.4.10](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.4.10) · [RadioLib](https://github.com/jgromes/RadioLib/tree/7.8.1)
+
+ChrisDaCrunk's V3 release documents SD-configurable Wi-Fi channel dwell and BLE scan timing. Those controls informed the Cardputer configuration. [ChrisDaDriver V3 release](https://github.com/ChrisDaCrunk/ChrisDaDriver/releases/tag/V3)

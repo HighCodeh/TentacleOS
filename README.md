@@ -22,6 +22,11 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # High Boy Firmware (Beta)
 
+## Quartermaster Highboy development profile
+
+[Quartermaster Highboy](docs/quartermaster/README.md) opens from the stock Apps carousel with passive wardriving, UART GPS, drive alerts, local sessions and Companion controls. It builds into the normal P4/C5 pair based on current `dev`; physical acceptance and external Companion client integration remain pending. See the [app guide](docs/quartermaster/README.md) and [review scope](quartermaster/docs/UPSTREAM.md).
+
+
 [![License](https://img.shields.io/github/license/HighCodeh/TentacleOS)](LICENSE)
 [![GitHub Stars](https://img.shields.io/github/stars/HighCodeh/TentacleOS)](https://github.com/HighCodeh/TentacleOS/stargazers)
 [![GitHub Forks](https://img.shields.io/github/forks/HighCodeh/TentacleOS)](https://github.com/HighCodeh/TentacleOS/network/members)

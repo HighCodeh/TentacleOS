@@ -78,6 +78,8 @@ idf_component_register(SRCS
   "esp_now/service_esp_now.c"
   "ota/ota_service.c"
   "ota/ota_http.c"
+  "../../../common/quartermaster/qm_upload.c"
+  "../../../common/quartermaster/qm_node.c"
   "ota/ota_migration_rpc.c"
   ${SPI_BRIDGE_SRCS}
   ${SD_CARD_SRCS}
@@ -85,6 +87,7 @@ idf_component_register(SRCS
   ${MESHCORE_SRCS}
   ${HOST_LINK_SRCS}
   INCLUDE_DIRS
+  "../../../common/quartermaster"
   "${VERSION_META_DIR}"
   "network_time/include"
   "ethernet_router/include"

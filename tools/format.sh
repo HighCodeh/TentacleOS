@@ -82,7 +82,7 @@ if [ -n "$BASE_REF" ]; then
 
   while IFS= read -r -d '' path; do
     case "$path" in
-      */Applications/doom/*|*/Service/muse_port/sdk/*|*/Service/noise_core/*|*/Service/minimp3/*|*/Service/fatfs/*|*/legacy_des/des.[ch]|*/Service/script_engine/lua/*|*/Service/script_engine/mquickjs/*|*/Service/authenticator/upstream/*) ;; # third-party or generated source
+      */Applications/doom/*|*/Service/muse_port/sdk/*|*/Service/noise_core/*|*/Service/minimp3/*|*/Service/fatfs/*|*/legacy_des/des.[ch]|*/Service/script_engine/lua/*|*/Service/script_engine/mquickjs/*|*/Service/authenticator/upstream/*|*/Core/qm_classifier/ported/*|*/Applications/qm_ui/qm_assets.c|*/Core/qm_radio_core/qm_tones.c) ;; # third-party or generated source
       *.c|*.h) FILES+=("$REPO_ROOT/$path") ;;
     esac
   done < <(git -C "$REPO_ROOT" diff --name-only -z --diff-filter=ACMR \
@@ -109,6 +109,8 @@ else
     -not -path "*/legacy_des/des.c" -not -path "*/legacy_des/des.h" \
     -not -path "*/Service/fatfs/*" -not -path "*/Service/script_engine/lua/*" \
     -not -path "*/Service/script_engine/mquickjs/*" \
+    -not -path "*/Core/qm_classifier/ported/*" \
+    -not -path "*/Applications/qm_ui/qm_assets.c" -not -path "*/Core/qm_radio_core/qm_tones.c" \
     -not -path "*/Service/authenticator/upstream/*" -print0)
 fi
 

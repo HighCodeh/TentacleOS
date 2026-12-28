@@ -34,6 +34,7 @@ def is_first_party(path):
         "/Service/script_engine/lua/", "/Service/script_engine/mquickjs/",
         "/legacy_des/des.c", "/legacy_des/des.h",
         "/Service/authenticator/upstream/", "/Service/noise_core/", "/Service/minimp3/", "/Service/fatfs/",
+        "/Core/qm_classifier/ported/", "/Applications/qm_ui/qm_assets.c", "/Core/qm_radio_core/qm_tones.c",
     ))
 
 

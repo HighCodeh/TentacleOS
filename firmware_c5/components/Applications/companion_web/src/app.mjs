@@ -26,6 +26,7 @@ import {showPowerRegisters} from './power_registers.mjs';
 import {showSupply} from './supply.mjs';
 import {showI2cScan} from './i2c_scan.mjs';
 import {showMotion} from './motion.mjs';
+import {showQuartermaster} from './quartermaster.mjs';
 import {showRfAudio} from './rf_audio.mjs';
 import {showAudioSpectrum} from './audio_spectrum.mjs';
 import {showRecorder} from './recorder.mjs';
@@ -1268,6 +1269,11 @@ function renderGpio(){
  $('#gpio-spi').onclick=()=>run(()=>showHeaderSpi(link));
 }
 function renderCategory(){
+  if(page==='apps'){
+    $('#content').innerHTML=panel('Quartermaster','Wardriving and alerts','<p>Record Wi-Fi and Bluetooth observations with GPS, review received-evidence alerts, and save sessions to microSD.</p><button id="quartermaster-open">Open Quartermaster</button>');
+    $('#quartermaster-open').onclick=()=>runInteractive(()=>showQuartermaster(link));
+    return;
+  }
   const descriptions={gpio:'External header and bus tools',apps:'Installed Highboy applications',player:'Media library',dev:'Developer tools'};
   $('#content').innerHTML=panel(navigation.find(([id])=>id===page)[1],descriptions[page],'<p class="notice">This category is being mapped to the native firmware services. Remote controls are not available yet.</p><div class="actions">'+action('folder','folder','Browse files')+action('terminal','terminal','Device terminal')+'</div>');
 }

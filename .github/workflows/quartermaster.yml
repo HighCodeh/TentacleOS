@@ -1,0 +1,102 @@
+# Copyright (c) 2025 HIGH CODE LLC
+#
+# TentacleOS is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# TentacleOS is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
+name: Quartermaster Highboy
+on:
+  push:
+    branches: [quartermaster-highboy, quartermaster-stock-app]
+    paths: ['quartermaster/**', 'firmware_p4/**', 'firmware_c5/**', 'common/**', 'tools/**', '.github/workflows/quartermaster.yml']
+  pull_request:
+    branches: [main, dev]
+    paths: ['quartermaster/**', 'firmware_p4/**', 'firmware_c5/**', 'common/**', 'tools/**', '.github/workflows/quartermaster.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: quartermaster-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  simulator:
+    name: Simulator and wardrive regression checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install SDL2
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libcjson-dev ninja-build
+      - name: Get pinned LVGL
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/lvgl/lvgl.git /tmp/qm-lvgl
+          git -C /tmp/qm-lvgl checkout --detach c016f72d4c125098287be5e83c0f1abed4706ee5
+      - name: Build simulator and tests
+        run: |
+          cmake -S quartermaster/sim -B quartermaster/sim/build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DQM_LVGL_DIR=/tmp/qm-lvgl
+          cmake --build quartermaster/sim/build --parallel 2
+      - name: Run native and UI tests
+        run: ctest --test-dir quartermaster/sim/build --output-on-failure
+      - name: Check stock protocol and Companion controls
+        run: |
+          python3 tools/highboy/check_contracts.py
+          python3 quartermaster/tests/test_scan_coexistence.py
+          python3 tools/sdr_spectrum/test_lifecycle.py
+          python3 tools/console/test_editor.py
+          npm ci --ignore-scripts --prefix firmware_c5/components/Applications/companion_web
+          node --test firmware_c5/components/Applications/companion_web/tests/*.test.mjs
+      - name: Exercise drive controls and GPS loss
+        run: |
+          quartermaster/sim/build/quartermaster_highboy_sim --headless --stock --exercise --output exercise-sessions
+          quartermaster/sim/build/quartermaster_highboy_sim --headless --stock --demo --gps-lost --run-ms 10000 --output no-gps-sessions
+          quartermaster/sim/build/quartermaster_highboy_sim --headless --stock --home-exercise --output home-sessions
+          quartermaster/sim/build/quartermaster_highboy_sim --headless --upload-exercise --output upload-sessions
+          quartermaster/sim/build/quartermaster_highboy_sim --headless --stock --radio-exercise --output radio-sessions
+          quartermaster/sim/build/quartermaster_highboy_sim --headless --biscuit-exercise --output biscuit-sessions
+          quartermaster/sim/build/quartermaster_highboy_sim --headless --console-exercise --output console-sessions
+          python3 quartermaster/tools/check_exports.py console-sessions
+          python3 quartermaster/tools/check_exports.py biscuit-sessions
+          python3 quartermaster/tools/check_exports.py radio-sessions
+          python3 quartermaster/tools/check_exports.py upload-sessions
+          python3 quartermaster/tools/check_exports.py home-sessions
+          python3 quartermaster/tools/check_exports.py exercise-sessions
+          python3 quartermaster/tools/check_exports.py no-gps-sessions
+  firmware:
+    name: Build paired ${{ matrix.target }} firmware
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [p4, c5]
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          bash tools/build.sh ${{ matrix.target }}
+          python tools/highboy/check_contracts.py --require-built ${{ matrix.target }}
+          python tools/highboy/build_evidence.py --target ${{ matrix.target }} --build firmware_${{ matrix.target }}/build --out firmware_${{ matrix.target }}/build/build-evidence.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: quartermaster-stock-app-${{ matrix.target }}-hardware-unverified
+          if-no-files-found: error
+          path: |
+            firmware_${{ matrix.target }}/build/TentacleOS_*.bin
+            firmware_${{ matrix.target }}/build/TentacleOS_*.elf
+            firmware_${{ matrix.target }}/build/assets.bin
+            firmware_${{ matrix.target }}/build/bootloader/bootloader.bin
+            firmware_${{ matrix.target }}/build/partition_table/partition-table.bin
+            firmware_${{ matrix.target }}/build/ota_data_initial.bin
+            firmware_${{ matrix.target }}/build/flash_args
+            firmware_${{ matrix.target }}/build/flasher_args.json
+            firmware_${{ matrix.target }}/build/build-evidence.json

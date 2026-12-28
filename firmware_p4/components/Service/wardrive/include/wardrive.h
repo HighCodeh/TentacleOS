@@ -17,6 +17,7 @@
 #define WARDRIVE_H
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include "esp_err.h"
 #include "wardrive_gps.h"
 #ifdef __cplusplus
@@ -32,7 +33,8 @@ typedef struct {
   bool located;
 } wardrive_row_t;
 typedef struct {
-  bool running, stopping, paused, scanning, gps_online, has_fix, storage_ok, unique_full;
+  bool running, stopping, paused, scanning, gps_online, has_fix, storage_ok, unique_full,
+      capture_ready;
   uint8_t band, satellites, visible;
   uint32_t elapsed_s, cycles, observations, unique, saved, located, buffered, dropped;
   uint32_t uart_errors, checksum_errors, gps_bytes, scan_errors, storage_errors, retry_s;
@@ -42,6 +44,23 @@ typedef struct {
   char path[WARDRIVE_PATH_BYTES];
   wardrive_row_t rows[WARDRIVE_UI_ROWS];
 } wardrive_status_t;
+typedef struct {
+  uint8_t bssid[6], channel, auth;
+  int8_t rssi;
+  char ssid[33];
+  uint32_t received_ms;
+  wardrive_fix_t fix;
+} wardrive_capture_ap_t;
+typedef struct {
+  uint8_t band;
+  uint32_t gps_baud;
+  bool keep_connection;
+  void (*on_ap)(const wardrive_capture_ap_t *ap);
+  void (*on_nmea)(const uint8_t *bytes, size_t length, uint32_t received_ms);
+} wardrive_capture_config_t;
+// The configuration is copied. Callbacks run on the capture worker and must not block.
+// A capture sink owns its storage; the ordinary Wardrive recorder is unchanged.
+esp_err_t wardrive_capture_start(const wardrive_capture_config_t *config);
 esp_err_t wardrive_start(uint8_t band);
 void wardrive_stop(void);
 void wardrive_pause(bool paused);

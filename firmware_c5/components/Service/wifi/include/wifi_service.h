@@ -68,6 +68,10 @@ esp_err_t wifi_service_set_region(const char *code, wifi_region_state_t *out_sta
  * @brief Initialize the Wi-Fi subsystem.
  */
 void wifi_service_init(void);
+/* Dedicated node lease: caller worker retains the Wi-Fi mutex until checked end. */
+esp_err_t wifi_service_node_begin(void);
+esp_err_t wifi_service_node_end(void);
+bool wifi_service_node_reserved(void);
 
 /**
  * @brief Deinitialize the Wi-Fi subsystem and release resources.

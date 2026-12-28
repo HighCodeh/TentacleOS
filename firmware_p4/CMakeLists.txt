@@ -23,7 +23,13 @@ cmake_minimum_required(VERSION 3.16)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(IDF_TARGET "esp32p4")
 
+set(QM_STOCK_APP ON)
 set(EXTRA_COMPONENT_DIRS
+    "${CMAKE_CURRENT_LIST_DIR}/components/Core/qm_core"
+    "${CMAKE_CURRENT_LIST_DIR}/components/Core/qm_classifier"
+    "${CMAKE_CURRENT_LIST_DIR}/components/Core/qm_radio_core"
+    "${CMAKE_CURRENT_LIST_DIR}/components/Service/qm_storage"
+    "${CMAKE_CURRENT_LIST_DIR}/components/Applications/qm_ui"
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/ota_migration"
     "${CMAKE_CURRENT_LIST_DIR}/components/Service/firmware_crypto"
     "${CMAKE_CURRENT_LIST_DIR}/components/Applications/gameboy"
@@ -79,7 +85,7 @@ set_property(SOURCE "${HIGHBOY_CONSOLE_DIR}/commands.c"
 # Generate filesystem assets with the existing converter on every assets build.
 set(HIGHBOY_ASSETS_DIR "${CMAKE_BINARY_DIR}/temp")
 if(CMAKE_HOST_WIN32)
-    set(CONVERT_COMMAND powershell.exe -ExecutionPolicy Bypass -File
+    set(CONVERT_COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass -File
         "${CMAKE_CURRENT_LIST_DIR}/../tools/png_to_bin/png_conversor_to_bin.ps1")
 else()
     set(CONVERT_COMMAND bash

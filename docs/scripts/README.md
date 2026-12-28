@@ -17,6 +17,10 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # JavaScript and Lua scripts
 
+The interpreter's private include paths use forward-slash compiler options so
+Windows Ninja response files preserve the Lua/MicroQuickJS directory names.
+Interpreter sources, exposed APIs and compilation policy are unchanged.
+
 Developer → Scripts runs plain `.js` and `.lua` source files from
 `/sdcard/scripts`. Developer → Apps remains the separate launcher for signed
 native `.hb` applications, including apps that provide their own UI. Script files

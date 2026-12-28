@@ -1,0 +1,27 @@
+{
+  "caw": {
+    "samples": 16205,
+    "rate": 22050,
+    "pcm_sha256": "4e49e002905cefbbfedc870c7d32a6cfcad0b596ec0e8c57fcdab2408f3b326f"
+  },
+  "siren": {
+    "samples": 74970,
+    "rate": 22050,
+    "pcm_sha256": "52a31a4c32b38724f9481a68f2b708715650ce0831e3129d4f2d9cdbcc124050"
+  },
+  "ping": {
+    "samples": 11025,
+    "rate": 22050,
+    "pcm_sha256": "34a7017e128c5e7f1fba0bbcd10fb4bcd5228fa3eda0815abfa8c70b66a085d2"
+  },
+  "blip": {
+    "samples": 3416,
+    "rate": 22050,
+    "pcm_sha256": "fa18fd70585ab1b5ba403c0b6c19ca098097ec817755aabaf8db3c06f0fb7336"
+  },
+  "oolala": {
+    "samples": 26017,
+    "rate": 22050,
+    "pcm_sha256": "5d1451e05b4235608db99c81e6c600a909656a756ed4b4f8121f5392cb568cdb"
+  }
+}

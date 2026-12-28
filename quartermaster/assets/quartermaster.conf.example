@@ -1,0 +1,26 @@
+# Copyright (c) 2025 HIGH CODE LLC
+#
+# TentacleOS is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# TentacleOS is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
+
+# Copy to /quartermaster/quartermaster.conf on the SD card.
+gps_baud=9600
+# Bit mask: Flock=2, Axon=4, Meta=8, custom watchlist=524288, KARR=4194304.
+alert_mask=4718606
+# Add 262144 (LoRaWAN) to enable header-based LoRaWAN alerts: 4980750.
+repeat_after_s=900
+# Optional ignore name/address wildcard rules (watchlist matches take precedence).
+# ignore=My home device*
+# Optional case-insensitive wildcard rules, eight maximum, 33 bytes each.
+# watch=My test beacon*
+# watch=02:00:00:12:34:56

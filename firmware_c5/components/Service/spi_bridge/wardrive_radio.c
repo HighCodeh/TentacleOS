@@ -49,7 +49,7 @@ static void scan(void) {
 spi_status_t
 wardrive_radio_command(spi_id_t id, const uint8_t *p, uint8_t len, uint8_t *out, uint8_t *out_len) {
   if (id == SPI_ID_WIFI_WARD_SCAN) {
-    if (len != 1 || p[0] > SPI_WIFI_BAND_5G)
+    if (len != 1 || (p[0] & ~SPI_WARD_SCAN_CONNECTED) > SPI_WIFI_BAND_5G)
       return SPI_STATUS_INVALID_ARG;
     if (spi_bridge_async_scan_busy())
       return SPI_STATUS_BUSY;

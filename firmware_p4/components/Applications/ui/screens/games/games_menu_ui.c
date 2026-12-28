@@ -18,6 +18,7 @@
 #include "games_menu_ui.h"
 #include "esp_attr.h"
 #include "muse_menu_icon.h"
+#include "qm_assets.h"
 #include "misc/cache/instance/lv_image_cache.h"
 #include "esp_attr.h"
 #include "app_registry.h"
@@ -40,6 +41,7 @@ static const game_t GAMES[] = {
     {"DOOM", "/assets/icons/sports_esports.bin", "doom", "Requires SD WAD", SCREEN_GAME_DOOM},
     {"Snake", "/assets/icons/game_snake.bin", NULL, "Quick arcade", SCREEN_GAME_SNAKE},
     {"Breakout", "/assets/icons/game_brk.bin", NULL, "Brick breaker", SCREEN_GAME_BREAKOUT},
+    {"Quartermaster", NULL, NULL, "Wardriving + alerts", SCREEN_QUARTERMASTER},
     {"Muse", "/assets/icons/animation.bin", NULL, "Voice notes", SCREEN_MUSE},
     {"Grok Bot", "/assets/icons/animation.bin", NULL, "Offline animation", SCREEN_GROK_IDLE},
 };
@@ -93,6 +95,8 @@ static void update_view(void) {
     detail = game->detail;
     kind = s_sel < 2 ? "GAME LIBRARY" : "BUILT IN";
     icon = game->icon;
+    if (game->target == SCREEN_QUARTERMASTER)
+      embedded = &qm_spyglass_image;
     if (game->target == SCREEN_MUSE)
       embedded = muse_menu_icon();
     if (game->cover)

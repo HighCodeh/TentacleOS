@@ -39,6 +39,25 @@ VBUS because of lock contention. This does not force the rail on before attachme
 or after a power guard/terminal USB failure; those remain firmware-owned. Error
 stage retrieval likewise tolerates contention and retains a visible fallback.
 
+## Native receiver configuration
+
+The built-in Quartermaster Radio page uses `sdr_spectrum_start_config`, not the
+FC0013 `.hb` application. Its copied configuration selects center frequency,
+1.024/2 MS/s sampling, an optional R820T2-only requirement and a worker IQ
+callback. The default `sdr_spectrum_start` API retains the existing fixed
+433.920 MHz FFT behavior. Callback sessions use an 8 KiB read buffer and
+256 KiB PSRAM pull ring; callbacks run on the receiver worker, never USB's
+completion task. IQ loss counters are supplied for decoder resynchronization.
+The caller keeps callback context alive until checked stop returns ESP_OK.
+
+The native worker now uses a checked PSRAM stack. Guarded boost precedes routing
+and enumeration, with 350 ms cooperative power settling and attachment checks.
+Failure/stop retains ownership until driver, routing, role, power and no-sleep
+cleanup finish. The driver profile is checked before R820T2-only streaming;
+unknown/different tuners fail explicitly. Bias-T remains off. These changes are
+covered by expanded native lifecycle host mocks; they have not been tested on a
+Highboy. See [Quartermaster receiver scope](../quartermaster/README.md#radio--lora--rtl-sdr).
+
 ## Spectrum layout
 
 The app uses the current display dimensions: the graph fills the available width

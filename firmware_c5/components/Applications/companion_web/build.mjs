@@ -44,5 +44,6 @@ for(const dependency of ['@noble/curves','@noble/hashes']){
 }
 await writeFile(path.join(output,'THIRD_PARTY_NOTICES.txt'),notices);
 await writeFile(path.join(output,'manifest.json'),JSON.stringify({sources,outputs},null,2)+'\n');
-await writeFile(path.join(output,'manifest.json.license'),license+'\n');
+for(const name of [...Object.keys(outputs),'manifest.json'])
+  await writeFile(path.join(output,name+'.license'),license+'\n');
 console.log('Companion assets generated:',Object.keys(outputs).join(', '));

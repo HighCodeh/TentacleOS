@@ -17,6 +17,20 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # Wi-Fi service
 
+## Wardrive capture consumers
+
+`wardrive_capture_start()` extends the existing worker with a copied configuration
+containing band, GPS baud and optional AP/NMEA callbacks. `wardrive_start()` keeps
+the original recorder behavior with no callbacks. A sink cannot start while a
+drive or unsaved stock buffer is pending. Callbacks execute on the capture task,
+must copy data immediately and must not block or call LVGL. AP records include
+the scan midpoint and nearest eligible historical fix. `capture_ready` becomes
+true only after resource/UART/radio setup and clears on cleanup. Pause/stop and
+radio ownership remain in the existing service. The
+[Quartermaster consumer](../quartermaster/README.md) supplies a bounded queue and
+its own SD writer; stock buffers are not silently replaced.
+
+
 ## Wi-Fi menu organization
 
 The root contains Connect to network, Hotspot, Scan & Recon,

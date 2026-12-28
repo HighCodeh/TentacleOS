@@ -23,7 +23,7 @@ import {spawnSync} from 'node:child_process';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 function verify(directory){
- const result=spawnSync('python3',[path.join(directory,'verify_bundle.py')],{encoding:'utf8',timeout:10000});
+ const result=spawnSync(process.env.PYTHON||'python3',[path.join(directory,'verify_bundle.py')],{encoding:'utf8',timeout:10000});
  assert.ifError(result.error);
  assert.equal(result.signal,null,'Bundle verification must finish before its deadline');
  return result;

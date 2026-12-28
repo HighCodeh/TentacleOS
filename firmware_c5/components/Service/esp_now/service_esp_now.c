@@ -14,6 +14,7 @@
 // along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 #include "service_esp_now.h"
+#include "wifi_service.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <stdio.h>
@@ -50,6 +51,14 @@ static char s_current_nick[ESP_NOW_NICK_MAX_LEN] = "Highboy";
 static char s_encryption_key[KEY_MAX_LEN] = ""; // Empty means no encryption
 static bool s_is_online = true;
 static atomic_bool s_is_active = false;
+static atomic_bool s_driver_claimed = false;
+
+bool service_esp_now_external_acquire(void) {
+  return !atomic_exchange(&s_driver_claimed, true);
+}
+void service_esp_now_external_release(void) {
+  atomic_store(&s_driver_claimed, false);
+}
 static service_esp_now_recv_cb_t s_recv_cb = NULL;
 static service_esp_now_send_cb_t s_send_cb = NULL;
 
@@ -330,6 +339,10 @@ esp_err_t service_esp_now_secure_pair(const uint8_t *target_mac) {
 }
 
 esp_err_t service_esp_now_init(void) {
+  if (wifi_service_node_reserved())
+    return ESP_ERR_INVALID_STATE;
+  if (!service_esp_now_external_acquire())
+    return ESP_ERR_INVALID_STATE;
   if (atomic_exchange(&s_is_active, true))
     return ESP_ERR_INVALID_STATE;
 
@@ -339,6 +352,7 @@ esp_err_t service_esp_now_init(void) {
   if (ret != ESP_OK) {
     ESP_LOGE(TAG, "Error initializing ESP-NOW: %s", esp_err_to_name(ret));
     atomic_store(&s_is_active, false);
+    service_esp_now_external_release();
     return ret;
   }
 
@@ -374,6 +388,7 @@ void service_esp_now_deinit(void) {
     return;
   }
   atomic_store(&s_is_active, false);
+  service_esp_now_external_release();
   ESP_LOGI(TAG, "ESP-NOW De-initialized");
 }
 

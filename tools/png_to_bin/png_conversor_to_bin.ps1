@@ -47,8 +47,13 @@ if (-not (Test-Path $PYTHON_EXE)) {
 }
 
 $EXPECTED_SHA256 = "cf02850de3b4b8ae89f8ae5a52c4d682cc6efac4d4e9d61d94681e2710af4ee8"
+function Get-ConverterHash {
+    $hash = & "$PYTHON_EXE" -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$PYTHON_SCRIPT"
+    if ($LASTEXITCODE -ne 0) { throw "Cannot hash the LVGL converter" }
+    return $hash
+}
 if ((-not (Test-Path $PYTHON_SCRIPT)) -or
-    ((Get-FileHash $PYTHON_SCRIPT -Algorithm SHA256).Hash -ne $EXPECTED_SHA256)) {
+    ((Get-ConverterHash) -ne $EXPECTED_SHA256)) {
     Write-Host "Downloading LVGLImage.py to $SCRIPT_DIR..."
     $URL = "https://raw.githubusercontent.com/lvgl/lvgl/v9.4.0/scripts/LVGLImage.py"
     try {
@@ -59,7 +64,7 @@ if ((-not (Test-Path $PYTHON_SCRIPT)) -or
     }
 }
 
-if ((Get-FileHash $PYTHON_SCRIPT -Algorithm SHA256).Hash -ne $EXPECTED_SHA256) {
+if ((Get-ConverterHash) -ne $EXPECTED_SHA256) {
     throw "LVGL v9.4.0 converter checksum mismatch"
 }
 Write-Host "Checking dependencies (Pillow, PyPNG, LZ4, and NumPy)..."
