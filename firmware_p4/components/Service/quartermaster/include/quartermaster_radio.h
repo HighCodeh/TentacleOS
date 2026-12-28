@@ -38,7 +38,7 @@ esp_err_t quartermaster_radio_control(quartermaster_owner_t owner,
 void quartermaster_radio_snapshot(qm_snapshot_t *out);
 void quartermaster_radio_cancel(quartermaster_owner_t owner);
 void quartermaster_radio_keepalive(void);
-// Returns OWNER_COUNT when the receiver is idle; resource cleanup retains ownership.
+// Returns OWNER_NONE when the receiver is idle; resource cleanup retains ownership.
 quartermaster_owner_t quartermaster_radio_owner(bool sdr);
 #ifdef __cplusplus
 }

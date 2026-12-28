@@ -79,6 +79,21 @@ static const console_editor_options_t OPTIONS[] = {
      "vault status create unlock lock next previous add code hotp delete passkey password backup "
      "erase help"},
     {"auth passkey ", "start stop"},
+    {"quartermaster ",
+     "help open status start stop pause resume quiet gps alerts devices logs upload keys theme "
+     "lora sdr node"},
+    {"quartermaster quiet ", "on off"},
+    {"quartermaster gps ", "next"},
+    {"quartermaster upload ", "status start cancel"},
+    {"quartermaster upload start ", "wigle wdgwars wardrift"},
+    {"quartermaster keys ", "status set remove"},
+    {"quartermaster keys set ", "wigle-name wigle-token wdgwars wardrift"},
+    {"quartermaster keys remove ", "wigle-name wigle-token wdgwars wardrift"},
+    {"quartermaster theme ", "system dark light bwm wdgwars"},
+    {"quartermaster lora ", "status start stop preset packet"},
+    {"quartermaster sdr ", "status start stop mode preset down up step gain aircraft"},
+    {"quartermaster node ", "status start pair stop"},
+    {"quartermaster node start ", "jcmk biscuit"},
     {"p4 ", "boot"}};
 
 // Keep the folder as typed. Only complete an action after a complete path argument.

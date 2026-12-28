@@ -97,6 +97,8 @@ int main(void){
  reset();sd_busy=true;view=run(0);assert(view.upload.error==QM_UPLOAD_STORAGE&&!starts);
  reset();sd_busy=true;assert(quartermaster_upload_list(0,0)==ESP_OK);pending_worker(NULL);assert(s_view.count==0&&s_view.list_error==QM_UPLOAD_STORAGE);
  reset();task_fail=true;assert(quartermaster_upload_start(0,1,0)==ESP_ERR_NO_MEM&&!s_view.busy);
+ reset();view=run(QUARTERMASTER_OWNER_CONSOLE);assert(view.owner==QUARTERMASTER_OWNER_CONSOLE&&view.upload.state==QM_UPLOAD_ACCEPTED);
+ assert(quartermaster_upload_start(QUARTERMASTER_OWNER_NONE,1,QM_SITE_WIGLE)==ESP_ERR_INVALID_ARG);
  remove(QM_UPLOAD_ROOT "/00000001/upload-0.jsonl");remove(QM_UPLOAD_ROOT "/00000001/summary.json");remove(QM_UPLOAD_ROOT "/00000001/wigle.csv");assert(!RMDIR(QM_UPLOAD_ROOT "/00000001"));assert(!RMDIR(QM_UPLOAD_ROOT));
  puts("PASS: production P4 worker, key handoff, real CSV streaming and receipts, shared SD lease, owner cancellation/expiry, invalid wire reply and resource failures");return 0;
 }

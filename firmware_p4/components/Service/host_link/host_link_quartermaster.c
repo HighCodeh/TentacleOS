@@ -23,6 +23,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "quartermaster_service.h"
+#include "quartermaster_commands.h"
 #include "quartermaster_radio.h"
 #include "quartermaster_node.h"
 #include "quartermaster_preferences.h"
@@ -304,17 +305,22 @@ static bool summary(cJSON *json, const qm_snapshot_t *view) {
   }
   return ok;
 }
-uint8_t host_quartermaster_handle(uint16_t command,
-                                  const uint8_t *payload,
-                                  uint16_t length,
-                                  uint8_t *out,
-                                  uint16_t capacity,
-                                  uint16_t *out_length) {
+uint8_t quartermaster_command_handle(quartermaster_owner_t owner,
+                                     uint16_t command,
+                                     const uint8_t *payload,
+                                     uint16_t length,
+                                     uint8_t *out,
+                                     uint16_t capacity,
+                                     uint16_t *out_length) {
   if (out_length == NULL)
     return SPI_STATUS_INVALID_ARG;
   *out_length = 0;
-  if (payload == NULL || length < QM_HOST_PAYLOAD_BYTES || out == NULL ||
-      capacity < QM_HOST_REPLY_BYTES)
+  if (!quartermaster_owner_valid(owner) || payload == NULL || length < QM_HOST_PAYLOAD_BYTES ||
+      out == NULL || capacity < QM_HOST_REPLY_BYTES)
+    return SPI_STATUS_INVALID_ARG;
+  bool explicit_control =
+      command == SPI_ID_HOST_QUARTERMASTER_CONTROL && (payload[0] == 13 || payload[0] == 14);
+  if (explicit_control && (length != 2 || payload[1] > 1))
     return SPI_STATUS_INVALID_ARG;
   bool node_control = command == SPI_ID_HOST_QUARTERMASTER_CONTROL && payload[0] == 12;
   if (node_control && (length != 3 || payload[1] > QM_NODE_PAIR ||
@@ -341,43 +347,45 @@ uint8_t host_quartermaster_handle(uint16_t command,
                               length - QM_HOST_KEY_HEADER))
       return SPI_STATUS_INVALID_ARG;
   } else if (!upload_control && !radio_control && !theme_control && !node_control &&
-             length != QM_HOST_PAYLOAD_BYTES)
+             !explicit_control && length != QM_HOST_PAYLOAD_BYTES)
     return SPI_STATUS_INVALID_ARG;
   uint8_t page = QM_HOST_SUMMARY;
   if (command == SPI_ID_HOST_QUARTERMASTER_CONTROL) {
     esp_err_t error = ESP_ERR_INVALID_ARG;
-    if (node_control) {
-      error = quartermaster_node_control(QUARTERMASTER_OWNER_COMPANION, payload[1], payload[2]);
+    if (explicit_control) {
+      quartermaster_control_t action =
+          payload[0] == 13 ? (payload[1] ? QUARTERMASTER_PAUSE_ON : QUARTERMASTER_PAUSE_OFF)
+                           : (payload[1] ? QUARTERMASTER_QUIET_ON : QUARTERMASTER_QUIET_OFF);
+      error = quartermaster_service_control(owner, action);
+    } else if (node_control) {
+      error = quartermaster_node_control(owner, payload[1], payload[2]);
       page = QM_HOST_NODE_PAGE;
     } else if (theme_control) {
       error = quartermaster_preferences_set_theme(payload[1]);
       page = QM_HOST_THEME_PAGE;
     } else if (radio_control) {
       if (payload[0] == 10) {
-        quartermaster_radio_cancel(QUARTERMASTER_OWNER_COMPANION);
+        quartermaster_radio_cancel(owner);
         error = ESP_OK;
       } else
-        error = quartermaster_radio_control(QUARTERMASTER_OWNER_COMPANION,
-                                            (quartermaster_radio_control_t)payload[1]);
+        error = quartermaster_radio_control(owner, (quartermaster_radio_control_t)payload[1]);
       page = payload[0] == 9 && payload[1] >= QUARTERMASTER_SDR_START ? QM_HOST_SDR_PAGE
                                                                       : QM_HOST_LORA_PAGE;
     } else if (upload_control) {
       page = QM_HOST_UPLOAD_PAGE;
-      error = payload[0] == 6
-                  ? quartermaster_upload_list(QUARTERMASTER_OWNER_COMPANION, read_u32(payload + 1))
-              : payload[0] == 7 ? quartermaster_upload_start(QUARTERMASTER_OWNER_COMPANION,
-                                                             read_u32(payload + 2),
-                                                             (qm_site_t)payload[1])
-                                : quartermaster_upload_cancel(QUARTERMASTER_OWNER_COMPANION);
+      error = payload[0] == 6 ? quartermaster_upload_list(owner, read_u32(payload + 1))
+              : payload[0] == 7
+                  ? quartermaster_upload_start(owner, read_u32(payload + 2), (qm_site_t)payload[1])
+                  : quartermaster_upload_cancel(owner);
     } else if (key_write) {
       error = quartermaster_preferences_set((qm_credential_t)payload[1],
                                             (const char *)payload + QM_HOST_KEY_HEADER,
                                             length - QM_HOST_KEY_HEADER);
       page = QM_HOST_KEYS_PAGE;
     } else if (payload[0] == QM_HOST_START)
-      error = quartermaster_service_start(QUARTERMASTER_OWNER_COMPANION);
+      error = quartermaster_service_start(owner);
     else if (payload[0] >= QM_HOST_STOP && payload[0] <= QM_HOST_BAUD)
-      error = quartermaster_service_control(QUARTERMASTER_OWNER_COMPANION,
+      error = quartermaster_service_control(owner,
                                             (quartermaster_control_t)(payload[0] - QM_HOST_STOP));
     if (error != ESP_OK)
       return error == ESP_ERR_NOT_SUPPORTED   ? SPI_STATUS_UNSUPPORTED
@@ -390,10 +398,12 @@ uint8_t host_quartermaster_handle(uint16_t command,
       return SPI_STATUS_INVALID_ARG;
   } else
     return SPI_STATUS_UNSUPPORTED;
-  quartermaster_radio_keepalive();
-  quartermaster_node_keepalive();
-  quartermaster_service_keepalive();
-  quartermaster_upload_keepalive();
+  if (owner == QUARTERMASTER_OWNER_COMPANION) {
+    quartermaster_radio_keepalive();
+    quartermaster_node_keepalive();
+    quartermaster_service_keepalive();
+    quartermaster_upload_keepalive();
+  }
   qm_snapshot_t *view = heap_caps_malloc(sizeof(*view), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   cJSON *json = cJSON_CreateObject();
   if (view == NULL || json == NULL) {
@@ -457,4 +467,14 @@ uint8_t host_quartermaster_handle(uint16_t command,
   cJSON_Delete(json);
   free(view);
   return printed ? SPI_STATUS_OK : SPI_STATUS_ERROR;
+}
+
+uint8_t host_quartermaster_handle(uint16_t command,
+                                  const uint8_t *payload,
+                                  uint16_t length,
+                                  uint8_t *out,
+                                  uint16_t capacity,
+                                  uint16_t *out_length) {
+  return quartermaster_command_handle(
+      QUARTERMASTER_OWNER_COMPANION, command, payload, length, out, capacity, out_length);
 }

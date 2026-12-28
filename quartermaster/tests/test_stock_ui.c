@@ -105,6 +105,9 @@ int main(void){
  active=true;owner=QUARTERMASTER_OWNER_COMPANION;snapshot.running=true;
  unsigned prior_stops=stops;press(INPUT_BTN_BACK);assert(navigation==SCREEN_GAMES_MENU&&active&&stops==prior_stops);
  active=false;snapshot.running=false;destroy();
+ quartermaster_ui_open();press(INPUT_BTN_OK);active=true;owner=QUARTERMASTER_OWNER_CONSOLE;snapshot.running=true;prior_stops=stops;
+ press(INPUT_BTN_BACK);assert(navigation==SCREEN_GAMES_MENU&&active&&stops==prior_stops);
+ active=false;snapshot.running=false;destroy();
  screen_failure=true;quartermaster_ui_open();assert(!qm_ui_healthy());press(INPUT_BTN_BACK);assert(navigation==SCREEN_GAMES_MENU);screen_failure=false;
  quartermaster_ui_stop();quartermaster_ui_stop();
  puts("PASS: native launcher entry/exit, portrait lease restoration, boot replay, home navigation without capture teardown, theme changes, save/cancel, foreign ownership, allocation failure and idempotent cleanup");

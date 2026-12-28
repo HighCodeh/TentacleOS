@@ -121,13 +121,13 @@ static void action(qm_action_t value) {
         (quartermaster_radio_control_t)(QUARTERMASTER_SDR_DOWN + value - QM_ACTION_SDR_DOWN));
   } else if (value >= QM_ACTION_LORA && value <= QM_ACTION_SDR_TUNE) {
     quartermaster_radio_control_t control =
-        value == QM_ACTION_LORA ? (quartermaster_radio_owner(false) != QUARTERMASTER_OWNER_COUNT
+        value == QM_ACTION_LORA ? (quartermaster_radio_owner(false) != QUARTERMASTER_OWNER_NONE
                                        ? QUARTERMASTER_LORA_STOP
                                        : QUARTERMASTER_LORA_START)
         : value == QM_ACTION_LORA_PROFILE ? QUARTERMASTER_LORA_PROFILE
-        : value == QM_ACTION_SDR ? (quartermaster_radio_owner(true) != QUARTERMASTER_OWNER_COUNT
-                                        ? QUARTERMASTER_SDR_STOP
-                                        : QUARTERMASTER_SDR_START)
+        : value == QM_ACTION_SDR      ? (quartermaster_radio_owner(true) != QUARTERMASTER_OWNER_NONE
+                                             ? QUARTERMASTER_SDR_STOP
+                                             : QUARTERMASTER_SDR_START)
         : value == QM_ACTION_SDR_MODE ? QUARTERMASTER_SDR_MODE
                                       : QUARTERMASTER_SDR_TUNE;
     error = quartermaster_radio_control(QUARTERMASTER_OWNER_NATIVE, control);

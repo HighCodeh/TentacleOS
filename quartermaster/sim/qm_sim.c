@@ -18,6 +18,21 @@
 #include "qm_tones.h"
 #include "qm_logbook.h"
 #include <SDL.h>
+#include "qm_console.h"
+#include "quartermaster_commands.h"
+#include "quartermaster_radio.h"
+#include "quartermaster_node.h"
+#include "quartermaster_upload.h"
+#include "quartermaster_preferences.h"
+#include "spi_protocol.h"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <conio.h>
+#else
+#include <sys/select.h>
+#include <unistd.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +58,8 @@ static const char *s_output = "sim-sessions";
 static SDL_AudioDeviceID s_audio;
 static qm_sdr_decoder_t s_decoder;
 static unsigned s_radio_step;
+static quartermaster_owner_t s_caller=QUARTERMASTER_OWNER_NATIVE,s_drive_owner=QUARTERMASTER_OWNER_NATIVE,s_node_owner=QUARTERMASTER_OWNER_NATIVE,s_receiver_owner[2]={QUARTERMASTER_OWNER_NONE,QUARTERMASTER_OWNER_NONE};
+static unsigned s_saved_theme,s_console_companion_polls;
 static qm_credentials_status_t s_keys = {.available = true};
 static qm_upload_view_t s_upload;
 static FILE *s_upload_file;
@@ -56,6 +73,8 @@ static void upload_finish(unsigned state, unsigned error) {
   qm_ui_upload_status(&s_upload);
 }
 static bool upload_action(qm_upload_action_t action, uint32_t id, unsigned site) {
+  if(s_upload.busy&&s_upload.owner!=s_caller)return false;
+  if(!s_upload.busy)s_upload.owner=s_caller;
   if (action == QM_UPLOAD_CANCEL_ACTION) { upload_finish(QM_UPLOAD_CANCELLED, QM_UPLOAD_OK); return true; }
   if (s_upload.busy || site >= QM_SITE_COUNT) return false;
   if (action == QM_UPLOAD_LIST_ACTION) {
@@ -155,10 +174,12 @@ static void sim_node_tick(uint32_t now){
      qm_node_observe(&s_biscuit,bssid,"SIMULATED survey",channel,-48,3);s_node_scan=now;
    }
  }
- s_node_view=s_biscuit.view;s_node_view.active=1;s_node_view.owner=0;
+ s_node_view=s_biscuit.view;s_node_view.active=1;s_node_view.owner=s_node_owner;
  qm_ui_node_status(&s_node_view);
 }
 static bool node_action(unsigned action,unsigned value) {
+ if(s_node_view.active&&s_node_owner!=s_caller)return false;
+ if(action==QM_NODE_START)s_node_owner=s_caller;
  s_node_time=SDL_GetTicks();
  if(action==QM_NODE_STOP){s_node_view.active=0;s_node_view.state=QM_NODE_OFF;s_biscuit.view.active=0;}
  else if(action==QM_NODE_PAIR&&value<s_node_view.count){
@@ -175,9 +196,16 @@ static bool node_action(unsigned action,unsigned value) {
 static bool save_theme(unsigned theme) {
  qm_ui_palette_t colors = {0x080808,0x191814,0xf5b301,0xf7edce,0xb6b3a9,0x4b4030,0xff8c42};
  if (theme >= QM_THEME_COUNT) return false;
+ s_saved_theme=theme;qm_ui_theme_status(theme);
  qm_theme_palette(theme,&colors); qm_ui_retheme(&colors); return true;
 }
 static void action(qm_action_t action) {
+  if((action==QM_ACTION_STOP||action==QM_ACTION_PAUSE||action==QM_ACTION_QUIET||action==QM_ACTION_START||action==QM_ACTION_BAUD)&&s_core.view.running&&s_drive_owner!=s_caller){snprintf(s_core.view.message,sizeof(s_core.view.message),"Console controls this drive");return;}
+  bool radio=action==QM_ACTION_LORA||action==QM_ACTION_LORA_PROFILE||action==QM_ACTION_SDR||action==QM_ACTION_SDR_MODE||action==QM_ACTION_SDR_TUNE||(action>=QM_ACTION_SDR_DOWN&&action<=QM_ACTION_SDR_GAIN);
+  bool sdr=radio&&action!=QM_ACTION_LORA&&action!=QM_ACTION_LORA_PROFILE;
+  if(radio&&(sdr?s_core.view.sdr.state:s_core.view.lora.state)!=QM_RECEIVER_OFF&&s_receiver_owner[sdr]!=s_caller)return;
+  if(action==QM_ACTION_LORA||action==QM_ACTION_SDR)s_receiver_owner[sdr]=s_caller;
+
   if(action==QM_ACTION_START&&s_node_view.active){snprintf(s_core.view.message,sizeof(s_core.view.message),"Stop node before local drive");return;}
   if (action == QM_ACTION_KEYS_REFRESH) { qm_ui_credentials(&s_keys); return; }
   if (action==QM_ACTION_LORA) {
@@ -204,7 +232,7 @@ static void action(qm_action_t action) {
       return;
     }
     s_core.view.storage_ok = true;
-    qm_core_start(&s_core, SDL_GetTicks());
+    s_drive_owner=s_caller;qm_core_start(&s_core, SDL_GetTicks());
   } else if (action == QM_ACTION_STOP && s_core.view.running) {
     s_core.view.storage_ok = qm_storage_finish(&s_store,&s_core.view);
     qm_core_stop(&s_core);
@@ -299,7 +327,9 @@ static void snapshot(const char *path) {
     QM_SIM_WIDTH * 2, 0xf800, 0x07e0, 0x001f, 0);
   if (surface != NULL) { SDL_SaveBMP(surface, path); SDL_FreeSurface(surface); }
 }
+#include "qm_sim_console.h"
 int main(int argc, char **argv) {
+  bool console_enabled=false,console_test=false;
   bool biscuit_exercise=false,biscuit_demo=false;
   bool demo = false, headless = false, exercise = false, radio_demo=false, radio_exercise=false, stock=false;
   bool home_exercise = false, upload_exercise = false, page_requested = false, radio_faulted = false, radio_restarted = false;
@@ -307,7 +337,9 @@ int main(int argc, char **argv) {
   const char *view_name = NULL;
   uint32_t run_ms = 0, shot_ms = 0; const char *shot = NULL, *review_state=NULL; unsigned page = 0, initial_theme=0;
   for (int i = 1; i < argc; i++) {
-    if (!strcmp(argv[i],"--biscuit-exercise")) {biscuit_exercise=stock=true;run_ms=22000;}
+    if (!strcmp(argv[i],"--console")) {console_enabled=stock=true;}
+    else if (!strcmp(argv[i],"--console-exercise")) {console_test=stock=true;run_ms=25000;}
+    else if (!strcmp(argv[i],"--biscuit-exercise")) {biscuit_exercise=stock=true;run_ms=22000;}
     else if (!strcmp(argv[i],"--biscuit-demo")) {biscuit_demo=stock=true;}
     else if (!strcmp(argv[i],"--theme") && i+1<argc) initial_theme=(unsigned)strtoul(argv[++i],NULL,10);
     else if (!strcmp(argv[i], "--demo")) demo = true;
@@ -377,6 +409,7 @@ int main(int argc, char **argv) {
   save_theme(initial_theme);qm_ui_theme_status(initial_theme);
   qm_ui_credentials(&s_keys);
   SDL_StartTextInput();
+  if(console_enabled)console_begin();
   bool running = true, started = false, shot_done = false;
   unsigned scenario=0; uint32_t paused_count=0,scenario_time=0;
   uint32_t last_replay = 0, last_flush = 0, last_radio=0; unsigned step = 0;
@@ -418,6 +451,8 @@ int main(int argc, char **argv) {
       }
     }
     uint32_t now = SDL_GetTicks();
+    if(console_enabled)console_poll();
+    if(console_test)console_exercise(now);
     if (!qm_ui_is_booting() && !started) {
       if (demo) action(QM_ACTION_START);
       if (radio_demo) { action(QM_ACTION_LORA_PROFILE); action(QM_ACTION_LORA); action(QM_ACTION_SDR); }
@@ -609,7 +644,8 @@ int main(int argc, char **argv) {
   if(biscuit_demo){assert(s_biscuit.assigned&&s_node_view.sent&&!s_node_view.persisted);}
   if(biscuit_exercise){assert(scenario==6);puts("PASS: Biscuit protocol simulator discovery, pairing, waiting, Wi-Fi plan, reporting, navigation, stop/resume/release, local wardrive and alerts after node exit");}
   if (s_upload.busy) upload_finish(QM_UPLOAD_CANCELLED, QM_UPLOAD_OK);
-  if (s_core.view.running) action(QM_ACTION_STOP);
+  if(console_test)assert(s_console_step==10);
+  if (s_core.view.running) {s_caller=s_drive_owner;action(QM_ACTION_STOP);s_caller=QUARTERMASTER_OWNER_NATIVE;}
   if (upload_exercise) { assert(scenario == 9); puts("PASS: saved log selection, three simulated service receipts, auth/rate/network/reply failures, cancellation; capture and alerts remained active"); }
   if (home_exercise) { assert(scenario >= 10); puts("PASS: eight home destinations, background observations/alerts, masked key setup/removal, save/cancel"); }
   if (exercise) { assert(scenario==5); puts("PASS: GUI start, quiet, pause/resume, save confirmation/cancel, drive pages, GPS baud, second session"); }

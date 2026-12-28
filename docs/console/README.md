@@ -21,6 +21,15 @@ The Console Service provides an interactive command-line interface (CLI) for the
 
 It is built on top of the ESP-IDF `esp_console` component and uses `linenoise` for line editing and `argtable3` for argument parsing.
 
+## Quartermaster
+
+`quartermaster help` lists the wardrive, GPS, alert/device, saved-log/upload,
+credential, theme, LoRa, RTL-SDR and node controls. Commands use the shared
+Quartermaster services with a distinct console owner. Status and menu navigation
+preserve recording and alerts; explicitly stop console-owned work before leaving
+it unattended. See the [command guide](../../quartermaster/docs/CONSOLE.md) for
+examples, asynchronous completion, simulator use and credential-entry limits.
+
 ## Shared command execution
 
 On P4, SDK REPL and Host Link console calls are linked through

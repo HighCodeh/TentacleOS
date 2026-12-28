@@ -18,5 +18,5 @@ set(QM_GPS_SOURCE "${VENDOR}/firmware_p4/components/Service/wardrive/wardrive_gp
 if(QM_STOCK_APP)
   set(QM_GPS_SOURCE "")
 endif()
-idf_component_register(SRCS "qm_core.c" "qm_wire.c" "qm_credentials.c" "${VENDOR}/common/quartermaster/qm_upload.c" "${VENDOR}/common/quartermaster/qm_theme.c" "${VENDOR}/common/quartermaster/qm_node.c" ${QM_GPS_SOURCE}
+idf_component_register(SRCS "qm_core.c" "qm_wire.c" "qm_credentials.c" "${VENDOR}/common/quartermaster/qm_console.c" "${VENDOR}/common/quartermaster/qm_upload.c" "${VENDOR}/common/quartermaster/qm_theme.c" "${VENDOR}/common/quartermaster/qm_node.c" ${QM_GPS_SOURCE}
   INCLUDE_DIRS "include" "${VENDOR}/common/quartermaster" "${VENDOR}/firmware_p4/components/Service/wardrive/include" REQUIRES qm_classifier qm_radio_core cjson)

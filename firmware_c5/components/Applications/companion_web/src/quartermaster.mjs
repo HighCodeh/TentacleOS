@@ -30,7 +30,7 @@ export function parseQuartermaster(bytes,page=0){
  let value;try{value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw Error('Invalid Quartermaster JSON.');}
  if(!value||Array.isArray(value)||typeof value!=='object')throw Error('Invalid Quartermaster snapshot.');
  if(page===42){
-  if(value.version!==1||!Number.isInteger(value.kind)||value.kind<0||value.kind>1||!Number.isInteger(value.state)||value.state<0||value.state>7||![0,1].includes(value.active)||![0,1,2].includes(value.owner)||typeof value.message!=='string'||value.message.length>63||!Array.isArray(value.cores)||value.cores.length>4)throw Error('Invalid node status.');
+  if(value.version!==1||!Number.isInteger(value.kind)||value.kind<0||value.kind>1||!Number.isInteger(value.state)||value.state<0||value.state>7||![0,1].includes(value.active)||![0,1,2,3].includes(value.owner)||typeof value.message!=='string'||value.message.length>63||!Array.isArray(value.cores)||value.cores.length>4)throw Error('Invalid node status.');
   for(const key of ['channel','pending','observed','sent','persisted','rejected','dropped','invalid','radio_errors'])if(!Number.isSafeInteger(value[key])||value[key]<0||value[key]>0xffffffff)throw Error('Invalid node counter.');
   if(value.channel>177||value.pending>8)throw Error('Invalid node range.');
   for(const core of value.cores)if(!core||typeof core.address!=='string'||!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(core.address)||!Number.isInteger(core.rssi)||core.rssi< -128||core.rssi>0)throw Error('Invalid node core.');
@@ -45,7 +45,7 @@ export function parseQuartermaster(bytes,page=0){
   const str=(key,max)=>{if(typeof value[key]!=='string'||value[key].length>max)throw Error('Invalid receiver text.');};
   if(value.version!==1||page>40)throw Error('Invalid receiver version.');
   if(page===19||page===20){
-   uint('state',3);uint('owner',2);uint('count',page===19?4:16);str('message',63);uint('frequency_hz',1700000000);uint('dropped');
+   uint('state',3);uint('owner',3);uint('count',page===19?4:16);str('message',63);uint('frequency_hz',1700000000);uint('dropped');
    if(page===19){uint('profile',4);str('preset',32);for(const key of ['bandwidth_khz','sf','packets','errors','malformed'])uint(key);}
    else{uint('mode',1);uint('manual_gain',1);uint('gain_tenth_db',496);uint('tune_step_hz',10000000);if(![10000,100000,1000000,10000000].includes(value.tune_step_hz))throw Error('Invalid tuning step.');for(const key of ['sample_rate','blocks','crc_errors','messages'])uint(key);
     if(!Number.isFinite(value.peak_dbfs)||!Number.isInteger(value.peak_offset_hz)||!Array.isArray(value.spectrum)||value.spectrum.length!==64||value.spectrum.some(bin=>!Number.isInteger(bin)||bin<0||bin>100))throw Error('Invalid spectrum.');}
@@ -58,7 +58,7 @@ export function parseQuartermaster(bytes,page=0){
   return value;
  }
  if(page===18){
-  if(value.version!==1||![0,1].includes(value.busy)||![0,1].includes(value.listing)||![0,1].includes(value.more)||![0,1].includes(value.owner)||
+  if(value.version!==1||![0,1].includes(value.busy)||![0,1].includes(value.listing)||![0,1].includes(value.more)||![0,1,3].includes(value.owner)||
      !Array.isArray(value.logs)||value.logs.length>4||!Number.isInteger(value.site)||value.site<0||value.site>2||
      !Number.isInteger(value.state)||value.state<0||value.state>=UPLOAD_STATES.length||!Number.isInteger(value.error)||value.error<0||value.error>=UPLOAD_ERRORS.length||
      !Number.isInteger(value.list_error)||value.list_error<0||value.list_error>=UPLOAD_ERRORS.length||typeof value.receipt!=='string'||value.receipt.length>63||!/^[a-z0-9_-]*$/i.test(value.receipt))throw Error('Invalid upload status.');
@@ -75,7 +75,8 @@ export function parseQuartermaster(bytes,page=0){
  }
  if(page===0){
   if(value.version!==1)throw Error('Quartermaster needs compatible firmware.');
-  for(const key of ['active','running','finishing','paused','quiet','gps','gps_online','storage','wifi','ble','saturated','owner'])
+  if(![0,1,3].includes(value.owner))throw Error('Invalid Quartermaster owner.');
+  for(const key of ['active','running','finishing','paused','quiet','gps','gps_online','storage','wifi','ble','saturated'])
    if(value[key]!==0&&value[key]!==1)throw Error('Invalid Quartermaster state.');
   for(const key of ['wifi_unique','ble_unique','rows','observations','unlocated','alerts','storage_errors','dropped','invalid','elapsed_s','baud','recent_count','alert_pages','quiet_s','gps_errors','alert_suppressed'])
    if(!Number.isSafeInteger(value[key])||value[key]<0||value[key]>0xffffffff)throw Error('Invalid Quartermaster counter.');
@@ -249,7 +250,7 @@ export async function showQuartermaster(link,{wait=ms=>new Promise(resolve=>setT
  const renderRadio=(view,index)=>{
   radioViews[index]=view;
   const states=['Off','Starting / stopping','Receiving','Needs attention'];
-  const own=view.owner===0?' · controlled on Highboy':view.owner===1?' · Companion':'';
+  const own=view.owner===0?' · controlled on Highboy':view.owner===1?' · Companion':view.owner===3?' · Console':'';
   const label=index?'[data-sdr-status]':'[data-lora-status]';
   $(label).textContent=states[view.state]+own+' · '+(view.frequency_hz/1e6).toFixed(3)+' MHz · '+(index?(view.mode?'ADS-B':'Spectrum')+' · '+view.messages+' messages · '+view.dropped+' IQ losses':view.preset+' · '+view.packets+' packets · '+(view.errors+view.malformed)+' rejected · '+view.dropped+' log drops')+' · '+view.message;
   for(const action of index?[3,4,5,6,7,8,9,10]:[0,1,2])$('[data-radio="'+action+'"]').disabled=(action===1||action===4)?view.owner!==1:view.owner!==2;

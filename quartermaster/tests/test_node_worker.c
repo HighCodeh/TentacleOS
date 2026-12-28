@@ -22,6 +22,7 @@ static void (*task)(void *);static res_request_t request;
 static unsigned expected_kind;
 static unsigned mode,delays,leases,grants,starts,stops,pairs;static uint32_t now;
 static bool task_fail,drive_active,remote_active;
+static quartermaster_owner_t fixture_owner=QUARTERMASTER_OWNER_NATIVE;
 int xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,uint32_t stack,void *arg,int prio,void *handle,int core,unsigned caps){
  (void)name;(void)arg;(void)handle;assert(stack==4096&&prio==SYS_PRIO_BACKGROUND&&core==SYS_CORE_RADIO&&(caps&MALLOC_CAP_SPIRAM));if(task_fail)return 0;task=fn;return pdPASS;
 }
@@ -36,12 +37,12 @@ esp_err_t resource_acquire(const res_request_t *r,res_handle_t *handle){assert(!
 esp_err_t resource_release(res_handle_t handle){assert(handle==1&&grants==1&&!remote_active);grants--;return ESP_OK;}
 bool resource_handle_valid(res_handle_t handle){assert(handle==1);return grants==1;}
 void vTaskDelay(uint32_t ms){
- now+=mode==6?31000:ms;delays++;assert(delays<10);
+ now+=(mode==6||mode==8)?31000:ms;delays++;assert(delays<10);
  if(delays==1&&mode==7)request.on_revoke(request.user);
  else if(delays==1&&mode!=6){
    assert(quartermaster_node_control(QUARTERMASTER_OWNER_COMPANION,QM_NODE_STOP,0)==ESP_ERR_INVALID_STATE);
-   assert(quartermaster_node_control(QUARTERMASTER_OWNER_NATIVE,QM_NODE_PAIR,0)==ESP_OK);
- }else if(delays==2&&mode!=6)quartermaster_node_cancel(QUARTERMASTER_OWNER_NATIVE);
+   assert(quartermaster_node_control(fixture_owner,QM_NODE_PAIR,0)==ESP_OK);
+ }else if(delays==2&&mode!=6)quartermaster_node_cancel(fixture_owner);
 }
 esp_err_t spi_bridge_send_command(spi_id_t id,const uint8_t *p,uint8_t length,spi_header_t *response,uint8_t *out,size_t capacity,uint32_t timeout){
  assert(grants==1&&leases==1&&capacity==sizeof(qm_node_view_t)&&timeout==1000);
@@ -67,5 +68,7 @@ int main(void){
  reset(0);drive_active=true;assert(quartermaster_node_control(0,QM_NODE_START,0)==ESP_ERR_INVALID_STATE&&!task);
  reset(0);expected_kind=1;assert(quartermaster_node_control(0,QM_NODE_START,QM_NODE_BISCUIT)==ESP_OK&&task);task(NULL);assert(starts==1&&stops==1&&!remote_active&&!leases&&!grants);
  assert(quartermaster_node_control(0,QM_NODE_PAIR,4)==ESP_ERR_INVALID_STATE);
+ reset(8);fixture_owner=QUARTERMASTER_OWNER_CONSOLE;assert(quartermaster_node_control(fixture_owner,QM_NODE_START,0)==ESP_OK);task(NULL);assert(pairs==1&&stops==1&&!leases&&!grants);
+ assert(quartermaster_node_control(QUARTERMASTER_OWNER_NONE,QM_NODE_START,0)==ESP_ERR_INVALID_ARG);
  puts("PASS: node worker power/radio leases, own/foreign stop, pairing, disconnect lease, preemption, ambiguous start, cleanup retry, allocation failure and Biscuit lifecycle");
 }

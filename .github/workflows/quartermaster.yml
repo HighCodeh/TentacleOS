@@ -50,6 +50,7 @@ jobs:
           python3 tools/highboy/check_contracts.py
           python3 quartermaster/tests/test_scan_coexistence.py
           python3 tools/sdr_spectrum/test_lifecycle.py
+          python3 tools/console/test_editor.py
           npm ci --ignore-scripts --prefix firmware_c5/components/Applications/companion_web
           node --test firmware_c5/components/Applications/companion_web/tests/*.test.mjs
       - name: Exercise drive controls and GPS loss
@@ -60,6 +61,8 @@ jobs:
           quartermaster/sim/build/quartermaster_highboy_sim --headless --upload-exercise --output upload-sessions
           quartermaster/sim/build/quartermaster_highboy_sim --headless --stock --radio-exercise --output radio-sessions
           quartermaster/sim/build/quartermaster_highboy_sim --headless --biscuit-exercise --output biscuit-sessions
+          quartermaster/sim/build/quartermaster_highboy_sim --headless --console-exercise --output console-sessions
+          python3 quartermaster/tools/check_exports.py console-sessions
           python3 quartermaster/tools/check_exports.py biscuit-sessions
           python3 quartermaster/tools/check_exports.py radio-sessions
           python3 quartermaster/tools/check_exports.py upload-sessions

@@ -64,9 +64,11 @@ acceptance remain open.
 The supplied animation is installed by the normal P4 assets build; app-only
 updates need the asset already present. The firmware and embedded Companion use
 one service; external Companion client UI remains an integration item because
-that client's source is not present here. A dedicated console/UART command
-adapter is also outstanding; the existing Host Link transports do not establish
-console feature parity.
+that client's source is not present here. The dedicated `quartermaster` console/UART
+adapter now covers drive controls, GPS, alerts/devices, logs/uploads, keys, themes,
+receivers and nodes through the same dispatcher. See [CONSOLE.md](CONSOLE.md).
+Console-owned work survives native view exit and Companion disconnect; only its
+explicit stop/cancel controls terminate it. Physical UART acceptance remains open.
 
 Do not mark physical-testing items complete based on host fixtures, screenshots
 or CI. Quartermaster now owns receive-only LoRa and configured R820T2

@@ -202,7 +202,7 @@ const lora={version:1,state:0,owner:2,count:0,message:'Off',frequency_hz:9150000
 const sdr={tune_step_hz:100000,manual_gain:0,gain_tenth_db:0,version:1,state:0,owner:2,count:0,message:'Off',frequency_hz:100100000,dropped:0,mode:0,sample_rate:1024000,blocks:0,crc_errors:0,messages:0,peak_dbfs:-120,peak_offset_hz:0,spectrum:Array(64).fill(0)};
 test('receiver pages validate ownership, bounded spectrum, packet bytes and aircraft',()=>{
  assert.deepEqual(parseQuartermaster(encode(lora),19),lora);assert.deepEqual(parseQuartermaster(encode(sdr),20),sdr);
- for(const bad of [{...lora,owner:3},{...lora,count:5},{...lora,profile:5}])assert.throws(()=>parseQuartermaster(encode(bad),19));
+ for(const bad of [{...lora,owner:4},{...lora,count:5},{...lora,profile:5}])assert.throws(()=>parseQuartermaster(encode(bad),19));
  assert.throws(()=>parseQuartermaster(encode({...sdr,spectrum:Array(65).fill(0)}),20));assert.throws(()=>parseQuartermaster(encode({...sdr,spectrum:Array(64).fill(101)}),20));
  const packet={version:1,present:1,received_ms:1000,frequency_hz:915000000,source:1,destination:2,packet_id:3,type:0,length:1,protocol:0,header_valid:0,bytes:'2a',rssi:-70,snr:8};
  assert.deepEqual(parseQuartermaster(encode(packet),21),packet);assert.throws(()=>parseQuartermaster(encode({...packet,bytes:'<img>'}),21));
@@ -310,4 +310,14 @@ test('Biscuit control pairs, reports without invented persistence, and stops onl
   assert.ok(!calls.some(call=>call[0]===0x8b&&call[1]!==12));
   dialog.querySelector('[data-close]').onclick();await done;
  }finally{globalThis.document=previous;for(const resolve of waiters)resolve();}
+});
+
+test('console-owned drive is read-only and closing its Companion view sends no mutation',async()=>{
+ assert.equal(parseQuartermaster(encode({...state,active:1,owner:3})).owner,3);
+ assert.equal(parseQuartermaster(encode({...lora,owner:3}),19).owner,3);
+ assert.equal(parseQuartermaster(encode({...sdr,owner:3}),20).owner,3);
+ assert.equal(parseQuartermaster(encode({...uploadState,owner:3}),18).owner,3);
+ assert.throws(()=>parseQuartermaster(encode({...state,owner:2})));
+ assert.throws(()=>parseQuartermaster(encode({...state,owner:4})));
+ const commands=await modal({owner:3});assert.ok(commands.every(([op])=>op!==0x8b));
 });

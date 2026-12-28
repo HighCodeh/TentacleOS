@@ -44,7 +44,9 @@ JSON objects, at most 1023 bytes excluding the transport's own response header.
 | 9, action:u8 | Receiver control: 0 LoRa start, 1 LoRa stop, 2 next preset, 3 SDR start, 4 SDR stop, 5 next mode, 6 next preset, 7 tune down, 8 tune up, 9 next step, 10 next gain |
 | 10 | Cancel both Companion-owned receivers; native owners are untouched |
 | 11, theme:u8 | Save app theme: 0 system, 1 Dark, 2 Light, 3 BWM, 4 WDGWars; returns page 41 |
-| 12, action:u8, value:u8 | Node: action 0 starts kind value (0 JCMK, 1 Biscuit unsupported); 1 stops (value 0); 2 pairs candidate index 0–3; returns page 42 |
+| 12, action:u8, value:u8 | Node: action 0 starts kind value (0 JCMK, 1 Biscuit Ultra/Pro plain-text Wi-Fi); 1 stops (value 0); 2 pairs candidate index 0–3; returns page 42 |
+| 13, paused:u8 | Explicit pause (1) or resume (0); exactly two bytes; returns summary |
+| 14, quiet:u8 | Enable ten-minute Quiet (1) or clear Quiet (0); exactly two bytes; returns summary |
 
 A drive-control reply is the summary below; credential writes return page 17. Start/stop are asynchronous: success
 confirms the request, not successful recording or saving. Poll `active`,
@@ -68,7 +70,7 @@ read-only to Companion. Before enabling a new drive, wait for `active=0`.
 
 Summary boolean fields are numeric 0/1: `active`, `running`, `finishing`,
 `paused`, `quiet`, `gps`, `gps_online`, `storage`, `wifi`, `ble`, `saturated`.
-`owner` is 0 for the device, 1 for Companion and meaningful for active sessions.
+`owner` is 0 for the device, 1 for Companion, 3 for console and meaningful for active sessions.
 Nonnegative counters are `wifi_unique`, `ble_unique`, `rows`, `observations`,
 `unlocated`, `alerts`, `storage_errors`, `dropped`, `invalid`, `elapsed_s`,
 `baud`, `recent_count` (0–8), `alert_pages` (0–8), `quiet_s`, `gps_errors` and
@@ -112,7 +114,7 @@ screenshots or session exports.
 
 Upload controls return page 18. Start/list are asynchronous: an OK response
 acknowledges the request only. Poll until `busy=0`; page 18 does not contain keys.
-It includes numeric 0/1 `busy`, `listing`, `more`; `owner` (0 native, 1 Companion),
+It includes numeric 0/1 `busy`, `listing`, `more`; `owner` (0 native, 1 Companion, 3 console),
 `cursor`, `list_error`, `file_id`, `total`, `site`, `state`, `error`, `sent`, `http`,
 `receipt` (at most 63 alphanumeric/hyphen/underscore characters), and `logs`.
 At most four log objects contain `id`, `bytes`, `modified` (UTC epoch seconds).
@@ -148,7 +150,7 @@ must use the matching build; these are additions to the existing SPI v2 contract
 
 Control 9 is exactly two bytes; control 10 is exactly one. Values outside 0–10
 are INVALID_ARG. Control 9 replies with page 19 for actions 0–2, or page 20 for
-3–6; control 10 returns page 19. Start acknowledges an asynchronous request,
+3–10; control 10 returns page 19. Start acknowledges an asynchronous request,
 not successful reception. Stop is idempotent when idle. Configuration changes
 require an idle receiver. Actions 6–8 return BUSY in ADS-B mode (fixed 1090 MHz).
 Spectrum tuning saturates at 24 and 1700 MHz, rather than wrapping. Gain cycles
@@ -159,7 +161,7 @@ Start while owned (even by the same client) returns BUSY; status polling is safe
 
 All receiver pages have `version:1`. Pages 19/20 use numeric `state` (0 off,
 1 starting/stopping, 2 receiving, 3 error) and `owner` (0 native, 1 Companion,
-2 idle). **Owner, not state, determines whether cleanup is complete**. Error
+2 idle, 3 console). **Owner, not state, determines whether cleanup is complete**. Error
 state may retain ownership while hardware drains. Both include `message`
 (up to 63 bytes), `frequency_hz`, `dropped` and bounded history `count`.
 
@@ -198,6 +200,15 @@ was available to update outside the embedded adapter.
 
 ## Ownership and cancellation
 
+The shared dispatcher accepts a trusted service owner, not an owner supplied by
+the request payload. Host Link always supplies Companion (1); the registered
+`quartermaster` console command supplies console (3). Console-owned work has no
+Companion lease and remains read-only to native/Companion views. Console reads
+never renew Companion leases. Only explicit console stop/cancel requests end
+console-owned work. The idle receiver/node sentinel remains 2. Controls 13/14
+are idempotent and reject values other than 0/1. See the
+[console guide](../../quartermaster/docs/CONSOLE.md) for the text command mapping.
+
 Valid requests renew a 30-second Companion service lease. Host Link disconnect
 or lease expiry requests save/stop only for a Companion-owned drive. Cleanup
 waits for stock capture and BLE-session shutdown before releasing queues and SD.
@@ -235,7 +246,7 @@ Theme changes persist only after an NVS commit succeeds.
 
 Node page 42 has version 1; `kind` 0 JCMK / 1 Biscuit; state 0 off, 1 searching,
 2 choose core, 3 waiting assignment, 4 scanning, 5 stopping, 6 error, 7 unsupported;
-`active` 0/1; `owner` 0 native / 1 Companion / 2 idle; `channel`, `pending` (0–8),
+`active` 0/1; `owner` 0 native / 1 Companion / 2 idle / 3 console; `channel`, `pending` (0–8),
 `observed`, `sent`, `persisted`, `rejected`, `dropped`, `invalid`, `radio_errors`,
 `message` (at most 63 bytes), and `cores` (at most four objects with `address` and
 signed `rssi`). Counters are unsigned 32-bit. `sent` counts completed radio sends,

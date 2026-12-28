@@ -308,8 +308,7 @@ cleanup:
 }
 esp_err_t quartermaster_radio_control(quartermaster_owner_t owner,
                                       quartermaster_radio_control_t control) {
-  if ((unsigned)owner >= QUARTERMASTER_OWNER_COUNT ||
-      (unsigned)control >= QUARTERMASTER_RADIO_CONTROL_COUNT)
+  if (!quartermaster_owner_valid(owner) || (unsigned)control >= QUARTERMASTER_RADIO_CONTROL_COUNT)
     return ESP_ERR_INVALID_ARG;
   unsigned receiver = control >= QUARTERMASTER_SDR_START;
   bool start = control == QUARTERMASTER_LORA_START || control == QUARTERMASTER_SDR_START;
@@ -396,7 +395,7 @@ void quartermaster_radio_snapshot(qm_snapshot_t *out) {
 }
 quartermaster_owner_t quartermaster_radio_owner(bool sdr) {
   portENTER_CRITICAL(&s_lock);
-  quartermaster_owner_t owner = s_active[sdr] ? s_owner[sdr] : QUARTERMASTER_OWNER_COUNT;
+  quartermaster_owner_t owner = s_active[sdr] ? s_owner[sdr] : QUARTERMASTER_OWNER_NONE;
   portEXIT_CRITICAL(&s_lock);
   return owner;
 }

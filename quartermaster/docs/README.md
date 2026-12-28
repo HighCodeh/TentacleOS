@@ -20,6 +20,7 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 | Component | Canonical document |
 | --- | --- |
 | Application, controls, builds | [Application README](../README.md) |
+| Console/UART commands and simulator terminal | [CONSOLE.md](CONSOLE.md) |
 | Alert rules and policy | [ALERTS.md](ALERTS.md) |
 | qm_radio_core and qm_radios | [RADIOS.md](RADIOS.md) |
 | Validation and hardware acceptance | [VALIDATION.md](VALIDATION.md) |

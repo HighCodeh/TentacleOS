@@ -273,7 +273,7 @@ cleanup:
   vTaskDeleteWithCaps(NULL);
 }
 static esp_err_t launch(quartermaster_owner_t owner, uint32_t id, unsigned site, bool listing) {
-  if (owner >= QUARTERMASTER_OWNER_COUNT || site >= QM_SITE_COUNT)
+  if (!quartermaster_owner_valid(owner) || site >= QM_SITE_COUNT)
     return ESP_ERR_INVALID_ARG;
   portENTER_CRITICAL(&s_lock);
   if (s_view.busy) {

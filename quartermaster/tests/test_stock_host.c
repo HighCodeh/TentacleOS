@@ -49,6 +49,7 @@ esp_err_t quartermaster_preferences_set(qm_credential_t field, const char *value
 }
 static bool active,allocation_failure;
 static unsigned calls,polls;
+static quartermaster_owner_t expected_owner=QUARTERMASTER_OWNER_COMPANION;
 static esp_err_t control_error;
 static quartermaster_control_t last_control;
 void *heap_caps_malloc(size_t bytes,unsigned caps){assert(caps&MALLOC_CAP_SPIRAM);return allocation_failure?NULL:malloc(bytes);}
@@ -57,8 +58,8 @@ bool quartermaster_service_active(void){return active;}
 quartermaster_owner_t quartermaster_service_owner(void){return QUARTERMASTER_OWNER_COMPANION;}
 void quartermaster_service_keepalive(void){polls++;}
 void quartermaster_service_snapshot(qm_snapshot_t *out){*out=view;}
-esp_err_t quartermaster_service_start(quartermaster_owner_t owner){assert(owner==QUARTERMASTER_OWNER_COMPANION);calls++;return control_error;}
-esp_err_t quartermaster_service_control(quartermaster_owner_t owner,quartermaster_control_t control){assert(owner==QUARTERMASTER_OWNER_COMPANION);calls++;last_control=control;return control_error;}
+esp_err_t quartermaster_service_start(quartermaster_owner_t owner){assert(owner==expected_owner);calls++;return control_error;}
+esp_err_t quartermaster_service_control(quartermaster_owner_t owner,quartermaster_control_t control){assert(owner==expected_owner);calls++;last_control=control;return control_error;}
 static uint8_t response[1024];
 static uint16_t length;
 static cJSON *request(uint16_t command,uint8_t page){

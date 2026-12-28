@@ -21,15 +21,24 @@
 extern "C" {
 #endif
 typedef enum {
-  QUARTERMASTER_OWNER_NATIVE,
-  QUARTERMASTER_OWNER_COMPANION,
-  QUARTERMASTER_OWNER_COUNT
+  QUARTERMASTER_OWNER_NATIVE = 0,
+  QUARTERMASTER_OWNER_COMPANION = 1,
+  QUARTERMASTER_OWNER_NONE = 2,
+  QUARTERMASTER_OWNER_CONSOLE = 3
 } quartermaster_owner_t;
+static inline bool quartermaster_owner_valid(quartermaster_owner_t owner) {
+  return owner == QUARTERMASTER_OWNER_NATIVE || owner == QUARTERMASTER_OWNER_COMPANION ||
+         owner == QUARTERMASTER_OWNER_CONSOLE;
+}
 typedef enum {
   QUARTERMASTER_STOP,
   QUARTERMASTER_PAUSE,
   QUARTERMASTER_QUIET,
   QUARTERMASTER_BAUD,
+  QUARTERMASTER_PAUSE_ON,
+  QUARTERMASTER_PAUSE_OFF,
+  QUARTERMASTER_QUIET_ON,
+  QUARTERMASTER_QUIET_OFF,
   QUARTERMASTER_CONTROL_COUNT
 } quartermaster_control_t;
 bool quartermaster_service_radio_event(const qm_radio_event_t *event);

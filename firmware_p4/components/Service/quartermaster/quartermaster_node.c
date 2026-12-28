@@ -46,7 +46,7 @@ void quartermaster_node_snapshot(qm_node_view_t *out) {
   portEXIT_CRITICAL(&s_lock);
   out->version = 1;
   out->active = atomic_load(&s_active);
-  out->owner = out->active ? atomic_load(&s_owner) : QUARTERMASTER_OWNER_COUNT;
+  out->owner = out->active ? atomic_load(&s_owner) : QUARTERMASTER_OWNER_NONE;
 }
 static esp_err_t rpc(unsigned action, unsigned value, qm_node_view_t *out) {
   uint8_t payload[2] = {(uint8_t)action, (uint8_t)value};
@@ -149,7 +149,7 @@ cleanup:
   vTaskDeleteWithCaps(NULL);
 }
 esp_err_t quartermaster_node_control(quartermaster_owner_t owner, unsigned action, unsigned value) {
-  if ((unsigned)owner >= QUARTERMASTER_OWNER_COUNT || action > QM_NODE_PAIR)
+  if (!quartermaster_owner_valid(owner) || action > QM_NODE_PAIR)
     return ESP_ERR_INVALID_ARG;
   if (action == QM_NODE_STOP) {
     if (atomic_load(&s_active) && atomic_load(&s_owner) != (unsigned)owner)

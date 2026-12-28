@@ -17,6 +17,31 @@ along with TentacleOS. If not, see <https://www.gnu.org/licenses/>.
 
 # Stock-app validation and arrival acceptance
 
+## Console/UART validation
+
+The registered `quartermaster` console command and simulator terminal now share
+the production parser/dispatcher. Seventeen native suites pass, including direct
+calls through console registration, command bounds, redacted replies, allocation
+failure, asynchronous admission, repeatable pause/resume and console ownership.
+Drive, native UI, upload, receiver and node fixtures verify that foreign stops,
+Companion disconnect/lease expiry and native view exit preserve console-owned work.
+The embedded Companion accepts console owner 3 as read-only; owner 2 remains idle.
+All 1,939 embedded Companion tests pass, including nineteen Quartermaster tests
+and generated bundle verification.
+
+All seven simulator scenarios passed: drive controls, GPS loss, home navigation,
+uploads, receiver recovery, Biscuit and console. Their eleven finalized sessions
+contain 340 located observations, 20 unlocated observations, 72 alerts, 238 radio
+records and 107 aircraft positions. The console scenario exercises continued
+recording/alerts during navigation, invalid/overlong input, idempotent pause,
+saved-log upload, receivers, Biscuit pairing and return to recording. These are
+synthetic records and service receipts. No computer radio or live upload is used.
+
+The console editor completion check is included in the focused CI workflow.
+Use [CONSOLE.md](CONSOLE.md) for commands and simulator launch instructions.
+Physical UART/USB serial, GPS, SD, RF and provider acceptance remain unverified;
+the complete upstream test gate is not represented by these focused checks.
+
 ## Upstream sync
 
 The current source incorporates official `dev` commit
@@ -73,7 +98,8 @@ claim or a measurement of device performance.
 ## Implemented versus outstanding
 
 The native launcher entry, eight-selection home menu, wardrive app, stock service adapter,
-Companion firmware commands and embedded browser controls are implemented.
+Companion firmware commands, embedded browser controls and the console/UART
+adapter are implemented.
 The original boot animation requires the matching P4 assets installation.
 Stock charging/power services are retained. Settings → Keys persists upload
 credentials in NVS with masked replacement/removal. The simulator only models

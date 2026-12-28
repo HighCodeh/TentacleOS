@@ -122,6 +122,18 @@ void vTaskDelay(uint32_t delay){
   if(steps==3){assert(quartermaster_service_control(QUARTERMASTER_OWNER_NATIVE,QUARTERMASTER_PAUSE)==ESP_OK);}
   if(steps==4){sample();assert(quartermaster_service_control(QUARTERMASTER_OWNER_NATIVE,QUARTERMASTER_QUIET)==ESP_OK);}
   if(steps==5)quartermaster_service_control(QUARTERMASTER_OWNER_NATIVE,QUARTERMASTER_STOP);
+ }else if(mode==7){
+  quartermaster_owner_t owner=QUARTERMASTER_OWNER_CONSOLE;
+  if(steps==1){
+   assert(quartermaster_service_owner()==owner);sample();
+   assert(quartermaster_service_control(QUARTERMASTER_OWNER_NATIVE,QUARTERMASTER_STOP)==ESP_ERR_INVALID_STATE);
+   assert(quartermaster_service_control(QUARTERMASTER_OWNER_COMPANION,QUARTERMASTER_QUIET_OFF)==ESP_ERR_INVALID_STATE);
+   quartermaster_service_disconnect();clock_ms+=31000;
+  }
+  if(steps==2){assert(quartermaster_service_active());sample();assert(quartermaster_service_control(owner,QUARTERMASTER_PAUSE_ON)==ESP_OK);assert(quartermaster_service_control(owner,QUARTERMASTER_PAUSE_ON)==ESP_OK);}
+  if(steps==3){assert(capture_status.paused);assert(quartermaster_service_control(owner,QUARTERMASTER_PAUSE_OFF)==ESP_OK);assert(quartermaster_service_control(owner,QUARTERMASTER_PAUSE_OFF)==ESP_OK);}
+  if(steps==4){assert(!capture_status.paused);sample();assert(quartermaster_service_control(owner,QUARTERMASTER_QUIET_ON)==ESP_OK);assert(quartermaster_service_control(owner,QUARTERMASTER_QUIET_ON)==ESP_OK);qm_snapshot_t q;quartermaster_service_snapshot(&q);assert(q.quiet);assert(quartermaster_service_control(owner,QUARTERMASTER_QUIET_OFF)==ESP_OK);quartermaster_service_snapshot(&q);assert(!q.quiet);}
+  if(steps==5)assert(quartermaster_service_control(owner,QUARTERMASTER_STOP)==ESP_OK);
  }else if(mode==2){
   assert(quartermaster_service_control(QUARTERMASTER_OWNER_NATIVE,QUARTERMASTER_STOP)==ESP_ERR_INVALID_STATE);
   quartermaster_service_disconnect();
@@ -173,6 +185,10 @@ int main(void){
  reset();flush_failure=true;view=run(QUARTERMASTER_OWNER_NATIVE);assert(view.storage_errors>0&&!view.storage_ok);
  reset();mode=6;view=run(QUARTERMASTER_OWNER_NATIVE);assert(radio_records==1&&records==2&&alerts==2);
  reset();mode=6;radio_failure=true;view=run(QUARTERMASTER_OWNER_NATIVE);assert(radio_records==1&&view.storage_errors>0&&!view.storage_ok);
+ // The pre-timeout and paused samples are discarded; fresh post-resume Wi-Fi/BLE still save and alert.
+ reset();mode=7;view=run(QUARTERMASTER_OWNER_CONSOLE);assert(finished==1&&records>=2&&alerts>=2);
+ assert(quartermaster_service_start(QUARTERMASTER_OWNER_NONE)==ESP_ERR_INVALID_ARG);
+ assert(quartermaster_service_control((quartermaster_owner_t)-1,QUARTERMASTER_STOP)==ESP_ERR_INVALID_ARG);
  puts("PASS: stock service capture, GPS hints, BLE byte order/stale sessions, pause, quiet, ownership, allocation/storage failures, disconnect/lease cleanup");
  return 0;
 }

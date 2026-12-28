@@ -38,7 +38,7 @@ set(CONFIG_LV_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_BUILD_DEMOS OFF CACHE BOOL "" FORCE)
 set(CONFIG_LV_USE_THORVG_INTERNAL OFF CACHE BOOL "" FORCE)
 add_subdirectory("${QM_LVGL_DIR}" lvgl)
-add_library(qm_core STATIC "${QM_CORE}/qm_radio_core/qm_tones.c" "${QM_CORE}/qm_radio_core/qm_radio_core.c" "${QM_CORE}/qm_core/qm_core.c" "${QM_CORE}/qm_core/qm_wire.c" "${QM_CORE}/qm_core/qm_credentials.c" "${QM_GPS}/wardrive_gps.c"
+add_library(qm_core STATIC "${QM_CORE}/qm_radio_core/qm_tones.c" "${QM_CORE}/qm_radio_core/qm_radio_core.c" "${QM_CORE}/qm_core/qm_core.c" "${QM_CORE}/qm_core/qm_wire.c" "${QM_CORE}/qm_core/qm_credentials.c" "${QM_ROOT}/../common/quartermaster/qm_console.c" "${QM_GPS}/wardrive_gps.c"
   "${QM_CORE}/qm_classifier/qm_classifier.cpp"
   "${QM_CORE}/qm_classifier/ported/drive.cpp" "${QM_CORE}/qm_classifier/ported/signatures.cpp"
   "${QM_CORE}/qm_classifier/ported/zero_signatures.cpp" "${QM_CORE}/qm_classifier/ported/zero_wifi.cpp"
@@ -52,6 +52,12 @@ target_include_directories(qm_ui PUBLIC "${QM_UI}/include")
 target_link_libraries(qm_ui PUBLIC qm_core lvgl)
 if(QM_BUILD_SIMULATOR)
 add_executable(quartermaster_highboy_sim qm_sim.c)
+target_sources(quartermaster_highboy_sim PRIVATE "${QM_ROOT}/../firmware_p4/components/Service/host_link/host_link_quartermaster.c")
+target_include_directories(quartermaster_highboy_sim PRIVATE "${CMAKE_CURRENT_LIST_DIR}/console_hal"
+ "${QM_ROOT}/../firmware_p4/components/Service/quartermaster/include"
+ "${QM_ROOT}/../firmware_p4/components/Service/host_link/include"
+ "${QM_ROOT}/../firmware_p4/components/Service/spi_bridge/include")
+
 target_compile_definitions(quartermaster_highboy_sim PRIVATE SDL_MAIN_HANDLED)
 if(WIN32)
   target_include_directories(quartermaster_highboy_sim PRIVATE "${QM_SDL_DIR}/include/SDL2")
@@ -227,3 +233,17 @@ if(MINGW)
  target_link_options(qm_node_radio_tests PRIVATE -static-libgcc -static-libstdc++)
 endif()
 add_test(NAME node_radio COMMAND qm_node_radio_tests)
+
+add_executable(qm_console_tests "${QM_ROOT}/tests/test_console.c" "${QM_ROOT}/tests/stock_radio_mocks.c"
+  "${QM_ROOT}/../firmware_p4/components/Service/host_link/host_link_quartermaster.c")
+target_include_directories(qm_console_tests BEFORE PRIVATE "${QM_ROOT}/tests/console_fixtures" "${QM_ROOT}/tests/stock_fixtures"
+  "${QM_ROOT}/../firmware_p4/components/Service/console/include"
+  "${QM_ROOT}/../firmware_p4/components/Service/quartermaster/include"
+  "${QM_ROOT}/../firmware_p4/components/Service/host_link/include"
+  "${QM_ROOT}/../firmware_p4/components/Service/spi_bridge/include")
+target_link_libraries(qm_console_tests PRIVATE qm_core qm_test_cjson)
+target_compile_options(qm_console_tests PRIVATE -UNDEBUG -Wall -Wextra)
+if(MINGW)
+  target_link_options(qm_console_tests PRIVATE -static-libgcc -static-libstdc++)
+endif()
+add_test(NAME console COMMAND qm_console_tests)

@@ -212,7 +212,7 @@ static void observe(qm_core_t *core, const quartermaster_event_t *event, uint32_
   }
 }
 esp_err_t quartermaster_service_start(quartermaster_owner_t owner) {
-  if (owner >= QUARTERMASTER_OWNER_COUNT)
+  if (!quartermaster_owner_valid(owner))
     return ESP_ERR_INVALID_ARG;
   portENTER_CRITICAL(&s_lock);
   bool expected = false;
@@ -251,7 +251,7 @@ esp_err_t quartermaster_service_start(quartermaster_owner_t owner) {
 }
 esp_err_t quartermaster_service_control(quartermaster_owner_t owner,
                                         quartermaster_control_t control) {
-  if (owner >= QUARTERMASTER_OWNER_COUNT || control >= QUARTERMASTER_CONTROL_COUNT)
+  if (!quartermaster_owner_valid(owner) || control >= QUARTERMASTER_CONTROL_COUNT)
     return ESP_ERR_INVALID_ARG;
   portENTER_CRITICAL(&s_lock);
   if (atomic_load(&s_active) && (atomic_load(&s_owner) != owner || control == QUARTERMASTER_BAUD)) {
@@ -270,9 +270,13 @@ esp_err_t quartermaster_service_control(quartermaster_owner_t owner,
     atomic_store(&s_stop, true);
   else if (control == QUARTERMASTER_PAUSE)
     atomic_store(&s_pause, !atomic_load(&s_pause));
+  else if (control == QUARTERMASTER_PAUSE_ON || control == QUARTERMASTER_PAUSE_OFF)
+    atomic_store(&s_pause, control == QUARTERMASTER_PAUSE_ON);
   else {
     uint32_t now = millis(), until = atomic_load(&s_quiet_until);
-    atomic_store(&s_quiet_until, (int32_t)(until - now) > 0 ? 0 : now + QM_STOCK_QUIET_MS);
+    bool quiet = control == QUARTERMASTER_QUIET_ON ||
+                 (control == QUARTERMASTER_QUIET && (int32_t)(until - now) <= 0);
+    atomic_store(&s_quiet_until, quiet ? now + QM_STOCK_QUIET_MS : 0);
   }
   portEXIT_CRITICAL(&s_lock);
   return ESP_OK;
