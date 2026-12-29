@@ -218,7 +218,12 @@ static esp_err_t apply_one_rela(loader_t *l,
       return ESP_OK;
     }
     case R_RISCV_JAL: {
-      uint32_t off = s - p_run;
+      int32_t soff = (int32_t)(s - p_run);
+      if (soff < -(1 << 20) || soff >= (1 << 20) || (soff & 1) != 0) {
+        ESP_LOGE(TAG, "R_RISCV_JAL offset %ld out of range", (long)soff);
+        return ESP_ERR_INVALID_ARG;
+      }
+      uint32_t off = (uint32_t)soff;
       uint32_t insn = read_u32(p_write) & 0x00000fff;
       insn |= ((off >> 12) & 0xff) << 12;
       insn |= ((off >> 11) & 0x1) << 20;
@@ -228,7 +233,12 @@ static esp_err_t apply_one_rela(loader_t *l,
       return ESP_OK;
     }
     case R_RISCV_BRANCH: {
-      uint32_t off = s - p_run;
+      int32_t soff = (int32_t)(s - p_run);
+      if (soff < -(1 << 12) || soff >= (1 << 12) || (soff & 1) != 0) {
+        ESP_LOGE(TAG, "R_RISCV_BRANCH offset %ld out of range", (long)soff);
+        return ESP_ERR_INVALID_ARG;
+      }
+      uint32_t off = (uint32_t)soff;
       uint32_t insn = read_u32(p_write) & 0x01fff07f;
       insn |= ((off >> 11) & 0x1) << 7;
       insn |= ((off >> 1) & 0xf) << 8;
